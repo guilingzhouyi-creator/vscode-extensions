@@ -1,10 +1,16 @@
 # ==============================================================================
-# 单元测试：统一英文日志基础设施与度量扩展 (Unified Logger & Profiling)
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_unified_logger_service.gd
-# 职责: 验证统一英文日志格式化、分级过滤、单机/联机隔离与性能度量扩展（TC-RM-29 ~ TC-RM-36）
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证统一英文日志格式化、分级过滤、单机/联机隔离与性能度量扩展（TC-RM-29 ~ TC-RM-36）
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：统一英文日志基础设施与度量扩展 (Unified Logger & Profiling)
 # ==============================================================================
+
+## TestUnifiedLoggerService：验证统一英文日志格式化、分级过滤、单机/联机隔离与性能度量扩展（TC-RM-29 ~ TC-RM-36）
 class_name TestUnifiedLoggerService extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_logger_catalog_load())

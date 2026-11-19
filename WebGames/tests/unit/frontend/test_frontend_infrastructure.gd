@@ -1,12 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 前端基础设施与解耦模型验收测试套件
+# 模块归属: 测试体系 (Tests · Frontend Unit & View Tests)
 # 文件路径: res://tests/unit/frontend/test_frontend_infrastructure.gd
-# 职责: 验证 DesignTokens 设计令牌、AppLifecycleFSM 13 态状态机、八大 UI 基础设施管理器、
-#       三层解耦模型映射、Tooltip 防碰撞翻转与通用原子组件行为契约
+# 架构定位: Frontend System & View Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_fe_runner | 上游: frontend/ | 下游: tests/reports/
+# 职责说明: 验证 DesignTokens 设计令牌、AppLifecycleFSM 13 态状态机、八大 UI 基础设施管理器、 三层解耦模型映射、Tooltip 防碰撞翻转与通用原子组件行为契约
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 卡拉尔世界引擎 (Kalar World Engine) - 前端基础设施与解耦模型验收测试套件
 # ==============================================================================
+
+## TestFrontendInfrastructure：验证 DesignTokens 设计令牌、AppLifecycleFSM 13 态状态机、八大 UI 基础设施管理器、 
 class_name TestFrontendInfrastructure
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	results.append(_test_design_tokens_contract())

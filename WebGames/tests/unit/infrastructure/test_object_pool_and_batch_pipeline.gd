@@ -1,13 +1,13 @@
 # ==============================================================================
 # 模块归属: 单元测试 (Tests · Infrastructure · High Pressure Pooling)
 # 文件路径: res://tests/unit/infrastructure/test_object_pool_and_batch_pipeline.gd
-# 架构定位: Object Pool & Batch Pipeline End-to-End Test Suite
-# 跨域依赖: 上游: TestRegistry | 下游: ObjectPool, SoAEntityBuffer, HeadlessBatchPipeline, ObjectPoolManager | 配置: config/infrastructure/object_pool.json | 信号: 无
-# 职责说明: 高承压对象池与无头批处理流水线端到端验收测试套件：验证预分配、
-#           借出复位、双重归还拦截、溢出丢弃、万次吞吐零泄漏、SoA 对齐与管理器生命周期。
-# 设计依据: 高承压对象复用与批处理吞吐端到端验收测试矩阵
+# 架构定位: Object Pool & Batch Pipeline End-to-End Test Suite 跨域依赖: 上游: TestRegistry | 下游: ObjectPool, SoAEntityBuffer, HeadlessBatchPipeline, ObjectPoolManager | 配置: config/infrastructure/object_pool.json | 信号: 无
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 高承压对象池与无头批处理流水线端到端验收测试套件：验证预分配、 借出复位、双重归还拦截、溢出丢弃、万次吞吐零泄漏、SoA 对齐与管理器生命周期。
+# 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 高承压对象复用与批处理吞吐端到端验收测试矩阵
 # ==============================================================================
 
+## TestObjectPoolAndBatchPipeline：高承压对象池与无头批处理流水线端到端验收测试套件：验证预分配、 借出复位、双重归还拦截、溢出丢弃、万次吞吐零泄漏、SoA
 class_name TestObjectPoolAndBatchPipeline extends RefCounted
 
 class DummyPoolableItem extends RefCounted:
@@ -15,11 +15,13 @@ class DummyPoolableItem extends RefCounted:
 	var tag: String = "dirty"
 	var is_reset_called: bool = false
 
+	## 重置对象池与批处理测试共享状态
 	func reset_state() -> void:
 		value = 0
 		tag = ""
 		is_reset_called = true
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_pool_preallocation_and_capacity())

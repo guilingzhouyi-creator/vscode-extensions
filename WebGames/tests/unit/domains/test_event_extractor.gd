@@ -1,10 +1,17 @@
 # ==============================================================================
-# 单元测试：通用组合事件提取器 (Composite Event Extractor Tests)
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_event_extractor.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 单元测试：通用组合事件提取器 (Composite Event Extractor Tests)
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_event_extractor 测试契约
 # ==============================================================================
+
+## TestEventExtractorDomain：单元测试：通用组合事件提取器 (Composite Event Extractor Tests)
 class_name TestEventExtractorDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	results.append(test_group_compose())

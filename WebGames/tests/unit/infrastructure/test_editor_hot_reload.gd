@@ -1,11 +1,16 @@
 # ==============================================================================
-# 单元测试：编辑器热更新与单机/联机四层隔离测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_editor_hot_reload.gd
-# 职责: 验证变更检测、领域级精准重载、白名单阻断、失败回滚与
-#       单机/联机四层隔离体系（TC-SV-17 ~ TC-SV-27）。
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证变更检测、领域级精准重载、白名单阻断、失败回滚与 单机/联机四层隔离体系（TC-SV-17 ~ TC-SV-27）。
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：编辑器热更新与单机/联机四层隔离测试
 # ==============================================================================
+
+## TestEditorHotReload：验证变更检测、领域级精准重载、白名单阻断、失败回滚与 单机/联机四层隔离体系（TC-SV-17 ~ TC-SV-27）。
 class_name TestEditorHotReload extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_change_detection_via_hash())
@@ -320,7 +325,7 @@ static func test_config_reload_rollback_retains_snapshot() -> Dictionary:
 	GameConfig.reload_config()
 
 	var success: bool = bool(result.get("success", true))
-	var error_code: String = str(result.get("error", ""))
+	var error_code: String = str(result.get("error_code", ""))
 	var passed: bool = (not success) and error_code == "MISSING_REQUIRED_TABLE" and snapshot_retained and (version_after == version_before)
 	return {
 		"test": "TC-SV-36: 热重载拒绝发布时保留旧运行快照与版本（防失败回滚退化为空操作）",

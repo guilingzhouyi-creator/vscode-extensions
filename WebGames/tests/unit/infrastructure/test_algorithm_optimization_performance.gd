@@ -1,9 +1,13 @@
 # ==============================================================================
-# 单元测试：算法优化与瞬态分配消除 (Algorithm Optimization & Zero Allocation)
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_algorithm_optimization_performance.gd
-# 职责: 验证空间触发器二维哈希矩阵、时间轴零分配短路跳过、实体配置静态缓存
-#       与池化复用重置契约（TC-ALG-01 ~ TC-ALG-04）
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证空间触发器二维哈希矩阵、时间轴零分配短路跳过、实体配置静态缓存 与池化复用重置契约（TC-ALG-01 ~ TC-ALG-04）
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：算法优化与瞬态分配消除 (Algorithm Optimization & Zero Allocation)
 # ==============================================================================
+
+## TestAlgorithmOptimizationPerformance：验证空间触发器二维哈希矩阵、时间轴零分配短路跳过、实体配置静态缓存 与池化复用重置契约（TC-ALG-01 ~ TC-A
 class_name TestAlgorithmOptimizationPerformance extends RefCounted
 
 const MultiEntityTriggerRegistryClass = preload("res://backend/domains/spatial_movement/multi_entity_trigger_registry.gd")
@@ -12,6 +16,7 @@ const TertiaryTimelineEngineClass = preload("res://backend/domains/physics_therm
 const DeterministicRNGClass = preload("res://backend/infrastructure/deterministic_rng.gd")
 const ItemEntityClass = preload("res://backend/domains/inventory/item_entity.gd")
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_multi_entity_trigger_registry_matrix_isolation())

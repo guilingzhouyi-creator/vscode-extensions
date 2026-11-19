@@ -1,12 +1,17 @@
 # ==============================================================================
-# 单元测试：任务世界与事件生命周期
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_task_world_event.gd
-# 覆盖: TC-TWE-S4-01/02/03/04/06/07/08 —— 任务图结构校验 / 行军边界与零副作用 /
-#       重复传承幂等 / 回放非法输入整批拒绝 / 多段事件名解析 / 旧档时间字段归一化
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 单元测试：任务世界与事件生命周期
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_task_world_event 测试契约
 # ==============================================================================
+
+## TestTaskWorldEventDomain：单元测试：任务世界与事件生命周期
 class_name TestTaskWorldEventDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "任务世界与事件生命周期验收"

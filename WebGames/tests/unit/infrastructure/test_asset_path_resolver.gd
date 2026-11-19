@@ -10,6 +10,7 @@
 # 退出语义与设计依据: 三级级联安全路径隔离与双模式环境规约 (Inv-MOD-RELPATH-1 / Inv-PATH-TRAVERSAL-GUARD)
 # ==============================================================================
 
+## TestAssetPathResolver：验证全域艺术资源寻址、官方资产分类路径、MOD 三级级联发现与沙盒隔离；
 class_name TestAssetPathResolver
 extends RefCounted
 
@@ -17,6 +18,7 @@ extends RefCounted
 # 一、测试套件总入口
 # ==============================================================================
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	results.append(test_build_mode_evaluation_and_test_override())

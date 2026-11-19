@@ -1,11 +1,17 @@
 # ==============================================================================
-# 单元测试：世界栏网关、单联机模式隔离与五层状态流转测试套件
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_world_gateway.gd
-# 职责: 验证世界栏统一网关、单联机模式隔离、档位路由与灰度联动
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 验证世界栏统一网关、单联机模式隔离、档位路由与灰度联动
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：世界栏网关、单联机模式隔离与五层状态流转测试套件
 # ==============================================================================
+
+## TestWorldGatewayAndModeIsolation：验证世界栏统一网关、单联机模式隔离、档位路由与灰度联动
 class_name TestWorldGatewayAndModeIsolation
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

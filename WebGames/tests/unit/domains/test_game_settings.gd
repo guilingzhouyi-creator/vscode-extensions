@@ -1,10 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - Vol 26 全局设置系统单元测试
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_game_settings.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - Vol 26 全局设置系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_game_settings 测试契约
 # ==============================================================================
+
+## TestGameSettingsDomain：卡拉尔世界引擎 (Kalar World Engine) - Vol 26 全局设置系统单元测试
 class_name TestGameSettingsDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "Domain 26: 全局设置中心与渲染管线配置系统"

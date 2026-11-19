@@ -1,13 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 魔法双维度体系单元测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_magic_tier.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-MD-01~06）
-#       —— 阶位纯梯度 / 能力分级独立 / 弱映射非 1:1 / 越级容忍 / 参考标签 /
-#          消费方零回归（语义保持：mana_gate/强度默认值/四维解析）
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - 魔法双维度体系单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_magic_tier 测试契约
 # ==============================================================================
+
+## TestMagicTierDomain：卡拉尔世界引擎 (Kalar World Engine) - 魔法双维度体系单元测试
 class_name TestMagicTierDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "魔法双维度体系（阶位梯度 × 能力分级）"

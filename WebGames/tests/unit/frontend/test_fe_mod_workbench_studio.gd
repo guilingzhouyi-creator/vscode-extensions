@@ -3,6 +3,8 @@
 # 文件路径: res://tests/unit/frontend/test_fe_mod_workbench_studio.gd
 # 架构定位: ModWorkbenchScreen 内嵌 GraphEdit DAG、伴侣步进黑匣子与清单编辑面板端到端测试
 # 依赖与触发: 上游: test_fe_runner.gd / TestRegistry | 下游: ModWorkbenchScreen, ModWorkbenchView, AgentPlaythroughSession
+# 职责说明: test_fe_mod_workbench_studio 测试套件与断言验证
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_fe_mod_workbench_studio 测试契约
 # ==============================================================================
 
 ## MOD 工坊工作台内置编辑器面板与真场景生命周期端到端测试套件
@@ -12,6 +14,7 @@ extends RefCounted
 const WORKBENCH_SCENE_PATH: String = "res://frontend/views/mod_workbench/mod_workbench_screen.tscn"
 
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var test_outcomes: Array[Dictionary] = [
 		_test_dag_graphedit_dto_roundtrip(),

@@ -1,9 +1,13 @@
 # ==============================================================================
-# 单元测试：配置驱动与规则执行体系
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_rule_scope.gd
-# 覆盖: TC-RULE-S4-01~05 —— 作用域覆盖 / 组合 negate / 运行时注入无残留 /
-#       非法配置受控失败 / 无规则默认允许
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 单元测试：配置驱动与规则执行体系
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_rule_scope 测试契约
 # ==============================================================================
+
+## TestRuleScopeDomain：单元测试：配置驱动与规则执行体系
 class_name TestRuleScopeDomain
 extends RefCounted
 
@@ -15,6 +19,7 @@ const GLOBAL_RULES := {
 	]
 }
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "配置驱动与规则执行体系验收"

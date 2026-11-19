@@ -1,11 +1,16 @@
 # ==============================================================================
-# 单元测试：存档迁移引擎与回滚机制 (Save Migration Engine Tests)
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_save_migration_engine.gd
-# 职责: 验证 legacy 旧档降级兼容、整档迁移链、断链安全回滚、
-#       迁移后校验失败拦截与域级独立迁移（TC-SV-06 ~ TC-SV-11）。
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证历史无签名旧档严格拦截、整档迁移链、断链安全回滚、 迁移后校验失败拦截与域级独立迁移（TC-SV-06 ~ TC-SV-11）。
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：存档迁移引擎与回滚机制 (Save Migration Engine Tests)
 # ==============================================================================
+
+## TestSaveMigrationEngine：验证历史无签名旧档严格拦截、整档迁移链、断链安全回滚、 迁移后校验失败拦截与域级独立迁移（TC-SV-06 ~ TC-S
 class_name TestSaveMigrationEngine extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_legacy_save_fallback_compatibility())

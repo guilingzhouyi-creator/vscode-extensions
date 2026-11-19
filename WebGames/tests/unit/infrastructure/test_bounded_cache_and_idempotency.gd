@@ -1,10 +1,16 @@
 # ==============================================================================
-# 单元测试：有界缓存与幂等性控制 (Bounded Cache & Idempotency)
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_bounded_cache_and_idempotency.gd
-# 职责: 验证有界LRU/FIFO/TTL淘汰、热重载清理与幂等防重控制器（TC-RM-11 ~ TC-RM-20）
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证有界LRU/FIFO/TTL淘汰、热重载清理与幂等防重控制器（TC-RM-11 ~ TC-RM-20）
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：有界缓存与幂等性控制 (Bounded Cache & Idempotency)
 # ==============================================================================
+
+## TestBoundedCacheAndIdempotency：验证有界LRU/FIFO/TTL淘汰、热重载清理与幂等防重控制器（TC-RM-11 ~ TC-RM-20）
 class_name TestBoundedCacheAndIdempotency extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_basic_cache_ops())

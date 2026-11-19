@@ -1,13 +1,17 @@
 # ==============================================================================
-# 单元测试：统一魔法规则模型与行动卡机制 (Magic Rule System Tests)
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_magic_system.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-MAGIC-S1-01~05 / S2-01~08 / S3-01~06）
-#       —— 属性大类与派生变体 / 几重化 / 封印与解放 / 升格化 / 延时调度 /
-#          统一结算器 / 组合语义（DEFINED/PARTIAL/BND_NOT_DEFINED）
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 单元测试：统一魔法规则模型与行动卡机制 (Magic Rule System Tests)
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_magic_system 测试契约
 # ==============================================================================
+
+## TestMagicRuleSystemDomain：单元测试：统一魔法规则模型与行动卡机制 (Magic Rule System Tests)
 class_name TestMagicRuleSystemDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "魔法规则引擎与行动卡收编（统一魔法规则 + 攻击系统对接）"

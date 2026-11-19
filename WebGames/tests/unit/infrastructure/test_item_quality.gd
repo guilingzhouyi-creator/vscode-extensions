@@ -1,13 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 物品品质等级统一度量标准单元测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_item_quality.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-ITEM-QT-01~06）
-#       —— 六档单调序列 / 神话区间端点语义 / 唯一映射 / 禁跨级倒置 /
-#          配置完整与安全默认值 / 扩展受限（未登记与跨级区间拒绝）
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - 物品品质等级统一度量标准单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_item_quality 测试契约
 # ==============================================================================
+
+## TestItemQualityDomain：卡拉尔世界引擎 (Kalar World Engine) - 物品品质等级统一度量标准单元测试
 class_name TestItemQualityDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "物品品质等级统一度量标准"

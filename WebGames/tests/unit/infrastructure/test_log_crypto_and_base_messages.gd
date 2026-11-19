@@ -1,10 +1,16 @@
 # ==============================================================================
-# 单元测试：日志加密信封、内联脱敏、纯计算库与标准英文基础文本库
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_log_crypto_and_base_messages.gd
-# 职责: 验证 Encrypt-then-MAC 密封解封、篡改检测、加盐摘要、消息内联洗净与基础文本库解耦（TC-RM-40 ~ TC-RM-43）
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证 Encrypt-then-MAC 密封解封、篡改检测、加盐摘要、消息内联洗净与基础文本库解耦（TC-RM-40 ~ TC-RM-43）
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：日志加密信封、内联脱敏、纯计算库与标准英文基础文本库
 # ==============================================================================
+
+## TestLogCryptoAndBaseMessages：验证 Encrypt-then-MAC 密封解封、篡改检测、加盐摘要、消息内联洗净与基础文本库解耦（TC-RM-40 ~
 class_name TestLogCryptoAndBaseMessages extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_crypto_integrity_lib_encrypt_and_tamper_reject())
@@ -40,7 +46,7 @@ static func test_crypto_integrity_lib_encrypt_and_tamper_reject() -> Dictionary:
 	var tampered := env.duplicate(true)
 	tampered[LogConstants.ENC_KEY_MAC] = "0".repeat(LogConstants.SHA256_HEX_LEN)
 	var tamper_res := CryptoIntegrityLib.open_log_record_envelope(tampered, key_32, true)
-	var tamper_rejected := (not bool(tamper_res.get("ok", true))) and str(tamper_res.get("error", "")) == "MAC_MISMATCH"
+	var tamper_rejected := (not bool(tamper_res.get("ok", true))) and str(tamper_res.get("error_code", "")) == "MAC_MISMATCH"
 
 	var ct_eq_ok := CryptoIntegrityLib.constant_time_equals("abc123", "abc123") and not CryptoIntegrityLib.constant_time_equals("abc123", "abc124")
 	return {

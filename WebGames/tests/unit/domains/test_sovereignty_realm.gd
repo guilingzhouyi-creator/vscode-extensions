@@ -1,9 +1,16 @@
 # ==============================================================================
-# 单元测试：领域 13 身份爵位与主权建国 (Sovereignty & Realm Tests)
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_sovereignty_realm.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 单元测试：领域 13 身份爵位与主权建国 (Sovereignty & Realm Tests)
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_sovereignty_realm 测试契约
 # ==============================================================================
+
+## TestSovereigntyDomain：单元测试：领域 13 身份爵位与主权建国 (Sovereignty & Realm Tests)
 class_name TestSovereigntyDomain extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results := []
 	results.append(test_nation_realm_entity())

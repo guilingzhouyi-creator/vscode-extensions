@@ -1,12 +1,17 @@
 # ==============================================================================
-# 单元测试：兑换流程审计与测试体系
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_flow_orchestration.gd
-# 覆盖: TC-FLOW-S4-01/05/06/07 —— 完整流转 / 重复事务键去重 /
-#       投递失败恢复（DISPATCH_PENDING + 重发）/ 审计记录可回溯
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 单元测试：兑换流程审计与测试体系
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_flow_orchestration 测试契约
 # ==============================================================================
+
+## TestFlowOrchestrationDomain：单元测试：兑换流程审计与测试体系
 class_name TestFlowOrchestrationDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "兑换流程审计与测试体系验收"

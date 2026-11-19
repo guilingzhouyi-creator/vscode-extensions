@@ -1,11 +1,16 @@
 # ==============================================================================
-# 单元测试：数据一致性、脏标记增量与异常恢复全量矩阵
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_save_consistency_recovery.gd
-# 职责: 验证物品背包技能联动一致性、高频域增量保存、缺失字段默认值恢复、
-#       空壳档阻断与原子损坏恢复（TC-SV-12~16, TC-SV-28~34, TC-SV-37~38）。
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证物品背包技能联动一致性、高频域增量保存、缺失字段默认值恢复、 空壳档阻断与原子损坏恢复（TC-SV-12~16, TC-SV-28~34, TC-SV-37~38）。
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：数据一致性、脏标记增量与异常恢复全量矩阵
 # ==============================================================================
+
+## TestSaveConsistencyRecovery：验证物品背包技能联动一致性、高频域增量保存、缺失字段默认值恢复、 空壳档阻断与原子损坏恢复（TC-SV-12~16, T
 class_name TestSaveConsistencyRecovery extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_inventory_item_reference_integrity())

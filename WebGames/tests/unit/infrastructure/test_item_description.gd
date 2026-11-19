@@ -1,15 +1,19 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 物品描述系统单元测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_item_description.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-ITEMDESC-01~06）
-#       —— 已注册物品生成 / 不绕过注册系统 / 状态条件组合 / 不反向定义属性 /
-#          配置为源零内联 / 只读协作
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - 物品描述系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_item_description 测试契约
 # ==============================================================================
+
+## TestItemDescriptionDomain：卡拉尔世界引擎 (Kalar World Engine) - 物品描述系统单元测试
 class_name TestItemDescriptionDomain
 extends RefCounted
 
 const SWORD_ID: String = "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

@@ -1,9 +1,13 @@
 # ==============================================================================
-# 单元测试：CDKey 复合门槛与状态边界
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_cdkey_eligibility.gd
-# 覆盖: TC-CDK-S4-01~06 —— 复合门槛组合 / 未达标不消耗 / 后续重新兑换 /
-#       防枚举提示 / 成功后统一邮件发放 / 禁绕过邮箱路径
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 单元测试：CDKey 复合门槛与状态边界
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_cdkey_eligibility 测试契约
 # ==============================================================================
+
+## TestCdkeyEligibilityDomain：单元测试：CDKey 复合门槛与状态边界
 class_name TestCdkeyEligibilityDomain
 extends RefCounted
 
@@ -15,6 +19,7 @@ const RULES_AND := {
 	]
 }
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "CDKey 复合门槛与状态边界验收"

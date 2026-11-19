@@ -1,12 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 事件发生描述系统单元测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_event_description.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-EVTDESC-01~06）
-#       —— 正常生成 / 结果分支 / 不承担判定 / 复用声明 / 配置为源 / 键登记
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - 事件发生描述系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_event_description 测试契约
 # ==============================================================================
+
+## TestEventDescriptionDomain：卡拉尔世界引擎 (Kalar World Engine) - 事件发生描述系统单元测试
 class_name TestEventDescriptionDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

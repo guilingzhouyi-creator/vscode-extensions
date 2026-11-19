@@ -1,11 +1,16 @@
 # ==============================================================================
-# 单元测试：配置驱动收口与单一真源验收
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_cdc.gd
-# 职责: 验证默认次分类配置驱动、Gacha 概率与保底零回归、代码 ID 引用一致性、
-#       AST Kind 单一真源判定、收口审计通过性及跨期边界隔离
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证默认次分类配置驱动、Gacha 概率与保底零回归、代码 ID 引用一致性、 AST Kind 单一真源判定、收口审计通过性及跨期边界隔离
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：配置驱动收口与单一真源验收
 # ==============================================================================
+
+## TestCdcDomain：验证默认次分类配置驱动、Gacha 概率与保底零回归、代码 ID 引用一致性、 AST Kind 单一真源判定、收口审计
 class_name TestCdcDomain extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

@@ -1,10 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - Vol 32 多硬件输入系统单元测试
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_hardware_input.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - Vol 32 多硬件输入系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_hardware_input 测试契约
 # ==============================================================================
+
+## TestHardwareInputDomain：卡拉尔世界引擎 (Kalar World Engine) - Vol 32 多硬件输入系统单元测试
 class_name TestHardwareInputDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "Domain 32: 多硬件输入感知与自适应控制器调度系统"

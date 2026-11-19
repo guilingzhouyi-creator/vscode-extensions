@@ -1,14 +1,20 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 前端可视化边界与快照契约验收套件
+# 模块归属: 测试体系 (Tests · Frontend Unit & View Tests)
 # 文件路径: res://tests/unit/frontend/test_frontend_boundary.gd
-# 职责: 验证统一快照 DTO 序列化对等与防御性默认值、BaseScreen 唯一注入入口、五态容器与视图基类继承
+# 架构定位: Frontend System & View Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_fe_runner | 上游: frontend/ | 下游: tests/reports/
+# 职责说明: 验证统一快照 DTO 序列化对等与防御性默认值、BaseScreen 唯一注入入口、五态容器与视图基类继承
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 卡拉尔世界引擎 (Kalar World Engine) - 前端可视化边界与快照契约验收套件
 # ==============================================================================
+
+## TestFrontendBoundary：验证统一快照 DTO 序列化对等与防御性默认值、BaseScreen 唯一注入入口、五态容器与视图基类继承
 class_name TestFrontendBoundary
 extends TestCase
 
 const BaseScreenClass = preload("res://frontend/presentation/base/base_screen.gd")
 const UIStateContainerClass = preload("res://frontend/presentation/common/ui_state_container.gd")
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	results.append(_test_snapshot_round_trip())

@@ -1,10 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - Vol 24 礼包兑换码系统单元测试
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_cdkey_voucher.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - Vol 24 礼包兑换码系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_cdkey_voucher 测试契约
 # ==============================================================================
+
+## TestCDKeyVoucherDomain：卡拉尔世界引擎 (Kalar World Engine) - Vol 24 礼包兑换码系统单元测试
 class_name TestCDKeyVoucherDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "Domain 24: 全域礼包兑换码与凭证核销系统"
@@ -218,5 +225,6 @@ static func _test_compensation_releases_stale_pending() -> Dictionary:
 		"passed": passed
 	}
 
+## 执行测试补偿回调
 static func compensate(now: int, registry: Dictionary, unique: Dictionary, account_history: Dictionary) -> Dictionary:
 	return RedemptionFlowOrchestrator.compensate_stale_pending(now, null, registry, unique, account_history)

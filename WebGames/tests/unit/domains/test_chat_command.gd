@@ -1,9 +1,16 @@
 # ==============================================================================
-# 单元测试：领域 21 聊天框指令与奖励发放 (Chat Command Tests)
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_chat_command.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 单元测试：领域 21 聊天框指令与奖励发放 (Chat Command Tests)
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_chat_command 测试契约
 # ==============================================================================
+
+## TestChatCommandDomain：单元测试：领域 21 聊天框指令与奖励发放 (Chat Command Tests)
 class_name TestChatCommandDomain extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

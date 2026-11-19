@@ -1,15 +1,16 @@
 # ==============================================================================
 # 模块归属: 单元测试 (Tests · Infrastructure · Configuration Core)
 # 文件路径: res://tests/unit/infrastructure/test_config_subtables.gd
-# 架构定位: Multi-table Subdomain Routing & Resolution Test Suite
-# 跨域依赖: 上游: TestRegistry | 下游: GameConfig, ConfigRouterEngine, ConfigRouteDTO, StorageResourceCatalog
-# 职责说明: 多配置表路由架构验收测试套件：验证点分命名空间解析、
-#           兼容别名智能重定向、跨子表键寻址、get_many 分流聚合与细粒度热重载。
-# 设计依据: 超大型子域多配置表目录拆分与泛化路由架构验收指标
+# 架构定位: Multi-table Subdomain Routing & Resolution Test Suite 跨域依赖: 上游: TestRegistry | 下游: GameConfig, ConfigRouterEngine, ConfigRouteDTO, StorageResourceCatalog
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 多配置表路由架构验收测试套件：验证点分命名空间解析、 兼容别名智能重定向、跨子表键寻址、get_many 分流聚合与细粒度热重载。
+# 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 超大型子域多配置表目录拆分与泛化路由架构验收指标
 # ==============================================================================
 
+## TestConfigSubtablesDomain：多配置表路由架构验收测试套件：验证点分命名空间解析、 兼容别名智能重定向、跨子表键寻址、get_many 分流聚合与细粒
 class_name TestConfigSubtablesDomain extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_subtable_resolution_and_alias())

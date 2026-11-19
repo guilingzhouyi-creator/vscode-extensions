@@ -1,11 +1,16 @@
 # ==============================================================================
-# 单元测试：数据域划分与统一域契约 (Save Domain Contracts)
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_save_domain_contracts.gd
-# 职责: 验证数据域单一所有权、统一域契约接口、信封契约保持、
-#       配置/运行时分离与三级版本模型（TC-SV-01 ~ TC-SV-05）。
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 验证数据域单一所有权、统一域契约接口、信封契约保持、 配置/运行时分离与三级版本模型（TC-SV-01 ~ TC-SV-05）。
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：数据域划分与统一域契约 (Save Domain Contracts)
 # ==============================================================================
+
+## TestSaveDomainContracts：验证数据域单一所有权、统一域契约接口、信封契约保持、 配置/运行时分离与三级版本模型（TC-SV-01 ~ TC-SV-
 class_name TestSaveDomainContracts extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array = []
 	results.append(test_domain_single_ownership())
