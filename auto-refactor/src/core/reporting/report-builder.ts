@@ -147,7 +147,7 @@ function computeTallyIssues(issues: Issue[]): IssueTallies {
  * @param issues - Aggregated issues of this scan.
  * @returns Map keyed by file path; issues without a location are skipped.
  */
-function groupIssuesByFile(issues: Issue[]): Map<string, Issue[]> {
+export function groupIssuesByFile(issues: readonly Issue[]): Map<string, Issue[]> {
     const issuesByFileMap = new Map<string, Issue[]>();
     for (const issueItem of issues) {
         const filePath = issueItem.location?.file;

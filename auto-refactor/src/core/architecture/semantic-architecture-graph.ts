@@ -10,6 +10,7 @@
  */
 
 import type { SemanticGraph } from '../semantic/semanticGraph';
+import { normalizePathSeparators } from '../constants';
 import { FORBIDDEN_HEADLESS_IMPORTS } from '../intelligence/semantic-architecture';
 import { extractDomainName, inferSystemTopologyRole } from './role-inference';
 import type {
@@ -32,13 +33,6 @@ export interface SourceArchitectureFile {
     content?: string;
     hasDirectConfigAccess?: boolean;
     hasGlobalMutableState?: boolean;
-}
-
-/**
- * Normalizes a file path to forward slashes.
- */
-function normalizePath(filePath: string): string {
-    return filePath.replace(/\\/g, '/');
 }
 
 /**
@@ -73,7 +67,7 @@ export class SemanticArchitectureGraph {
      */
     public addNode(node: SemanticArchitectureNode): this {
         this.nodes.set(node.id, node);
-        const norm = normalizePath(node.filePath);
+        const norm = normalizePathSeparators(node.filePath);
         this.pathIndex.set(norm, node.id);
         return this;
     }
@@ -86,7 +80,7 @@ export class SemanticArchitectureGraph {
         if (direct) {
             return direct;
         }
-        const norm = normalizePath(idOrPath);
+        const norm = normalizePathSeparators(idOrPath);
         const indexedId = this.pathIndex.get(norm);
         return indexedId ? this.nodes.get(indexedId) : undefined;
     }
@@ -216,7 +210,7 @@ export class SemanticArchitectureGraph {
 
         // 1. Create nodes
         for (const file of files) {
-            const filePath = normalizePath(file.filePath);
+            const filePath = normalizePathSeparators(file.filePath);
             const exportsList = resolveFileExports(file);
             const inference = inferSystemTopologyRole(filePath, file.imports, {
                 exports: exportsList,
@@ -241,7 +235,7 @@ export class SemanticArchitectureGraph {
 
         // 2. Create edges
         for (const file of files) {
-            const fromPath = normalizePath(file.filePath);
+            const fromPath = normalizePathSeparators(file.filePath);
             const fromNode = archGraph.getNode(fromPath);
             if (!fromNode) {
                 continue;
@@ -298,7 +292,7 @@ function collectFileMap(graph: SemanticGraph): Map<string, FileEntry> {
     const fileMap = new Map<string, FileEntry>();
 
     for (const node of graph.getAllNodes()) {
-        const filePath = normalizePath(node.location.file);
+        const filePath = normalizePathSeparators(node.location.file);
         const info = getOrCreateFileEntry(fileMap, filePath);
         info.exports.add(node.name);
     }
@@ -307,13 +301,13 @@ function collectFileMap(graph: SemanticGraph): Map<string, FileEntry> {
         const fromNode = graph.getNode(edge.fromNodeId);
         if (!fromNode) continue;
 
-        const fromFile = normalizePath(fromNode.location.file);
+        const fromFile = normalizePathSeparators(fromNode.location.file);
         const entry = fileMap.get(fromFile);
         if (!entry) continue;
 
         const toNode = graph.getNode(edge.toNodeId);
         if (toNode && fromNode.location.file !== toNode.location.file) {
-            const toFile = normalizePath(toNode.location.file);
+            const toFile = normalizePathSeparators(toNode.location.file);
             entry.imports.add(toFile);
         } else if (!toNode && edge.kind === 'depends_on') {
             const specifier = edge.context?.moduleSpecifier;

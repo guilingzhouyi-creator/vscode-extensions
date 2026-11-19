@@ -44,7 +44,7 @@ import { NodeKind } from '../core/ast/multilang';
 import { SecurityMessages } from '../core/messages/security';
 import { nativeCore } from '../core/native';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
-import { REGEX } from '../core/constants';
+import { REGEX, normalizePathSeparators } from '../core/constants';
 import {
     isTestFilePath,
     isFixtureOrMockPath,
@@ -102,9 +102,6 @@ const BROKEN_CRYPTO_RE = REGEX.SECURITY.BROKEN_CRYPTO;
 const PATH_TRAVERSAL_RE = REGEX.SECURITY.PATH_TRAVERSAL;
 
 const SENSITIVE_LOG_RE = REGEX.SECURITY.SENSITIVE_LOG;
-
-/** Regex matching backslash path separators. */
-const RE_BACKSLASH = /\\/g;
 
 /** Critical raw tokens for fast native pattern pre-screening across large source texts. */
 const SECURITY_FAST_FILTER_RAW =
@@ -263,10 +260,6 @@ function resolveSecurityActionable(rule: string): AgentActionablePayload | undef
     };
 }
 
-function normalizePath(filePath: string): string {
-    return filePath.replace(RE_BACKSLASH, '/');
-}
-
 function isTestOrFixturePath(file: string): boolean {
     if (!file) return false;
     return (
@@ -364,7 +357,7 @@ export class SecurityAnalyzer implements Analyzer {
         }
 
         const content = ctx.content || '';
-        const file = normalizePath(ctx.filePath);
+        const file = normalizePathSeparators(ctx.filePath);
         const cap = opts.maxIssuesPerFile ?? DEFAULT_MAX_ISSUES_PER_FILE;
         const issues: Issue[] = [];
 
@@ -673,7 +666,7 @@ export class SecurityAnalyzer implements Analyzer {
 
     private checkStreamingCall(node: NormalizedNode, ctx: AnalyzerContext): void {
         if (node.name !== TARGET_CALL_EVAL && node.name !== TARGET_CALL_EXEC_SCRIPT) return;
-        const file = normalizePath(ctx.filePath);
+        const file = normalizePathSeparators(ctx.filePath);
         if (isTestOrFixturePath(file)) return;
 
         const line = node.start?.line ?? 1;

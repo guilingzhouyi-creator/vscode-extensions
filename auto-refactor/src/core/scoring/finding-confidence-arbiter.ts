@@ -17,6 +17,7 @@
  */
 
 import type { Issue } from '../types';
+import { normalizePathSeparators } from '../constants';
 import {
     createInitialBatchAccumulator,
     recordFindingMetrics,
@@ -303,16 +304,6 @@ export interface ArbitrationSummary {
     quarantinedCount?: number;
     /** Rules dynamically elevated to quarantine due to high developer suppression */
     quarantinedRules?: string[];
-}
-
-/**
- * Helper to normalize file paths to forward-slash format.
- *
- * @param rawPath - Path with arbitrary separators.
- * @returns Normalized path with forward slashes.
- */
-function normalizePath(rawPath: string): string {
-    return rawPath.replace(/\\/g, '/');
 }
 
 function isSecretLeakMatch(issue: Issue): boolean {
@@ -666,7 +657,7 @@ function resolveFileLines(
     if (!fileContentMap || !filePath) {
         return undefined;
     }
-    const normPath = normalizePath(filePath);
+    const normPath = normalizePathSeparators(filePath);
     const content = fileContentMap.get(normPath) || fileContentMap.get(filePath);
     return content ? splitContentIfHasDirective(content, customDirectiveTokens) : undefined;
 }
@@ -852,7 +843,7 @@ export class FindingConfidenceArbiter {
             return true;
         }
 
-        const normPath = normalizePath(issue.location.file);
+        const normPath = normalizePathSeparators(issue.location.file);
         let spans: LineRangeSpan[] | undefined;
 
         if (rangesMap instanceof Map) {

@@ -14,7 +14,7 @@
 import * as ts from 'typescript';
 import type { Position } from './multilang';
 import { NodeKind } from './multilang';
-import { isFunctionLike } from '../../utils/ast';
+import { isFunctionLike, getPos } from '../../utils/ast';
 import { isCallArgumentToleratedByPolicy } from '../policy/literal-policy-engine';
 
 const LOOP_AND_COND_KINDS = [
@@ -464,6 +464,5 @@ export function isToleratedOf(
  * @returns The normalized position with 1-based line and column numbers.
  */
 export function posOf(pos: number, sourceFile: ts.SourceFile): Position {
-    const lineChar = sourceFile.getLineAndCharacterOfPosition(pos);
-    return { line: lineChar.line + 1, column: lineChar.character + 1 };
+    return getPos(sourceFile, pos);
 }

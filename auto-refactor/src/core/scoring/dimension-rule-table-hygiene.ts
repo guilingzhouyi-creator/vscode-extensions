@@ -50,7 +50,7 @@ const RULE_HYG_DEAD_CODE = 'HYG-DED-001';
  * @param fragments - Substrings a custom rule name may carry.
  * @returns Predicate over a finding.
  */
-function ruleMatches(
+export function ruleMatches(
     rules: readonly string[],
     fragments: readonly string[],
 ): (issue: Issue) => boolean {

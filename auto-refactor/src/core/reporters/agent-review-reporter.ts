@@ -22,6 +22,7 @@ import { TOPOLOGY_LAYER_PRIORITY as TOPOLOGY_RANK } from '../reporting/agent-aud
 import {
     formatCompactAgentPrompt,
     extractAnchorCodeSlice,
+    extractClarificationRequest,
     resolveTopologyLayer,
     generateImmutableConstraints,
     generateVerificationDirective,
@@ -88,7 +89,6 @@ const DEFAULT_UNKNOWN_FILE = 'unknown';
 const ACTION_REQUEST_CLARIFICATION = 'request_clarification';
 const ACTION_REFACTOR = 'refactor';
 
-const PROP_PROMPT_QUESTION = 'promptQuestion';
 const FENCE_MARKDOWN_CODE = '```';
 const RECOMMENDED_SUFFIX = ' (recommended)';
 
@@ -155,21 +155,6 @@ function buildRemediationRecipe(issue: Issue): AgentRemediationRecipe {
         ...(actionable?.action ? { actionVerb: actionable.action } : {}),
         ...(actionable?.taxonomy ? { taxonomy: actionable.taxonomy } : {}),
     };
-}
-
-function extractIssueClarification(issue: Issue): AgentClarificationRequest | undefined {
-    const rawClarification =
-        (issue as unknown as Record<string, unknown>).clarificationRequest ??
-        issue.detail?.clarificationRequest ??
-        (issue.actionable as unknown as Record<string, unknown> | undefined)?.clarificationRequest;
-    if (
-        rawClarification &&
-        typeof rawClarification === 'object' &&
-        PROP_PROMPT_QUESTION in (rawClarification as Record<string, unknown>)
-    ) {
-        return rawClarification as AgentClarificationRequest;
-    }
-    return undefined;
 }
 
 function extractIssueCrossFileContext(
@@ -259,7 +244,7 @@ function mapIssueToDirective(
     const verificationDirective = generateVerificationDirective(issue, topologyLayer, reportRoot);
     const directiveId = `${issue.analyzer || DEFAULT_ANALYZER_DIAG}:${issue.rule}:${targetContext.filePath}:${targetContext.startLine}`;
 
-    const clarificationRequest = extractIssueClarification(issue);
+    const clarificationRequest = extractClarificationRequest(issue);
     const crossFileUsageContext = extractIssueCrossFileContext(issue, clarificationRequest);
     const standardizationProposal = getIssueProposal(issue, directiveId);
     const directiveTrack = resolveDirectiveTrack(

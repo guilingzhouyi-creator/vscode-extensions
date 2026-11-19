@@ -144,7 +144,7 @@ import {
     DEDUCTION_INEFFICIENT_ALGORITHM,
 } from './dimension-literals';
 import { FRONTEND_DIMENSION_RULES, type DimensionRule } from './dimension-rule-table-frontend';
-import { HYGIENE_DIMENSION_RULES } from './dimension-rule-table-hygiene';
+import { HYGIENE_DIMENSION_RULES, ruleMatches } from './dimension-rule-table-hygiene';
 export type { DimensionRule };
 
 /** Governance rule flagging deprecated constructs (`var` in TS/JS, bare `pass`). */
@@ -201,23 +201,6 @@ const RULES_TST_MAINTAIN = [RULE_TST_TAU_001, RULE_TST_DBT_001, RULE_TST_ORC_001
  */
 function messageHas(fragment: string): (issue: Issue) => boolean {
     return (issue) => issue.message.includes(fragment);
-}
-
-/**
- * Probe matching an explicit rule id, with a documented fragment fallback.
- *
- * The ids are what the built-in analyzers actually emit, so a renamed rule is caught by the
- * table instead of silently losing its deduction. The fragments exist only for custom
- * analyzers, whose rule names this engine cannot know; they are never the primary match.
- *
- * @param rules - Built-in rule ids this row owns.
- * @param fragments - Substrings a custom rule name may carry.
- * @returns Predicate over a finding.
- */
-function ruleMatches(rules: string[], fragments: string[]): (issue: Issue) => boolean {
-    return (issue) =>
-        rules.includes(issue.rule) ||
-        fragments.some((ruleFinding) => issue.rule.includes(ruleFinding));
 }
 
 /** Probe accepting every finding of the row's analyzer (catch-all rows). */
