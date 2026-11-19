@@ -355,7 +355,7 @@ export interface LiteralResolution {
  * @param fallback - Fallback suggested name.
  * @returns Resolved suggested constant identifier.
  */
-export function resolveSuggestedName(
+function resolveSuggestedName(
     numeric: boolean,
     classification: ReturnType<typeof classifyLiteral> | null,
     fallback: string,
@@ -377,7 +377,7 @@ export function resolveSuggestedName(
  * @param rationale - Optional classification rationale.
  * @returns Formatted issue message.
  */
-export function resolveLiteralMessage(
+function resolveLiteralMessage(
     literalValueText: string,
     numeric: boolean,
     isGranular: boolean,
@@ -607,7 +607,7 @@ export function isI18nFile(role: string, filePath: string): boolean {
  * @param magicNumberMin - Magic number minimum threshold.
  * @returns True when numeric value qualifies.
  */
-export function isNumericDuplicateCandidate(
+function isNumericDuplicateCandidate(
     literalValueText: string,
     magicNumberMin: number,
 ): boolean {
@@ -666,7 +666,7 @@ function isDomainBenignToken(lowerToken: string, domain: LiteralDomainContext): 
  * @param domain - Domain context flags.
  * @returns True when string qualifies.
  */
-export function isStringDuplicateCandidate(
+function isStringDuplicateCandidate(
     literalValueText: string,
     ignoreSet: Set<string>,
     domain: LiteralDomainContext = {},
@@ -685,7 +685,7 @@ export function isStringDuplicateCandidate(
  * @param options - Duplicate filter options.
  * @returns True when candidate.
  */
-export function isDuplicateCandidate(lit: LiteralRecord, options: DuplicateFilterOptions): boolean {
+function isDuplicateCandidate(lit: LiteralRecord, options: DuplicateFilterOptions): boolean {
     if (lit.isConstBound || lit.tolerated) return false;
     const candidate = lit.numeric
         ? isNumericDuplicateCandidate(lit.value, options.magicNumberMin)

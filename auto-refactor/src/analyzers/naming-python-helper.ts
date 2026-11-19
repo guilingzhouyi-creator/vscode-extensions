@@ -110,7 +110,7 @@ const KIND_FUNCTION: SymbolDeclarationKind = 'function';
  * @param pCtx - Python naming traversal context.
  * @param topLevel - True when the declaration sits at module scope.
  */
-export function auditPythonClass(
+function auditPythonClass(
     line: string,
     lineIdx: number,
     pCtx: PythonNamingContext,
@@ -248,7 +248,7 @@ function auditPythonVariable(varName: string, lineIdx: number, pCtx: PythonNamin
  * @param pCtx - Python naming traversal context.
  * @param topLevel - True when the declaration sits at module scope.
  */
-export function auditPythonAssignment(
+function auditPythonAssignment(
     line: string,
     lineIdx: number,
     pCtx: PythonNamingContext,
@@ -277,7 +277,7 @@ export function auditPythonAssignment(
  * @param pCtx - Accumulating Python naming context for suggestions and findings.
  * @returns Nothing; findings are pushed into `pCtx`.
  */
-export function auditPythonForLoop(line: string, lineIdx: number, pCtx: PythonNamingContext): void {
+function auditPythonForLoop(line: string, lineIdx: number, pCtx: PythonNamingContext): void {
     const forMatch = REGEX.PYTHON.FOR_MULTI_VAR.exec(line);
     if (!forMatch) return;
     const rawVars = forMatch[1].split(',');
@@ -340,7 +340,7 @@ function checkPythonFunctionLength(
  * @param pCtx - Python naming traversal context.
  * @param topLevel - True when the declaration sits at module scope.
  */
-export function auditPythonFunction(
+function auditPythonFunction(
     line: string,
     lineIdx: number,
     pCtx: PythonNamingContext,

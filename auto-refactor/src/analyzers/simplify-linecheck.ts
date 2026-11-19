@@ -604,18 +604,6 @@ function findFunctionOpeningBraceIndexed(
     return -1;
 }
 
-/**
- * Locate the opening brace index for a function starting at or after the start index.
- *
- * @param lines - Array of source code lines.
- * @param start - Starting line index to begin searching for opening brace.
- * @returns 0-based line index of the opening brace, or -1 if not found.
- */
-export function findFunctionOpeningBrace(lines: string[], start: number): number {
-    const braceSet = buildBraceLineIndexSet(lines);
-    return findFunctionOpeningBraceIndexed(braceSet, start, lines.length);
-}
-
 function countConsecutiveGuardClauses(
     lines: string[],
     start: number,

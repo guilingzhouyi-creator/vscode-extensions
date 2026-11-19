@@ -35,7 +35,7 @@ const GENERATIONAL_STRIP_RE =
  * @param filePath - Repository relative POSIX file path.
  * @returns True if path matches perimeter conventions.
  */
-export function isPerimeterPath(filePath: string): boolean {
+function isPerimeterPath(filePath: string): boolean {
     const normalized = filePath.replace(/\\/g, '/').toLowerCase();
     return (
         normalized.includes('/adapter/') ||

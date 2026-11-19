@@ -26,7 +26,7 @@ export const LANG_UNSUPPORTED_RULE = 'LANG-UNSUPPORTED';
  * @param cfg - Resolved scan config; an absent value means the fail-closed default `error`.
  * @returns The severity the guard must apply.
  */
-export function unsupportedLanguageSeverity(cfg: ScanConfig): UnsupportedLanguageSeverity {
+function unsupportedLanguageSeverity(cfg: ScanConfig): UnsupportedLanguageSeverity {
     return cfg.unsupportedLanguage ?? 'error';
 }
 

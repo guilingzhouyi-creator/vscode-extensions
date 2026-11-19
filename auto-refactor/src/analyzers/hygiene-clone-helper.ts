@@ -36,7 +36,7 @@ const CLONE_ROLLING_HASH_MULTIPLIER = 31;
  * @param content - Source file raw text.
  * @returns Object with lineHashes array and meaningfulLineIndices array.
  */
-export function computeLineHashesFallback(content: string): {
+function computeLineHashesFallback(content: string): {
     lineHashes: number[];
     meaningfulLineIndices: number[];
 } {
@@ -73,7 +73,7 @@ export function computeLineHashesFallback(content: string): {
  * @param ctx - Active analyzer execution context.
  * @param issues - Mutable target array for appending detected clone issues.
  */
-export function detectClonesPureJs(
+function detectClonesPureJs(
     content: string,
     minCloneLines: number,
     ctx: AnalyzerContext,
