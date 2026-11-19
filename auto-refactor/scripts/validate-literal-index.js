@@ -26,13 +26,13 @@ const {
   LiteralIndex,
   LITERAL_ROLE,
   classifyLiteralRole,
-} = require('../dist/core/intelligence/literalIndex.js');
+} = require('../dist/core/intelligence/literal-index.js');
 const { scan } = require('../dist/api.js');
 
 const { reportFailure } = require('./common/test-runner-harness');
 const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');
 
-const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'noConsole.js');
+const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'no-console.js');
 
 /** Config that declares a plug-in analyzer, which forces the materialized traversal. */
 const MATERIALIZED_CONFIG = {

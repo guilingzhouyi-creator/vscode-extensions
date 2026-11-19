@@ -22,12 +22,12 @@ const { analyzeCodeDensity } = require('../dist/core/intelligence/code-density-a
 const { DualTrackTestEvaluator } = require('../dist/core/scoring/dual-track-test-evaluator');
 const { LargeFileAnalyzer } = require('../dist/analyzers/large-file');
 const { TestModernityAnalyzer } = require('../dist/analyzers/test-modernity');
-const { DIMENSION_RULES } = require('../dist/core/scoring/dimensionRuleTable');
+const { DIMENSION_RULES } = require('../dist/core/scoring/dimension-rule-table');
 const {
   RULE_TST_TOP_001,
   DEDUCTION_TEST_TOPOLOGY_DISCIPLINE,
   DIMENSION_MAINTAINABILITY,
-} = require('../dist/core/scoring/dimensionLiterals');
+} = require('../dist/core/scoring/dimension-literals');
 
 function testRustEmbeddedTestZoneAndLocDecoupling() {
   console.log('1. Testing Rust Embedded Test Zone Partitioning & LOC Decoupling...');

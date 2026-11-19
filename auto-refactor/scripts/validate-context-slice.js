@@ -22,9 +22,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { SymbolIndex, collectSymbols } = require('../dist/core/intelligence/symbolIndex.js');
+const { SymbolIndex, collectSymbols } = require('../dist/core/intelligence/symbol-index.js');
 const { CallGraph } = require('../dist/core/intelligence/callGraph.js');
-const { buildContextSlice } = require('../dist/core/intelligence/contextSlice.js');
+const { buildContextSlice } = require('../dist/core/intelligence/context-slice.js');
 const { queryContextSlice } = require('../dist/api.js');
 
 const { reportFailure } = require('./common/test-runner-harness');

@@ -19,7 +19,7 @@ const {
   CallChainImpactTracer,
   createPraxisSliceAuditService,
 } = require('../dist/api');
-const { SymbolIndex } = require('../dist/core/intelligence/symbolIndex');
+const { SymbolIndex } = require('../dist/core/intelligence/symbol-index');
 const { CallGraph } = require('../dist/core/intelligence/callGraph');
 
 const { runEntry } = require('./common/test-runner-harness');

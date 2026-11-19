@@ -17,7 +17,7 @@
 
 const assert = require('assert');
 
-const { scoreDiff } = require('../dist/core/scoring/diffScore.js');
+const { scoreDiff } = require('../dist/core/scoring/diff-score.js');
 
 /** Old version: ~60 local lines, one import. */
 const OLD_LOCAL = [

@@ -34,7 +34,7 @@ const {
   computeSecurityCeiling,
   SATURATION_HALFPOINT,
 } = require('../dist/core/scoring/scorer-formulas');
-const { evaluateAntiGamingConjunction } = require('../dist/core/scoring/antiGaming');
+const { evaluateAntiGamingConjunction } = require('../dist/core/scoring/anti-gaming');
 const { evaluateProjectAutonomy } = require('../dist/core/scoring/autonomy-scorer');
 const { ALL_QUALITY_DIMENSIONS } = require('../dist/core/scoring/scoringTypes');
 const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');

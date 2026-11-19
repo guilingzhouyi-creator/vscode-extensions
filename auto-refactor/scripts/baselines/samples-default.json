@@ -210,13 +210,13 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:20",
+      "id": "constants:hardcoded-string:analyzers/no-console.js:20",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.js",
         "start": {
           "line": 20,
           "column": 10
@@ -233,13 +233,13 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:30",
+      "id": "constants:hardcoded-string:analyzers/no-console.js:30",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.js",
         "start": {
           "line": 30,
           "column": 45
@@ -256,13 +256,13 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:36",
+      "id": "constants:hardcoded-string:analyzers/no-console.js:36",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.js",
         "start": {
           "line": 36,
           "column": 23
@@ -279,13 +279,13 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:37",
+      "id": "constants:hardcoded-string:analyzers/no-console.js:37",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.js",
         "start": {
           "line": 37,
           "column": 19
@@ -302,13 +302,13 @@
       }
     },
     {
-      "id": "constants:hardcoded-string:analyzers/noConsole.js:38",
+      "id": "constants:hardcoded-string:analyzers/no-console.js:38",
       "analyzer": "constants",
       "rule": "hardcoded-string",
       "severity": "warning",
       "message": "Hardcoded string should be extracted into a named constant.",
       "location": {
-        "file": "analyzers/noConsole.js",
+        "file": "analyzers/no-console.js",
         "start": {
           "line": 38,
           "column": 47
@@ -804,7 +804,7 @@
   ],
   "fileMetrics": [
     {
-      "file": "analyzers/noConsole.js",
+      "file": "analyzers/no-console.js",
       "lines": 54,
       "nonBlankLines": 48,
       "functions": 3,

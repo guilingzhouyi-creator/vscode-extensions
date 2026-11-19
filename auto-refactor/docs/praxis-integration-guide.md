@@ -113,7 +113,7 @@ for (const dir of directives.directives) {
 适用于 Agent 编辑完单个文件后的实时检查（延迟 `<15ms`）：
 
 ```typescript
-const fileVerdict = await client.reviewFile('src/core/router/sliceExtractor.ts', {
+const fileVerdict = await client.reviewFile('src/core/router/slice-extractor.ts', {
     agentUid: 'agent-executor-42',
     cardId: 'TASK-CARD-8812',
 });

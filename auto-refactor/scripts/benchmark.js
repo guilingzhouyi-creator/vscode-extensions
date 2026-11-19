@@ -8,7 +8,7 @@
  *   at <tmpdir>/ar-mixed-dist for --vs-mixed; triggered by `npm run benchmark`;
  *   re-inits module paths so the external dist can resolve 'typescript'.
  * Responsibilities: Rebuild scripts/.bench-corpus from three dense TS templates plus
- *   a 30-function big.ts and a config that loads samples/analyzers/noConsole.js;
+ *   a 30-function big.ts and a config that loads samples/analyzers/no-console.js;
  *   take the median of --iterations scan runs per dist; report file and issue counts,
  *   and in --vs-mixed mode the speedup plus traversal cost saved.
  * Exit Semantics & Design Rationale: Exits 1 when corpus setup or a scan throws; a
@@ -67,7 +67,7 @@ const TRACK_FAST = 'fast';
 const CONFIG_SCHEMA_PATH = './config.schema.json';
 const CONFIG_FILE_NAME = 'auto-refactor.config.json';
 const ANALYZERS_SUBDIR = 'analyzers';
-const NO_CONSOLE_FILE = 'noConsole.js';
+const NO_CONSOLE_FILE = 'no-console.js';
 const NO_CONSOLE_SCRIPT_REL = path.join(ANALYZERS_SUBDIR, NO_CONSOLE_FILE);
 
 const ARG_FILES = 'files';

@@ -29,7 +29,7 @@ const {
   SlidingSymbolStream,
   SwaBoundedReplayManager,
 } = require('../dist/api');
-const { SymbolIndex, collectSymbols } = require('../dist/core/intelligence/symbolIndex');
+const { SymbolIndex, collectSymbols } = require('../dist/core/intelligence/symbol-index');
 const { NodeKind } = require('../dist/core/ast/multilang');
 
 const { runEntry } = require('./common/test-runner-harness');

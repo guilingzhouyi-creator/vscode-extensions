@@ -22,10 +22,10 @@ const assert = require('assert');
 const path = require('path');
 
 const { DIMENSION_RULES } = require(
-  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimensionRuleTable.js'),
+  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimension-rule-table.js'),
 );
 const { familyDimensionOf } = require(
-  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimensionDeductions.js'),
+  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimension-deductions.js'),
 );
 const { RULE_REGISTRY } = require(
   path.join(__dirname, '..', 'dist', 'core', 'rules', 'registry.js'),
@@ -132,7 +132,7 @@ function checkAnalyzersAreCharged() {
  */
 function checkBareFamilyIdsResolve() {
   const { FAMILY_DIMENSIONS } = require(
-    path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimensionDeductions.js'),
+    path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimension-deductions.js'),
   );
   const unresolved = Object.keys(FAMILY_DIMENSIONS).filter(
     (family) => familyDimensionOf(family) === null,

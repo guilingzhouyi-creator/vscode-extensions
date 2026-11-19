@@ -18,7 +18,7 @@ const {
   evaluateNetCognitiveCost,
   isTrivialForwardingWrapper,
 } = require('../dist/core/scoring/cognitive-cost-model');
-const { detectScoreGaming } = require('../dist/core/scoring/antiGaming');
+const { detectScoreGaming } = require('../dist/core/scoring/anti-gaming');
 
 let passedCount = 0;
 let totalCount = 0;

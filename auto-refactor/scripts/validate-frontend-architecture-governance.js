@@ -35,11 +35,11 @@ const { ArchetypeWeightTuner } = require(
 );
 
 const { detectScoreGaming } = require(
-  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'antiGaming.js'),
+  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'anti-gaming.js'),
 );
 
 const { TrajectoryRecipeExtractor } = require(
-  path.join(__dirname, '..', 'dist', 'core', 'trajectory', 'recipeExtractor.js'),
+  path.join(__dirname, '..', 'dist', 'core', 'trajectory', 'recipe-extractor.js'),
 );
 
 const { RULE_REGISTRY } = require(
@@ -48,7 +48,7 @@ const { RULE_REGISTRY } = require(
 const RULE_REGISTRY_MAP = new Map(RULE_REGISTRY.map((rule) => [rule.id, rule]));
 
 const { familyDimensionOf } = require(
-  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimensionDeductions.js'),
+  path.join(__dirname, '..', 'dist', 'core', 'scoring', 'dimension-deductions.js'),
 );
 
 const { GdscriptModernAnalyzer } = require(
@@ -356,9 +356,9 @@ func _on_buy():
 {
   const filesToCheck = [
     path.join(__dirname, '..', 'src', 'core', 'scoring', 'modernization-formulas.ts'),
-    path.join(__dirname, '..', 'src', 'core', 'scoring', 'dimensionLiterals.ts'),
-    path.join(__dirname, '..', 'src', 'core', 'scoring', 'dimensionRuleTable.ts'),
-    path.join(__dirname, '..', 'src', 'core', 'trajectory', 'recipeExtractor.ts'),
+    path.join(__dirname, '..', 'src', 'core', 'scoring', 'dimension-literals.ts'),
+    path.join(__dirname, '..', 'src', 'core', 'scoring', 'dimension-rule-table.ts'),
+    path.join(__dirname, '..', 'src', 'core', 'trajectory', 'recipe-extractor.ts'),
     path.join(__dirname, '..', 'src', 'analyzers', 'gdscript-modern.ts'),
   ];
   for (const file of filesToCheck) {
@@ -377,7 +377,7 @@ func _on_buy():
 {
   const filesToCheck = [
     path.join(__dirname, '..', 'src', 'core', 'scoring', 'modernization-formulas.ts'),
-    path.join(__dirname, '..', 'src', 'core', 'trajectory', 'recipeExtractor.ts'),
+    path.join(__dirname, '..', 'src', 'core', 'trajectory', 'recipe-extractor.ts'),
     path.join(__dirname, '..', 'src', 'analyzers', 'gdscript-modern.ts'),
   ];
   const bannedPattern = /\b(?:p0[1-9]|phase0[1-9]|temp_impl|wip_test)\b/i;

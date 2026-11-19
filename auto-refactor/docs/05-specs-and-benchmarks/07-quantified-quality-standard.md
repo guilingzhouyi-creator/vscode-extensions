@@ -1,7 +1,7 @@
 # 07. 三平面质量量化模型与代码自治度 (CAI) 规范
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：[`scoringTypes.ts`](../../src/core/scoring/scoringTypes.ts)、[`eightPillarModel.ts`](../../src/core/scoring/eightPillarModel.ts)、[`scorer-formulas.ts`](../../src/core/scoring/scorer-formulas.ts)、[`riskWeightModel.ts`](../../src/core/scoring/riskWeightModel.ts)、[`risk-fusion-engine.ts`](../../src/core/scoring/risk-fusion-engine.ts)、[`autonomy-scorer.ts`](../../src/core/scoring/autonomy-scorer.ts)
+> **对应代码真源**：[`scoringTypes.ts`](../../src/core/scoring/scoringTypes.ts)、[`eight-pillar-model.ts`](../../src/core/scoring/eight-pillar-model.ts)、[`scorer-formulas.ts`](../../src/core/scoring/scorer-formulas.ts)、[`risk-weight-model.ts`](../../src/core/scoring/risk-weight-model.ts)、[`risk-fusion-engine.ts`](../../src/core/scoring/risk-fusion-engine.ts)、[`autonomy-scorer.ts`](../../src/core/scoring/autonomy-scorer.ts)
 
 ---
 
@@ -44,7 +44,7 @@ flowchart TD
 
 ### 2.1 维度与支柱映射矩阵 (`DIMENSION_TO_PILLAR_MAP`)
 
-根据 [`eightPillarModel.ts`](../../src/core/scoring/eightPillarModel.ts) 单一真源，10 大细粒度维度与 8 大战略支柱映射如下：
+根据 [`eight-pillar-model.ts`](../../src/core/scoring/eight-pillar-model.ts) 单一真源，10 大细粒度维度与 8 大战略支柱映射如下：
 
 | 八大战略支柱 (`PrimaryQualityPillar`) | 默认权重 | 汇聚归属的细粒度维度 (`QualityDimension`) | 核心评估关注点 |
 | :--- | :---: | :--- | :--- |

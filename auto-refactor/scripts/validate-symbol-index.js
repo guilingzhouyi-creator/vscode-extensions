@@ -74,7 +74,7 @@ const PY_FILES = {
  * analyzer is declared so the scan takes the materialized path: the lazy-projection fast path does
  * NOT emit symbol facts yet (B2b in the plan), and this lock must test the path that does.
  */
-const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'noConsole.js');
+const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'no-console.js');
 const CONFIG = {
   include: ['**/*.ts', '**/*.py'],
   analyzers: { 'no-console': { enabled: true } },

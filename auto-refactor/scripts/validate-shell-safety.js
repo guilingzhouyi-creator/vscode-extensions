@@ -137,7 +137,7 @@ function testScratchDeletesPass() {
   const sources = [
     ['scripts/cleanup.sh', 'rm -rf "$WORKDIR/out"'],
     ['scripts/cleanup.sh', 'rm -rf "${CACHE_DIR}"'],
-    ['src/cli/selfTestCmd.ts', 'fs.rmSync(fixtureRoot, { recursive: true, force: true });'],
+    ['src/cli/self-test-cmd.ts', 'fs.rmSync(fixtureRoot, { recursive: true, force: true });'],
     ['scripts/cleanup.ps1', 'Remove-Item -LiteralPath $stagingDir -Recurse -Force'],
     ['scripts/cleanup.ps1', 'Remove-Item -Path ./dist -Recurse -Force'],
   ];

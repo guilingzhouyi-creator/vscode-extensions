@@ -39,9 +39,9 @@ const {
 
 const { detectConstantDrift } = require('../dist/core/architecture/constant-drift-guard');
 
-const { evaluatePatchQuality } = require('../dist/core/scoring/patchQuality');
+const { evaluatePatchQuality } = require('../dist/core/scoring/patch-quality');
 
-const { detectDiffScoreGaming } = require('../dist/core/scoring/antiGaming');
+const { detectDiffScoreGaming } = require('../dist/core/scoring/anti-gaming');
 
 const {
   isAlreadyInConstantLibrary,

@@ -1,7 +1,7 @@
 # 02. Praxis 七大核心治理服务与开发者 SDK 门面手册
 
 > **所属层级**：L6 Praxis 团队交付专层 (`docs/06-praxis-delivery/`)  
-> **对应代码真源**：[`praxis-review-client.ts`](../../src/core/praxis/praxis-review-client.ts)、[`client/types.ts`](../../src/core/praxis/client/types.ts)、[`diffGovernance.ts`](../../src/core/praxis/diffGovernance.ts)、[`sliceAuditService.ts`](../../src/core/praxis/sliceAuditService.ts)、[`multiAgentGovernance.ts`](../../src/core/praxis/multiAgentGovernance.ts)、[`trajectoryLearningService.ts`](../../src/core/praxis/trajectoryLearningService.ts)、[`feedback-adaptive-supervisor.ts`](../../src/core/praxis/feedback-adaptive-supervisor.ts)、[`rollback.ts`](../../src/core/rollback.ts)
+> **对应代码真源**：[`praxis-review-client.ts`](../../src/core/praxis/praxis-review-client.ts)、[`client/types.ts`](../../src/core/praxis/client/types.ts)、[`diffGovernance.ts`](../../src/core/praxis/diffGovernance.ts)、[`sliceAuditService.ts`](../../src/core/praxis/sliceAuditService.ts)、[`multi-agent-governance.ts`](../../src/core/praxis/multi-agent-governance.ts)、[`trajectory-learning-service.ts`](../../src/core/praxis/trajectory-learning-service.ts)、[`feedback-adaptive-supervisor.ts`](../../src/core/praxis/feedback-adaptive-supervisor.ts)、[`rollback.ts`](../../src/core/rollback.ts)
 
 ---
 
@@ -13,8 +13,8 @@
 | :---: | :--- | :--- | :--- |
 | **S-01** | `IPraxisDiffGovernanceService` | [`diffGovernance.ts`](../../src/core/praxis/diffGovernance.ts) | 语义感知的 Diff 全维审查、逆向依赖闭包计算、八支柱补丁质量评估与合入门禁 |
 | **S-02** | `IPraxisSliceAuditService` | [`sliceAuditService.ts`](../../src/core/praxis/sliceAuditService.ts) | **< 10ms** 局部 AST 切片提取、Sparse MoE 稀疏路由（$\ge 70\%$ 绕过率）、CAPP 指令合成 |
-| **S-03** | `IPraxisMultiAgentGovernanceService` | [`multiAgentGovernance.ts`](../../src/core/praxis/multiAgentGovernance.ts) | 多 Agent 并发补丁冲突检测、跨 Agent 循环依赖拦截 (`GOV-AGN-001`)、重复劳动仲裁 |
-| **S-04** | `IPraxisTrajectoryLearningService` | [`trajectoryLearningService.ts`](../../src/core/praxis/trajectoryLearningService.ts) | 从 Bad$\rightarrow$Good 演进中提取 `RefactoringRecipe`，拦截循环震荡 (`GOV-TRJ-001`) |
+| **S-03** | `IPraxisMultiAgentGovernanceService` | [`multi-agent-governance.ts`](../../src/core/praxis/multi-agent-governance.ts) | 多 Agent 并发补丁冲突检测、跨 Agent 循环依赖拦截 (`GOV-AGN-001`)、重复劳动仲裁 |
+| **S-04** | `IPraxisTrajectoryLearningService` | [`trajectory-learning-service.ts`](../../src/core/praxis/trajectory-learning-service.ts) | 从 Bad$\rightarrow$Good 演进中提取 `RefactoringRecipe`，拦截循环震荡 (`GOV-TRJ-001`) |
 | **S-05** | `FeedbackAdaptiveSupervisor` | [`feedback-adaptive-supervisor.ts`](../../src/core/praxis/feedback-adaptive-supervisor.ts) | 生产事故与回滚台账维护、三平面权重 $(W_s, W_d, W_f)$ 凸投影演化与规则可靠性阻尼 |
 | **S-06** | `PraxisRollbackEngine` & `scanDiffStream` | [`rollback.ts`](../../src/core/rollback.ts)<br/>[`stream.ts`](../../src/core/stream.ts) | 异步生成器响应式 Diff 流式推送与 TaskCard 级逆序无损原子回滚 |
 | **S-07** | **`PraxisReviewClient`<br/>(`createPraxisClient`)** | [`praxis-review-client.ts`](../../src/core/praxis/praxis-review-client.ts) | **【统一开发者总门面】** 整合全仓/单文件/Diff/合入门禁/VFS，输出一体两面双载荷 (Agent/UI) |

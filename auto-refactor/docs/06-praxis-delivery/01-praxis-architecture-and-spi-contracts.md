@@ -1,7 +1,7 @@
 # 01. Praxis 对接架构全景与六大 SPI 契约手册
 
 > **所属层级**：L6 Praxis 团队交付专层 (`docs/06-praxis-delivery/`)  
-> **对应代码真源**：[`contracts.ts`](../../src/core/praxis/contracts.ts)、[`defaults.ts`](../../src/core/praxis/defaults.ts)、[`presentation-types.ts`](../../src/core/praxis/presentation/presentation-types.ts)、[`presentation-adapter.ts`](../../src/core/praxis/presentation/presentation-adapter.ts)、[`semanticEnricher.ts`](../../src/core/praxis/semanticEnricher.ts)
+> **对应代码真源**：[`contracts.ts`](../../src/core/praxis/contracts.ts)、[`defaults.ts`](../../src/core/praxis/defaults.ts)、[`presentation-types.ts`](../../src/core/praxis/presentation/presentation-types.ts)、[`presentation-adapter.ts`](../../src/core/praxis/presentation/presentation-adapter.ts)、[`semantic-enricher.ts`](../../src/core/praxis/semantic-enricher.ts)
 
 ---
 
@@ -108,7 +108,7 @@ flowchart LR
 
 ### 3.2 SPI-2：AST 与跨文件语义富集器 (`IPraxisContextEnricher`)
 - **核心职责**：为 Hunk 注入所处符号名、语法节点类型与跨文件逆向受影响集合（`impactFiles`）。
-- **内置实现**：[`SemanticPraxisContextEnricher`](../../src/core/praxis/semanticEnricher.ts)，深度绑定 [`SemanticGraph`](../../src/core/semantic/semanticGraph.ts)。
+- **内置实现**：[`SemanticPraxisContextEnricher`](../../src/core/praxis/semantic-enricher.ts)，深度绑定 [`SemanticGraph`](../../src/core/semantic/semanticGraph.ts)。
 
 ### 3.3 SPI-3：熔断阈值与 L3A 升级策略 (`IPraxisThresholdPolicy`)
 - **核心职责**：依据代码增删行数、作用域敏感度与爆炸半径，判定是否上报 Praxis 首席架构师仲裁（`shouldEscalateToL3A: true`）。

@@ -34,7 +34,7 @@ const {
   MIN_ADAPTIVE_WINDOW_CAP,
   MAX_ADAPTIVE_WINDOW_CAP,
 } = require('../dist/api');
-const { SymbolIndex } = require('../dist/core/intelligence/symbolIndex');
+const { SymbolIndex } = require('../dist/core/intelligence/symbol-index');
 const { CallGraph } = require('../dist/core/intelligence/callGraph');
 
 /** Two top-level declarations plus a class, used as the editing fixture. */

@@ -8,7 +8,7 @@
  *   makes every rule report its own description, and loosening it silences the rule on the exact
  *   text it exists to catch.
  * Dependencies & Triggers: `npm run validate-marker-scope`; requires the shared predicate from
- *   `dist/core/governance/markerScope`, so a prior `npm run build` is needed.
+ *   `dist/core/governance/marker-scope`, so a prior `npm run build` is needed.
  * Responsibilities: Assert that slash-delimited listings are exempt in both the spaced and the
  *   unspaced form, and that an applied tag is still reported - including the hard case where the
  *   marker sits directly after a comment opener, since treating that slash as a delimiter would
@@ -23,7 +23,7 @@
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const { isVocabularyEnumeration } = require(path.join(ROOT, 'dist/core/governance/markerScope'));
+const { isVocabularyEnumeration } = require(path.join(ROOT, 'dist/core/governance/marker-scope'));
 
 /** The marker shape the predicate is exercised against, matching the jargon rules it serves. */
 const MARKER_RE = /\b(?:wip|p[0-9]+|phase[\s_]*[0-9]+|st[\s_]*[0-9]+)\b/i;

@@ -29,7 +29,7 @@ const DIR_BASELINES = 'baselines';
 const CONFIG_FILENAME = 'auto-refactor.config.json';
 const BASELINE_FILENAME = 'self-scan.baseline.json';
 
-const MODULE_SLICE_EXTRACTOR = '../dist/core/router/sliceExtractor';
+const MODULE_SLICE_EXTRACTOR = '../dist/core/router/slice-extractor';
 const MODULE_SPARSE_MOE_GATE = '../dist/core/router/sparseMoEGate';
 const MODULE_DIFF_BOUNDS_GOVERNOR = '../dist/core/scoring/diff-bounds-governor';
 const MODULE_SEMANTIC_CLASSIFIER = '../dist/core/diff/semantic-delta-classifier';

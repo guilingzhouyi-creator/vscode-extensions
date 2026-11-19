@@ -310,7 +310,7 @@ const NEGATIVE_FIXTURES = {
       'src/core/router/diffClassifier.ts',
       'src/analyzers/simplify.ts',
       'src/core/dependency-graph.ts',
-      'src/core/governance/rules/exceptionSafety.ts',
+      'src/core/governance/rules/exception-safety.ts',
       'src/core/diff/incremental-state.ts',
       'src/core/reporters.ts',
       'src/core/ast/typescript-adapter.ts',

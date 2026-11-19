@@ -22,7 +22,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const RUNNER = path.join(ROOT, 'scripts', 'gate-self-slice.js');
 
-const { ASTSliceExtractor } = require('../dist/core/router/sliceExtractor');
+const { ASTSliceExtractor } = require('../dist/core/router/slice-extractor');
 const { SparseMoEGateRouter } = require('../dist/core/router/sparseMoEGate');
 
 /**

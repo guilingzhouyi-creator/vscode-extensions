@@ -532,7 +532,7 @@ async function runCustomAnalyzerScenario(freshScan, warmScan, checkReporter) {
     customAnalyzers: [
       {
         name: 'no-console',
-        module: path.join(SAMPLES, 'analyzers', 'noConsole.js'),
+        module: path.join(SAMPLES, 'analyzers', 'no-console.js'),
         enabled: true,
         signals: ['LITERAL'],
         track: 'fast',

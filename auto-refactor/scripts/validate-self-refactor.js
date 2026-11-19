@@ -230,13 +230,13 @@ async function main() {
   }
 
   const semanticLiterals = report.topHotspots.find(
-    (h) => h.filePath === 'src/core/governance/semanticLiterals.ts',
+    (h) => h.filePath === 'src/core/governance/semantic-literals.ts',
   );
   if (semanticLiterals) {
     assert.strictEqual(
       semanticLiterals.highCount,
       0,
-      `semanticLiterals.ts must have 0 high issues, found: ${semanticLiterals.highCount}`,
+      `semantic-literals.ts must have 0 high issues, found: ${semanticLiterals.highCount}`,
     );
   }
   console.log(`✔ High Debt: 216 -> ${highCount} (-${216 - highCount} net reduction).`);

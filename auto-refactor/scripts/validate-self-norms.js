@@ -39,8 +39,8 @@ const { maskSourceText, SOURCE_MASK_PRESETS } = require(
  * silently never matched the repository-relative paths this engine produces.
  */
 const HARDCODED_PATH_DEBT = {
-  'src/core/governance/rules/debugLogging.ts': 'entry-point name suffixes (index.ts, cli.ts)',
-  'src/core/governance/rules/exceptionSafety.ts': 'Rust test-file name suffix (_test.rs)',
+  'src/core/governance/rules/debug-logging.ts': 'entry-point name suffixes (index.ts, cli.ts)',
+  'src/core/governance/rules/exception-safety.ts': 'Rust test-file name suffix (_test.rs)',
   'src/core/governance/rules/sanitization.ts': 'self-description name suffix (sanitization.ts)',
 };
 

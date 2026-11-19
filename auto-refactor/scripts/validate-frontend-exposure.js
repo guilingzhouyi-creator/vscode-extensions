@@ -24,7 +24,7 @@ const { FrontendAnalyzer } = require('../dist/analyzers/frontend');
 const { ProductionHygieneAnalyzer } = require('../dist/analyzers/production-hygiene');
 const { ClientExposureAnalyzer } = require('../dist/analyzers/client-exposure');
 const { EXPERT_MANIFEST, validateExpertManifest } = require('../dist/core/experts');
-const { getDimensionRulesForAnalyzer } = require('../dist/core/scoring/dimensionRuleTable');
+const { getDimensionRulesForAnalyzer } = require('../dist/core/scoring/dimension-rule-table');
 
 function mockContext(filePath, content) {
   return {

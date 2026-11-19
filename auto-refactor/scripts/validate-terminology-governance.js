@@ -24,7 +24,7 @@ const {
 } = require('../dist/core/governance/terminology-engine');
 const { CommentAnalyzer } = require('../dist/api');
 const { DocsAnalyzer } = require('../dist/analyzers/docs');
-const { DIMENSION_RULES } = require('../dist/core/scoring/dimensionRuleTable');
+const { DIMENSION_RULES } = require('../dist/core/scoring/dimension-rule-table');
 const { buildFileAuditIndex } = require('../dist/core/preflight/audit-index');
 const { activateSparseAnalyzers } = require('../dist/core/preflight/sparse-activator');
 

@@ -34,12 +34,12 @@ const {
 const { activateSparseAnalyzers } = require('../dist/core/preflight/sparse-activator');
 const { ANALYZER_SLICE_DOMAIN } = require('../dist/core/preflight/slice-partitioner');
 const { auditGateArchitecture } = require('../dist/core/governance/gate-governance');
-const { DIMENSION_RULES } = require('../dist/core/scoring/dimensionRuleTable');
+const { DIMENSION_RULES } = require('../dist/core/scoring/dimension-rule-table');
 const {
   familyDimensionOf,
   classifyDebtTier,
   calculateCompoundedDeduction,
-} = require('../dist/core/scoring/dimensionDeductions');
+} = require('../dist/core/scoring/dimension-deductions');
 const { DIMENSION_ANALYZERS } = require('../dist/core/scoring/scoringTypes');
 const {
   normalizeScopeQuality,

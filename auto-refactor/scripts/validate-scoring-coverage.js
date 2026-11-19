@@ -27,7 +27,7 @@ const {
   DEFAULT_QUALITY_WEIGHTS,
   DIMENSION_ANALYZERS,
 } = require('../dist/core/scoring/scoringTypes.js');
-const { dimensionDeductionSources } = require('../dist/core/scoring/dimensionDeductions.js');
+const { dimensionDeductionSources } = require('../dist/core/scoring/dimension-deductions.js');
 
 const { reportFailure } = require('./common/test-runner-harness');
 const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');

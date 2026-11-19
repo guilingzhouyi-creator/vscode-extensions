@@ -26,7 +26,7 @@ const { scan } = require('../dist/api.js');
 const { reportFailure } = require('./common/test-runner-harness');
 const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');
 
-const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'noConsole.js');
+const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'no-console.js');
 
 /** chain b -> c -> d raises ERR_TIMEOUT twice (b and d); a is the static entry boundary. */
 const FIXTURE = {

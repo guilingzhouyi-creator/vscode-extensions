@@ -28,7 +28,7 @@ const {
   formatCompactRecord,
   serializeNdjsonLine,
 } = require('../dist/core/trajectory/compact-ledger-store');
-const { computeArbitrationScore } = require('../dist/core/trajectory/patchArbiter');
+const { computeArbitrationScore } = require('../dist/core/trajectory/patch-arbiter');
 const { TestModernityAnalyzer } = require('../dist/analyzers/test-modernity');
 const { createSourceFile } = require('../dist/utils/ast');
 const { ProseTerminologySanitizationRule } = require('../dist/core/governance/rules/sanitization');

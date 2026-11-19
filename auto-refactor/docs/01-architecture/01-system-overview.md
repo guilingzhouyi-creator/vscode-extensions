@@ -43,7 +43,7 @@ flowchart TD
   subgraph L2["L2. Multi-Language AST, LineFeatureTape & Semantic Graph"]
     AST["src/core/ast/multilang.ts & source-mask.ts (NormalizedNode + LineFeatureTape)"]
     GRAPH["src/core/semantic/semanticGraph.ts (8-Language Adapters + Semantic Topology)"]
-    FLOW["src/core/cfg/* & intelligence/dataFlow.ts & callGraph.ts (CFG / DFG / CallGraph)"]
+    FLOW["src/core/cfg/* & intelligence/data-flow.ts & callGraph.ts (CFG / DFG / CallGraph)"]
   end
 
   subgraph L1["L1. Rust N-API Native Kernel + Pure-TS Fallback Shims"]

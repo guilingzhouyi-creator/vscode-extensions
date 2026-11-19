@@ -164,7 +164,7 @@ function buildConfig(root, workers) {
     customAnalyzers: [
       {
         name: 'no-console',
-        module: path.join(ROOT, 'samples', 'analyzers', 'noConsole.js'),
+        module: path.join(ROOT, 'samples', 'analyzers', 'no-console.js'),
         enabled: true,
         signals: ['LITERAL'],
         track: 'fast',

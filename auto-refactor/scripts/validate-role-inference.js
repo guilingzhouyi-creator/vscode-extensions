@@ -19,10 +19,10 @@ const {
   isTestOrFixturePath,
   isToolScriptPath,
   isToolOrTestScript,
-} = require('../dist/core/governance/pathScope');
-const { inferSystemTopologyRole } = require('../dist/core/architecture/roleInference');
+} = require('../dist/core/governance/path-scope');
+const { inferSystemTopologyRole } = require('../dist/core/architecture/role-inference');
 const { inferCodeRoleFromPath, classifyDiff } = require('../dist/core/router/diffClassifier');
-const { ExcessiveNestingRule } = require('../dist/core/governance/rules/codeLogic');
+const { ExcessiveNestingRule } = require('../dist/core/governance/rules/code-logic');
 const { LexicalHygieneRule } = require('../dist/core/governance/rules/sanitization');
 
 let total = 0;

@@ -407,7 +407,7 @@ function verifyFunctionLengthRules(byRule) {
   console.log('  ✔ NAM-LEN-002 flags short/long Python function names, exempting dunder methods');
 }
 
-const { getTunedAnalyzerOptions } = require('../dist/core/profiler/scaleTuner');
+const { getTunedAnalyzerOptions } = require('../dist/core/profiler/scale-tuner');
 
 const SCALE_TIER_EXPECTATIONS = [
   ['micro', 1, 3, 3, 35, 1, 3, 3, 35],

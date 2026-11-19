@@ -21,14 +21,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { SymbolIndex, collectSymbols } = require('../dist/core/intelligence/symbolIndex.js');
+const { SymbolIndex, collectSymbols } = require('../dist/core/intelligence/symbol-index.js');
 const { CallGraph } = require('../dist/core/intelligence/callGraph.js');
 const { scan } = require('../dist/api.js');
 
 const { reportFailure } = require('./common/test-runner-harness');
 const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');
 
-const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'noConsole.js');
+const PLUGIN = path.join(__dirname, '..', 'samples', 'analyzers', 'no-console.js');
 
 /** Plug-in analyzer config: forces the materialized traversal. */
 const MATERIALIZED_CONFIG = {

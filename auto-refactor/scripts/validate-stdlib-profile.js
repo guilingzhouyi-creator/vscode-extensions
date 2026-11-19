@@ -27,7 +27,7 @@ const path = require('path');
 const { runEntry } = require('./common/test-runner-harness');
 
 const { StdlibAnalyzer } = require('../dist/analyzers/stdlib');
-const { detectProjectProfile } = require('../dist/core/profiler/projectProfiler');
+const { detectProjectProfile } = require('../dist/core/profiler/project-profiler');
 const { evaluateProjectAutonomy } = require('../dist/core/scoring/autonomy-scorer');
 const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');
 

@@ -294,7 +294,7 @@ async function main() {
   const update = process.argv.includes('--update');
   const maskMod = require(path.join(ROOT, 'dist/core/policy/source-mask'));
   const api = require(path.join(ROOT, 'dist/api'));
-  const rules = require(path.join(ROOT, 'dist/core/governance/rules/compressionBounds'));
+  const rules = require(path.join(ROOT, 'dist/core/governance/rules/compression-bounds'));
   const benchDir = path.join(ROOT, 'bench');
   fs.mkdirSync(benchDir, { recursive: true });
 

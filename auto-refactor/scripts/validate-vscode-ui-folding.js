@@ -19,11 +19,11 @@
 
 const assert = require('assert');
 const { VscodeExtensionAnalyzer } = require('../dist/analyzers/vscode-extension');
-const { DIMENSION_RULES } = require('../dist/core/scoring/dimensionRuleTable');
+const { DIMENSION_RULES } = require('../dist/core/scoring/dimension-rule-table');
 const {
   DIMENSION_PERFORMANCE_EFFICIENCY,
   DIMENSION_ARCHITECTURE_CONSISTENCY,
-} = require('../dist/core/scoring/dimensionLiterals');
+} = require('../dist/core/scoring/dimension-literals');
 
 console.log('Testing VS Code Extension UI Folding & Theme Hygiene Analyzers...');
 

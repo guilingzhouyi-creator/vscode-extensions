@@ -21,14 +21,14 @@ const {
   NamingDecouplingAuditor,
 } = require('../dist/core/architecture/naming-decoupling-auditor');
 const { NamingAnalyzer } = require('../dist/analyzers/naming');
-const { DIMENSION_RULES } = require('../dist/core/scoring/dimensionRuleTable');
+const { DIMENSION_RULES } = require('../dist/core/scoring/dimension-rule-table');
 const {
   RULE_NAM_DEC_001,
   DEDUCTION_NAMING_DECOUPLING,
   DIMENSION_ARCHITECTURE_CONSISTENCY,
   DIMENSION_STANDARDIZATION,
   ANALYZER_NAMING,
-} = require('../dist/core/scoring/dimensionLiterals');
+} = require('../dist/core/scoring/dimension-literals');
 
 function testTokenizationAndThresholds() {
   console.log('1. Testing Identifier Tokenization and Single Symbol Thresholds...');
