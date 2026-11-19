@@ -4,7 +4,7 @@
  * Architecture Role: SSOT gate verifying 100% bidirectional closure between rule-catalog.json
  *   and the Ten-Dimensional Quality Scoring System (FAMILY_DIMENSIONS & dimensionRuleTable).
  * Dependencies & Triggers: Consumes scripts/common/rule-catalog.json and
- *   auto-refactor/src/core/scoring/dimensionDeductions.ts; invoked by pre-commit and audit-all gates.
+ *   auto-refactor/src/core/scoring/dimension-deductions.ts; invoked by pre-commit and audit-all gates.
  * Responsibilities:
  *   1. Assert every registered rule ID in SSOT maps deterministically to a Quality Dimension.
  *   2. Guard against rule drift and orphaned rules that would bypass dimension deductions.
@@ -24,7 +24,7 @@ const DEDUCTIONS_TS_PATH = path.join(
   'src',
   'core',
   'scoring',
-  'dimensionDeductions.ts',
+  'dimension-deductions.ts',
 );
 
 const TEN_DIMENSIONS_CONTRACT = require('./ten-dimensions-contract.json');
@@ -35,7 +35,7 @@ const VALID_DIMENSIONS = Object.freeze(
 /**
  * Extracts the static mapping of rule family prefixes to quality dimensions from TypeScript source.
  *
- * @param {string} tsContent - Raw dimensionDeductions.ts file content.
+ * @param {string} tsContent - Raw dimension-deductions.ts file content.
  * @returns {Record<string, string>} Normalized family prefix to canonical dimension map.
  */
 function extractFamilyDimensionsMap(tsContent) {
@@ -43,7 +43,7 @@ function extractFamilyDimensionsMap(tsContent) {
     /export const FAMILY_DIMENSIONS: Record<string, QualityDimension> = \{([\s\S]*?)\};/,
   );
   if (!match) {
-    throw new Error('Could not find FAMILY_DIMENSIONS declaration in dimensionDeductions.ts');
+    throw new Error('Could not find FAMILY_DIMENSIONS declaration in dimension-deductions.ts');
   }
 
   const map = {};
@@ -99,7 +99,7 @@ function resolveRuleDimension(ruleId, familyMap, sortedPrefixes) {
  *
  * @param {object} [options] - Optional override parameters.
  * @param {string} [options.catalogPath] - Path to rule-catalog.json.
- * @param {string} [options.deductionsTsPath] - Path to dimensionDeductions.ts.
+ * @param {string} [options.deductionsTsPath] - Path to dimension-deductions.ts.
  * @returns {{
  *   ok: boolean,
  *   totalRules: number,
@@ -118,7 +118,7 @@ function verifyScoringRuleClosure(options = {}) {
     throw new Error(`Rule catalog not found: ${catPath}`);
   }
   if (!fs.existsSync(dedPath)) {
-    throw new Error(`dimensionDeductions.ts not found: ${dedPath}`);
+    throw new Error(`dimension-deductions.ts not found: ${dedPath}`);
   }
 
   const catalog = JSON.parse(fs.readFileSync(catPath, 'utf8'));

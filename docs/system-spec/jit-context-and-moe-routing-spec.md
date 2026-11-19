@@ -66,7 +66,7 @@ All <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-cou
 
 1. **LayerVFS CAS Sandbox & MCTS Refactoring (`praxis-vfs-and-trajectory-learning`)**:
    - Candidate refactorings fork `LayerVFS` in memory (`fork()` $\to$ `writeVirtualFile()` $\to$ `verifyInSandbox()` $\to$ `commitTransaction()` / `rollback()`), backed by FastCDC content-defined chunking and SQLite WAL CAS storage (`auto-refactor/src/core/vfs/`).
-   - MCTS UCT search (`$c = 1.414$`, max 24 iterations, 5000 ms budget) and trajectory recipe extraction (`recipeExtractor.ts`) enforce the 5-stage `ReviewGateChain` (`GAT-SYN-001`, `GAT-TYP-001`, `GAT-SEM-001`, `GAT-SEC-001`, `GAT-PERF-001`).
+   - MCTS UCT search (`$c = 1.414$`, max 24 iterations, 5000 ms budget) and trajectory recipe extraction (`recipe-extractor.ts`) enforce the 5-stage `ReviewGateChain` (`GAT-SYN-001`, `GAT-TYP-001`, `GAT-SEM-001`, `GAT-SEC-001`, `GAT-PERF-001`).
    - Full contract: [praxis-vfs-and-trajectory-learning](../../.agents/skills/praxis-vfs-and-trajectory-learning/SKILL.md).
 2. **L1/L2/L3 Cache & Crash-Safe WAL Checkpointing (`tiered-cache-and-wal-persistence`)**:
    - **4-Grade `l2LoadLevel` Degradation**: Scales L2 loading from `'full'` ($\le 5\text{k}$ files) $\to$ `'recent'` ($\le 20\text{k}$) $\to$ `'summary'` ($\le 50\text{k}$) $\to$ `'lazy'` ($> 50\text{k}$ or heap $> 512\text{ MB}$).

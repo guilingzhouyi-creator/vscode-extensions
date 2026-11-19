@@ -1,7 +1,7 @@
 # Trajectory Recipe Learning & `ReviewGateChain` (`GAT-*`) Specification
 
 > **Parent Skill**: [praxis-vfs-and-trajectory-learning](../SKILL.md)  
-> **Source of Truth**: `scripts/common/diff-bounds-contract.json`, `auto-refactor/src/core/trajectory/recipeExtractor.ts`, `auto-refactor/src/core/praxis/trajectoryLearningService.ts`, `auto-refactor/src/core/praxis/diffGovernance.ts`, `auto-refactor/src/core/review/`
+> **Source of Truth**: `scripts/common/diff-bounds-contract.json`, `auto-refactor/src/core/trajectory/recipe-extractor.ts`, `auto-refactor/src/core/praxis/trajectory-learning-service.ts`, `auto-refactor/src/core/praxis/diffGovernance.ts`, `auto-refactor/src/core/review/`
 
 ---
 
@@ -19,7 +19,7 @@
 
 ## 2. Trajectory Recipe Extraction & Bayesian Calibration
 
-1. **Recipe Extraction Pipeline (`recipeExtractor.ts`)**:
+1. **Recipe Extraction Pipeline (`recipe-extractor.ts`)**:
    - Observes before/after file pairs from accepted commits and MCTS tournament winners.
    - Extracts structural AST diff signatures, eliminated rule IDs (`resolvedRules`), 5D ELOC churn, and net quality gain ($\Delta Q > 0$).
 2. **Bayesian Prior Recalibration (`review-verdicts.json`)**:

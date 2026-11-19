@@ -145,7 +145,7 @@ function buildScopedAllowlist(repoRoot) {
     ['ASY-FLW-001', { files: new Set(['auto-refactor/src/core/cfg/def-use-chain.ts']), rationale: 'Documented flow analysis finding ID in comment' }],
     ['SAF-NIL-001', { files: new Set(['auto-refactor/src/core/cfg/def-use-chain.ts']), rationale: 'Documented null safety finding ID in comment' }],
     ['ARCH-DSP-001', { files: new Set(['auto-refactor/src/core/rules/topic-catalog.ts']), rationale: 'Predecessor topic reference in historical anomaly registry' }],
-    ['GOV-AGENT-COLLISION', { files: new Set(['auto-refactor/src/core/trajectory/agentCollisionDetector.ts']), rationale: 'Diagnostic tag for multi-agent collision' }],
+    ['GOV-AGENT-COLLISION', { files: new Set(['auto-refactor/src/core/trajectory/agent-collision-detector.ts']), rationale: 'Diagnostic tag for multi-agent collision' }],
   ]);
 
   const targets = loadLegacyAliasTargets(path.join(repoRoot, ALIASES_RELATIVE_PATH));

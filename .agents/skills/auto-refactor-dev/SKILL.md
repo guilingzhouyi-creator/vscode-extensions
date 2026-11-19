@@ -41,7 +41,7 @@ Governs the `auto-refactor/` 6-layer architecture, Rust+TS 100% byte parity, <!-
 | **3: Graph** (12) | `performance`, `architecture`, `data-architecture`, `dependency-layout`, `dependency-graph`, `gate-architecture`, `gdscript-game`, `vscode-extension`, `client-exposure`, `test-modernity`, `concurrency`, `governance` | `SemanticGraph` (Tarjan SCC/dominators); loop alloc, facade substance, cycles, async/lock, SSOT |
 
 - **Sparse MoE**: Preflight/trigger gates, `(bit >>> 0)` bitmask parity (`AnalyzerBit.CONCURRENCY = 1 << 31`), `LineFeatureTape`, `resetState()` pooling, and lazy `ctx.sourceFile` live in [sparse-moe-and-ast-routing](../sparse-moe-and-ast-routing/SKILL.md).
-- **SSOT**: Register `FAMILY-TOPIC-NNN` across `src/core/rules/`, `dimensionRuleTable.ts` ($\text{AxesPerFinding}\le 4$), and `scripts/common/rule-catalog.json`; register validators in `scripts/test-parallel.js` (<!-- METRICS:BEGIN test-suite-count -->**197 套**<!-- METRICS:END test-suite-count --> suites, `validate-suite-manifest.js`); centralize regexes in `src/core/constants/regex-patterns.ts` (`validate-regex-ssot.js`); prevent `export *` collisions in `src/api.ts` (`TS2308`).
+- **SSOT**: Register `FAMILY-TOPIC-NNN` across `src/core/rules/`, `dimension-rule-table.ts` ($\text{AxesPerFinding}\le 4$), and `scripts/common/rule-catalog.json`; register validators in `scripts/test-parallel.js` (<!-- METRICS:BEGIN test-suite-count -->**197 套**<!-- METRICS:END test-suite-count --> suites, `validate-suite-manifest.js`); centralize regexes in `src/core/constants/regex-patterns.ts` (`validate-regex-ssot.js`); prevent `export *` collisions in `src/api.ts` (`TS2308`).
 
 ---
 

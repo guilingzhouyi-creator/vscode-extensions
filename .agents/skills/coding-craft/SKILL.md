@@ -25,7 +25,7 @@ Defines function-level engineering craft invariants and 6 metacognitive constrai
 
 | Domain | Rigid Criterion | Blocked Anti-Patterns | Rules |
 | :--- | :--- | :--- | :--- |
-| **1. Naming** | Infer I/O/effects; fn verbs, `is/has/should`, plurals ($3\sim 30$ chars); `export { orig as alias };` | `data`, `res`, `tmp`, `handleData`, 1-char vars, `phase2`, `export const alias = orig;` | `NAM-VAG-001`, `NAM-SGL-001`, `NAM-DEC-001`, `NAM-JRG-002` |
+| **1. Naming** | Infer I/O/effects; fn verbs, `is/has/should`, plurals ($3\sim 45$ chars prod, $3\sim 60$ test via [naming-contract.json](../../../scripts/common/lib/naming-contract.json)); `export { orig as alias };` | `data`, `res`, `tmp`, `handleData`, 1-char vars, `phase2`, `export const alias = orig;` | `NAM-VAG-001`, `NAM-LEN-002`, `NAM-SGL-001`, `NAM-DEC-001`, `NAM-JRG-002`, `HYG-NAM-001`, `PS-VERB-001` |
 | **2. Failures** | Single channel (`Result`/typed `code`); `[Action + Target + Expected + Actual]`; `catch` needs `// ignore:` / `// intentional:` | Empty `catch {}` (`GOV-EXC-001`), `unwrap()`/`expect()`, `\|\| true`, `null` mask | `ERR-FLT-001`, `ERR-MSG-001`, `GOV-EXC-001`, `RSM-UNWRAP-001`, `PS-ERROR-001` |
 | **3. Types** | Literal unions; `Array.from()` before multi-pass `IterableIterator`; `switch` + `assertNever` | `as any`, `as unknown as T`, `!`, `let v = 0` widening, reused iterators | `TSM-ANY-001`, `TSM-TYPE-001` |
 | **4. Exports** | Private by default; split `export type`; facades $\text{ELOC}\ge 15$ / `Object.freeze`; proxy note $\le 5$L above (`HYG-WRAP-001`) | `export *` clashes, test exports, $\le 3$-line trampolines ([facade-discipline](../facade-discipline/SKILL.md)) | `EXP-*`, `ARCH-FAC-001`, `ARCH-ABS-001`, `HYG-WRAP-001` |
@@ -62,7 +62,10 @@ Derivations in [normative-thinking-constraints.md](references/normative-thinking
 node scripts/common/validate-skills.js && node scripts/common/validate-family-contract.js
 node scripts/common/validate-rule-id-closure.js && node scripts/common/validate-docs-consistency.js
 node scripts/common/evaluate-eloc-budget.js && node scripts/common/validate-code-density.js --all
+node scripts/common/run-workspace-guards.js --group naming
 ```
+
+- **Naming SSOT & Ratchet**: `scripts/common/lib/naming-contract.json` (SSOT thresholds: $3\sim 45$ prod / $3\sim 60$ test functions, file case rules, approved `Get-Verb`) & `scripts/common/lib/naming-governance-core.js` (full-repo auditor & shrink-only legacy baseline ratchet).
 
 - [rule-family-map.md](references/rule-family-map.md): Mapping of <!-- METRICS:BEGIN rule-family-count-all -->**70 个规则族**<!-- METRICS:END rule-family-count-all --> and <!-- METRICS:BEGIN rule-total -->**536 条规则**<!-- METRICS:END rule-total -->.
 - [normative-thinking-constraints.md](references/normative-thinking-constraints.md): Six normative constraints and self-probing guard patterns.
