@@ -41,40 +41,42 @@ export const GO_PACKAGE_COMMENT_PATTERN = /^\s*\/\/\s*Package\s+/;
 export const GO_PANIC_PATTERN = /\bpanic\s*\(/;
 
 /** Matches Go func declaration line. */
-export const GO_FUNC_DECL_LINE_PATTERN = /^\s*func\s+(?:\([^)]+\)\s+)?[a-zA-Z_]\w*\s*\(/;
+export const GO_FUNC_DECL_LINE_PATTERN =
+    /^\s*func\s+(?:\([^)]+\)\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\(/;
 
 /** Matches Go struct or interface type declaration. */
-export const GO_STRUCT_OR_INTERFACE_PATTERN = /^\s*type\s+[a-zA-Z_]\w*\s+(?:struct|interface)\b/;
+export const GO_STRUCT_OR_INTERFACE_PATTERN =
+    /^\s*(?:type\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:struct|interface)\b/;
 
-/** Matches Go const declaration line. */
-export const GO_CONST_DECL_LINE_PATTERN = /^\s*const\s+(?:\([^)]*\)|[a-zA-Z_]\w*)/;
+/** Matches Go const declaration line (linear ReDoS immune). */
+export const GO_CONST_DECL_LINE_PATTERN = /^\s*const\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)/;
 
-/** Matches Go var declaration line. */
-export const GO_VAR_DECL_LINE_PATTERN = /^\s*var\s+(?:\([^)]*\)|[a-zA-Z_]\w*)/;
+/** Matches Go var declaration line (linear ReDoS immune). */
+export const GO_VAR_DECL_LINE_PATTERN = /^\s*var\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)/;
 
-/** Matches Go for loop declaration line. */
-export const GO_FOR_DECL_LINE_PATTERN = /^\s*for\b/;
+/** Matches Go for-loop variable binding line (linear ReDoS immune). */
+export const GO_FOR_DECL_LINE_PATTERN = /^\s*for\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)\s*:?=/;
 
-/** Matches Go if statement with short variable declaration. */
-export const GO_IF_SHORT_DECL_PATTERN = /^\s*if\s+[^;]+;\s*/;
+/** Matches Go if short statement binding line (linear ReDoS immune). */
+export const GO_IF_SHORT_DECL_PATTERN = /^\s*if\s+([a-zA-Z_][a-zA-Z0-9_,\s]*)\s*:=/;
 
-/** Matches Go short variable declaration line. */
+/** Matches Go short variable declaration line (linear ReDoS immune). */
 export const GO_SHORT_VAR_DECL_PATTERN = /^\s*([a-zA-Z_][a-zA-Z0-9_,\s]*)\s*:=/;
 
 /**
- * Creates a fresh global scanner for Go named literal instantiations.
- * @returns Global regex capturing a Go named literal type token.
+ * Creates a fresh global scanner for Go named literal tokens (true, false, nil, iota).
+ * @returns Global regex capturing a Go named literal token.
  */
 export function createGoNamedLiteralScanner(): RegExp {
-    return /\b([a-zA-Z_]\w*)\s*\{/g;
+    return /\b(true|false|nil|iota)\b/g;
 }
 
 /**
- * Creates a fresh global scanner for Go call expressions.
+ * Creates a fresh global scanner for Go function call expressions.
  * @returns Global regex capturing a Go call expression callee.
  */
 export function createGoCallExprScanner(): RegExp {
-    return /\b([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)?)\s*\(/g;
+    return /([A-Za-z_](?:[\w.]*[A-Za-z0-9_])?)\s*\(/g;
 }
 
 /**

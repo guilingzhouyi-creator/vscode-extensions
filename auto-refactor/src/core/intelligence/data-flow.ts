@@ -350,16 +350,6 @@ export class DataFlowGraph {
 }
 
 /**
- * Escape a literal for use inside a `RegExp`.
- *
- * @param rawText - Raw identifier text.
- * @returns The same text with regex metacharacters escaped.
- */
-function escapeRegExp(rawText: string): string {
-    return REGEX.escape(rawText);
-}
-
-/**
  * Collection declaration head.
  *
  * Covers module-scope declarations (`const buf = []`), `this.` assignments and CLASS FIELDS
@@ -416,7 +406,7 @@ function findCollectionDeclarations(content: string): Map<string, number> {
  * @returns True when the collection is provably bounded.
  */
 function hasCapacityBounding(content: string, name: string): boolean {
-    const escaped = escapeRegExp(name);
+    const escaped = REGEX.escape(name);
     const comparison = `(?:[<>]=?|===?|!==?)\\s*\\d`;
     const boundingPatterns = [
         new RegExp(`\\b${escaped}\\.length\\s*${comparison}`),
@@ -530,7 +520,7 @@ function buildAppendRes(names: Iterable<string>): Map<string, RegExp> {
     for (const name of names) {
         appendPatternByNameMap.set(
             name,
-            new RegExp(APPEND_CALL_RE.replaceAll('%s', escapeRegExp(name)), 'g'),
+            new RegExp(APPEND_CALL_RE.replaceAll('%s', REGEX.escape(name)), 'g'),
         );
     }
     return appendPatternByNameMap;
