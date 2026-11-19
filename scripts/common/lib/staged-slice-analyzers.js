@@ -17,6 +17,7 @@
 "use strict";
 
 const path = require("path");
+const NAMING_CONTRACT = require("./naming-contract.json");
 const {
   COMPLEXITY_BUDGET,
   ts,
@@ -31,23 +32,19 @@ const {
 
 /**
  * Whitelist of permitted short/single-letter function identifiers.
- * Includes coordinates, math operators, and canonical AST visitor accessors.
+ * Loaded from single-source naming-contract.json.
  */
-const EXEMPT_FUNCTION_NAMES = new Set([
-  "x", "y", "z", "w", "h", "r", "g", "b", "a",
-  "dx", "dy", "dz",
-  "sin", "cos", "tan", "min", "max", "abs", "gcd", "pow",
-  "at", "on", "by", "up", "to", "op", "is", "as", "in", "id", "fn", "go",
-]);
+const EXEMPT_FUNCTION_NAMES = new Set(NAMING_CONTRACT.functions.exemptShortNames);
 
 /**
  * Denylist of generic, unsemantic, or temporary placeholder function identifiers.
+ * Loaded from single-source naming-contract.json.
  */
-const UNSEMANTIC_FUNCTION_NAMES = new Set([
-  "foo", "bar", "baz", "qux", "temp", "tmp",
-  "dummy", "stub", "asdf", "qwerty", "dosomething",
-  "func", "func1", "func2", "fn1", "fn2", "test1", "test2",
-]);
+const UNSEMANTIC_FUNCTION_NAMES = new Set(NAMING_CONTRACT.functions.unsemanticNames);
+
+const MIN_FUNCTION_NAME_LENGTH = NAMING_CONTRACT.functions.minLength;
+const MAX_FUNCTION_NAME_LENGTH_PROD = NAMING_CONTRACT.functions.maxLengthProd;
+const MAX_FUNCTION_NAME_LENGTH_TEST = NAMING_CONTRACT.functions.maxLengthTest;
 
 /**
  * Retrieves the modifier list of an AST node across TS compiler versions.
@@ -174,9 +171,11 @@ function extractCleanIdentifier(node, sourceFile) {
  * @param {number} lineNum - 1-based source line number
  * @returns {object|null} Violation descriptor or null
  */
-function checkIdentifierLengthBounds(name, lower, cfg, lineNum) {
-  const minLen = cfg.minFunctionNameLength || 3;
-  const maxLen = cfg.maxFunctionNameLength || 50;
+function checkIdentifierLengthBounds(name, lower, cfg, lineNum, isTestFile = false) {
+  const minLen = cfg.minFunctionNameLength || MIN_FUNCTION_NAME_LENGTH;
+  const contractMax = isTestFile ? MAX_FUNCTION_NAME_LENGTH_TEST : MAX_FUNCTION_NAME_LENGTH_PROD;
+  const hasCustomMax = cfg.maxFunctionNameLength && cfg.maxFunctionNameLength !== 50;
+  const maxLen = hasCustomMax ? cfg.maxFunctionNameLength : contractMax;
 
   if (name.length < minLen && !EXEMPT_FUNCTION_NAMES.has(lower)) {
     return {
@@ -221,7 +220,20 @@ function validateFunctionName(node, sourceFile, cfg, lineNum) {
       suggestedFix: "替换为具有明确领域语义与操作意图的命名",
     };
   }
-  return checkIdentifierLengthBounds(name, lower, cfg, lineNum);
+  const normPath = (sourceFile && sourceFile.fileName ? sourceFile.fileName : "").replace(/\\/g, "/");
+  const isJsxLike = /\.(?:tsx|jsx)$/i.test(normPath);
+  const camelPattern = isJsxLike ? /^[_$]?[a-zA-Z][a-zA-Z0-9]*$/ : /^[_$]?[a-z][a-zA-Z0-9]*$/;
+  if (!camelPattern.test(name)) {
+    return {
+      rule: "NAM-MBR-001",
+      severity: "error",
+      message: `函数/方法 '${name}' 必须遵循 camelCase 小驼峰命名规范`,
+      line: lineNum,
+      suggestedFix: "使用 camelCase 小驼峰命名（允许前导 _，禁止下划线拼接或混合大小写）",
+    };
+  }
+  const isTestFile = /(?:\.test\.|\.spec\.|tests\/|test\/|scripts\/(?:common\/)?validate-|test-)/i.test(normPath);
+  return checkIdentifierLengthBounds(name, lower, cfg, lineNum, isTestFile);
 }
 
 /**

@@ -35,6 +35,10 @@ const {
   validateFilenameLength,
   checkClutterAndRootScript,
 } = require('./fast-staged-nomenclature');
+const {
+  auditPowerShellFunctionNames,
+  auditBashFunctionNames,
+} = require('./naming-governance-core');
 
 const COMMENT_CHECK_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.gd', '.py', '.rs', '.sh', '.ps1']);
 const INDENT_WIDTH_BY_EXT = Object.freeze({ '.ts': 4, '.tsx': 4, '.js': 2, '.jsx': 2, '.mjs': 2, '.cjs': 2 });
@@ -234,6 +238,21 @@ function validateFileVolume(file, content, volumeViolations) {
   }
 }
 
+/**
+ * Audits PowerShell and Bash script function naming conventions against the SSOT contract.
+ *
+ * @param {string} file - Relative file path.
+ * @param {string} content - Decoded staged content.
+ * @param {Array} nomenclatureViolations - Collector array for gate4 findings.
+ */
+function validateShellScriptFunctionNames(file, content, nomenclatureViolations) {
+  const ext = path.extname(file).toLowerCase();
+  const findings = ext === '.ps1'
+    ? auditPowerShellFunctionNames(file, content)
+    : (ext === '.sh' ? auditBashFunctionNames(file, content) : []);
+  for (const item of findings) nomenclatureViolations.push(item);
+}
+
 module.exports = Object.freeze({
   RULES,
   SEVERITY_BLOCK,
@@ -255,5 +274,6 @@ module.exports = Object.freeze({
   validateCommentOnly,
   collectIndentWidthWarnings,
   validateFileVolume,
+  validateShellScriptFunctionNames,
   checkClutterAndRootScript,
 });

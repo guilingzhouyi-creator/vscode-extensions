@@ -238,10 +238,20 @@ const PREPUSH_GOVERNANCE_GUARDS = Object.freeze([
   bindStepGuard('validate-destructive-ops', 'DESTRUCTIVE-OPS-38'),
 ]);
 
+const NAMING_GUARDS = Object.freeze([
+  defineGuard({
+    id: 'validate-naming-governance',
+    name: '文件与函数命名单源契约及棘轮审查',
+    script: 'scripts/common/lib/naming-governance-core.js',
+    fix: '按 naming-contract.json 规范文件大小写或函数命名',
+  }),
+]);
+
 const GUARD_GROUPS = Object.freeze({
   pillar2: PILLAR2_GUARDS,
   'prepush-rules': PREPUSH_RULES_GUARDS,
   'prepush-governance': PREPUSH_GOVERNANCE_GUARDS,
+  naming: NAMING_GUARDS,
 });
 
 const GUARD_META_BY_ID = new Map();

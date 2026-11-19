@@ -57,6 +57,7 @@ const {
   validateCommentOnly,
   collectIndentWidthWarnings,
   validateFileVolume,
+  validateShellScriptFunctionNames,
   checkClutterAndRootScript,
 } = checks;
 
@@ -239,6 +240,7 @@ function inspectStagedFile(repoRoot, file, collectors, useIndex, prefetched = nu
   validateCommentOnly(file, content, collectors.gate1);
   collectIndentWidthWarnings(file, content, collectors.warnings);
   validateFileVolume(file, content, collectors.gate5);
+  validateShellScriptFunctionNames(file, content, collectors.gate4);
 }
 
 /**

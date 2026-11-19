@@ -959,6 +959,33 @@ check(
   })(),
 );
 
+// --- 命名单源契约与棘轮守卫负向自证 ---
+const NAMING_GOV = require('./lib/naming-governance-core');
+const SLICE_ANALYZERS = require('./lib/staged-slice-analyzers');
+const FAST_NOMENCLATURE = require('./lib/fast-staged-nomenclature');
+
+check(
+  'naming governance core self-probes all match',
+  NAMING_GOV.runSelfProbes().length === 0,
+  NAMING_GOV.runSelfProbes().join('; '),
+);
+check(
+  'naming governance workspace baseline audit passes cleanly',
+  NAMING_GOV.auditWorkspaceNaming().ok === true,
+);
+check(
+  'fast staged nomenclature blocks non-kebab file and AST slice blocks snake_case function',
+  (() => {
+    const fileViolations = [];
+    FAST_NOMENCLATURE.validateFilenameLength('scripts/common/badCamelFile.ts', fileViolations);
+    const fnFindings = SLICE_ANALYZERS.collectSourceSliceFindings('function bad_fn_name() { return 1; }\n', 'src/sample.ts', {}, null);
+    return (
+      fileViolations.some((v) => v.ruleId === 'HYG-NAM-001') &&
+      fnFindings.some((f) => f.rule === 'NAM-MBR-001')
+    );
+  })(),
+);
+
 const failures = results.filter((r) => !r.ok).length;
 if (failures > 0) {
   console.error(`✖ BLOCK  ${failures} guard assertion(s) did not hold`);
