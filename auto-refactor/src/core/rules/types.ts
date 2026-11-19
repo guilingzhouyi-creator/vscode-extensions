@@ -137,7 +137,7 @@ export const RULE_FAMILY_RUST_MODERN = 'RSM';
 /** Canonical rule-family prefix for GDScript modernization rules. */
 export const RULE_FAMILY_GDSCRIPT_MODERN = 'GDM';
 /** Canonical rule-family prefix for backward-compatible legacy rules. */
-export const RULE_FAMILY_LEGACY = 'LEGACY';
+const RULE_FAMILY_LEGACY = 'LEGACY';
 /** Canonical rule-family prefix for numeric precision and calculation governance rules. */
 export const RULE_FAMILY_NUMERIC = 'NUM';
 

@@ -392,8 +392,3 @@ export async function runSelfTestCommand(_args: string[]): Promise<{ code: numbe
         fs.rmSync(fixtureRoot, { recursive: true, force: true });
     }
 }
-
-/**
- * Backward compatibility alias for runSelfTestCommand.
- */
-export const selfTestCommand = runSelfTestCommand;

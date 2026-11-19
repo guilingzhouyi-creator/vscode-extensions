@@ -407,9 +407,6 @@ export function getFingerprintAnalyzerDescs(config: ScanConfig): FingerprintAnal
     return descs;
 }
 
-/** Backward-compatible export alias for fingerprintAnalyzerDescs. */
-export const fingerprintAnalyzerDescs = getFingerprintAnalyzerDescs;
-
 /**
  * Resolve an adapter id without loading any adapter module, keeping the daemon main thread
  * typescript-free on pure-cache-hit paths. Mirrors adapters.adapterFor for the built-in

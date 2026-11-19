@@ -988,8 +988,6 @@ export function inspectRepoArchetype(
  * Backward Compatibility Aliases
  * ========================================================================= */
 
-/** @deprecated Use `inspectRepoArchetype` instead. */
-export const sniffRepoArchetype = inspectRepoArchetype;
 /** @deprecated Use `computeDirectoryArchetype` instead. */
 export const sniffDirectoryArchetype = computeDirectoryArchetype;
 /** @deprecated Use `computeExplicitSubprojects` instead. */

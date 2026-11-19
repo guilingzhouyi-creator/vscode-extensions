@@ -57,20 +57,6 @@ function getSeverityWeight(severity: PraxisPresentationSeverity): number {
 }
 
 /**
- * Checks whether two distinct rule identifiers share at least one semantic overlap family.
- *
- * Delegates to the overlap topology so the union-find pass and the published cluster table can
- * never disagree about which rules collide.
- *
- * @param ruleA - First rule identifier
- * @param ruleB - Second rule identifier
- * @returns True if rules share an overlap family, false otherwise
- */
-function sharesOverlapFamily(ruleA: string, ruleB: string): boolean {
-    return rulesShareCluster(ruleA, ruleB);
-}
-
-/**
  * Traverses disjoint set parent pointers to resolve the cluster root identifier.
  *
  * @param parent - Disjoint set parent index mapping
@@ -116,7 +102,7 @@ function unionIfOverlapping(
     i: number,
     j: number,
 ): boolean {
-    if (!sharesOverlapFamily(cardA.ruleId, cardB.ruleId)) {
+    if (!rulesShareCluster(cardA.ruleId, cardB.ruleId)) {
         return false;
     }
     const rootI = findRoot(parent, i);

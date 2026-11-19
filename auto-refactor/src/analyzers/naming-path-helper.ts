@@ -459,20 +459,6 @@ function checkFileNameLength(target: FileNamingTarget, pCtx: PathNamingContext):
 }
 
 /**
- * Splits a camelCase or PascalCase stem into its constituent words.
- *
- * Without this split, `daemonCmd` counts as a single word segment, so a camelCase file name
- * is reported twice: once for violating kebab-case and again for having too few words. The
- * second report is an artifact of the missing split rather than an independent defect.
- *
- * @param stem - File stem containing no separator, or a hyphen-delimited fragment of one.
- * @returns Lowercase word segments, preserving original order.
- */
-function splitCamelStem(stem: string): string[] {
-    return splitIdentifierWords(stem);
-}
-
-/**
  * Splits a file base stem into discrete lowercase word segments.
  *
  * @param nameWithoutExt - File stem without extension.
@@ -487,7 +473,7 @@ export function splitFileNameSegments(nameWithoutExt: string, ext: string): stri
     const separator = isSnake ? '_' : '-';
     return cleaned
         .split(separator)
-        .flatMap((fragment) => (isSnake ? [fragment] : splitCamelStem(fragment)))
+        .flatMap((fragment) => (isSnake ? [fragment] : splitIdentifierWords(fragment)))
         .map((seg) => seg.trim().toLowerCase())
         .filter((seg) => seg.length > 0);
 }

@@ -324,9 +324,6 @@ export function getLanguageIdFromPath(filePath: string): string | null {
     return dot <= slash ? null : (EXTENSION_LANGUAGE[lower.slice(dot)] ?? null);
 }
 
-/** Legacy alias for backward compatibility. */
-export const languageIdFromPath = getLanguageIdFromPath;
-
 /**
  * Resolve the masking syntax for a language id.
  *
@@ -481,9 +478,6 @@ export function computeLineFeatureTape(
 export function getMaskedLines(content: string, languageId: string | null | undefined): string[] {
     return getMaskedSource(content, languageId).masked;
 }
-
-/** Legacy alias for backward compatibility. */
-export const maskedLinesOf = getMaskedLines;
 
 /**
  * Build the masked view of a file from its path alone.

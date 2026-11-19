@@ -677,9 +677,6 @@ export function getInvertedGuardSnippet(
     return clauses.join('\n');
 }
 
-/** Backward compatibility alias */
-export const generateInvertedConditionSnippet = getInvertedGuardSnippet;
-
 /**
  * Generate a refactoring template encapsulating multiple parameters into a typed options object.
  *
@@ -953,7 +950,7 @@ export function attachGuardClauseInversion(
     startLine: number,
 ): void {
     attachAstEnrichment(sourceFile, startLine, (targetFunction, source) => {
-        const invertedSnippet = generateInvertedConditionSnippet(targetFunction, source);
+        const invertedSnippet = getInvertedGuardSnippet(targetFunction, source);
         if (!invertedSnippet) return;
 
         if (issue.actionable) {

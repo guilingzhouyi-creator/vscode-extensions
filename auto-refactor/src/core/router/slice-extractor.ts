@@ -231,17 +231,6 @@ function scanDeclarationBoundaries(lines: string[]): DeclarationBoundary[] {
 }
 
 /**
- * Inspect added or changed text to extract feature indicators.
- *
- * @param addedLines - Newly added or modified lines.
- * @param signatureChanged - Whether declaration signature line changed.
- * @returns Populated SliceFeatureVector.
- */
-function inspectSliceDelta(addedLines: string[], signatureChanged: boolean): SliceFeatureVector {
-    return fastInspectSliceDelta(addedLines, signatureChanged);
-}
-
-/**
  * Determine the primary semantic mutation kind based on feature priority.
  *
  * @param vector - Extracted slice feature vector.
@@ -323,7 +312,7 @@ function createBoundarySliceNode(
 
     const oldLinesSet = new Set(sliceOldLines);
     const addedLines = sliceNewLines.filter((lineText) => !oldLinesSet.has(lineText));
-    const vector = inspectSliceDelta(addedLines, signatureChanged);
+    const vector = fastInspectSliceDelta(addedLines, signatureChanged);
     const primaryKind = resolvePrimaryKind(vector);
 
     return {
@@ -343,7 +332,7 @@ function createBoundarySliceNode(
  * Constructs an ASTSliceNode for a top-level uncontained modification.
  */
 function createFallbackSliceNode(filePath: string, lineNum: number, rawLine: string): ASTSliceNode {
-    const vector = inspectSliceDelta([rawLine], false);
+    const vector = fastInspectSliceDelta([rawLine], false);
     return {
         sliceId: `slice:${filePath}:top-level:${lineNum}`,
         filePath,

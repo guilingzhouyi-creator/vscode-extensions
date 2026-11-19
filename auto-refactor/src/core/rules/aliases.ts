@@ -66,24 +66,6 @@ export const LEGACY_RULE_ALIASES: Readonly<Record<string, string>> = Object.free
 });
 
 /**
- * Query lifecycle metadata for a given rule alias candidate under 4D-ECE governance.
- *
- * @param ruleId - Potential legacy alias identifier.
- * @returns Metadata descriptor or undefined if ruleId is not a legacy alias.
- */
-export function getLegacyRuleMetadata(ruleId: string): LegacyRuleAliasMetadata | undefined {
-    const canonicalId = LEGACY_RULE_ALIASES[ruleId];
-    if (!canonicalId) {
-        return undefined;
-    }
-    return {
-        canonicalId,
-        sunsetVersion: LEGACY_RULE_SUNSET_VERSION,
-        isDeprecated: true,
-    };
-}
-
-/**
  * Resolve any rule id to the canonical id that decides its identity.
  *
  * @param ruleId - Rule id as emitted or written in a config/baseline.

@@ -24,21 +24,11 @@ import { ANALYZER_GOVERNANCE } from '../../scoring/dimension-literals';
 import { resolveProjectVersion } from '../../intelligence/dependency-provenance';
 
 /** Canonical rule identifier for backward compatibility shims. */
-export const MOD_BWD_RULE_ID = 'MOD-BWD-001';
+const MOD_BWD_RULE_ID = 'MOD-BWD-001';
 
 const MAX_SHIM_BODY_STATEMENTS = 4;
 const SHIM_MARKERS_RE = /@deprecated|shim|backward compat|forward compat|legacy wrapper/i;
 const SUNSET_VERSION_RE = /sunset:?\s*v?([0-9]+\.[0-9]+(?:\.[0-9]+)?)/i;
-
-/**
- * Discovers project version from nearest package.json manifest via intelligence cache.
- *
- * @param filePath - Repository relative or absolute file path.
- * @returns Discovered semver string or undefined.
- */
-function inferProjectVersion(filePath: string): string | undefined {
-    return resolveProjectVersion(filePath);
-}
 
 /**
  * Options for configuring backward compatibility shim audit.
@@ -271,7 +261,7 @@ function inspectShimDeclaration(
         fanIn,
         isPerimeter: options?.isPerimeter,
         isHotPath: options?.isHotPath,
-        currentVersion: options?.currentVersion || inferProjectVersion(filePath),
+        currentVersion: options?.currentVersion || resolveProjectVersion(filePath),
         sunsetVersion,
         symbolName: name,
         ruleId: MOD_BWD_RULE_ID,

@@ -27,16 +27,6 @@ import { isTestFilePath } from '../path';
 export const MOD_DEP_RULE_ID = 'MOD-DEP-001';
 
 /**
- * Checks whether a file path represents unit, integration, or spec test code.
- *
- * @param filePath - Repository relative POSIX file path.
- * @returns True if path matches test conventions.
- */
-export function isTestFile(filePath: string): boolean {
-    return isTestFilePath(filePath);
-}
-
-/**
  * Inspects leading comments and JSDoc of an AST node for @deprecated tags.
  *
  * @param sourceFile - Owning SourceFile AST container.
@@ -236,7 +226,7 @@ export function auditDeprecatedUsages(
 ): Issue[] {
     // Exclusion: tests legitimately consume deprecated APIs
     // for backward-compatibility verification
-    if (isTestFile(filePath)) {
+    if (isTestFilePath(filePath)) {
         return [];
     }
 

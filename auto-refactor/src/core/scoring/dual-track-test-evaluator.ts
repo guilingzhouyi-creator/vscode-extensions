@@ -26,8 +26,6 @@ import { REGEX } from '../constants';
 
 /** Categorization of code files into testing topology tracks. */
 export type TestingTrack = 'EXPLICIT_TEST_FILE' | 'EMBEDDED_TEST_ZONE' | 'PRODUCTION_CODE';
-/** Backward-compatible type alias for testing track category. */
-export type TestTopologyTrack = TestingTrack;
 
 const TRACK_PRODUCTION: TestingTrack = 'PRODUCTION_CODE';
 const TRACK_EMBEDDED: TestingTrack = 'EMBEDDED_TEST_ZONE';
@@ -155,9 +153,6 @@ export interface TopologyFinding {
     readonly message: string;
     readonly actionableProposal: ActionableTestProposal;
 }
-
-/** Backward-compatible type alias for finding consumer code. */
-export type TestTopologyFinding = TopologyFinding;
 
 interface FindingBuildParams {
     filePath: string;
