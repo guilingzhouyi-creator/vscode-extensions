@@ -18,9 +18,9 @@
 import * as path from 'path';
 import type { IntraFileZoneProfile, SemanticZoneSegment } from '../intelligence/zone-partitioner';
 import { ZONE_EMBEDDED_TEST } from '../intelligence/zone-partitioner';
-import { isToolOrTestScript } from '../governance/pathScope';
+import { isToolOrTestScript } from '../governance/path-scope';
 import { isTestFilePath } from '../path';
-import { RULE_TST_TOP_001 } from './dimensionLiterals';
+import { RULE_TST_TOP_001 } from './dimension-literals';
 import { DualTrackTestMessages } from '../messages';
 import { REGEX } from '../constants';
 

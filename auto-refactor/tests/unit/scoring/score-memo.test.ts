@@ -17,7 +17,7 @@ import {
     SCORE_MEMO_VERSION,
     type ScoreMemoHeader,
 } from '../../../src/core/scoring/score-memo';
-import type { FileQualityScore } from '../../../src/core/scoring/hierarchicalScorer';
+import type { FileQualityScore } from '../../../src/core/scoring/hierarchical-scorer';
 import type { Issue } from '../../../src/core/types';
 
 function issue(overrides: Partial<Issue> = {}): Issue {

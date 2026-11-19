@@ -29,7 +29,7 @@ import {
     RULE_CPX_NEST_001,
     RULE_CPX_NEST_002,
     RULE_CPX_STM_001,
-} from '../core/scoring/dimensionLiterals';
+} from '../core/scoring/dimension-literals';
 import { CODE_CPX_HIGH_COMPLEXITY, CODE_CPX_DEEP_NESTING } from '../core/constants/rule-codes';
 import { REGEX } from '../core/constants';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
@@ -41,8 +41,8 @@ import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
 import { getMaskedSourceOfPath } from '../core/policy/source-mask';
 import { PathClassifier } from '../core/path';
 import { globToRegExp } from '../core/file-discovery';
-import type { LoopSite } from '../core/intelligence/semanticComplexity';
-import { detectComplexityAmplification } from '../core/intelligence/semanticComplexity';
+import type { LoopSite } from '../core/intelligence/semantic-complexity';
+import { detectComplexityAmplification } from '../core/intelligence/semantic-complexity';
 import type { StructuredClarityResult } from './structured-clarity';
 import { evaluateStructuredClarity, formatOptimizationHint } from './structured-clarity';
 import {

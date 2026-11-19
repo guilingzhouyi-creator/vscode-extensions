@@ -32,7 +32,7 @@ import {
     ANALYZER_LARGE_FILE,
     ANALYZER_SIMPLIFY,
 } from '../constants/rule-codes';
-import { computeEffectiveCodeDensity } from '../scoring/effectiveDensity';
+import { computeEffectiveCodeDensity } from '../scoring/effective-density';
 import type { SparseHopperStats } from './sparse-ast-hopper';
 import {
     createSparseHopperStats,

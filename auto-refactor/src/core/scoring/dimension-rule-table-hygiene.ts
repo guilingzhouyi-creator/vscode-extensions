@@ -35,7 +35,7 @@ import {
     DIMENSION_STANDARDIZATION,
     DIMENSION_SEMANTIC_PURITY,
     DIMENSION_DUPLICATION,
-} from './dimensionLiterals';
+} from './dimension-literals';
 import type { DimensionRule } from './dimension-rule-table-frontend';
 
 /** Hygiene rule flagging naming drift (kebab-case / snake_case violations). */

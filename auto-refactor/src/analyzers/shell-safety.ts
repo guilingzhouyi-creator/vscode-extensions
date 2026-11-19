@@ -19,7 +19,7 @@
  */
 
 import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
-import { ANALYZER_SHELL_SAFETY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SHELL_SAFETY } from '../core/scoring/dimension-literals';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import {
     RULE_GUARD_DESTR_001,

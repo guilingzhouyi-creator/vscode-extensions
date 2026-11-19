@@ -28,7 +28,7 @@ import {
     groupCounts,
     handleBaselineUpdate,
     handleBaselineRatchet,
-} from './baselineManager';
+} from './baseline-manager';
 import { applySuppressions } from './post-scan-suppressions';
 import { applyArbitrationPass } from './post-scan-arbitration';
 import { refreshQualityScores } from './post-scan-quality-scoring';

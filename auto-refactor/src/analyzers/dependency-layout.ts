@@ -20,12 +20,12 @@ import type {
     DependencyLayoutOptions,
     ExternalResourceRef,
     ImportStatementInfo,
-} from '../core/intelligence/dependencyLayout';
+} from '../core/intelligence/dependency-layout';
 import {
     analyzeDependencyLayout,
     categorizeImport,
     extractExemptionReason,
-} from '../core/intelligence/dependencyLayout';
+} from '../core/intelligence/dependency-layout';
 import {
     findNearestManifestInventory,
     loadProjectManifestDependencies,

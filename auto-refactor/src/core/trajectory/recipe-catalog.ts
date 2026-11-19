@@ -11,7 +11,7 @@
  *   definitions; decoupled from extraction execution logic to keep single responsibility.
  */
 
-import type { RecipeCategory, TransformOp } from './recipeTypes';
+import type { RecipeCategory, TransformOp } from './recipe-types';
 import { RecipePatternDetectors } from './recipe-pattern-detectors';
 
 /**

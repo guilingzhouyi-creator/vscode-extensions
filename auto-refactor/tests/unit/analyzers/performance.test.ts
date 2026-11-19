@@ -22,8 +22,8 @@ import {
     extractGuardedRecursiveSymbols,
     detectUnboundedRecursion,
     isGuardParameter,
-} from '../../../src/core/intelligence/semanticComplexity';
-import { SymbolIndex } from '../../../src/core/intelligence/symbolIndex';
+} from '../../../src/core/intelligence/semantic-complexity';
+import { SymbolIndex } from '../../../src/core/intelligence/symbol-index';
 import { CallGraph } from '../../../src/core/intelligence/callGraph';
 import type { AnalyzerContext } from '../../../src/core/types';
 

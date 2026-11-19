@@ -22,7 +22,7 @@ import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
 import { SEVERITY_INFO, SEVERITY_WARNING } from '../core/types';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import { ExposureMessages } from '../core/messages/exposure';
-import { isToolOrTestScript } from '../core/governance/pathScope';
+import { isToolOrTestScript } from '../core/governance/path-scope';
 import { REGEX } from '../core/constants';
 import { calculateBraceDelta } from '../core/ast/block-scope-utils';
 

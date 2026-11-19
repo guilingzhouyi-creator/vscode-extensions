@@ -26,7 +26,7 @@ import { NodeKind } from '../core/ast/multilang';
 import type { LiteralRecord } from '../core/diff/incremental-state';
 import { locN } from '../utils/normalized';
 import { runStreaming } from '../core/ast/traverse';
-import { classifyLiteral } from '../core/governance/semanticLiterals';
+import { classifyLiteral } from '../core/governance/semantic-literals';
 import { maskedLinesOfPath } from '../core/policy/source-mask';
 import { scanNearLiteralClusters } from '../core/intelligence/near-literal-cluster';
 import {

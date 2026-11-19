@@ -20,7 +20,7 @@ import {
     RULE_FAMILY_EXTENSION,
     LANGUAGE_PYTHON,
 } from '../types';
-import { ANALYZER_HYGIENE } from '../../scoring/dimensionLiterals';
+import { ANALYZER_HYGIENE } from '../../scoring/dimension-literals';
 
 /**
  * Hygiene and extension analyzer rule definitions cataloging physical hygiene,

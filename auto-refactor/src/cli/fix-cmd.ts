@@ -31,7 +31,7 @@ import {
     recordToVector,
     type FileRevision,
 } from '../core/trajectory';
-import { defaultPraxisTrajectoryLearningService } from '../core/praxis/trajectoryLearningService';
+import { defaultPraxisTrajectoryLearningService } from '../core/praxis/trajectory-learning-service';
 import { buildDebtLedger } from '../core/intelligence/elastic-debt-budget';
 import { sha256Hex } from '../core/cache-key';
 

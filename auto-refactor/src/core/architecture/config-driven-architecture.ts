@@ -25,7 +25,7 @@ import {
     RULE_ARCH_CFG_007,
     RULE_ARCH_CFG_008,
     RULE_ARCH_CFG_009,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /**
  * File descriptor passed into config-driven architecture analysis.

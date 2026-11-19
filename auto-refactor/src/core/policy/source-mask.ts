@@ -6,7 +6,7 @@
  *     enough syntax to blank out comments and literals without moving a single character, and it is
  *     the single place that maps a language or a file extension to that syntax.
  * Dependencies & Triggers: core types only; imported by `src/analyzers/*Modern.ts`, by the
- *     governance analyzer, and by content heuristics such as `core/intelligence/dataFlow.ts`.
+ *     governance analyzer, and by content heuristics such as `core/intelligence/data-flow.ts`.
  * Responsibilities: Split file content into raw lines and a same-length masked copy where comment,
  *     string/template and (opt-in) regular-expression bodies are spaces; carry block-comment/quote
  *     state across lines so multi-line constructs stay masked; publish the per-language comment,

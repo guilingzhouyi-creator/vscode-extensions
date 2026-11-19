@@ -15,8 +15,8 @@
  */
 
 import type { Issue, Severity } from '../types';
-import type { PrimaryQualityPillar } from './eightPillarModel';
-import { ALL_PRIMARY_PILLARS, PILLAR_MAINTAINABILITY } from './eightPillarModel';
+import type { PrimaryQualityPillar } from './eight-pillar-model';
+import { ALL_PRIMARY_PILLARS, PILLAR_MAINTAINABILITY } from './eight-pillar-model';
 
 const SEV_ERROR: Severity = 'error';
 const SEV_WARNING: Severity = 'warning';

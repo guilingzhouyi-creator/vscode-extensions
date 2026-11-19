@@ -17,15 +17,15 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { computeEffectiveCodeDensity } from '../../src/core/scoring/effectiveDensity';
+import { computeEffectiveCodeDensity } from '../../src/core/scoring/effective-density';
 import {
     detectScoreGaming,
     RULE_GOV_GAM_001,
-} from '../../src/core/scoring/antiGaming';
+} from '../../src/core/scoring/anti-gaming';
 import {
     DIMENSION_RULES,
     getDimensionRulesForAnalyzer,
-} from '../../src/core/scoring/dimensionRuleTable';
+} from '../../src/core/scoring/dimension-rule-table';
 import {
     RULE_ARCH_PLM_001,
     RULE_SIM_INL_001,
@@ -37,8 +37,8 @@ import {
     DIMENSION_ARCHITECTURE_CONSISTENCY,
     DIMENSION_MAINTAINABILITY,
     DIMENSION_PERFORMANCE_EFFICIENCY,
-} from '../../src/core/scoring/dimensionLiterals';
-import { applyQualityDimensionDeductions } from '../../src/core/scoring/dimensionDeductions';
+} from '../../src/core/scoring/dimension-literals';
+import { applyQualityDimensionDeductions } from '../../src/core/scoring/dimension-deductions';
 import type { Issue } from '../../src/core/types';
 
 describe('computeEffectiveCodeDensity extended metrics', () => {

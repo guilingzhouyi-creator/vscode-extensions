@@ -93,7 +93,7 @@ import {
     ANALYZER_CLIENT_EXPOSURE,
     ANALYZER_SHELL_SAFETY,
     ANALYZER_CONCURRENCY,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /** Decimal places retained when rounding the activation ratio for stable reporting. */
 const ACTIVATION_RATIO_DECIMALS = 3;

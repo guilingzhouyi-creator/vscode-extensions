@@ -38,7 +38,7 @@ import type {
     AgentActionablePayload,
 } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_ERROR } from '../core/types';
-import { ANALYZER_SECURITY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SECURITY } from '../core/scoring/dimension-literals';
 import type { NormalizedNode } from '../core/ast/multilang';
 import { NodeKind } from '../core/ast/multilang';
 import { SecurityMessages } from '../core/messages/security';

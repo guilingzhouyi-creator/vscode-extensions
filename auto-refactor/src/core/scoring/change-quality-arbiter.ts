@@ -19,10 +19,10 @@
  */
 
 import type { Issue } from '../types';
-import type { GamingPatternKind } from './antiGaming';
-import { detectScoreGaming, detectDiffScoreGaming } from './antiGaming';
+import type { GamingPatternKind } from './anti-gaming';
+import { detectScoreGaming, detectDiffScoreGaming } from './anti-gaming';
 import { evaluateNetCognitiveCost } from './cognitive-cost-model';
-import { computeEffectiveCodeDensity } from './effectiveDensity';
+import { computeEffectiveCodeDensity } from './effective-density';
 import { SCORE_ROUNDING } from './scorer-formulas';
 
 const APPROVED_DELTA_CC_MAGNITUDE = 4;

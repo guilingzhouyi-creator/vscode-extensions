@@ -20,7 +20,7 @@ import * as ts from 'typescript';
 import type { Issue } from '../../types';
 import { loc } from '../../../utils/ast';
 import { evaluateElasticEnvelope } from '../../scoring/elastic-compatibility-arbiter';
-import { ANALYZER_GOVERNANCE } from '../../scoring/dimensionLiterals';
+import { ANALYZER_GOVERNANCE } from '../../scoring/dimension-literals';
 import { resolveProjectVersion } from '../../intelligence/dependency-provenance';
 
 /** Canonical rule identifier for backward compatibility shims. */

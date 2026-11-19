@@ -18,9 +18,9 @@
  */
 import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
 import { HygieneMessages } from '../core/messages';
-import { isVocabularyEnumeration } from '../core/governance/markerScope';
+import { isVocabularyEnumeration } from '../core/governance/marker-scope';
 import { CONSTRUCTION_JARGON_RE } from '../core/governance/terminology-engine';
-import { auditVacuousWrappers } from '../core/rules/evolution/wrapperRule';
+import { auditVacuousWrappers } from '../core/rules/evolution/wrapper-rule';
 import { auditRegexSafety, isRegexSafe } from '../utils/safe-regex';
 import { auditPythonHygiene } from './hygiene-python-helper';
 import { auditFileBasics, auditFileNaming } from './hygiene-file-helper';

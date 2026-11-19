@@ -19,7 +19,7 @@ import * as ts from 'typescript';
 import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
 import { SEVERITY_WARNING } from '../core/types';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
-import { ANALYZER_NAMING } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_NAMING } from '../core/scoring/dimension-literals';
 import {
     NamingDecouplingAuditor,
     type SymbolDeclarationKind,

@@ -25,7 +25,7 @@ import type {
     LanguageCapabilities,
     RuleEvaluationContext,
 } from '../core/governance/types';
-import { resolveLanguageProfile } from '../core/governance/languageProfiles';
+import { resolveLanguageProfile } from '../core/governance/language-profiles';
 import { getMaskedSource } from '../core/policy/source-mask';
 import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
 import type { GovernanceRegistry } from '../core/governance/registry';

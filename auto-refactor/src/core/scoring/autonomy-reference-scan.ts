@@ -20,7 +20,7 @@
 import { findNearestManifestInventory } from '../intelligence/dependency-provenance';
 import type { ProjectManifestInventory } from '../intelligence/dependency-provenance';
 import type { FileImportProfile } from '../intelligence/import-profiler';
-import type { SymbolIndex, SymbolReference } from '../intelligence/symbolIndex';
+import type { SymbolIndex, SymbolReference } from '../intelligence/symbol-index';
 import {
     KIND_INTERNAL,
     KIND_STDLIB,

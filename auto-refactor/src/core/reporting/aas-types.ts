@@ -4,7 +4,7 @@
  * Architecture Role: Strongly-typed wire format and API contract for Agent-Native
  *   audit reports, designed for high LLM readability and maximum token economy.
  * Dependencies & Triggers: Consumes QualityDimension, Severity from ../types;
- *   consumed by aas-reporter.ts, reporterRegistry.ts, and external Agents.
+ *   consumed by aas-reporter.ts, reporter-registry.ts, and external Agents.
  * Responsibilities:
  *   1. Define AAS-v1 protocol identifier and headline verdict/health envelopes.
  *   2. Define file-grouped defect records with inline code anchors and fix recipes.

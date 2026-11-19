@@ -26,7 +26,7 @@ import {
     type GroupedBaselineRow,
     type BaselinePayload,
     type BaselineSnapshot,
-} from './baselineManager';
+} from './baseline-manager';
 
 /** Minimum component count in a grouped baseline key: analyzer|rule|filePath. */
 const MIN_GROUP_KEY_PARTS = 3;

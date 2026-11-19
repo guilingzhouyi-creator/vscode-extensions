@@ -20,7 +20,7 @@ import {
     classifyDebtTier,
     type DeductionApplier,
     type IssueDeductionOptions,
-} from '../../src/core/scoring/dimensionDeductions';
+} from '../../src/core/scoring/dimension-deductions';
 import {
     classifyElasticDebtTier,
     evaluateElasticDebtBudget,

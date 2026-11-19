@@ -26,7 +26,7 @@ import {
     LANGUAGE_PYTHON,
     LANGUAGE_RUST,
 } from '../types';
-import { ANALYZER_GOVERNANCE } from '../../scoring/dimensionLiterals';
+import { ANALYZER_GOVERNANCE } from '../../scoring/dimension-literals';
 
 /** Languages the CMP-* family is declared for. */
 const CMP_LANGUAGES: readonly string[] = [LANGUAGE_TYPESCRIPT, LANGUAGE_JAVASCRIPT];

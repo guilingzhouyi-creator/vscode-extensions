@@ -19,13 +19,13 @@
  *     line, and findings stay advisory because transient tags are documentation debt rather
  *     than runtime defects.
  */
-import { isVocabularyEnumeration } from '../markerScope';
+import { isVocabularyEnumeration } from '../marker-scope';
 import {
     CONSTRUCTION_JARGON_RE,
     hasDefaultTerminologyCandidate,
     auditTerminologyProse,
 } from '../terminology-engine';
-import { fileNameEndsWith, isToolOrTestScript } from '../pathScope';
+import { fileNameEndsWith, isToolOrTestScript } from '../path-scope';
 import type { GovernanceRule, GovernanceViolation, RuleEvaluationContext } from '../types';
 import { CODE_GOV_PROSE_SANITIZATION } from '../../constants/rule-codes';
 

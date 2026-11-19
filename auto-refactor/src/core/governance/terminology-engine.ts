@@ -13,7 +13,7 @@
  * Exit Semantics & Design Rationale: Pure string evaluation; never throws; returns frozen arrays.
  */
 
-import { isVocabularyEnumeration } from './markerScope';
+import { isVocabularyEnumeration } from './marker-scope';
 import { sharedMemoryGovernor, CacheEvictionTier } from '../memory/memory-governor';
 
 /** Categorical classifications for terminology defects */

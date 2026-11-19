@@ -31,15 +31,15 @@ export * from './naming';
 export * from './exposure';
 
 export { RedundantBooleanRule, ModernConstructRule } from '../governance/rules/standardization';
-export { FileNamingRule, ModuleHeaderRule } from '../governance/rules/fileStructure';
-export { ExcessiveNestingRule, VacuousWrapperRule } from '../governance/rules/codeLogic';
+export { FileNamingRule, ModuleHeaderRule } from '../governance/rules/file-structure';
+export { ExcessiveNestingRule, VacuousWrapperRule } from '../governance/rules/code-logic';
 export {
     ExplicitTypingRule,
     FunctionSignatureCompletenessRule,
     UnsafeAnyRule,
-} from '../governance/rules/typeSystem';
-export { SwallowedExceptionRule, NakedUnwrapRule } from '../governance/rules/exceptionSafety';
-export { DiagnosticLeakRule } from '../governance/rules/debugLogging';
+} from '../governance/rules/type-system';
+export { SwallowedExceptionRule, NakedUnwrapRule } from '../governance/rules/exception-safety';
+export { DiagnosticLeakRule } from '../governance/rules/debug-logging';
 export {
     LoopInvariantRule,
     InLoopLinearSearchRule,

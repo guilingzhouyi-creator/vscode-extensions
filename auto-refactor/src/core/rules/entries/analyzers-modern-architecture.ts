@@ -30,7 +30,7 @@ import {
     ANALYZER_DEPENDENCY_LAYOUT,
     ANALYZER_ARCHITECTURE,
     ANALYZER_PERFORMANCE,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 
 /**
  * Helper to construct a canonical language-agnostic rule definition.

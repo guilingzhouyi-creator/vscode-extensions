@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { scoreFileQuality, aggregateProjectScore } from '../../../src/core/scoring/hierarchicalScorer';
+import { scoreFileQuality, aggregateProjectScore } from '../../../src/core/scoring/hierarchical-scorer';
 import { QualityScorer } from '../../../src/core/scoring/qualityScorer';
 import type { Issue } from '../../../src/core/types';
 import { SEVERITY_ERROR, SEVERITY_WARNING } from '../../../src/core/types';

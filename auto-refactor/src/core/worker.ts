@@ -37,9 +37,9 @@ import {
     collectSymbols,
     type SymbolDefinition,
     type SymbolReference,
-} from './intelligence/symbolIndex';
-import { LiteralIndex, type LiteralOccurrence } from './intelligence/literalIndex';
-import type { LoopSite } from './intelligence/semanticComplexity';
+} from './intelligence/symbol-index';
+import { LiteralIndex, type LiteralOccurrence } from './intelligence/literal-index';
+import type { LoopSite } from './intelligence/semantic-complexity';
 import { extractModuleGraphSummary, type ModuleGraphFileSummary } from './dependency-graph';
 import { evaluateFilePreflightMask, isFileAnalyzerActive } from './scanner/file-preflight-gate';
 import {

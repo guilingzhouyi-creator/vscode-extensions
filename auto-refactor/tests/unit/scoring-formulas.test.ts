@@ -26,7 +26,7 @@ import {
     DIMENSION_SCALE_MODE,
     DEFAULT_QUALITY_WEIGHTS,
 } from '../../src/core/scoring/scoringTypes';
-import { familyDimensionOf } from '../../src/core/scoring/dimensionDeductions';
+import { familyDimensionOf } from '../../src/core/scoring/dimension-deductions';
 import type { QualityDimension, QualityWeights } from '../../src/core/scoring/scoringTypes';
 
 /** Build a deduction record where only the named dimension carries points. */

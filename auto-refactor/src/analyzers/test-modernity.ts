@@ -36,7 +36,7 @@ import {
 import { analyzeCodeDensity } from '../core/intelligence/code-density-analyzer';
 import { REGEX, normalizePathSeparators } from '../core/constants';
 import { isTestFilePath } from '../core/path';
-import { isToolOrTestScript } from '../core/governance/pathScope';
+import { isToolOrTestScript } from '../core/governance/path-scope';
 
 /** Test block names recognized during AST traversal. */
 const TEST_BLOCK_NAMES = new Set([

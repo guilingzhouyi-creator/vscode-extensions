@@ -15,7 +15,7 @@
  */
 import type { Analyzer, AnalyzerContext, Issue, AgentActionType } from '../core/types';
 import { PerformanceMessages } from '../core/messages';
-import { detectUnboundedGrowth } from '../core/intelligence/dataFlow';
+import { detectUnboundedGrowth } from '../core/intelligence/data-flow';
 import { getMaskedSourceOfPath } from '../core/policy/source-mask';
 import { PerformanceAsyncScope } from './performance-async-scope';
 

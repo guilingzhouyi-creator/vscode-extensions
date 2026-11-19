@@ -17,7 +17,7 @@
 
 import type { Analyzer, AnalyzerContext, Issue, Severity } from '../core/types';
 import { SEVERITY_ERROR, SEVERITY_WARNING } from '../core/types';
-import { ANALYZER_VSCODE_EXTENSION } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_VSCODE_EXTENSION } from '../core/scoring/dimension-literals';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import { maskSourceText, type SourceMaskConfig } from '../core/policy/source-mask';
 import { isTestFilePath, isFixtureOrMockPath, isScriptOrGatePath } from '../core/path';

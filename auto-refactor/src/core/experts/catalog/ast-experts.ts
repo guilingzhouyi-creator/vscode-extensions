@@ -19,7 +19,7 @@ import {
     ANALYZER_GDSCRIPT_MODERN,
     ANALYZER_STDLIB,
     ANALYZER_GO_MODERN,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import {
     CATEGORY_CONTROL_FLOW,
     CATEGORY_INTERFACE_SIGNATURE,

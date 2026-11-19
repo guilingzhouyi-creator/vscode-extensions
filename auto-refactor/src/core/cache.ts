@@ -77,13 +77,13 @@ export interface CachedResult {
     metric: FileMetric | null;
     /** Cross-file symbol definitions and references for this file. */
     symbols?: {
-        definitions: import('./intelligence/symbolIndex').SymbolDefinition[];
-        references: import('./intelligence/symbolIndex').SymbolReference[];
+        definitions: import('./intelligence/symbol-index').SymbolDefinition[];
+        references: import('./intelligence/symbol-index').SymbolReference[];
     };
     /** Cross-file literal occurrences for this file. */
-    literals?: import('./intelligence/literalIndex').LiteralOccurrence[];
+    literals?: import('./intelligence/literal-index').LiteralOccurrence[];
     /** Loop sites collected for cross-function polynomial complexity checks. */
-    loopSites?: import('./intelligence/semanticComplexity').LoopSite[];
+    loopSites?: import('./intelligence/semantic-complexity').LoopSite[];
     /** Module dependency graph summary for this file. */
     graphEdges?: import('./dependency-graph').ModuleGraphFileSummary;
 }

@@ -24,18 +24,18 @@ export {
     extractDomainName,
     INFRASTRUCTURE_IMPORTS,
     inferSystemTopologyRole,
-} from './roleInference';
+} from './role-inference';
 
-export type { RoleInferenceResult } from './roleInference';
+export type { RoleInferenceResult } from './role-inference';
 
-export { SemanticArchitectureGraph } from './semanticArchitectureGraph';
-export type { SourceArchitectureFile } from './semanticArchitectureGraph';
+export { SemanticArchitectureGraph } from './semantic-architecture-graph';
+export type { SourceArchitectureFile } from './semantic-architecture-graph';
 
 export {
     defaultMetaArchitectureEvaluator,
     META_ARCH_RULES,
     MetaArchitectureEvaluator,
-} from './metaArchitectureEvaluator';
+} from './meta-architecture-evaluator';
 
 export { auditConfigDrivenArchitecture } from './config-driven-architecture';
 

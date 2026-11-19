@@ -18,7 +18,7 @@
  *     of being silently dropped, because a silently dropped call is a false negative in every
  *     downstream propagation question.
  */
-import type { SymbolIndex } from './symbolIndex';
+import type { SymbolIndex } from './symbol-index';
 
 /** One resolved (or explicitly unresolved) caller -> callee edge. */
 export interface CallGraphEdge {

@@ -581,4 +581,4 @@ export {
     mapBusinessToTests,
     TestModernityEvaluator,
     defaultTestModernityEvaluator,
-} from './testModernityAuditor';
+} from './test-modernity-auditor';

@@ -17,7 +17,7 @@
  */
 
 import type { Analyzer, AnalyzerContext, Issue, Severity, AgentActionType } from '../core/types';
-import { ANALYZER_GDSCRIPT_MODERN } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_GDSCRIPT_MODERN } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import { LINE_FLAG_HAS_CALL_PAREN, type SourceMaskConfig } from '../core/policy/source-mask';
 import { DeclarativeModernAnalyzer, type DeclarativeLineRule } from './declarative-modern-pack';

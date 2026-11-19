@@ -20,7 +20,7 @@ import {
     RULE_PRF_POL_002,
     RULE_PRF_POL_003,
     RULE_PRF_POL_004,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /**
  * 5 Canonical Resource Pooling Kinds.

@@ -25,7 +25,7 @@ import {
     ANALYZER_FRONTEND,
     ANALYZER_CLIENT_EXPOSURE,
     ANALYZER_CONCURRENCY,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import {
     CATEGORY_CONTROL_FLOW,
     CATEGORY_INTERFACE_SIGNATURE,

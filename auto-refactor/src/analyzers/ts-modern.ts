@@ -19,7 +19,7 @@
 import type { Issue } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_INFO } from '../core/types';
 import { REGEX } from '../core/constants';
-import { ANALYZER_TYPESCRIPT_MODERN } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_TYPESCRIPT_MODERN } from '../core/scoring/dimension-literals';
 import type { SourceMaskConfig } from '../core/policy/source-mask';
 import { sharedMemoryGovernor, CacheEvictionTier } from '../core/memory/memory-governor';
 import {

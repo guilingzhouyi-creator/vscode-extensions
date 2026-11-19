@@ -19,7 +19,7 @@
 
 import type { Analyzer, AnalyzerContext, Issue } from '../core/types';
 import { SEVERITY_WARNING, SEVERITY_INFO } from '../core/types';
-import { ANALYZER_GO_MODERN } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_GO_MODERN } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import { LINE_FLAG_HAS_CALL_PAREN, type SourceMaskConfig } from '../core/policy/source-mask';
 import {

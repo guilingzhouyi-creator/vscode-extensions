@@ -22,7 +22,7 @@ import {
     ANALYZER_SHELL_LINT,
     ANALYZER_PRODUCTION_HYGIENE,
     ANALYZER_SHELL_SAFETY,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import {
     CATEGORY_LITERAL_ONLY,
     CATEGORY_CONTROL_FLOW,

@@ -21,10 +21,10 @@ import type { IncrementalFileState } from '../diff/incremental-state';
 import type { Logger } from '../logger';
 import type { ModuleDependencyGraph, ModuleGraphFileSummary } from '../dependency-graph';
 import { extractModuleGraphSummary } from '../dependency-graph';
-import type { SymbolIndex, SymbolDefinition, SymbolReference } from '../intelligence/symbolIndex';
-import { collectSymbols } from '../intelligence/symbolIndex';
-import type { LiteralIndex, LiteralOccurrence } from '../intelligence/literalIndex';
-import type { LoopSite } from '../intelligence/semanticComplexity';
+import type { SymbolIndex, SymbolDefinition, SymbolReference } from '../intelligence/symbol-index';
+import { collectSymbols } from '../intelligence/symbol-index';
+import type { LiteralIndex, LiteralOccurrence } from '../intelligence/literal-index';
+import type { LoopSite } from '../intelligence/semantic-complexity';
 import {
     OTHER_PLACEHOLDER,
     type LanguageAdapter,

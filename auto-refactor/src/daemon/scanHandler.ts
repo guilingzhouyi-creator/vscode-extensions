@@ -36,7 +36,7 @@ import { resolveConfig } from '../core/config/config';
 import { Logger } from '../core/logger';
 import type { FastTrackVerdict } from '../core/pipeline/dualTrackPipeline';
 import { executeDualTrack } from '../core/pipeline/dualTrackPipeline';
-import { defaultASTSliceExtractor } from '../core/router/sliceExtractor';
+import { defaultASTSliceExtractor } from '../core/router/slice-extractor';
 
 /**
  * Long-lived daemon assets shared by every scan request: persistent worker pools, the

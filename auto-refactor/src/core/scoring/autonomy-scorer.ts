@@ -44,7 +44,7 @@ import {
     type FileImportProfile,
 } from '../intelligence/import-profiler';
 import { inferFineGrainedFileRole } from '../intelligence/file-role-inference';
-import type { SymbolIndex } from '../intelligence/symbolIndex';
+import type { SymbolIndex } from '../intelligence/symbol-index';
 import { clampScore, computeExactBetaCredibleInterval } from '../math';
 import { AutonomyGradeDescriptions } from '../messages';
 import {

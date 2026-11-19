@@ -17,7 +17,7 @@ import {
 } from '../types';
 import type { RuleDefinition } from '../types';
 
-import { ANALYZER_GDSCRIPT_MODERN, ANALYZER_GDSCRIPT_GAME } from '../../scoring/dimensionLiterals';
+import { ANALYZER_GDSCRIPT_MODERN, ANALYZER_GDSCRIPT_GAME } from '../../scoring/dimension-literals';
 
 /**
  * Modern GDScript and game domain rule definitions.

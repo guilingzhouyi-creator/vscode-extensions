@@ -23,7 +23,7 @@ import type {
     NamingDecouplingAuditor,
     SymbolEntry,
 } from '../core/architecture/naming-decoupling-auditor';
-import { ANALYZER_NAMING } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_NAMING } from '../core/scoring/dimension-literals';
 import { camelToSnake } from '../core/constants';
 import { hasTransientJargon } from './naming-path-helper';
 import type { NamingOptions } from './naming';

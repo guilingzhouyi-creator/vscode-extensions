@@ -19,9 +19,9 @@
 
 import type { Issue } from '../types';
 import type { QualityDimension } from './scoringTypes';
-import type { PrimaryQualityPillar } from './eightPillarModel';
-import type { IssueReach } from './riskWeightModel';
-import { mapRuleToPrimaryPillar, REACH_FACTORS } from './riskWeightModel';
+import type { PrimaryQualityPillar } from './eight-pillar-model';
+import type { IssueReach } from './risk-weight-model';
+import { mapRuleToPrimaryPillar, REACH_FACTORS } from './risk-weight-model';
 import { THEORETICAL_SCORE_CEILING } from './scorer-formulas';
 export { THEORETICAL_SCORE_CEILING as DEFAULT_STATIC_SCORE_CEILING } from './scorer-formulas';
 /** Minimum theoretical floor bound for static quality scoring (-100.0). */

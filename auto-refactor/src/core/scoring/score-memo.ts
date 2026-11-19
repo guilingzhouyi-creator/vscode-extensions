@@ -17,7 +17,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Issue } from '../types';
-import type { FileQualityScore } from './hierarchicalScorer';
+import type { FileQualityScore } from './hierarchical-scorer';
 /** Bump when a change alters what `scoreFileQuality` returns for the same inputs. */
 export const SCORE_MEMO_VERSION = 1;
 

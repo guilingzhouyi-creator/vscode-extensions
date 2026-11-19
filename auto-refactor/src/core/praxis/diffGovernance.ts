@@ -26,7 +26,7 @@ import {
     DefaultPraxisRollbackGatekeeper,
     DefaultPraxisThresholdPolicy,
 } from './defaults';
-import { SemanticPraxisContextEnricher } from './semanticEnricher';
+import { SemanticPraxisContextEnricher } from './semantic-enricher';
 import { SemanticGraph } from '../semantic/semanticGraph';
 import { defaultPyramidEvaluator } from '../rules/universal-hierarchy/layer1Evaluator';
 import { defaultPerformanceEvaluator } from '../rules/universal-hierarchy/performanceRules';
@@ -34,7 +34,7 @@ import { defaultDataArchitectureEvaluator } from '../intelligence/dataArchitectu
 import { defaultTestModernityEvaluator, isTestFilePath } from '../intelligence/testModernity';
 import { defaultSemanticAdapterRegistry } from '../semantic/adapters/registry';
 import { defaultMetaArchitectureEvaluator, SemanticArchitectureGraph } from '../architecture';
-import { evaluatePatchQuality, type PatchQualityResult } from '../scoring/patchQuality';
+import { evaluatePatchQuality, type PatchQualityResult } from '../scoring/patch-quality';
 import { computeDetailedHunks } from '../diff/edit-diff';
 import {
     buildThreeTierTopologicalDiff,

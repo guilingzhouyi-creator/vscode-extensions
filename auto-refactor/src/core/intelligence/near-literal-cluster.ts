@@ -22,7 +22,7 @@ import {
     classifyLiteral,
     SEMANTIC_KIND_URL,
     SEMANTIC_KIND_FILE_PATH,
-} from '../governance/semanticLiterals';
+} from '../governance/semantic-literals';
 import { locN } from '../../utils/normalized';
 import { ConstantsMessages } from '../messages/constants';
 

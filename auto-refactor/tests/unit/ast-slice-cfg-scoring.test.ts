@@ -18,10 +18,10 @@ import {
     getRawNativeBinding,
 } from '../../src/core/native/native-bridge';
 import { DocsAnalyzer } from '../../src/analyzers/docs';
-import { ASTSliceExtractor } from '../../src/core/router/sliceExtractor';
-import { extractASTSlices } from '../../src/core/ast/sliceExtractor';
+import { ASTSliceExtractor } from '../../src/core/router/slice-extractor';
+import { extractASTSlices } from '../../src/core/ast/slice-extractor';
 import { CfgBuilder } from '../../src/core/cfg/cfg-builder';
-import { synthesizeEightPillars } from '../../src/core/scoring/eightPillarModel';
+import { synthesizeEightPillars } from '../../src/core/scoring/eight-pillar-model';
 import { computeSecurityCeiling } from '../../src/core/scoring/scorer-formulas';
 import { synthesizeStaticQualityVector } from '../../src/core/scoring/static-quality-model';
 import { parseCalibrationCorpus } from '../../src/core/scoring/calibration-corpus';

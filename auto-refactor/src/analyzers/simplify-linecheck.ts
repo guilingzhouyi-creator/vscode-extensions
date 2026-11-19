@@ -15,7 +15,7 @@
  *   when the heuristic is highly confident.
  */
 import { SEVERITY_INFO, type Issue, type AgentActionType } from '../core/types';
-import { ANALYZER_SIMPLIFY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SIMPLIFY } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import {

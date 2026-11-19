@@ -57,7 +57,7 @@ import {
     ANALYZER_VSCODE_EXTENSION,
     ANALYZER_TOKEN_DENSITY,
     DIMENSION_CODE_SECURITY,
-} from './dimensionLiterals';
+} from './dimension-literals';
 import type { QualityDimension } from './scoringTypes';
 
 /**

@@ -18,7 +18,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { synthesizeNativeGovernance } from '../../../src/core/reporting/post-scan-enrichment';
-import { scoreFileQuality } from '../../../src/core/scoring/hierarchicalScorer';
+import { scoreFileQuality } from '../../../src/core/scoring/hierarchical-scorer';
 
 const FILE_BODY = [
     'export function alpha(value: number): number {',

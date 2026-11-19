@@ -35,7 +35,7 @@ import {
     applyIssueDeductions,
     applyMetricDeductions,
     type IssueDeductionOptions,
-} from './dimensionDeductions';
+} from './dimension-deductions';
 import { evaluateTechnicalDebtAssessment } from './technical-debt-ratio';
 import { ArchetypeWeightTuner } from './archetype-weight-tuner';
 import { resolveScoringConfig } from './scoring-parameters';

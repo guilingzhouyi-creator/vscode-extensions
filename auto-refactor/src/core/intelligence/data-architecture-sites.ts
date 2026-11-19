@@ -16,7 +16,7 @@
  */
 
 import type { Issue, SemanticEvidenceStep, SemanticReviewDetail } from '../types';
-import { isToolOrTestScript } from '../governance/pathScope';
+import { isToolOrTestScript } from '../governance/path-scope';
 import { REGEX } from '../constants';
 
 const DEFAULT_RULE_VERSION = '1.0.0';

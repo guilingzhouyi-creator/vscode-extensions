@@ -15,17 +15,17 @@
  *     importing internal rule files, so rules can move without breaking callers.
  */
 export * from './types';
-export * from './languageProfiles';
+export * from './language-profiles';
 export * from './registry';
 export * from './rules/standardization';
-export * from './rules/fileStructure';
-export * from './rules/codeLogic';
-export * from './rules/typeSystem';
-export * from './rules/exceptionSafety';
-export * from './rules/debugLogging';
+export * from './rules/file-structure';
+export * from './rules/code-logic';
+export * from './rules/type-system';
+export * from './rules/exception-safety';
+export * from './rules/debug-logging';
 export * from './rules/performance';
 export * from './rules/maintainability';
-export * from './rules/compressionBounds';
+export * from './rules/compression-bounds';
 export * from './repo-archetype';
 export * from './gate-scaffold';
 export * from './gate-governance';

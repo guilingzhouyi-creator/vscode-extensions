@@ -19,7 +19,7 @@ import {
     ANALYZER_ARCHITECTURE,
     RULE_ARCH_ROL_001,
     RULE_ARCH_ROL_002,
-} from '../scoring/dimensionLiterals';
+} from '../scoring/dimension-literals';
 
 /**
  * 8 Canonical File Taxonomy Ontology Roles.

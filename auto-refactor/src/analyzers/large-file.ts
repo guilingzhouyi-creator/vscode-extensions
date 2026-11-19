@@ -38,7 +38,7 @@ import {
 } from '../core/intelligence/zone-partitioner';
 import { isConstantDefinitionFile } from '../core/intelligence/constant-identity';
 import { evaluateTokenDensityBand } from '../core/intelligence/payload-density';
-import { computeEffectiveCodeDensity } from '../core/scoring/effectiveDensity';
+import { computeEffectiveCodeDensity } from '../core/scoring/effective-density';
 import {
     RULE_VOL_ELOC_001 as RULE_VOL_ELOC,
     RULE_VOL_LOC_001 as RULE_VOL_LOC,

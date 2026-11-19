@@ -44,11 +44,11 @@ export interface L2EntryRecord {
     fm?: number;
     fs?: number;
     symbols?: {
-        definitions: import('./intelligence/symbolIndex').SymbolDefinition[];
-        references: import('./intelligence/symbolIndex').SymbolReference[];
+        definitions: import('./intelligence/symbol-index').SymbolDefinition[];
+        references: import('./intelligence/symbol-index').SymbolReference[];
     };
-    literals?: import('./intelligence/literalIndex').LiteralOccurrence[];
-    loopSites?: import('./intelligence/semanticComplexity').LoopSite[];
+    literals?: import('./intelligence/literal-index').LiteralOccurrence[];
+    loopSites?: import('./intelligence/semantic-complexity').LoopSite[];
     graphEdges?: import('./dependency-graph').ModuleGraphFileSummary;
     rawPr50Slice?: Buffer;
     decoded?: boolean;

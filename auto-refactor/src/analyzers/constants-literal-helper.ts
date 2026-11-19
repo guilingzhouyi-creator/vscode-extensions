@@ -12,7 +12,7 @@
 import type { AnalyzerContext, Issue } from '../core/types';
 import type { LiteralRecord } from '../core/diff/incremental-state';
 import { locN } from '../utils/normalized';
-import { classifyLiteral } from '../core/governance/semanticLiterals';
+import { classifyLiteral } from '../core/governance/semantic-literals';
 import {
     formatConstantDeclarationSuggestion,
     isConstantDefinitionFile,

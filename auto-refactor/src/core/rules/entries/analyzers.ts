@@ -33,7 +33,7 @@ import {
     RULE_SIM_ARGS_001,
     RULE_SIM_ARGS_002,
     RULE_CMT_HDR_004,
-} from '../../scoring/dimensionLiterals';
+} from '../../scoring/dimension-literals';
 import { ANALYZER_MODERN_RULES } from './analyzers-modern';
 import { ANALYZER_HYGIENE_RULES } from './analyzers-hygiene';
 

@@ -14,7 +14,7 @@
  *   clean line limits (<= 100 columns) and returns structured findings.
  */
 
-import { RULE_NAM_DEC_001 } from '../scoring/dimensionLiterals';
+import { RULE_NAM_DEC_001 } from '../scoring/dimension-literals';
 import { splitIdentifierTokens } from '../naming/case-converter';
 
 export { splitIdentifierTokens };

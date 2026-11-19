@@ -13,8 +13,8 @@
 
 import type { Issue, Severity } from '../types';
 import { SEVERITY_WARNING, SEVERITY_ERROR } from '../types';
-import { ANALYZER_ARCHITECTURE } from '../scoring/dimensionLiterals';
-import { FORBIDDEN_HEADLESS_IMPORTS } from '../intelligence/semanticArchitecture';
+import { ANALYZER_ARCHITECTURE } from '../scoring/dimension-literals';
+import { FORBIDDEN_HEADLESS_IMPORTS } from '../intelligence/semantic-architecture';
 import type { SemanticArchitectureEdge, SemanticArchitectureNode } from './types';
 
 const DEFAULT_LINE_END_COL = 80;

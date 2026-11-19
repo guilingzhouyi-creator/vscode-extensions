@@ -16,11 +16,11 @@
 
 export * from './contracts';
 export * from './defaults';
-export * from './semanticEnricher';
+export * from './semantic-enricher';
 export * from './diffGovernance';
-export * from './multiAgentGovernance';
+export * from './multi-agent-governance';
 export * from './sliceAuditService';
-export * from './trajectoryLearningService';
+export * from './trajectory-learning-service';
 export * from './presentation';
 export * from './feedback-adaptive-supervisor';
 export * from './client';

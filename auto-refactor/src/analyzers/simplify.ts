@@ -30,7 +30,7 @@ import type {
 } from '../core/types';
 import type { DefectTaxonomyCategory } from '../core/governance/standard-terminology';
 import { SEVERITY_WARNING } from '../core/types';
-import { ANALYZER_SIMPLIFY } from '../core/scoring/dimensionLiterals';
+import { ANALYZER_SIMPLIFY } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import type { NormalizedNode } from '../core/ast/multilang';
 import { NodeKind } from '../core/ast/multilang';

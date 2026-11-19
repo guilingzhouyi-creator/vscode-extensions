@@ -48,7 +48,7 @@ import { ALL_QUALITY_DIMENSIONS } from './core/scoring/scoringTypes';
 import { evaluateCompositeGate, type GateStage } from './core/praxis/composite-quality-gate';
 import { CacheStore } from './core/cache';
 import { daemonCommand } from './cli/daemonCmd';
-import { runSelfTestCommand } from './cli/selfTestCmd';
+import { runSelfTestCommand } from './cli/self-test-cmd';
 import { reviewCommand } from './cli/review-cmd';
 import { handleFixWorkflow } from './cli/fix-cmd';
 import { trajectoryCommand } from './cli/trajectory-cmd';

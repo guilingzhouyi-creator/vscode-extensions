@@ -18,7 +18,7 @@
  *   throwing; state is process-lifetime memory only, never persisted, so callers must replay
  *   review memory (as api.getChangeTrajectory does) or call clear() to avoid stale growth.
  */
-import { AnomalyDetector } from './anomalyDetector';
+import { AnomalyDetector } from './anomaly-detector';
 import type {
     FileChangeTrajectory,
     FileRevision,

@@ -18,11 +18,11 @@
  */
 
 import type { CallGraph } from '../intelligence/callGraph';
-import type { CallChainImpactTracer } from '../intelligence/callChainImpactTracer';
-import { defaultCallChainImpactTracer } from '../intelligence/callChainImpactTracer';
+import type { CallChainImpactTracer } from '../intelligence/call-chain-impact-tracer';
+import { defaultCallChainImpactTracer } from '../intelligence/call-chain-impact-tracer';
 import { createCallGraphReferenceResolver } from '../intelligence/sparse-reference-resolver';
-import type { ASTSliceExtractor } from '../router/sliceExtractor';
-import { defaultASTSliceExtractor } from '../router/sliceExtractor';
+import type { ASTSliceExtractor } from '../router/slice-extractor';
+import { defaultASTSliceExtractor } from '../router/slice-extractor';
 import type { SparseMoEGateRouter } from '../router/sparseMoEGate';
 import { defaultSparseMoEGateRouter } from '../router/sparseMoEGate';
 import type {

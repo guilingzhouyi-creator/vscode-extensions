@@ -19,7 +19,7 @@ import * as ts from 'typescript';
 import type { Issue } from '../types';
 import { SEVERITY_WARNING } from '../types';
 import { loc } from '../../utils/ast';
-import { ANALYZER_GOVERNANCE } from '../scoring/dimensionLiterals';
+import { ANALYZER_GOVERNANCE } from '../scoring/dimension-literals';
 
 import { isTestFilePath } from '../path';
 

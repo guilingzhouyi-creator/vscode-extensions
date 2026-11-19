@@ -21,7 +21,7 @@ import * as ts from 'typescript';
 import type { Issue } from '../types';
 import { SEVERITY_WARNING } from '../types';
 import { loc } from '../../utils/ast';
-import { ANALYZER_GOVERNANCE } from '../scoring/dimensionLiterals';
+import { ANALYZER_GOVERNANCE } from '../scoring/dimension-literals';
 
 /** Canonical rule identifier for cross-generational fallback chains. */
 export const MOD_FLB_RULE_ID = 'MOD-FLB-001';
