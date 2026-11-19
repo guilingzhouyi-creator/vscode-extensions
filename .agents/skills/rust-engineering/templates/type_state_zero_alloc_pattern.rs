@@ -1,5 +1,5 @@
 //! Module: Fractal Git Industrial Rust Pattern Template
-//! File Path: .agents/skills/rust-engineering/templates/type-state-zero-alloc-pattern.rs
+//! File Path: .agents/skills/rust-engineering/templates/type_state_zero_alloc_pattern.rs
 //! Architecture Role: Reference scaffolding demonstrating Sealed Type-State machines,
 //!   transparent Newtypes, zero-transient-allocation buffer reuse, and formal safety proofs.
 //! Dependencies & Triggers: Depends on std::marker::PhantomData, std::sync::atomic, thiserror;

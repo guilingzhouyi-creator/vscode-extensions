@@ -44,6 +44,6 @@ pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```
 
 - [rust-advanced-patterns.md](references/rust-advanced-patterns.md): Type-State/Sealed/Newtype, `BufferPool`, SWAR/BCE, CAS orderings, `RSM-*` rewrites & FFI `catch_unwind`.
-- [type-state-zero-alloc-pattern.rs](templates/type-state-zero-alloc-pattern.rs): `#[repr(transparent)]`, Sealed Trait, Type-State, `#[must_use]`, `thiserror` & 3-part `// SAFETY:` scaffold.
+- [type_state_zero_alloc_pattern.rs](templates/type_state_zero_alloc_pattern.rs): `#[repr(transparent)]`, Sealed Trait, Type-State, `#[must_use]`, `thiserror` & 3-part `// SAFETY:` scaffold.
 - [validate-rust-conformance.js](scripts/validate-rust-conformance.js): Static Rust conformance guard with `runSelfProbes()`.
 - [fractal-git-dev](../fractal-git-dev/SKILL.md) · [algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md): 10-crate topology & hot-path operator patterns.

@@ -1,5 +1,5 @@
 //! Module: Taxis Cell Virtual Worktree — Lock-Free CAS Snapshot Transaction Skeleton
-//! File Path: .agents/skills/fractal-git-dev/templates/cell-cas-transaction-skeleton.rs
+//! File Path: .agents/skills/fractal-git-dev/templates/cell_cas_transaction_skeleton.rs
 //! Architecture Role: Reference template demonstrating Type-State Cell transactions, epoch-guarded
 //!   lock-free CAS pointer promotion (FGT-LCK-001 / FGT-CAS-001), and zero-allocation buffer reuse.
 //! Dependencies & Triggers: Depends on std::marker::PhantomData, std::sync::atomic, thiserror;

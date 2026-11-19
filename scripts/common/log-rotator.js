@@ -87,7 +87,7 @@ function resolveLogGroupKey(fileName) {
  *
  * @param {string} tmpPath - Temporary file path to unlink.
  */
-function safeUnlinkTmp(tmpPath) {
+function safeUnlinkStagedFile(tmpPath) {
   try {
     if (fs.existsSync(tmpPath)) {
       fs.unlinkSync(tmpPath);
@@ -114,7 +114,7 @@ function writeAtomicFileSync(filePath, content, encoding = UTF8) {
     fs.writeFileSync(tmpPath, content, encoding);
     fs.renameSync(tmpPath, filePath);
   } catch (err) {
-    safeUnlinkTmp(tmpPath);
+    safeUnlinkStagedFile(tmpPath);
     throw err;
   }
 }
@@ -206,7 +206,7 @@ function collectAuditLogEntries(targetDir) {
           continue;
         }
         if (name.endsWith('.tmp') && Date.now() - stat.mtimeMs > 600000) {
-          safeUnlinkTmp(fullPath);
+          safeUnlinkStagedFile(fullPath);
           continue;
         }
         entries.push({

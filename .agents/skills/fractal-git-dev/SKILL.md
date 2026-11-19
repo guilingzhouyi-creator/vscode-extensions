@@ -48,4 +48,4 @@ pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```
 
 - [crate-topology-and-plumbing-protocol.md](references/crate-topology-and-plumbing-protocol.md): 10-crate boundaries, `Oid`/Plumbing frames, windowed pack & CCD v2 poset math.
-- [cell-cas-transaction-skeleton.rs](templates/cell-cas-transaction-skeleton.rs): Lock-free CAS promotion, epoch ABA guard & atomic rollback scaffold.
+- [cell_cas_transaction_skeleton.rs](templates/cell_cas_transaction_skeleton.rs): Lock-free CAS promotion, epoch ABA guard & atomic rollback scaffold.
