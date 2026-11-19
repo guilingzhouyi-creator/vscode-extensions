@@ -6,7 +6,7 @@
     ],
     "exclude": [
         "src/i18n/**",
-        "src/presentation/dashboardTemplate.ts",
+        "src/presentation/dashboard-template.ts",
         "src/presentation/dashboard-*.ts",
         "src/presentation/container-queries.ts"
     ],
@@ -115,7 +115,7 @@
             "reason": "多周趋势窗口化聚合（O(weeks*7) 查表）为性能优化后的形态（v0.4.7 CHANGELOG），拆分会破坏窗口粗筛结构"
         },
         {
-            "matchFile": "src/persistence/JournalStorageProvider.ts",
+            "matchFile": "src/persistence/journal-storage-provider.ts",
             "matchAnalyzer": "governance",
             "matchRule": "GOV-PRF-001",
             "downgradeTo": "info",

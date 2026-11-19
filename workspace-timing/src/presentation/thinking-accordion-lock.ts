@@ -7,7 +7,7 @@
  * Exit Semantics & Design Rationale: Strict finite state machine guaranteeing viewport layout stability during active streaming while preserving user folding autonomy post-analysis
  */
 
-import zhCN from '../i18n/zh-CN';
+import zhCN from '../i18n/zh-cn';
 import en from '../i18n/en';
 
 export interface ThinkingAccordionState {

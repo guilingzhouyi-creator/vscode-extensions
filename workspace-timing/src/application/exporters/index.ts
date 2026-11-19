@@ -8,17 +8,17 @@
  */
 
 import type { ReadonlyTimingData, WorkspaceTimingData } from '../../domain/models';
-import { TimeAggregator } from '../../domain/TimeAggregator';
-import { CsvExporter } from './CsvExporter';
-import { AggregatedCsvExporter } from './AggregatedCsvExporter';
-import { ReportExporter, type ReportKind } from './ReportExporter';
+import { TimeAggregator } from '../../domain/time-aggregator';
+import { CsvExporter } from './csv-exporter';
+import { AggregatedCsvExporter } from './aggregated-csv-exporter';
+import { ReportExporter, type ReportKind } from './report-exporter';
 import { buildWeeklyTrendEntries } from '../dashboard-data-assembler';
 import { log, LogLevel } from '../../integration/logger';
 
-export { CsvExporter } from './CsvExporter';
-export { AggregatedCsvExporter } from './AggregatedCsvExporter';
-export { ReportExporter } from './ReportExporter';
-export type { ReportKind } from './ReportExporter';
+export { CsvExporter } from './csv-exporter';
+export { AggregatedCsvExporter } from './aggregated-csv-exporter';
+export { ReportExporter } from './report-exporter';
+export type { ReportKind } from './report-exporter';
 
 const DEFAULT_REPORT_TREND_WEEKS = 4;
 

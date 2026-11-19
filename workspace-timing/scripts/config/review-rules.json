@@ -305,7 +305,7 @@
         ],
         "mayImportExternal": [
           "src/integration/logger",
-          "src/cache/IJournalStore"
+          "src/cache/i-journal-store"
         ],
         "externalModules": [
           "vscode",
@@ -372,7 +372,7 @@
         ]
       }
     },
-    "matchingSemantics": "mayImportExternal 条目：'src/x/*' 前缀匹配文件；'src/integration/logger' 精确文件；'i18n'（无/无*）整层匹配。persistence→src/cache/IJournalStore 为依赖倒置端口实现（消费方接口），属许可的例外。"
+    "matchingSemantics": "mayImportExternal 条目：'src/x/*' 前缀匹配文件；'src/integration/logger' 精确文件；'i18n'（无/无*）整层匹配。persistence→src/cache/i-journal-store 为依赖倒置端口实现（消费方接口），属许可的例外。"
   },
   "hardcode": {
     "magicNumber": {
@@ -380,7 +380,7 @@
       "exemptPaths": [
         "src/domain/",
         "src/presentation/container-queries.ts",
-        "src/presentation/dashboardTemplate.ts",
+        "src/presentation/dashboard-template.ts",
         "src/presentation/dashboard-script.ts",
         "src/presentation/dashboard-base-styles.ts",
         "src/presentation/dashboard-chart-styles.ts",
@@ -399,7 +399,7 @@
       ],
       "exemptPaths": [
         "src/presentation/container-queries.ts",
-        "src/presentation/dashboardTemplate.ts",
+        "src/presentation/dashboard-template.ts",
         "src/presentation/dashboard-script.ts",
         "src/presentation/dashboard-base-styles.ts",
         "src/presentation/dashboard-chart-styles.ts"

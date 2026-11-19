@@ -19,11 +19,11 @@ import {
     DEFAULT_WEEKLY_LIMIT_HOURS,
     DEFAULT_RAW_RETENTION_DAYS,
 } from '../domain/models';
-import { TimeAggregator, type WeeklySummary } from '../domain/TimeAggregator';
+import { TimeAggregator, type WeeklySummary } from '../domain/time-aggregator';
 import type { DashboardData, DailyDetail, WeeklyTrendEntry } from '../domain/dashboard-types';
 import { DEFAULT_HEATMAP_WEEKS, DEFAULT_TREND_WEEKS, ISO_DATE_MD_START } from '../domain/constants-chart';
 import { currentLocale } from '../i18n/index';
-import type { GlobalSnapshot } from './GlobalAggregator';
+import type { GlobalSnapshot } from './global-aggregator';
 
 /** 入参聚合上下文：隔离外部对象直接传入，显式声明依赖字段 */
 export interface AssembleContext {

@@ -16,7 +16,7 @@ const {
   recycleSessions,
   recycleIdleSessions,
 } = require('../../out/domain/history-folder.js');
-const { TimeAggregator } = require('../../out/domain/TimeAggregator.js');
+const { TimeAggregator } = require('../../out/domain/time-aggregator.js');
 const { setLogLevel, LogLevel } = require('../../out/integration/logger.js');
 const { withFixedNow } = require('../fixtures/fakes.js');
 

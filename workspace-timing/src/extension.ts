@@ -16,42 +16,42 @@ import {
 } from 'vscode';
 
 // Domain
-import { TimerEngine } from './domain/TimerEngine';
+import { TimerEngine } from './domain/timer-engine';
 import { LogLevel, setLogLevel, log, addLogSink } from './integration/logger';
 
 // Cache
-import { JournalWriter } from './cache/JournalWriter';
+import { JournalWriter } from './cache/journal-writer';
 
 // Persistence
-import { WorkspaceStateProvider } from './persistence/WorkspaceStateProvider';
-import { FileStorageProvider } from './persistence/FileStorageProvider';
-import { JournalStorageProvider } from './persistence/JournalStorageProvider';
-import { StorageCoordinator } from './persistence/StorageCoordinator';
+import { WorkspaceStateProvider } from './persistence/workspace-state-provider';
+import { FileStorageProvider } from './persistence/file-storage-provider';
+import { JournalStorageProvider } from './persistence/journal-storage-provider';
+import { StorageCoordinator } from './persistence/storage-coordinator';
 
 // Application
-import { TimerOrchestrator } from './application/TimerOrchestrator';
-import { SessionManager } from './application/SessionManager';
-import { DisableManager } from './application/DisableManager';
-import { Scheduler } from './application/Scheduler';
-import { RecoveryService } from './application/RecoveryService';
+import { TimerOrchestrator } from './application/timer-orchestrator';
+import { SessionManager } from './application/session-manager';
+import { DisableManager } from './application/disable-manager';
+import { Scheduler } from './application/scheduler';
+import { RecoveryService } from './application/recovery-service';
 
 // Presentation
-import { StatusBarController } from './presentation/StatusBarController';
-import { CommandRegistrar } from './presentation/CommandRegistrar';
-import { DashboardPanel } from './presentation/DashboardPanel';
-import { GlobalStorageProvider } from './persistence/GlobalStorageProvider';
-import { GlobalAggregator } from './application/GlobalAggregator';
-import { TimeBasedCacheStrategy } from './cache/ICacheStrategy';
+import { StatusBarController } from './presentation/status-bar-controller';
+import { CommandRegistrar } from './presentation/command-registrar';
+import { DashboardPanel } from './presentation/dashboard-panel';
+import { GlobalStorageProvider } from './persistence/global-storage-provider';
+import { GlobalAggregator } from './application/global-aggregator';
+import { TimeBasedCacheStrategy } from './cache/i-cache-strategy';
 import { normalizeWorkspaceId } from './domain/global-types';
 import {
     createDashboardMessageHandler,
     type MessageRouterContext,
-} from './presentation/dashboardMessages';
+} from './presentation/dashboard-messages';
 import { init as initI18n } from './i18n/index';
 
 // Integration
-import { ConfigWatcher, readTimingConfig } from './integration/ConfigWatcher';
-import { ActivityWatcher } from './integration/ActivityWatcher';
+import { ConfigWatcher, readTimingConfig } from './integration/config-watcher';
+import { ActivityWatcher } from './integration/activity-watcher';
 
 const LOG_ACTIVATING = 'WorkspaceTiming: activating...';
 const LOG_NO_WORKSPACE = 'WorkspaceTiming: no workspace folder, running in degraded mode';

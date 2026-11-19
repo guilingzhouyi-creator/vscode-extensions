@@ -74,7 +74,7 @@ for (const file of files) {
             }
             const cjk = lineText.match(/['"`][^'"`]*[\u4e00-\u9fff]+[^'"`]*['"`]/);
             if (cjk) {
-                push('HC-CJK-LITERAL', 'warning', 'presentation 层出现内联中文字面量（应经 i18n 词条）', '迁移到 src/i18n/zh-CN.ts 与 en.ts 双语词条');
+                push('HC-CJK-LITERAL', 'warning', 'presentation 层出现内联中文字面量（应经 i18n 词条）', '迁移到 src/i18n/zh-cn.ts 与 en.ts 双语词条');
             }
         }
 
