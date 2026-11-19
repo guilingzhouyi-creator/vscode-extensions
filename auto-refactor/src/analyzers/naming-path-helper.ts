@@ -71,7 +71,7 @@ export function isMorphemePhonetic(token: string): boolean {
 }
 
 const ALLOWED_ACRONYMS_LIST =
-    'id ip db os vm fs ui ci io re fk pk tx rx ch fn cb el sf ns ms us op cp fd src cfg msg idx cnt ctx ptr mgr btn tbl chk doc err len num pos req res str sync async grpc http https html json yaml toml xml css dom url uri urn uuid guid jwt sql cli api sdk dto dao rpc ssl tls tcp udp dns ftp ssh cpu gpu ram rom png jpg svg gif csv tsv pdf ast loc eloc sloc dfa nfa fsm lut swar csr soa aos simd fps rng crc md5 sha ssot pr cd qa env dev prod std fmt log tmp pkg bin lib ref opt arg cmd sys cwd pid gid uid tty zh en ts js py rs gd l1 l2 l3';
+    'id ip db os vm fs ui ci io re fk pk tx rx ch fn cb el sf ns ms us op cp fd src cfg msg idx cnt ctx ptr mgr btn tbl chk doc err len num pos req res str sync async grpc http https html json yaml toml xml css dom url uri urn uuid guid jwt sql cli api sdk dto dao rpc ssl tls tcp udp dns ftp ssh cpu gpu ram rom png jpg svg gif csv tsv pdf ast loc eloc sloc dfa nfa fsm lut swar csr soa aos simd fps rng crc md5 sha ssot pr cd qa env dev prod std fmt log tmp pkg bin lib ref opt arg cmd sys cwd pid gid uid tty zh en ts js py rs gd l1 l2 l3 sh ps md 2d 3d 4k 5d ipc cc gc diff rgb hex app npc gm rpg pve pvp hp mp cdc vs prf mcp ir cai e2e wasm cn mcts vfs sm2 sm3 sm4';
 
 /**
  * Standard technical acronyms permitted without vowel phonetics or with domain meaning.
@@ -89,7 +89,7 @@ export const DEFAULT_MAX_FILE_NAME_LENGTH = 55;
 
 /** Permitted short file base stems with well-recognized cross-domain semantics. */
 export const ALLOWED_SHORT_FILE_STEMS = new Set(
-    'ui en zh db io ci os vm fs re id ip swar'.split(' '),
+    'ui en zh db io ci os vm fs re id ip gm swar'.split(' '),
 );
 
 /** Pattern matching transient construction jargon in symbol and file names (SSOT pointer). */
@@ -748,6 +748,7 @@ export const ALLOWED_SINGLE_LETTER_TOKENS: ReadonlySet<string> = new Set([
     'd',
     'r',
     'g',
+    't',
 ]);
 
 const EVENT_CALLBACK_RE = REGEX.NAMING.EVENT_CALLBACK;

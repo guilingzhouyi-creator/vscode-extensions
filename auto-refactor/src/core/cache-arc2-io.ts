@@ -46,7 +46,7 @@ const Arc2SyncFsBarrier = {
     truncateSync: (filePath: string, len: number): void => fs['truncateSync'](filePath, len),
 };
 
-const NOOP_L2_ENTRY = (_entry: L2EntryRecord): void => {};
+const noopL2Entry = (_entry: L2EntryRecord): void => {};
 
 function readArc2StoreGenerationSync(storePath: string): number {
     if (!SyncIoBarrier.exists(storePath)) return 0;
@@ -269,7 +269,7 @@ function tryAppendExistingWalSync(
     if (!SyncIoBarrier.exists(walPath)) return false;
     try {
         const walBuf = SyncIoBarrier.readBytes(walPath);
-        const loaded = loadArc2L2Container(walBuf, NOOP_L2_ENTRY, true);
+        const loaded = loadArc2L2Container(walBuf, noopL2Entry, true);
         if (!loaded || !isWalAlignedWithStore(loaded.header.storeGeneration, storeGeneration)) {
             return false;
         }
@@ -346,7 +346,7 @@ async function tryAppendExistingWalAsync(
     if (!SyncIoBarrier.exists(walPath)) return false;
     try {
         const walBuf = await fs.promises.readFile(walPath);
-        const loaded = loadArc2L2Container(walBuf, NOOP_L2_ENTRY, true);
+        const loaded = loadArc2L2Container(walBuf, noopL2Entry, true);
         if (!loaded || !isWalAlignedWithStore(loaded.header.storeGeneration, storeGeneration)) {
             return false;
         }

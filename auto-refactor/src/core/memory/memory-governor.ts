@@ -100,7 +100,7 @@ export class MemoryGovernor {
     public constructor(options?: MemoryGovernorOptions) {
         this.softHeapLimitMb = options?.softHeapLimitMb ?? DEFAULT_SOFT_HEAP_MB;
         this.hardHeapLimitMb = options?.hardHeapLimitMb ?? DEFAULT_HARD_HEAP_MB;
-        this.softRssLimitMb = options?.softRssLimitMb ?? DEFAULT_SOFT_Rss_MB();
+        this.softRssLimitMb = options?.softRssLimitMb ?? DEFAULT_SOFT_RSS_MB;
         this.hardRssLimitMb = options?.hardRssLimitMb ?? DEFAULT_HARD_RSS_MB;
     }
 
@@ -221,10 +221,6 @@ export class MemoryGovernor {
             return 0;
         }
     }
-}
-
-function DEFAULT_SOFT_Rss_MB(): number {
-    return DEFAULT_SOFT_RSS_MB;
 }
 
 /** Global shared singleton MemoryGovernor instance for auto-refactor runtime. */

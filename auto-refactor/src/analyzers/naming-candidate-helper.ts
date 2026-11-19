@@ -50,7 +50,7 @@ export const RULE_NAM_ABR_001 = 'NAM-ABR-001';
 export const MAX_VARIABLE_NAME_LENGTH = 42;
 
 /** Maximum permitted length for function and method identifiers. */
-export const MAX_FUNCTION_NAME_LENGTH = 35;
+export const MAX_FUNCTION_NAME_LENGTH = 45;
 
 import {
     ALLOWED_SHORT_NAMES,

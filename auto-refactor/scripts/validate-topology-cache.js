@@ -97,7 +97,7 @@ async function testSinglePointInvalidationWithoutSignatureChange() {
   console.log('  ✔ Signature-invariant change safely isolates invalidation to modified file');
 }
 
-async function testTransitiveCascadeInvalidationWithSignatureChange() {
+async function testTransitiveSignatureCascadeInvalidation() {
   console.log('\n3. Testing transitive cascade invalidation with signature change...');
   const cache = new TopologyCacheManager(50);
 
@@ -181,7 +181,7 @@ async function runAll() {
   console.log('=== Starting Topology Cache Verification Suite ===\n');
   await testBasicHitAndL2Promotion();
   await testSinglePointInvalidationWithoutSignatureChange();
-  await testTransitiveCascadeInvalidationWithSignatureChange();
+  await testTransitiveSignatureCascadeInvalidation();
   await testTelemetryMetrics();
   console.log('\n=== All Topology Cache tests passed successfully! ===');
 }

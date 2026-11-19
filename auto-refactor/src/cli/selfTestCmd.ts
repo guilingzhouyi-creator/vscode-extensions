@@ -75,7 +75,7 @@ const FIXTURE_OVERSIZED_FUNCTIONS = 260;
  * lines per function, one of them a conditional, so the module is dense enough for the volume
  * rules and still cheap enough to parse inside the self-test budget.
  */
-const FIXTURE_OVERSIZED_BODY = (index: number): string =>
+const buildOversizedFixtureBody = (index: number): string =>
     `export function task_${index}(value: number): number {\n` +
     `  if (value > ${index}) {\n    return value - 1;\n  }\n  return value + 1;\n}\n`;
 
@@ -234,7 +234,7 @@ function buildFixtures(): { files: FixtureFile[]; config: Record<string, unknown
         (_, i) => `  if (x > ${i}) { x = x - 1; }`,
     ).join('\n');
     const oversized = Array.from({ length: FIXTURE_OVERSIZED_FUNCTIONS }, (_, i) =>
-        FIXTURE_OVERSIZED_BODY(i),
+        buildOversizedFixtureBody(i),
     ).join('');
     return {
         files: createFixtureViolationFiles(ifs, oversized),
