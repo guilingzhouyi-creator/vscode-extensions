@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { createIgnoredDirSet } = require('./workspace-walker');
+const { readJsonSafe } = require('./lib/fs-json-utils');
 const {
   LINE_BLANK,
   LINE_COMMENT,
@@ -561,18 +562,6 @@ function applyNumericOption(options, key, value) {
 }
 
 /**
- * Safely reads and parses a JSON file.
- */
-function readJsonSafe(filePath) {
-  if (!fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Searches upwards for project configuration files with volume overrides.
  */
 function findProjectVolumeConfig(targetDir = process.cwd()) {
@@ -782,14 +771,10 @@ const DEFAULT_BASELINE_REL = 'scripts/common/eloc-budget-baseline.json';
  */
 function loadVolumeBaseline(repoRoot) {
   const baselinePath = path.join(repoRoot, DEFAULT_BASELINE_REL);
-  if (!fs.existsSync(baselinePath)) return new Map();
-  try {
-    const parsed = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
-    const entries = Array.isArray(parsed?.frozenOverBudget) ? parsed.frozenOverBudget : [];
-    return new Map(entries.map((e) => [e.file, Number(e.eloc)]));
-  } catch {
-    return new Map();
-  }
+  const parsed = readJsonSafe(baselinePath);
+  if (!parsed) return new Map();
+  const entries = Array.isArray(parsed.frozenOverBudget) ? parsed.frozenOverBudget : [];
+  return new Map(entries.map((e) => [e.file, Number(e.eloc)]));
 }
 
 /**

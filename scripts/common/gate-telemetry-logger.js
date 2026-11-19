@@ -22,6 +22,11 @@ const { execSync } = require('child_process');
 const crypto = require('crypto');
 const { withFileLock } = require('./lib/file-lock');
 const {
+  ensureLogDirectory,
+  writeAtomicFileSync,
+  rotateHistoryLedgerIfNeeded: rotateLedgerFile,
+} = require('./lib/atomic-ledger-io');
+const {
   stripAnsi,
   sanitizePath,
   ensureLf,
@@ -46,17 +51,6 @@ const RECENT_HISTORY_LIMIT = 15;
 const DEFAULT_GIT_REV = '00000000';
 
 /**
- * Ensures the target audit log directory exists.
- *
- * @param {string} logDir - Target directory path
- */
-function ensureLogDirectory(logDir = DEFAULT_LOG_DIR) {
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true });
-  }
-}
-
-/**
  * Resolves current Git short revision with safe fallback.
  *
  * @param {string} rootDir - Workspace root directory
@@ -77,56 +71,16 @@ function getGitRevision(rootDir = path.resolve(__dirname, '..', '..')) {
 }
 
 /**
- * Atomically writes file content using staged temporary swap.
- *
- * @param {string} filePath - Target file path
- * @param {string} content - Text content to write
- */
-function writeAtomicFileSync(filePath, content) {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const tmpPath = `${filePath}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  try {
-    fs.writeFileSync(tmpPath, content, UTF8);
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    if (fs.existsSync(tmpPath)) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // Suppress secondary cleanup error
-      }
-    }
-    throw err;
-  }
-}
-
-/**
  * Rotates history ledger file when line count or byte budget is exceeded.
  *
  * @param {string} ledgerPath - Absolute path to jsonl file
  */
 function rotateHistoryLedgerIfNeeded(ledgerPath) {
-  if (!fs.existsSync(ledgerPath)) return;
-  try {
-    const stat = fs.statSync(ledgerPath);
-    const isOverBytes = stat.size >= MAX_HISTORY_BYTES;
-
-    const raw = fs.readFileSync(ledgerPath, UTF8);
-    const lines = raw.split(/\r?\n/).filter(Boolean);
-    const isOverLines = lines.length > MAX_HISTORY_LINES;
-
-    if (!isOverBytes && !isOverLines) {
-      return;
-    }
-
-    const retained = lines.slice(-RETAIN_HISTORY_LINES);
-    writeAtomicFileSync(ledgerPath, retained.join('\n') + '\n');
-  } catch {
-    // Fail soft without throwing
-  }
+  rotateLedgerFile(ledgerPath, {
+    maxLines: MAX_HISTORY_LINES,
+    retainLines: RETAIN_HISTORY_LINES,
+    maxBytes: MAX_HISTORY_BYTES,
+  });
 }
 
 /**

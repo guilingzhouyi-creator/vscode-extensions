@@ -20,6 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync, execSync } = require('child_process');
 const { buildEloc5dSummary } = require('./lib/workspace-eloc-rollup');
+const { readJsonSafe } = require('./lib/fs-json-utils');
 const { PILLAR2_GUARDS } = require('./run-workspace-guards');
 const {
   getGradeTag, strWidth, makeBar, renderConsoleDashboard, appendGithubStepSummary, buildAgentEnvelope,
@@ -85,21 +86,6 @@ function loadDimDefinitions() {
 }
 
 const DIM_DEFINITIONS = loadDimDefinitions();
-
-/**
- * Safely reads and parses a UTF-8 JSON file on disk.
- *
- * @param {string} filePath - Absolute path to JSON file.
- * @returns {object|null} Parsed JSON object or null when missing/corrupt.
- */
-function readJsonSafe(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch (_) {
-    return null;
-  }
-}
 
 const RULE_CODE_INDICES = Object.freeze([
   12, 19, 26, 13, 20, 40, 21, 27, 22, 23, 28, 41, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,

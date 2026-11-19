@@ -21,6 +21,7 @@ const path = require('path');
 const { execSync } = require('child_process');
 const { evaluateWorkspaceQuant } = require('./evaluate-workspace-quant');
 const { ensureLf, stripAnsi } = require('./gate-failure-contract');
+const { getGradeTag } = require('./lib/audit-summary-renderers');
 const { buildEloc5dSummary, renderEloc5dMarkdown } = require('./lib/workspace-eloc-rollup');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -50,22 +51,8 @@ const BADGE_GLOBAL_ANOMALY = '🔴 存在违规异常';
 const CHAR_FILLED = '█';
 const CHAR_EMPTY = '░';
 
-const GRADE_A_PLUS = 95.0;
 const GRADE_A = 90.0;
-const GRADE_B_PLUS = 85.0;
 const GRADE_B = 80.0;
-const GRADE_C_PLUS = 75.0;
-const GRADE_C = 70.0;
-const GRADE_D = 60.0;
-
-const TAG_A_PLUS = '[A+]';
-const TAG_A = '[A ]';
-const TAG_B_PLUS = '[B+]';
-const TAG_B = '[B ]';
-const TAG_C_PLUS = '[C+]';
-const TAG_C = '[C ]';
-const TAG_D = '[D ]';
-const TAG_F = '[F ]';
 
 const STATUS_EXCELLENT = '✔ 优秀';
 const STATUS_GOOD = '▲ 良好';
@@ -162,18 +149,6 @@ function getProgressBar(score, blocks = PROGRESS_BAR_BLOCKS) {
   const filled = Math.round((safe / SCORE_MAX) * blocks);
   const empty = blocks - filled;
   return CHAR_FILLED.repeat(filled) + CHAR_EMPTY.repeat(empty);
-}
-
-function getGradeTag(score) {
-  const num = Number(score) || 0;
-  if (num >= GRADE_A_PLUS) return TAG_A_PLUS;
-  if (num >= GRADE_A) return TAG_A;
-  if (num >= GRADE_B_PLUS) return TAG_B_PLUS;
-  if (num >= GRADE_B) return TAG_B;
-  if (num >= GRADE_C_PLUS) return TAG_C_PLUS;
-  if (num >= GRADE_C) return TAG_C;
-  if (num >= GRADE_D) return TAG_D;
-  return TAG_F;
 }
 
 function getGradeFromScore(score) {

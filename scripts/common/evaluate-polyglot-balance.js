@@ -21,6 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createIgnoredDirSet } = require('./workspace-walker');
+const { readJsonSafe } = require('./lib/fs-json-utils');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const AUTO_REFACTOR_ROOT = path.join(REPO_ROOT, 'auto-refactor');
@@ -71,21 +72,6 @@ const EXCLUDED_DIRS = createIgnoredDirSet([
   '.refactor-trajectory',
   'coverage',
 ]);
-
-/**
- * Safely parses a JSON file when present on disk.
- *
- * @param {string} filePath - Absolute file path.
- * @returns {object|null} Parsed JSON object or null.
- */
-function readJsonIfExists(filePath) {
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Normalizes a numeric score into [0, 100] with two decimal places, or null when unmeasured.
@@ -163,7 +149,7 @@ function surveyWorkspaceLanguageVolume(rootDir) {
  */
 function readLegacyAuditPolyglotScore(langKey) {
   const latestAuditPath = path.join(REPO_ROOT, '.audit-logs/audit-latest.json');
-  const data = readJsonIfExists(latestAuditPath);
+  const data = readJsonSafe(latestAuditPath);
   return clampMeasuredScore(data?.polyglotBreakdown?.[langKey]?.score);
 }
 
@@ -174,24 +160,24 @@ function readLegacyAuditPolyglotScore(langKey) {
  * @returns {number|null} Score in [0, 100] or null when unmeasured.
  */
 function sampleTypescriptScore(fastMode = false) {
-  const baselineData = readJsonIfExists(BASELINE_PATH);
+  const baselineData = readJsonSafe(BASELINE_PATH);
   let arScore = clampMeasuredScore(
     baselineData?.metrics?.compositeScore ?? baselineData?.compositeScore,
   );
   if (arScore === null) {
-    const aasData = readJsonIfExists(AAS_BASELINE_PATH);
+    const aasData = readJsonSafe(AAS_BASELINE_PATH);
     arScore = clampMeasuredScore(aasData?.health?.score);
   }
 
   const wtLatestPath = path.join(REPO_ROOT, 'workspace-timing/reports/auto-refactor-latest.json');
-  const wtLatestData = readJsonIfExists(wtLatestPath);
+  const wtLatestData = readJsonSafe(wtLatestPath);
   let wtScore = clampMeasuredScore(wtLatestData?.qualityScore?.compositeScore);
   if (wtScore === null) {
     const wtCachePath = path.join(
       REPO_ROOT,
       'workspace-timing/reports/.refactor-cache/report.json',
     );
-    const wtCacheData = readJsonIfExists(wtCachePath);
+    const wtCacheData = readJsonSafe(wtCachePath);
     wtScore = clampMeasuredScore(wtCacheData?.qualityScore?.compositeScore);
   }
 
@@ -211,7 +197,7 @@ function sampleTypescriptScore(fastMode = false) {
  */
 function sampleRustScore(fastMode = false) {
   const fgReportPath = path.join(REPO_ROOT, 'fractal-git/reports/audit-latest.json');
-  const data = readJsonIfExists(fgReportPath);
+  const data = readJsonSafe(fgReportPath);
   if (data) {
     const composite = clampMeasuredScore(data.summary?.compositeScore);
     if (composite !== null) return composite;
@@ -239,12 +225,12 @@ function readCachedPolyglotScore(langKey) {
   }
   if (langKey === 'gdscript' || langKey === 'python') {
     const wgRefactorLatest = path.join(REPO_ROOT, 'WebGames/reports/auto-refactor-latest.json');
-    const wgRefactorData = readJsonIfExists(wgRefactorLatest);
+    const wgRefactorData = readJsonSafe(wgRefactorLatest);
     const wgRefactorScore = clampMeasuredScore(wgRefactorData?.qualityScore?.compositeScore);
     if (wgRefactorScore !== null) return wgRefactorScore;
 
     const wgAuditLatest = path.join(REPO_ROOT, 'WebGames/reports/audit-latest.json');
-    const wgAuditData = readJsonIfExists(wgAuditLatest);
+    const wgAuditData = readJsonSafe(wgAuditLatest);
     const wgAuditScore = clampMeasuredScore(wgAuditData?.summary?.compositeScore);
     if (wgAuditScore !== null) return wgAuditScore;
   }

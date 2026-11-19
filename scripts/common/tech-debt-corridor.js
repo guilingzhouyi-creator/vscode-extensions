@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { ensureLogDirectory } = require('./lib/atomic-ledger-io');
 
 const UTF8 = 'utf8';
 
@@ -112,17 +113,6 @@ const CRITICAL_RULE_IDS = [...STATIC_CRITICAL_RULE_IDS, ...DICTIONARY_TIERS.crit
 
 /** Rule IDs permitted inside the elastic corridor and recorded in the debt ledger. */
 const ELASTIC_RULE_IDS = [...STATIC_ELASTIC_RULE_IDS, ...DICTIONARY_TIERS.elasticRuleIds];
-
-/**
- * Ensures target audit log directory exists.
- *
- * @param {string} logDir - Target directory path
- */
-function ensureLogDirectory(logDir = DEFAULT_LOG_DIR) {
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true });
-  }
-}
 
 /**
  * Reads current active high-risk debt ledger from disk.

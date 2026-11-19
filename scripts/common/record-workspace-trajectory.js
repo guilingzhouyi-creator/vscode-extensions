@@ -17,21 +17,11 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { readJsonSafe: safeReadJson } = require('./lib/fs-json-utils');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAX_RECORD_BYTE_SIZE = 350;
 const DEFAULT_MAX_ROLLING_RUNS = 100;
-
-function safeReadJson(filePath) {
-  if (!fs.existsSync(filePath)) {
-    return null;
-  }
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
-}
 
 const TEN_DIMENSIONS_CONTRACT = require('./ten-dimensions-contract.json');
 const CANONICAL_DIMENSIONS = Object.freeze(

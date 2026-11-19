@@ -23,6 +23,7 @@
 const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { probeWorktree } = require("./lib/fs-json-utils");
 
 const GIT_COMMAND = "git";
 const HOOKS_DIRECTORY = ".githooks";
@@ -79,22 +80,6 @@ function describeGitFailure(result) {
   const detail = result.stderr.trim();
   if (detail.length > 0) return detail;
   return `退出码 ${result.status === null ? "未知" : result.status}`;
-}
-
-/**
- * Detects whether the process runs inside a Git worktree and resolves its root.
- *
- * @param {string} cwd - Directory to probe.
- * @returns {{ok: boolean, root: string}} Probe outcome; `root` is empty when unsupported.
- */
-function probeWorktree(cwd) {
-  const probe = runGit(["rev-parse", "--is-inside-work-tree"], cwd);
-  if (!probe.ok || probe.stdout.trim() !== "true")
-    return { ok: false, root: "" };
-  const topLevel = runGit(["rev-parse", "--show-toplevel"], cwd);
-  const root = topLevel.stdout.trim();
-  if (!topLevel.ok || root.length === 0) return { ok: false, root: "" };
-  return { ok: true, root };
 }
 
 /**
@@ -466,7 +451,7 @@ function main(argv) {
     printUsage();
     return EXIT_USAGE;
   }
-  const worktree = probeWorktree(process.cwd());
+  const worktree = probeWorktree(process.cwd(), runGit);
   if (!worktree.ok) {
     console.warn(
       "▲ WARN install-hooks 当前目录不在 Git 工作树内，跳过钩子自愈",

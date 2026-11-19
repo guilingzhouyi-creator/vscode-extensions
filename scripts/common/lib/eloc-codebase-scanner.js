@@ -17,6 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { createIgnoredDirSet } = require('../workspace-walker');
+const { readJsonSafe: safeReadJson } = require('./fs-json-utils');
 const { evaluateCodeMetrics, isAuditableCodeFile } = require('../evaluate-eloc-budget');
 
 const RUST_EXT = '.rs';
@@ -33,15 +34,6 @@ const DEFAULT_IGNORE_DIRS = createIgnoredDirSet([
 
 function roundTwo(val) {
   return Math.round(Number(val || 0) * 100) / 100;
-}
-
-function safeReadJson(filePath) {
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
 }
 
 function readNdjsonRecords(filePath) {

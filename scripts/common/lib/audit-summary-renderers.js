@@ -29,12 +29,13 @@ const TARGET_WIDTH = 71;
  * @returns {string} Bracketed grade tag (e.g. '[A+]').
  */
 function getGradeTag(score) {
+  const num = Number(score) || 0;
   const thresholds = [
     [95.0, '[A+]'], [90.0, '[A ]'], [85.0, '[B+]'],
     [80.0, '[B ]'], [75.0, '[C+]'], [70.0, '[C ]'], [60.0, '[D ]'],
   ];
   for (const [minScore, tag] of thresholds) {
-    if (score >= minScore) return tag;
+    if (num >= minScore) return tag;
   }
   return '[F ]';
 }
