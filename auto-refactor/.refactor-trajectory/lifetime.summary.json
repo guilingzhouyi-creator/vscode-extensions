@@ -1,33 +1,33 @@
 {
   "weekId": "LIFETIME",
   "startMs": 1791102755050,
-  "endMs": 1794142425483,
-  "totalRuns": 477,
+  "endMs": 1795155634164,
+  "totalRuns": 479,
   "eloc": {
-    "processedTotal": 73745837,
-    "uniqueTotal": 160259,
-    "changedTotal": 1559747,
-    "semanticTotal": 1188831
+    "processedTotal": 74156731,
+    "uniqueTotal": 164261,
+    "changedTotal": 1590839,
+    "semanticTotal": 1212959
   },
   "qed": {
-    "mean": -0.043668,
+    "mean": -0.043486,
     "min": -3.5,
     "max": 0.18,
-    "kMean": -43.668
+    "kMean": -43.486
   },
   "debt": {
-    "totalAdded": 3621,
-    "totalResolved": 10020,
-    "totalRegressions": 124,
-    "netYield": 5.38,
-    "densityYield": 39.93
+    "totalAdded": 3861,
+    "totalResolved": 10111,
+    "totalRegressions": 166,
+    "netYield": 5.15,
+    "densityYield": 38.05
   },
   "meanCompositeScore": 98.93,
-  "gatePassRate": 92.45,
+  "gatePassRate": 92.28,
   "stability": {
-    "zeroRegressionRuns": 456,
-    "zeroRegressionStreak": 7,
-    "semanticPurityRatio": 0.7622,
+    "zeroRegressionRuns": 457,
+    "zeroRegressionStreak": 1,
+    "semanticPurityRatio": 0.7625,
     "uniqueCoverageRatio": 0.0022,
     "scoreFloor": 95.47,
     "scoreCeiling": 99.23
