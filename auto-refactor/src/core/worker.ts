@@ -524,105 +524,6 @@ function executeStreamingAnalyzers(context: StreamingExecutionContext): {
     return { issues, metricCollector };
 }
 
-interface LegacyExecutionContext {
-    legacy: LoadedAnalyzer[];
-    sourceFile: ts.SourceFile | undefined;
-    file: string;
-    content: string;
-    root: NormalizedNode;
-    adapter: LanguageAdapter;
-    config: ScanConfig;
-    lineStats: LineStats;
-}
-
-function executeLegacyAnalyzers(context: LegacyExecutionContext): Issue[] {
-    const { legacy, sourceFile, file, content, root, adapter, config, lineStats } = context;
-    const issues: Issue[] = [];
-    if (!sourceFile) return issues;
-
-    for (const legacyAnalyzer of legacy) {
-        const ctx: AnalyzerContext = {
-            filePath: file,
-            content,
-            root,
-            adapter,
-            sourceFile,
-            config,
-            options: legacyAnalyzer.options,
-            lineStats,
-        };
-        try {
-            if (typeof legacyAnalyzer.analyzer.analyze === 'function') {
-                issues.push(...legacyAnalyzer.analyzer.analyze(sourceFile, ctx));
-            }
-        } catch (analyzerError) {
-            const sev: 'error' | 'info' = config.failOnAnalyzerError ? SEV_ERROR : SEV_INFO;
-            issues.push({
-                id: `core:analyzer-error:${file}:1`,
-                analyzer: legacyAnalyzer.name,
-                rule: RULE_ANALYZER_ERROR,
-                severity: sev,
-                message: `Analyzer "${legacyAnalyzer.name}" threw: ${(analyzerError as Error).message}`,
-                location: { file, start: { line: 1, column: 1 }, end: { line: 1, column: 1 } },
-                detail: {
-                    error: String(analyzerError),
-                    stack: analyzerError instanceof Error ? analyzerError.stack : undefined,
-                },
-            });
-        }
-    }
-
-    return issues;
-}
-
-interface SourceFileResolveContext {
-    ast: NormalizedAst | null;
-    legacyCount: number;
-    adapterId: string;
-    file: string;
-    content: string;
-}
-
-function createLegacySourceFile(context: SourceFileResolveContext): ts.SourceFile | undefined {
-    const { legacyCount, adapterId, file, content } = context;
-    if (legacyCount > 0 && (adapterId === 'typescript' || adapterId === 'oxc')) {
-        const astModule = loadDynamicModule<{
-            createSourceFile?: (filePath: string, fileContent: string) => ts.SourceFile;
-        }>(MODULE_PATH_AST);
-        return astModule?.createSourceFile?.(file, content);
-    }
-    return undefined;
-}
-
-interface PerfRecordContext {
-    lineCountDurationMs: number;
-    filterDurationMs: number;
-    sourceFileDurationMs: number;
-    streamingCount: number;
-    streamingDurationMs: number;
-    legacyDurationMs: number;
-}
-
-function recordWorkerPerf(context: PerfRecordContext): void {
-    if (!AR_TIMING) return;
-    const {
-        lineCountDurationMs,
-        filterDurationMs,
-        sourceFileDurationMs,
-        streamingCount,
-        streamingDurationMs,
-        legacyDurationMs,
-    } = context;
-    perf.files++;
-    perf.countLineStats += lineCountDurationMs;
-    perf.filterTotal += filterDurationMs;
-    perf.filterCalls += 2;
-    perf.createSourceFile += sourceFileDurationMs;
-    perf.instantiateCalls += streamingCount;
-    perf.runStreaming += streamingDurationMs;
-    perf.legacy += legacyDurationMs;
-}
-
 interface WorkerResultItem {
     file: string;
     issues: Issue[];
@@ -631,18 +532,6 @@ interface WorkerResultItem {
     literals?: LiteralOccurrence[];
     loopSites?: LoopSite[];
     graphEdges?: ModuleGraphFileSummary;
-}
-
-function getElapsed(startTimeMs: number): number {
-    return AR_TIMING && startTimeMs > 0 ? nowMs() - startTimeMs : 0;
-}
-
-function resolveSourceFile(context: SourceFileResolveContext): ts.SourceFile | undefined {
-    return context.ast?.sourceFile ?? createLegacySourceFile(context);
-}
-
-function resolveAstRoot(ast: NormalizedAst | null, rootForCtx: NormalizedNode): NormalizedNode {
-    return ast?.root || rootForCtx;
 }
 
 
