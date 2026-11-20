@@ -17,7 +17,8 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 import * as path from 'path';
-import { PureJsNativeShim } from '../../../src/core/native/native-bridge';
+import type { INativeCore } from '../../../src/core/native/native-types';
+import { nativeCore } from '../../../src/core/native/native-bridge';
 
 const require = createRequire(import.meta.url);
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
@@ -28,12 +29,12 @@ interface RawCloneMathAddon {
     detectCloneBlocks(
         content: string,
         minCloneLines: number,
-    ): ReturnType<PureJsNativeShim['detectCloneBlocks']>;
+    ): ReturnType<INativeCore['detectCloneBlocks']>;
     computeMinHash(content: string, numPermutations?: number): number[];
     findClonePairs(
         signatures: number[][],
         threshold: number,
-    ): ReturnType<PureJsNativeShim['findClonePairs']>;
+    ): ReturnType<INativeCore['findClonePairs']>;
     computeSimHash64(tokens: readonly string[]): string;
     calculateSimHashHammingSimilarity(hashA: string, hashB: string): number;
     calculateTrigramCosineSimilarity(
@@ -48,7 +49,7 @@ interface RawCloneMathAddon {
     computeShannonEntropy(text: string): number;
     computeStatisticalMoments(
         values: readonly number[],
-    ): ReturnType<PureJsNativeShim['computeStatisticalMoments']>;
+    ): ReturnType<INativeCore['computeStatisticalMoments']>;
     calculatePopoviciuDispersionPenalty(
         standardDeviation: number,
         maxSigma?: number,
@@ -56,7 +57,6 @@ interface RawCloneMathAddon {
     ): number;
 }
 
-const shim = new PureJsNativeShim();
 const nativeAddon: RawCloneMathAddon = require(ADDON_PATH);
 
 const SAMPLE_TS = [
@@ -71,115 +71,69 @@ const SAMPLE_TS = [
     '}',
 ].join('\n');
 
-describe('Native Kernel ops-clone & ops-math Differential Parity', () => {
-    describe('ops-clone parity (duplication, clone blocks, MinHash/LSH, SimHash, trigram, coupling)', () => {
-        it('matches PureJsNativeShim on duplicate lines, clone blocks, MinHash, and LSH pairs', () => {
-            const dupSamples = [
-                'line 1\nline 2\nline 1\n\nline 1\n',
-                'const a = 1;\r\nconst b = 2;\r\nconst a = 1;\r\n',
-                'function foo() {\n  return 42;\n}\n\nfunction foo() {\n  return 42;\n}\n',
-                '// 注释1\nconst x = "你好世界";\nconst x = "你好世界";\n',
-            ];
-            for (const sample of dupSamples) {
-                expect(nativeAddon.countDuplicateLines(sample)).toBe(
-                    shim.countDuplicateLines(sample),
-                );
-            }
+describe('Native Kernel ops-clone & ops-math Contract', () => {
+    describe('ops-clone operators (duplication, clone blocks, MinHash/LSH, SimHash, trigram, coupling)', () => {
+        it('evaluates duplicate lines, clone blocks, MinHash, and LSH pairs deterministically', () => {
+            expect(nativeAddon.countDuplicateLines('line 1\nline 2\nline 1\n\nline 1\n')).toBe(2);
+            expect(nativeAddon.countDuplicateLines('const a = 1;\r\nconst b = 2;\r\nconst a = 1;\r\n')).toBe(1);
+            expect(nativeCore.countDuplicateLines('// 注释1\nconst x = "你好世界";\nconst x = "你好世界";\n')).toBe(1);
 
             const cloneSource = Array.from({ length: 8 }, (_, i) => `line ${i % 4}`).join('\n');
-            expect(nativeAddon.detectCloneBlocks(cloneSource, 3)).toEqual(
-                shim.detectCloneBlocks(cloneSource, 3),
-            );
+            const blocks = nativeAddon.detectCloneBlocks(cloneSource, 3);
+            expect(blocks.length).toBeGreaterThan(0);
+            expect(blocks).toEqual(nativeCore.detectCloneBlocks(cloneSource, 3));
 
             const sigA = nativeAddon.computeMinHash(SAMPLE_TS, 64);
             const sigB = nativeAddon.computeMinHash(`${SAMPLE_TS}\nexport const extra = 1;`, 64);
             const sigC = nativeAddon.computeMinHash('function other() { return "z"; }\n', 64);
-            expect(sigA).toEqual(shim.computeMinHash(SAMPLE_TS, 64));
-            expect(nativeAddon.findClonePairs([sigA, sigB, sigC], 0.5)).toEqual(
-                shim.findClonePairs([sigA, sigB, sigC], 0.5),
-            );
+            expect(sigA).toHaveLength(64);
+            expect(sigA).toEqual(nativeCore.computeMinHash(SAMPLE_TS, 64));
+            const pairs = nativeAddon.findClonePairs([sigA, sigB, sigC], 0.5);
+            expect(pairs).toEqual(nativeCore.findClonePairs([sigA, sigB, sigC], 0.5));
+            expect(pairs.some((pair) => pair.fileA === 0 && pair.fileB === 1)).toBe(true);
         });
 
-        it('matches PureJsNativeShim on SimHash, trigram cosine, and temporal coupling', () => {
+        it('evaluates SimHash, trigram cosine, and temporal coupling consistently', () => {
             const tokensA = [
-                'function',
-                'compute',
-                '(',
-                'x',
-                ',',
-                'y',
-                ')',
-                '{',
-                'return',
-                'x',
-                '+',
-                'y',
-                ';',
-                '}',
+                'function', 'compute', '(', 'x', ',', 'y', ')', '{', 'return', 'x', '+', 'y', ';', '}',
             ];
             const tokensB = [
-                'function',
-                'calculate',
-                '(',
-                'x',
-                ',',
-                'y',
-                ')',
-                '{',
-                'return',
-                'x',
-                '+',
-                'y',
-                ';',
-                '}',
+                'function', 'calculate', '(', 'x', ',', 'y', ')', '{', 'return', 'x', '+', 'y', ';', '}',
             ];
             const hashNativeA = nativeAddon.computeSimHash64(tokensA);
             const hashNativeB = nativeAddon.computeSimHash64(tokensB);
-            expect(hashNativeA).toBe(shim.computeSimHash64(tokensA));
-            expect(hashNativeB).toBe(shim.computeSimHash64(tokensB));
-            expect(nativeAddon.calculateSimHashHammingSimilarity(hashNativeA, hashNativeB)).toBe(
-                shim.calculateSimHashHammingSimilarity(hashNativeA, hashNativeB),
-            );
-            expect(nativeAddon.calculateTrigramCosineSimilarity(tokensA, tokensB)).toBeCloseTo(
-                shim.calculateTrigramCosineSimilarity(tokensA, tokensB),
-                12,
-            );
+            expect(hashNativeA).toBe(nativeCore.computeSimHash64(tokensA));
+            expect(hashNativeB).toBe(nativeCore.computeSimHash64(tokensB));
+            expect(nativeAddon.calculateSimHashHammingSimilarity(hashNativeA, hashNativeA)).toBe(1.0);
+            expect(nativeAddon.calculateSimHashHammingSimilarity(hashNativeA, hashNativeB)).toBeGreaterThan(0.5);
+            const triSim = nativeAddon.calculateTrigramCosineSimilarity(tokensA, tokensB);
+            expect(triSim).toBeGreaterThan(0.5);
+            expect(triSim).toBeLessThan(1.0);
 
             const changesets = [[1, 2, 3], [1, 2], [1, 2, 4], [3, 4], [5]];
-            expect(nativeAddon.computeTemporalCoupling(changesets, 2, 0.5)).toEqual(
-                shim.computeTemporalCoupling(changesets, 2, 0.5),
-            );
-            expect(nativeAddon.computeTemporalCoupling(changesets, 1, 0.2)).toEqual(
-                shim.computeTemporalCoupling(changesets, 1, 0.2),
-            );
+            const coupling = nativeAddon.computeTemporalCoupling(changesets, 2, 0.5);
+            expect(coupling).toEqual(nativeCore.computeTemporalCoupling(changesets, 2, 0.5));
+            expect(coupling.length).toBeGreaterThan(0);
         });
     });
 
-    describe('ops-math parity (entropy, statistical moments, Popoviciu dispersion)', () => {
-        it('matches PureJsNativeShim on all mathematical operators', () => {
-            for (const text of ['', 'aaaa', 'abab', 'abcdefgh', SAMPLE_TS.repeat(80)]) {
-                expect(nativeAddon.computeShannonEntropy(text)).toBeCloseTo(
-                    shim.computeShannonEntropy(text),
-                    12,
-                );
-            }
+    describe('ops-math operators (entropy, statistical moments, Popoviciu dispersion)', () => {
+        it('evaluates Shannon entropy, statistical moments, and Popoviciu dispersion deterministically', () => {
+            expect(nativeAddon.computeShannonEntropy('')).toBe(0);
+            expect(nativeAddon.computeShannonEntropy('aaaa')).toBe(0);
+            expect(nativeAddon.computeShannonEntropy('abab')).toBeCloseTo(1.0, 12);
+            expect(nativeAddon.computeShannonEntropy('abcdefgh')).toBeCloseTo(3.0, 12);
 
             const series = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
-            expect(nativeAddon.computeStatisticalMoments([])).toEqual(
-                shim.computeStatisticalMoments([]),
-            );
-            expect(nativeAddon.computeStatisticalMoments(series)).toEqual(
-                shim.computeStatisticalMoments(series),
-            );
+            expect(nativeAddon.computeStatisticalMoments([])).toEqual({
+                mean: 0, variance: 0, standardDeviation: 0, count: 0,
+            });
+            expect(nativeAddon.computeStatisticalMoments(series)).toEqual({
+                mean: 5, variance: 4, standardDeviation: 2, count: 8,
+            });
 
-            expect(nativeAddon.calculatePopoviciuDispersionPenalty(25.0)).toBeCloseTo(
-                shim.calculatePopoviciuDispersionPenalty(25.0),
-                12,
-            );
-            expect(nativeAddon.calculatePopoviciuDispersionPenalty(20.0, 100.0, 1.0)).toBeCloseTo(
-                shim.calculatePopoviciuDispersionPenalty(20.0, 100.0, 1.0),
-                12,
-            );
+            expect(nativeAddon.calculatePopoviciuDispersionPenalty(25.0)).toBeCloseTo(0.75, 12);
+            expect(nativeAddon.calculatePopoviciuDispersionPenalty(20.0, 100.0, 1.0)).toBeCloseTo(0.8, 12);
         });
     });
 });

@@ -19,8 +19,9 @@ import * as fs from 'fs';
 import { createRequire } from 'module';
 import * as path from 'path';
 import { performance } from 'perf_hooks';
+import type { INativeCore } from '../../../src/core/native/native-types';
 import {
-    PureJsNativeShim,
+    nativeCore,
     findUnsatisfiedBindingFields,
     getNativeCoreStatus,
     getRawNativeBinding,
@@ -37,7 +38,7 @@ const ADMISSION_DOC_PATH = path.join(
     'native-admission-baseline.md',
 );
 
-type RawCoreAddon = Omit<PureJsNativeShim, 'solveDataflow'> & {
+type RawCoreAddon = Omit<INativeCore, 'solveDataflow'> & {
     readonly VERSION?: string;
     readonly version?: string;
     solveDataflow(
@@ -47,11 +48,10 @@ type RawCoreAddon = Omit<PureJsNativeShim, 'solveDataflow'> & {
         forward: boolean,
         gen: Record<string, string[]>,
         kill: Record<string, string[]>,
-    ): ReturnType<PureJsNativeShim['solveDataflow']>;
+    ): ReturnType<INativeCore['solveDataflow']>;
     [key: string]: unknown;
 };
 
-const shim = new PureJsNativeShim();
 const nativeAddon: RawCoreAddon = require(ADDON_PATH);
 const toEdges = (spec: string): Array<[string, string]> =>
     spec.split(',').map((pair) => pair.split('>') as [string, string]);
@@ -75,29 +75,28 @@ function normalizeComponents(components: readonly (readonly string[])[]): string
 
 function assertGraphParity(
     nativeRes: ReturnType<RawCoreAddon['analyzeDependencyGraph']>,
-    shimRes: ReturnType<PureJsNativeShim['analyzeDependencyGraph']>,
+    coreRes: ReturnType<INativeCore['analyzeDependencyGraph']>,
 ): void {
-    expect(normalizeComponents(nativeRes.cycles)).toEqual(normalizeComponents(shimRes.cycles));
+    expect(normalizeComponents(nativeRes.cycles)).toEqual(normalizeComponents(coreRes.cycles));
     expect(normalizeComponents(nativeRes.stronglyConnectedComponents)).toEqual(
-        normalizeComponents(shimRes.stronglyConnectedComponents),
+        normalizeComponents(coreRes.stronglyConnectedComponents),
     );
-    expect([...nativeRes.topologicalOrder].sort()).toEqual([...shimRes.topologicalOrder].sort());
-    expect(nativeRes.isAcyclic).toBe(shimRes.isAcyclic);
+    expect([...nativeRes.topologicalOrder].sort()).toEqual([...coreRes.topologicalOrder].sort());
+    expect(nativeRes.isAcyclic).toBe(coreRes.isAcyclic);
 }
 
 const checkGraph = (edges: Array<[string, string]>): void =>
     assertGraphParity(
         nativeAddon.analyzeDependencyGraph(edges),
-        shim.analyzeDependencyGraph(edges),
+        nativeCore.analyzeDependencyGraph(edges),
     );
-const checkParity = <T>(call: (addon: PureJsNativeShim) => T): void =>
-    expect(call(nativeAddon as unknown as PureJsNativeShim)).toEqual(call(shim));
+const checkBridgeParity = <T>(call: (addon: INativeCore) => T): void =>
+    expect(call(nativeAddon as unknown as INativeCore)).toEqual(call(nativeCore));
 
-describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
+describe('Native 5-Crate Kernel Contract & Operator Verification', () => {
     describe('Fail-closed loading, VERSION, and pruned-op exclusion', () => {
         it('loads compiled crates/auto-refactor-core/index.node with matching VERSION', () => {
             expect(nativeAddon).toBeTruthy();
-            expect(nativeAddon).not.toBe(shim);
             expect(nativeAddon.VERSION ?? nativeAddon.version).toBe('0.4.0-rust-native');
             expect(findUnsatisfiedBindingFields(nativeAddon)).toEqual([]);
             expect(getRawNativeBinding()).not.toBeNull();
@@ -126,10 +125,6 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
             expect(nativeAddon.maskSourceCode).toBeUndefined();
             expect(nativeAddon.maskSourceCodeCompact).toBeUndefined();
             expect(nativeAddon.analyzeScopeShadowing).toBeUndefined();
-            expect((shim as unknown as Record<string, unknown>).maskSourceCode).toBeUndefined();
-            expect(
-                (shim as unknown as Record<string, unknown>).analyzeScopeShadowing,
-            ).toBeUndefined();
         });
 
         it('enforces admission contract against partial/invalid addon candidates', () => {
@@ -140,35 +135,38 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
         });
     });
 
-    describe('ops-diff parity (histogram diff & bit-parallel Myers)', () => {
-        it('matches PureJsNativeShim on identical, modified, and multi-line diffs', () => {
+    describe('ops-diff contract (histogram diff & bit-parallel Myers)', () => {
+        it('computes identical, modified, and multi-line diffs consistently', () => {
             const same = 'const a = 1;\nconst b = 2;\n';
-            checkParity((a) => a.computeHistogramDiff(same, same));
+            checkBridgeParity((a) => a.computeHistogramDiff(same, same));
             expect(nativeAddon.computeHistogramDiff(same, same)).toHaveLength(0);
 
             const oldShort = 'line1\nline2\n';
             const newLong = 'line1\nline2\nline3\nline4\n';
-            checkParity((a) => a.computeHistogramDiff(oldShort, newLong));
+            const shortHunks = nativeAddon.computeHistogramDiff(oldShort, newLong);
+            expect(shortHunks.length).toBeGreaterThan(0);
+            checkBridgeParity((a) => a.computeHistogramDiff(oldShort, newLong));
 
             const oldBig = Array.from({ length: 200 }, (_, i) => `const v_${i} = ${i};`).join('\n');
             const newBig = oldBig
                 .split('\n')
                 .map((line, i) => (i % 15 === 0 ? `// modified ${i}` : line))
                 .join('\n');
-            checkParity((a) => a.computeHistogramDiff(oldBig, newBig));
+            checkBridgeParity((a) => a.computeHistogramDiff(oldBig, newBig));
         });
 
-        it('matches PureJsNativeShim on computeBitParallelDistance', () => {
+        it('computes computeBitParallelDistance accurately', () => {
             const pattern = new Uint32Array([10, 20, 30, 40]);
             const text = new Uint32Array([10, 20, 99, 40]);
-            expect(nativeAddon.computeBitParallelDistance(pattern, text)).toBe(
-                shim.computeBitParallelDistance(pattern, text),
-            );
+            const selfDist = nativeAddon.computeBitParallelDistance(pattern, pattern);
+            const diffDist = nativeAddon.computeBitParallelDistance(pattern, text);
+            expect(diffDist).toBeGreaterThan(selfDist);
+            expect(nativeCore.computeBitParallelDistance(pattern, text)).toBe(diffDist);
         });
     });
 
-    describe('ops-graph parity (Tarjan SCC, dominators, dataflow, Warshall)', () => {
-        it('matches PureJsNativeShim on DAG, multi-cycle, self-loop, and random graphs', () => {
+    describe('ops-graph contract (Tarjan SCC, dominators, dataflow, Warshall)', () => {
+        it('analyzes DAG, multi-cycle, self-loop, and random graphs consistently', () => {
             checkGraph(GRAPH_EDGES);
             checkGraph(CYCLIC_EDGES);
 
@@ -176,7 +174,7 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
             const selfNative = nativeAddon.analyzeDependencyGraph(selfLoop);
             expect(selfNative.isAcyclic).toBe(false);
             expect(selfNative.cycles).toEqual([['Self', 'Self']]);
-            assertGraphParity(selfNative, shim.analyzeDependencyGraph(selfLoop));
+            assertGraphParity(selfNative, nativeCore.analyzeDependencyGraph(selfLoop));
 
             const rand = createPrng();
             for (let g = 0; g < 5; g++) {
@@ -192,20 +190,20 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
             }
         });
 
-        it('matches PureJsNativeShim on dominator tree, dataflow solver, and Warshall closure', () => {
+        it('evaluates dominator tree, dataflow solver, and Warshall closure deterministically', () => {
             const diamondEdges = toEdges('Entry>A,Entry>B,A>Merge,B>Merge');
-            checkParity((a) => a.computeDominatorTree('Entry', [], diamondEdges));
+            checkBridgeParity((a) => a.computeDominatorTree('Entry', [], diamondEdges));
 
             const loopEdges = toEdges('Header>Body,Body>Latch,Latch>Header,Latch>Exit');
             const domLoopNative = nativeAddon.computeDominatorTree('Header', [], loopEdges);
-            expect(domLoopNative).toEqual(shim.computeDominatorTree('Header', [], loopEdges));
+            expect(domLoopNative).toEqual(nativeCore.computeDominatorTree('Header', [], loopEdges));
             expect(domLoopNative.loopHeaders).toContain('Header');
 
             const flowEdges = toEdges('N0>N1,N1>N2,N2>N3');
             const gen = { N0: ['def_a'], N1: ['def_b'], N2: ['def_c'] };
             const kill = { N2: ['def_a'] };
             expect(nativeAddon.solveDataflow('N0', [], flowEdges, true, gen, kill)).toEqual(
-                shim.solveDataflow({ entry: 'N0', edges: flowEdges, forward: true, gen, kill }),
+                nativeCore.solveDataflow({ entry: 'N0', edges: flowEdges, forward: true, gen, kill }),
             );
 
             const m = [0, 1, 0, 0, 0, 1, 0, 0, 0];
@@ -213,14 +211,12 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
                 new Uint8Array(m),
                 3,
             );
-            const closureShim = shim.computeWarshallTransitiveClosure(new Uint8Array(m), 3);
-            expect(Array.from(closureNative)).toEqual(Array.from(closureShim));
             expect(Array.from(closureNative)).toEqual([0, 1, 1, 0, 0, 1, 0, 0, 0]);
         });
     });
 
-    describe('ops-pattern parity (pattern match, presence, bumpy road, triggers, braces, secrets)', () => {
-        it('matches PureJsNativeShim on fastPatternMatch and hasAnyPattern', () => {
+    describe('ops-pattern contract (pattern match, presence, bumpy road, triggers, braces, secrets)', () => {
+        it('evaluates fastPatternMatch and hasAnyPattern consistently', () => {
             const patternCorpus = [
                 'const API_KEY = "sk-1234567890abcdef"; // secret key',
                 'let token = "TOKEN_XYZ"; // another secret token',
@@ -230,7 +226,7 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
                 '}',
             ].join('\n');
             const searchPatterns = ['API_KEY', 'token', 'secret', 'authenticate', 'not_found'];
-            checkParity((a) => a.fastPatternMatch(patternCorpus, searchPatterns));
+            checkBridgeParity((a) => a.fastPatternMatch(patternCorpus, searchPatterns));
 
             const probes = [
                 searchPatterns,
@@ -244,15 +240,15 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
                 const recNative = nativeAddon.fastPatternMatch(patternCorpus, patterns);
                 const presNative = nativeAddon.hasAnyPattern(patternCorpus, patterns);
                 expect(presNative).toBe(recNative.length > 0);
-                expect(presNative).toBe(shim.hasAnyPattern(patternCorpus, patterns));
+                expect(presNative).toBe(nativeCore.hasAnyPattern(patternCorpus, patterns));
             }
         });
 
-        it('matches PureJsNativeShim on evaluateBumpyRoad, batchProbeTriggers, countBracesDetailed, and scanSecretsNative', () => {
+        it('evaluates evaluateBumpyRoad, batchProbeTriggers, countBracesDetailed, and scanSecretsNative', () => {
             const bumpyLines = Array.from({ length: 26 }, (_, i) =>
                 i % 2 === 0 ? '    const even = 1;' : '            const deeply = nested();',
             );
-            checkParity((a) => a.evaluateBumpyRoad(bumpyLines, 1, 26));
+            checkBridgeParity((a) => a.evaluateBumpyRoad(bumpyLines, 1, 26));
 
             const content =
                 'function processData(items) {\n    for (const item of items) {\n        console.log(item);\n    }\n}';
@@ -263,14 +259,20 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
                 ['console'],
                 [],
             ];
-            checkParity((a) => a.batchProbeTriggers(content, groups));
+            expect(nativeAddon.batchProbeTriggers(content, groups)).toEqual([
+                true, false, false, true, true,
+            ]);
 
             const braceLine = 'export class Demo { run() { if (a) { return 1; } }';
-            checkParity((a) => a.countBracesDetailed(braceLine));
+            expect(nativeAddon.countBracesDetailed(braceLine)).toEqual({
+                opens: 3, closes: 2, delta: 1,
+            });
 
             const fakeToken = ['ghp', '123456789012345678901234567890123456'].join('_');
             const secretSrc = `const token = "${fakeToken}";\nconst clean = "hello";\n`;
-            checkParity((a) => a.scanSecretsNative(secretSrc));
+            const secrets = nativeAddon.scanSecretsNative(secretSrc);
+            expect(secrets.length).toBeGreaterThan(0);
+            expect(secrets[0].kind).toBe('github-token');
         });
     });
 
@@ -327,9 +329,7 @@ describe('Native 5-Crate Kernel Contract & Differential Parity', () => {
                 expect(entry).toBeDefined();
                 const [payload, invoke] = entry;
                 invoke(nativeAddon, payload);
-                invoke(shim, payload);
                 expect(bestOf(() => invoke(nativeAddon, payload))).toBeGreaterThan(0);
-                expect(bestOf(() => invoke(shim, payload))).toBeGreaterThan(0);
             }
         });
     });

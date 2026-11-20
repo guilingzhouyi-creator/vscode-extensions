@@ -18,7 +18,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-    PureJsNativeShim,
+    nativeCore,
     getNativeCoreStatus,
     nativeShannonEntropy,
     nativeStatisticalMoments,
@@ -37,16 +37,15 @@ import {
     computeVectorEuclideanDistance,
 } from '../../../src/core/math/vector-space';
 import { buildScopeGraph } from '../../../src/core/ast/scope-graph';
-import { TypeScriptAdapter } from '../../../src/core/ast/typescript-adapter';
+import { OxcAdapter } from '../../../src/core/ast/oxc-adapter';
 
-describe('Native Bridge Dual-Track Acceleration Suite', () => {
+describe('Native Bridge Rust Kernel Acceleration Suite', () => {
     describe('Engine Status & Capability Registrations', () => {
-        it('should report registered capabilities in PureJsNativeShim', () => {
-            const shim = new PureJsNativeShim();
-            const status = shim.getStatus();
+        it('should report registered capabilities in Rust nativeCore', () => {
+            const status = nativeCore.getStatus();
 
-            expect(status.isNativeAvailable).toBe(false);
-            expect(status.activeEngine).toBe('pure-js-shim');
+            expect(status.isNativeAvailable).toBe(true);
+            expect(status.activeEngine).toBe('rust-native');
             expect(status.capabilities).toContain('shannon-entropy');
             expect(status.capabilities).toContain('statistical-moments');
             expect(status.capabilities).toContain('popoviciu-dispersion');
@@ -73,21 +72,18 @@ describe('Native Bridge Dual-Track Acceleration Suite', () => {
 
     describe('Shannon Information Entropy Operator', () => {
         it('should compute entropy as 0.0 for empty text', () => {
-            const shim = new PureJsNativeShim();
-            expect(shim.computeShannonEntropy('')).toBe(0.0);
+            expect(nativeCore.computeShannonEntropy('')).toBe(0.0);
             expect(nativeShannonEntropy('')).toBe(0.0);
         });
 
         it('should compute entropy as 0.0 for uniform single-character string', () => {
-            const shim = new PureJsNativeShim();
-            expect(shim.computeShannonEntropy('aaaa')).toBe(0.0);
+            expect(nativeCore.computeShannonEntropy('aaaa')).toBe(0.0);
             expect(nativeShannonEntropy('aaaa')).toBe(0.0);
         });
 
         it('should compute entropy as 1.0 for two equiprobable characters', () => {
-            const shim = new PureJsNativeShim();
             // p('a') = 0.5, p('b') = 0.5 -> H = -(0.5 * -1 + 0.5 * -1) = 1.0
-            expect(shim.computeShannonEntropy('abab')).toBe(1.0);
+            expect(nativeCore.computeShannonEntropy('abab')).toBe(1.0);
             expect(nativeShannonEntropy('abab')).toBe(1.0);
         });
 
@@ -100,8 +96,7 @@ describe('Native Bridge Dual-Track Acceleration Suite', () => {
 
     describe('Welford Statistical Moments Operator', () => {
         it('should return zeroes for empty array', () => {
-            const shim = new PureJsNativeShim();
-            const moments = shim.computeStatisticalMoments([]);
+            const moments = nativeCore.computeStatisticalMoments([]);
             expect(moments).toEqual({ mean: 0, variance: 0, standardDeviation: 0, count: 0 });
             expect(nativeStatisticalMoments([])).toEqual({
                 mean: 0,
@@ -254,7 +249,7 @@ describe('Native Bridge Dual-Track Acceleration Suite', () => {
 
     describe('Pure-TS ScopeGraph Shadowing Detection', () => {
         it('detects outer-scope variable shadowing without FFI roundtrip', () => {
-            const adapter = new TypeScriptAdapter();
+            const adapter = new OxcAdapter();
             const source = [
                 'const x = 1;',
                 'function outer() {',
