@@ -113,6 +113,7 @@ interface ObservableSyntaxFlags {
     readonly isBinding: boolean;
     readonly isScope: boolean;
     readonly topLevel: boolean;
+    readonly symbolCall: boolean;
 }
 
 /**
@@ -190,12 +191,14 @@ export class OxcProjector implements NodeProjector {
         const isScope = CONTROL_OR_BLOCK.has(nodeType) || nodeType === AST_NODE_STATIC_BLOCK;
         const topLevel =
             Boolean(parentRaw) && this.isSourceFile(parentRaw) && TOP_LEVEL_DECL.has(nodeType);
+        const symbolCall = this.policy.needSymbols === true && kind === NodeKind.Call;
         const isObservable = this.isObservableSyntax({
             fnLike,
             isClassDefining,
             isBinding,
             isScope,
             topLevel,
+            symbolCall,
         });
 
         if (this.shouldCollapseToPlaceholder(nodeType, isLiteral, isObservable, rawNode)) {
@@ -223,8 +226,9 @@ export class OxcProjector implements NodeProjector {
     }
 
     private isObservableSyntax(flags: ObservableSyntaxFlags): boolean {
-        const { fnLike, isClassDefining, isBinding, isScope, topLevel } = flags;
-        return fnLike || isClassDefining || isBinding ? true : isScope || topLevel;
+        const { fnLike, isClassDefining, isBinding, isScope, topLevel, symbolCall } = flags;
+        if (fnLike || isClassDefining || isBinding) return true;
+        return isScope || topLevel || symbolCall;
     }
 
     private shouldCollapseToPlaceholder(
@@ -254,21 +258,50 @@ export class OxcProjector implements NodeProjector {
         return hasExportedOffset ? (rawNode[PROP_EXPORT_START] as number) : rawNode.start;
     }
 
+    private resolveCalleeName(rawNode: OxcNode): string | undefined {
+        const callee = rawNode.callee;
+        if (
+            !callee ||
+            typeof callee.start !== TYPEOF_NUMBER ||
+            typeof callee.end !== TYPEOF_NUMBER
+        ) {
+            return undefined;
+        }
+        const text = this.ctx.src.slice(callee.start, callee.end).trim();
+        if (text.length === 0) return undefined;
+        const dot = text.lastIndexOf('.');
+        return dot >= 0 ? text.slice(dot + 1) : text;
+    }
+
+    private resolveCalleeReceiver(rawNode: OxcNode): string | undefined {
+        const callee = rawNode.callee;
+        if (!callee || callee.type !== 'MemberExpression' || !callee.object) {
+            return undefined;
+        }
+        const obj = callee.object;
+        if (typeof obj.start !== TYPEOF_NUMBER || typeof obj.end !== TYPEOF_NUMBER) {
+            return undefined;
+        }
+        const fullExprText = this.ctx.src.slice(obj.start, obj.end).trim();
+        if (!fullExprText) return undefined;
+        const dot = fullExprText.indexOf('.');
+        return dot > 0 ? fullExprText.slice(0, dot).trim() : fullExprText;
+    }
+
     private resolveProjectedName(
         rawNode: OxcNode,
-        fnLike: boolean,
-        isClassDefining: boolean,
-        isBinding: boolean,
+        isCall: boolean,
+        declaration: boolean,
     ): string | undefined {
-        if (!this.policy.needNames) return undefined;
-        if (fnLike || isClassDefining || isBinding) {
-            return oxcNameOf(rawNode, this.ctx) ?? undefined;
-        }
-        return undefined;
+        if (isCall) return this.resolveCalleeName(rawNode);
+        const wantsNames = Boolean(this.policy.needNames || this.policy.needSymbols);
+        if (!wantsNames || !declaration) return undefined;
+        return oxcNameOf(rawNode, this.ctx) ?? undefined;
     }
 
     private resolveProjectedBindingName(rawNode: OxcNode, isBinding: boolean): string | undefined {
-        if (!this.policy.needNames || !isBinding) return undefined;
+        const wantsNames = Boolean(this.policy.needNames || this.policy.needSymbols);
+        if (!wantsNames || !isBinding) return undefined;
         return oxcBindingNameOf(rawNode, this.ctx) ?? undefined;
     }
 
@@ -277,9 +310,15 @@ export class OxcProjector implements NodeProjector {
         startOffset: number,
         isLiteral: boolean,
         fnLike: boolean,
+        isCall: boolean,
+        declaration: boolean,
     ): { start?: Position; end?: Position } {
-        if (!this.policy.needPositions) return {};
-        if (!isLiteral && !fnLike) return {};
+        const wantsSymbols = this.policy.needSymbols === true;
+        const needsPos =
+            isCall ||
+            (Boolean(this.policy.needPositions) && (isLiteral || fnLike)) ||
+            (wantsSymbols && declaration);
+        if (!needsPos) return {};
         return {
             start: oxcPosOf(startOffset, this.ctx),
             end: oxcPosOf(rawNode.end, this.ctx),
@@ -297,11 +336,15 @@ export class OxcProjector implements NodeProjector {
     private buildProjectedNode(ctx: NodeProjectionContext): NormalizedNode {
         const isLiteral =
             ctx.kind === NodeKind.NumericLiteral || ctx.kind === NodeKind.StringLiteral;
+        const isCall = ctx.kind === NodeKind.Call;
+        const declaration = ctx.fnLike || ctx.isClassDefining || ctx.isBinding;
         const pos = this.resolveProjectedPositions(
             ctx.rawNode,
             ctx.startOffset,
             isLiteral,
             ctx.fnLike,
+            isCall,
+            declaration,
         );
         return {
             kind: ctx.kind,
@@ -311,12 +354,8 @@ export class OxcProjector implements NodeProjector {
                     : undefined,
             start: pos.start,
             end: pos.end,
-            name: this.resolveProjectedName(
-                ctx.rawNode,
-                ctx.fnLike,
-                ctx.isClassDefining,
-                ctx.isBinding,
-            ),
+            name: this.resolveProjectedName(ctx.rawNode, isCall, declaration),
+            calleeReceiver: isCall ? this.resolveCalleeReceiver(ctx.rawNode) : undefined,
             branchWeight: oxcBranchWeightOf(ctx.rawNode),
             functionLike: ctx.fnLike,
             isClassDefining: ctx.isClassDefining,
@@ -580,8 +619,10 @@ export class OxcProjector implements NodeProjector {
     }
 
     private applyCheapFunctionProps(projectedNode: NormalizedNode, fnNode: OxcNode): void {
-        if (this.policy.needNames) projectedNode.name = oxcNameOf(fnNode, this.ctx) ?? undefined;
-        if (this.policy.needPositions) {
+        if (this.policy.needNames || this.policy.needSymbols) {
+            projectedNode.name = oxcNameOf(fnNode, this.ctx) ?? undefined;
+        }
+        if (this.policy.needPositions || this.policy.needSymbols) {
             projectedNode.start = oxcPosOf(fnNode.start, this.ctx);
             projectedNode.end = oxcPosOf(fnNode.end, this.ctx);
         }
@@ -599,14 +640,25 @@ export class OxcProjector implements NodeProjector {
     ): void {
         const { parentRaw, grandparentRaw, isLiteral } = lineage;
         const nodeType = rawNode.type;
+        const wantsSymbols = this.policy.needSymbols === true;
+        if (wantsSymbols && projectedNode.kind === NodeKind.Call) {
+            projectedNode.name = this.resolveCalleeName(rawNode);
+            projectedNode.calleeReceiver = this.resolveCalleeReceiver(rawNode);
+            projectedNode.start = oxcPosOf(rawNode.start, this.ctx);
+            projectedNode.end = oxcPosOf(rawNode.end, this.ctx);
+        }
         if (nodeType === NODE_KIND_CLASS_DECLARATION || nodeType === NODE_KIND_CLASS_EXPRESSION) {
             projectedNode.isClassDefining = true;
-            if (this.policy.needNames) {
+            if (this.policy.needNames || wantsSymbols) {
                 projectedNode.name = oxcNameOf(rawNode, this.ctx) ?? undefined;
+            }
+            if (wantsSymbols) {
+                projectedNode.start = oxcPosOf(rawNode.start, this.ctx);
+                projectedNode.end = oxcPosOf(rawNode.end, this.ctx);
             }
         } else if (oxcIntroducesBinding(rawNode)) {
             projectedNode.introducesBinding = true;
-            if (this.policy.needNames) {
+            if (this.policy.needNames || wantsSymbols) {
                 projectedNode.bindingName = oxcBindingNameOf(rawNode, this.ctx) ?? undefined;
             }
         }

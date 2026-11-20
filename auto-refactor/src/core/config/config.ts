@@ -395,7 +395,7 @@ export function getDefaultConfig(root: string): ScanConfig {
         // `--no-cache` must leave no trace on disk; review memory follows the same switch as the
         // L1/L2 cache store (see Scanner.reviewMemoryDir).
         cacheEnabled: true,
-        parser: 'typescript',
+        parser: 'oxc',
         // Line-level incremental (docs/03-incremental-and-diff/01-line-level-incremental.md):
         // default OFF (env AR_INCREMENTAL wins).
         // `incrementalMinLines` is left unset here so the env `AR_INCREMENTAL_MIN_LINES`

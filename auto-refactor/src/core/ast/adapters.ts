@@ -156,7 +156,7 @@ export function registerAdapter(adapter: LanguageAdapter): void {
 
 /**
  * Pick the adapter for a file. `parser` selects between the two TS/JS-family parsers
- * ('typescript' — default, historical behavior — or 'oxc' — Rust parser). Non-TS/JS files
+ * ('oxc' — default Rust parser — or 'typescript'). Non-TS/JS files
  * (e.g. .rs) always resolve by extension regardless of `parser`.
  *
  * @param filePath - Path to classify; only its lower-cased extension participates in the
@@ -167,7 +167,7 @@ export function registerAdapter(adapter: LanguageAdapter): void {
  * @returns The matching LanguageAdapter; unknown extensions fall back to the TypeScript
  *   adapter, so the result is never undefined.
  */
-export function adapterFor(filePath: string, parser: ParserKind = 'typescript'): LanguageAdapter {
+export function adapterFor(filePath: string, parser: ParserKind = 'oxc'): LanguageAdapter {
     const ext = path.extname(filePath).toLowerCase();
     if (parser === ADAPTER_ID_OXC) {
         const oxc = getAdapter(ADAPTER_ID_OXC);
@@ -199,7 +199,7 @@ export function adapterFor(filePath: string, parser: ParserKind = 'typescript'):
  * @param parser - Selected TS-family parser; only changes which adapter is consulted first.
  * @returns True when an adapter explicitly declares the extension, false for the fallback case.
  */
-export function hasAdapterFor(filePath: string, parser: ParserKind = 'typescript'): boolean {
+export function hasAdapterFor(filePath: string, parser: ParserKind = 'oxc'): boolean {
     const ext = path.extname(filePath).toLowerCase();
     if (parser === ADAPTER_ID_OXC && adapterSupportsExtension(getAdapter(ADAPTER_ID_OXC), ext)) {
         return true;

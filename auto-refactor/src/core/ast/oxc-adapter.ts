@@ -252,12 +252,44 @@ export class OxcAdapter extends BaseAstAdapter {
     ): { start?: Position; end?: Position } {
         const { kind, isLiteral, isFunctionLike, startOffset } = classification;
         const needsPos =
-            isLiteral || isFunctionLike || kind === NodeKind.SourceFile || kind === NodeKind.Class;
+            isLiteral ||
+            isFunctionLike ||
+            kind === NodeKind.Call ||
+            kind === NodeKind.Variable ||
+            kind === NodeKind.Constant ||
+            kind === NodeKind.SourceFile ||
+            kind === NodeKind.Class;
         if (!needsPos) return {};
         return {
             start: oxcPosOf(startOffset, ctx),
             end: oxcPosOf(rawNode.end, ctx),
         };
+    }
+
+    private resolveOxcCalleeName(rawNode: OxcNode, ctx: Ctx): string | undefined {
+        const callee = rawNode.callee;
+        if (!callee || typeof callee.start !== 'number' || typeof callee.end !== 'number') {
+            return undefined;
+        }
+        const text = ctx.src.slice(callee.start, callee.end).trim();
+        if (text.length === 0) return undefined;
+        const dot = text.lastIndexOf('.');
+        return dot >= 0 ? text.slice(dot + 1) : text;
+    }
+
+    private resolveOxcCalleeReceiver(rawNode: OxcNode, ctx: Ctx): string | undefined {
+        const callee = rawNode.callee;
+        if (!callee || callee.type !== 'MemberExpression' || !callee.object) {
+            return undefined;
+        }
+        const obj = callee.object;
+        if (typeof obj.start !== 'number' || typeof obj.end !== 'number') {
+            return undefined;
+        }
+        const fullExprText = ctx.src.slice(obj.start, obj.end).trim();
+        if (!fullExprText) return undefined;
+        const dot = fullExprText.indexOf('.');
+        return dot > 0 ? fullExprText.slice(0, dot).trim() : fullExprText;
     }
 
     private resolveNodeName(
@@ -266,6 +298,9 @@ export class OxcAdapter extends BaseAstAdapter {
         ctx: Ctx,
     ): string | undefined {
         const { kind, isFunctionLike, isClassDefining, introducesBinding } = classification;
+        if (kind === NodeKind.Call) {
+            return this.resolveOxcCalleeName(rawNode, ctx);
+        }
         if (isFunctionLike || isClassDefining || introducesBinding) {
             return oxcNameOf(rawNode, ctx) ?? undefined;
         }
@@ -287,6 +322,8 @@ export class OxcAdapter extends BaseAstAdapter {
             start: pos.start,
             end: pos.end,
             name: this.resolveNodeName(rawNode, classification, ctx),
+            calleeReceiver:
+                kind === NodeKind.Call ? this.resolveOxcCalleeReceiver(rawNode, ctx) : undefined,
             isNumeric: kind === NodeKind.NumericLiteral,
             isString: kind === NodeKind.StringLiteral,
             branchWeight: oxcBranchWeightOf(rawNode),
