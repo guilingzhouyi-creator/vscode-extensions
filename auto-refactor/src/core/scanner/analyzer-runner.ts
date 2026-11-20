@@ -33,7 +33,6 @@ import {
     type NormalizedAst,
     type NormalizedNode,
 } from '../ast/multilang';
-import { countLineStats } from '../../utils/linestats';
 import { adapterFor, hasAdapterFor } from '../ast/adapters';
 import { FileExecutionObserver, type FileExecutionObservation } from '../review/analyzer-execution';
 import { unsupportedLanguageDiagnostic } from '../ast/language-support';
@@ -52,7 +51,7 @@ import {
     tryCreateProjector,
 } from '../ast/traverse';
 import { materializeSourceFile, runBatchPhase } from './batch-analyzer-runner';
-import { evaluateFilePreflightMask, isFileAnalyzerActive } from './file-preflight-gate';
+import { evaluateFilePreflightWithStats, isFileAnalyzerActive } from './file-preflight-gate';
 
 /** `typeof` tag for callable visit/finalize analyzer methods (streaming vs batch). */
 const TYPEOF_FUNCTION = 'function';
@@ -79,6 +78,8 @@ export interface AnalyzerHost {
     graph: ModuleDependencyGraph | null;
     symbolIndex: SymbolIndex | null;
     literalIndex: LiteralIndex | null;
+    /** When true, omits symbol projection and collection for scans without a symbol index. */
+    skipSymbolIndexing?: boolean;
     /** Optional fail-closed guard override; defaults to `unsupportedLanguageDiagnostic`. */
     unsupportedLanguageGuard?: (filePath: string, cfg: ScanConfig) => Issue | null;
 }
@@ -167,6 +168,17 @@ function seedDependencyGraph(host: AnalyzerHost, rel: string, content: string): 
     }
 }
 
+/** Inputs for preparing the lazy projector or materialized AST of one file. */
+interface PrepareParseOptions {
+    adapter: LanguageAdapter;
+    content: string;
+    rel: string;
+    seed: IncrementalFileState | undefined;
+    activeStreamingNames: string[];
+    legacyCount: number;
+    needSymbols: boolean;
+}
+
 /**
  * Prepare the lazy projector or the materialized AST for one file.
  *
@@ -176,28 +188,20 @@ function seedDependencyGraph(host: AnalyzerHost, rel: string, content: string): 
  * path: subtree reuse happens inside `adapter.parse(content, rel, seed)`, which the raw-driven
  * projector cannot do cross-parse (new raw nodes have no identity across scans).
  *
- * @param adapter - Language adapter selected for the file.
- * @param content - Raw file content already read by the caller.
- * @param rel - Repository-relative POSIX path of the file.
- * @param seed - Previous incremental state; when present the materialized path is forced.
- * @param partition - Streaming/batch split used by the projector eligibility gate.
+ * @param opts - Parse inputs including adapter, source text, active streaming names, and policy.
  * @returns Projector (or null), materialized AST (or null), and the context root node.
  */
-function prepareParse(
-    adapter: LanguageAdapter,
-    content: string,
-    rel: string,
-    seed: IncrementalFileState | undefined,
-    partition: PlanPartition,
-): ParseState {
+function prepareParse(opts: PrepareParseOptions): ParseState {
+    const { adapter, content, rel, seed, activeStreamingNames, legacyCount, needSymbols } = opts;
     const proj = seed
         ? null
         : tryCreateProjector(
               adapter,
               content,
               rel,
-              partition.streaming.map((planItem) => planItem.name),
-              partition.batch.length,
+              activeStreamingNames,
+              legacyCount,
+              needSymbols,
           );
     if (proj) {
         // ctx.root must be the REAL SourceFile projection (L/M detect top-level children via
@@ -246,7 +250,7 @@ function ensureSourceFile(base: FileContextBase): ts.SourceFile | undefined {
  * @param options - Analyzer-specific options resolved from the plan.
  * @returns A context whose streaming fields match the pipeline contract exactly.
  */
-function makeContext(
+export function makeContext(
     base: FileContextBase,
     root: NormalizedNode,
     options: Record<string, unknown>,
@@ -365,15 +369,17 @@ function indexProjectedNode(
         return;
     }
     try {
-        const collected = collectSymbols(node, rel, caller);
-        if (host.symbolIndex) {
-            host.symbolIndex.addDefinitions(collected.definitions);
-            host.symbolIndex.addReferences(collected.references);
-            host.symbolIndex.markBuiltFrom('projection');
-        }
-        if (fileSymbols) {
-            fileSymbols.definitions.push(...collected.definitions);
-            fileSymbols.references.push(...collected.references);
+        if (host.skipSymbolIndexing !== true) {
+            const collected = collectSymbols(node, rel, caller);
+            if (host.symbolIndex) {
+                host.symbolIndex.addDefinitions(collected.definitions);
+                host.symbolIndex.addReferences(collected.references);
+                host.symbolIndex.markBuiltFrom('projection');
+            }
+            if (fileSymbols) {
+                fileSymbols.definitions.push(...collected.definitions);
+                fileSymbols.references.push(...collected.references);
+            }
         }
         literalIndex.addTree(rel, node);
     } catch {
@@ -472,7 +478,9 @@ function seedIndexes(
 ): void {
     try {
         const collected =
-            proj === null ? collectSymbols(rootForCtx, rel) : { definitions: [], references: [] };
+            proj === null && host.skipSymbolIndexing !== true
+                ? collectSymbols(rootForCtx, rel)
+                : { definitions: [], references: [] };
         if (host.symbolIndex) {
             host.symbolIndex.addDefinitions(collected.definitions);
             host.symbolIndex.addReferences(collected.references);
@@ -551,19 +559,31 @@ export async function runFileAnalyzers(
     const adapter = adapterFor(rel, cfg.parser);
     const partition = partitionPlan(host.plan, activeAnalyzers);
     seedDependencyGraph(host, rel, content);
-    const parse = prepareParse(adapter, content, rel, seed, partition);
+    const { mask: preflightMask, lineStats } = evaluateFilePreflightWithStats(content, rel, cfg);
+    const activeStreamingNames = partition.streaming
+        .filter((planItem) => isFileAnalyzerActive(preflightMask, planItem.name))
+        .map((planItem) => planItem.name);
+    const needSymbols = host.skipSymbolIndexing !== true;
+    const parse = prepareParse({
+        adapter,
+        content,
+        rel,
+        seed,
+        activeStreamingNames,
+        legacyCount: partition.batch.length,
+        needSymbols,
+    });
     const sourceFile =
         parse.proj?.sourceFile ??
         parse.ast?.sourceFile ??
         materializeSourceFile(rel, content, partition.batch, adapter);
-    const preflightMask = evaluateFilePreflightMask(content, rel, cfg);
     const base: FileContextBase = {
         rel,
         content,
         adapter,
         sourceFile,
         config: cfg,
-        lineStats: countLineStats(content),
+        lineStats,
         seed,
         preflightMask,
         execution,

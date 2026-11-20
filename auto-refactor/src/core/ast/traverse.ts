@@ -640,22 +640,20 @@ export function fastPathEnabled(): boolean {
  * always runs, so topLevel/exported are unconditionally projected by the adapters.
  * @param names - Enabled streaming analyzer names; membership decides which optional
  *   projection flags are requested.
+ * @param needSymbols - Request declaration names/positions and call names for symbol indexing
+ *   (defaults to true for backward compatibility).
  * @returns A ProjectionPolicy whose flags are the union of the requirements of the named
  *   analyzers: complexity needs complexity/name/position data, constants needs literals and
  *   positions, and large-file needs names only.
  */
-export function getPolicyFromAnalyzers(names: string[]): ProjectionPolicy {
+export function getPolicyFromAnalyzers(names: string[], needSymbols = true): ProjectionPolicy {
     const set = new Set(names);
     const needComplexity =
         set.has(ANALYZER_COMPLEXITY) || set.has(ANALYZER_SIMPLIFY) || set.has(ANALYZER_GOVERNANCE);
     const needLiterals = set.has(ANALYZER_CONSTANTS);
     const needNames = needComplexity || set.has(ANALYZER_LARGE_FILE);
     const needPositions = needComplexity || needLiterals;
-    // `needSymbols` is scan-wide: the cross-file symbol index consumes declaration names/
-    // positions and call names on every scan, independently of which analyzers are enabled.
-    // Call expressions are preserved across the lazy fast path so projection feeds the
-    // repository-intelligence symbol index and call-graph edges with high fidelity.
-    return { needComplexity, needLiterals, needNames, needPositions, needSymbols: true };
+    return { needComplexity, needLiterals, needNames, needPositions, needSymbols };
 }
 
 /** Backward-compatible alias for getPolicyFromAnalyzers. */
@@ -669,7 +667,7 @@ export const policyFromAnalyzers = getPolicyFromAnalyzers;
  *   the materialized path.
  * @param content - Full UTF-16 source text to parse lazily.
  * @param filePath - File path passed to the adapter for parser/diagnostic context.
- * @param rest - Tuple carrying streaming analyzer names and legacy analyzer count.
+ * @param rest - Tuple carrying streaming analyzer names, legacy count, and optional needSymbols.
  * @returns A projector bound to the content, or null when the gate rejects the file or
  *   `adapter.project` throws; null means the caller must parse and run the materialized path.
  */
@@ -677,15 +675,16 @@ export function tryCreateProjector(
     adapter: LanguageAdapter,
     content: string,
     filePath: string,
-    ...rest: [streamingNames: string[], legacyCount: number]
+    ...rest: [streamingNames: string[], legacyCount: number, needSymbols?: boolean]
 ): NodeProjector | null {
-    const [streamingNames, legacyCount] = rest;
+    const [streamingNames, legacyCount, needSymbols = true] = rest;
     if (legacyCount > 0) return null;
     if (streamingNames.some((analyzerName) => !FAST_PATH_ANALYZERS.has(analyzerName))) return null;
     if (!fastPathEnabled()) return null;
     if (!isCallable(adapter.project)) return null;
     try {
-        return adapter.project(content, filePath, getPolicyFromAnalyzers(streamingNames));
+        const policy = getPolicyFromAnalyzers(streamingNames, needSymbols);
+        return adapter.project(content, filePath, policy);
     } catch {
         return null;
     }

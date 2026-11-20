@@ -14,11 +14,12 @@ import type * as ts from 'typescript';
 import type { AnalyzerContext, Issue, Severity } from '../types';
 import type { ResolvedAnalyzer } from '../analyzer-registry';
 import type { LanguageAdapter } from '../ast/multilang';
-import type {
-    AnalyzerHost,
-    FileContextBase,
-    ParseState,
-    StreamingOutcome,
+import {
+    makeContext,
+    type AnalyzerHost,
+    type FileContextBase,
+    type ParseState,
+    type StreamingOutcome,
 } from './analyzer-runner';
 import { isFileAnalyzerActive } from './file-preflight-gate';
 
@@ -83,16 +84,11 @@ export function runBatchPhase(
             base.execution?.skip(planItem.name, 'file-preflight');
             continue;
         }
-        const ctx: AnalyzerContext = {
-            filePath: base.rel,
-            content: base.content,
-            root: outcome.ast?.root || parse.rootForCtx,
-            adapter: base.adapter,
-            sourceFile,
-            config: base.config,
-            options: planItem.options,
-            lineStats: base.lineStats,
-        };
+        const ctx: AnalyzerContext = makeContext(
+            base,
+            outcome.ast?.root || parse.rootForCtx,
+            planItem.options,
+        );
         try {
             base.execution?.begin(planItem.name);
             issues.push(...planItem.instance.analyze(sourceFile, ctx));
