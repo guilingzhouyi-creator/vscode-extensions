@@ -49,6 +49,9 @@ import {
     type MaskedSource,
     type LineFeatureTape,
 } from './policy/source-mask';
+import { Logger, type LogLevel } from './logger';
+import { runFileAnalyzers, type RunnerLogger } from './scanner/analyzer-runner';
+import type { ResolvedAnalyzer } from './analyzer-registry';
 
 type LineStats = ReturnType<typeof countLineStats>;
 
@@ -762,119 +765,54 @@ function assembleWorkerResultItem(params: {
     };
 }
 
-function executeScanPipeline(
-    file: string,
+
+const loggerCache = new Map<LogLevel, RunnerLogger>();
+function getWorkerLogger(cfg: ScanConfig): RunnerLogger {
+    const level: LogLevel = cfg.logLevel ?? 'error';
+    const existing = loggerCache.get(level);
+    if (existing) return existing;
+    const created: RunnerLogger = new Logger(level);
+    loggerCache.set(level, created);
+    return created;
+}
+function toResolved(instances: LoadedAnalyzer[]): ResolvedAnalyzer[] {
+    return instances.map((item) => ({
+        name: item.name,
+        instance: item.analyzer as ResolvedAnalyzer['instance'],
+        options: item.options,
+        modulePath: '',
+        factory: () => item.analyzer as ResolvedAnalyzer['instance'],
+    }));
+}
+async function executeScanPipeline(
+    rel: string,
     content: string,
     cfg: ScanConfig,
     instances: LoadedAnalyzer[],
-): WorkerResultItem {
-    const adapter = adapterFor(file, cfg.parser);
-    const pipelineStartTimeMs = AR_TIMING ? nowMs() : 0;
-    const { streaming, legacy } = splitAnalyzers(instances);
-    const tFilter = getElapsed(pipelineStartTimeMs);
-
-    const { proj, ast, rootForCtx } = initAstOrProjector({
-        adapter,
+): Promise<WorkerResultItem> {
+    const result = await runFileAnalyzers(
+        {
+            config: cfg,
+            plan: toResolved(instances),
+            logger: getWorkerLogger(cfg),
+            graph: null,
+            symbolIndex: null,
+            literalIndex: null,
+            unsupportedLanguageGuard: unsupportedLanguageDiagnostic,
+        },
+        rel,
         content,
-        file,
-        streamingNames: streaming.map((analyzer) => analyzer.name),
-        legacyCount: legacy.length,
-    });
-
-    const issues: Issue[] = [];
-    const languageIssue = unsupportedLanguageDiagnostic(file, cfg);
-    if (languageIssue) issues.push(languageIssue);
-
-    const tSf0 = AR_TIMING ? nowMs() : 0;
-    const sourceFile =
-        proj?.sourceFile ??
-        resolveSourceFile({
-            ast,
-            legacyCount: legacy.length,
-            adapterId: adapter.id,
-            file,
-            content,
-        });
-    const tSf = getElapsed(tSf0);
-
-    const tLine0 = AR_TIMING ? nowMs() : 0;
-    const lineStats = countLineStats(content);
-    const tLine = getElapsed(tLine0);
-
-    const fileSymbols: { definitions: SymbolDefinition[]; references: SymbolReference[] } = {
-        definitions: [],
-        references: [],
+    );
+    return {
+        file: rel,
+        issues: result.issues,
+        metric: result.metric,
+        ...(result.symbols ? { symbols: result.symbols } : {}),
+        ...(result.literals ? { literals: result.literals } : {}),
+        ...(result.loopSites ? { loopSites: result.loopSites } : {}),
+        ...(result.graphEdges ? { graphEdges: result.graphEdges } : {}),
     };
-    const fileLiterals = new LiteralIndex();
-    let activeProj = proj;
-    let fallbackRoot: NormalizedNode | null = null;
-
-    const runResult = executePipelineAnalyzers({
-        proj,
-        ast,
-        rootForCtx,
-        file,
-        content,
-        cfg,
-        streaming,
-        legacy,
-        adapter,
-        sourceFile,
-        lineStats,
-        onProjectedNode: (node, caller) => {
-            if (node === OTHER_PLACEHOLDER || (!node.functionLike && node.children !== undefined)) {
-                return;
-            }
-            try {
-                const collected = collectSymbols(node, file, caller);
-                fileSymbols.definitions.push(...collected.definitions);
-                fileSymbols.references.push(...collected.references);
-                fileLiterals.addTree(file, node);
-            } catch {
-                /* Best-effort */
-            }
-        },
-        onProjectionFallback: (rootNode) => {
-            activeProj = null;
-            fallbackRoot = rootNode;
-            fileSymbols.definitions.length = 0;
-            fileSymbols.references.length = 0;
-        },
-    });
-    issues.push(...runResult.issues);
-
-    recordWorkerPerf({
-        lineCountDurationMs: tLine,
-        filterDurationMs: tFilter,
-        sourceFileDurationMs: tSf,
-        streamingCount: streaming.length,
-        streamingDurationMs: 0,
-        legacyDurationMs: 0,
-    });
-
-    const astRoot = fallbackRoot ?? resolveAstRoot(ast, rootForCtx);
-    try {
-        if (activeProj === null) {
-            const collected = collectSymbols(astRoot, file);
-            fileSymbols.definitions.push(...collected.definitions);
-            fileSymbols.references.push(...collected.references);
-        }
-        fileLiterals.addTree(file, astRoot);
-    } catch {
-        /* Best-effort */
-    }
-
-    return assembleWorkerResultItem({
-        file,
-        issues,
-        metric: runResult.metric,
-        fileSymbols,
-        literals: fileLiterals.extractFileOccurrences(file),
-        loopSites: collectWorkerLoopSites(streaming),
-        graphEdges: extractModuleGraphSummary(file, content),
-    });
 }
-
 interface RunOneContext {
     file: string;
     absPath: string | undefined;
@@ -916,7 +854,8 @@ function resolveMessageInstances(msg: WorkerTaskMessage): {
     return { cfg, instances: arr };
 }
 
-function decodeTaskContents(
+/** Decodes optional UTF-8 byte buffers attached to worker batch tasks. */
+export function decodeTaskContents(
     tasks: { file: string; absPath?: string; buf?: Uint8Array }[],
 ): (string | undefined)[] {
     return tasks.map((taskItem) => {
