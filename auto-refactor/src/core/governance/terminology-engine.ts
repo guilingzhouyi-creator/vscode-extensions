@@ -741,6 +741,8 @@ function resolveAsciiRawColumn(context: LineAuditContext, term: string, hintInde
     return col >= 0 ? col : hintIndex;
 }
 
+const LINE_SEEN_TERMS_SCRATCH = new Set<string>();
+
 /** Check pattern match on a single line appending directly into accumulator */
 function collectLinePatterns(
     outFindings: TerminologyFinding[],
@@ -752,20 +754,15 @@ function collectLinePatterns(
     if (lexicon.allNonAsciiPatterns && !HAS_NON_ASCII_RE.test(context.sanitized)) return;
 
     lexicon.patternRe.lastIndex = 0;
-    let seenTerms: Set<string> | null = null;
+    LINE_SEEN_TERMS_SCRATCH.clear();
     let match: RegExpExecArray | null;
 
     while ((match = lexicon.patternRe.exec(context.sanitized)) !== null) {
         const pattern = match[0];
-        if (!lexicon.patternSet.has(pattern)) {
+        if (!lexicon.patternSet.has(pattern) || LINE_SEEN_TERMS_SCRATCH.has(pattern)) {
             continue;
         }
-        if (seenTerms === null) {
-            seenTerms = new Set<string>();
-        } else if (seenTerms.has(pattern)) {
-            continue;
-        }
-        seenTerms.add(pattern);
+        LINE_SEEN_TERMS_SCRATCH.add(pattern);
 
         const sanitizedCol = match.index;
         if (isVocabularyEnumeration(context.sanitized, sanitizedCol, pattern)) {
@@ -788,6 +785,7 @@ function collectLinePatterns(
             contextSnippet: context.rawLine.trim().slice(0, 100),
         });
     }
+    LINE_SEEN_TERMS_SCRATCH.clear();
 }
 
 /** Check ascii regex patterns on a single line appending directly into accumulator */
@@ -852,7 +850,11 @@ function isEligibleProseLine(line: string, isDefaultRules: boolean): boolean {
     return !isDefaultRules || hasDefaultTerminologyCandidate(line);
 }
 
-function createLineAuditContext(sanitized: string, rawLine: string, lineNum: number): LineAuditContext {
+function createLineAuditContext(
+    sanitized: string,
+    rawLine: string,
+    lineNum: number,
+): LineAuditContext {
     let lowerCache: string | undefined;
     return {
         sanitized,

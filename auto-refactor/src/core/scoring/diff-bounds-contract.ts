@@ -17,6 +17,9 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+/**
+ * Schema contract for differential semantic bounds, density floors, and empirical admission knobs.
+ */
 export interface DiffBoundsContractShape {
     readonly fileAddBands: {
         readonly newFile: { readonly ceiling: number };
@@ -74,6 +77,9 @@ export interface DiffBoundsContractShape {
     };
 }
 
+/**
+ * Built-in fallback differential bounds contract used when no external JSON contract is loaded.
+ */
 export const DEFAULT_DIFF_BOUNDS_CONTRACT: DiffBoundsContractShape = {
     fileAddBands: {
         newFile: { ceiling: 240 },

@@ -67,7 +67,8 @@ export const TRANSIENT_ALLOC_RE =
 
 /**
  * Python-specific transient allocations inside loops (PRF-MEM-001):
- * repeated list allocations (`[0] * n`), `list(...)`, `dict(...)`, `set(...)`, and `re.compile(...)`.
+ * repeated list allocations (`[0] * n`), `list(...)`, `dict(...)`, `set(...)`, and
+ * `re.compile(...)`.
  */
 export const PYTHON_TRANSIENT_ALLOC_RE =
     /(?:(?<![A-Za-z0-9_)\].])\[[^\]\n]+\]\s*\*|(?<![.\w])(?:list|dict|set)\s*\(|\bre\.compile\s*\()/;

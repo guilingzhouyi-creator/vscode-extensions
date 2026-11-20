@@ -642,7 +642,8 @@ const SH_EVAL_DYNAMIC_BROAD_RE =
  * @param trimmed - Trimmed line text.
  * @param lineIdx - 0-based line index.
  * @param emit - Issue emission callback.
- * @param maskedTrimmed - Optional string-masked trimmed line to avoid string-literal false positives.
+ * @param maskedTrimmed - Optional string-masked trimmed line to avoid string-literal false
+ *                        positives.
  */
 export function checkShellDynamicSecurity(
     trimmed: string,

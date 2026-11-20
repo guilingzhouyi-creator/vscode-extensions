@@ -103,11 +103,7 @@ function shouldRunFrontend(ext: string, content: string): boolean {
     return true;
 }
 
-function isDomainTriggerActive(
-    analyzerId: string,
-    content: string,
-    ciFallbackRe: RegExp,
-): boolean {
+function isDomainTriggerActive(analyzerId: string, content: string, ciFallbackRe: RegExp): boolean {
     return (
         defaultTriggerCatalog.shouldExecuteAnalyzer(analyzerId, content) ||
         ciFallbackRe.test(content)
@@ -152,6 +148,19 @@ function applyDomainPathMask(mask: number, normPath: string, ext: string, conten
     return next;
 }
 
+const CATALOG_TRIGGER_BITS: ReadonlyArray<readonly [string, number]> = [
+    ['secrets', AnalyzerBit.SECRETS],
+    ['comments', AnalyzerBit.COMMENTS],
+    ['complexity', AnalyzerBit.COMPLEXITY],
+    ['concurrency', AnalyzerBit.CONCURRENCY],
+];
+
+const DOMAIN_TRIGGER_BITS: ReadonlyArray<readonly [string, number, RegExp]> = [
+    ['vscode-extension', AnalyzerBit.VSCODE_EXTENSION, VSCODE_CI_FALLBACK_RE],
+    ['client-exposure', AnalyzerBit.CLIENT_EXPOSURE, CLIENT_EXPOSURE_CI_FALLBACK_RE],
+    ['data-architecture', AnalyzerBit.DATA_ARCHITECTURE, DATA_ARCHITECTURE_CI_FALLBACK_RE],
+];
+
 function applyContentTriggerMask(mask: number, content: string): number {
     if (content.length === 0) {
         return (
@@ -164,35 +173,17 @@ function applyContentTriggerMask(mask: number, content: string): number {
         );
     }
     let next = mask;
-    if (!defaultTriggerCatalog.shouldExecuteAnalyzer('secrets', content)) {
-        next &= ~AnalyzerBit.SECRETS;
+    for (let i = 0; i < CATALOG_TRIGGER_BITS.length; i++) {
+        const [name, bit] = CATALOG_TRIGGER_BITS[i];
+        if (!defaultTriggerCatalog.shouldExecuteAnalyzer(name, content)) {
+            next &= ~bit;
+        }
     }
-    if (!defaultTriggerCatalog.shouldExecuteAnalyzer('comments', content)) {
-        next &= ~AnalyzerBit.COMMENTS;
-    }
-    if (!defaultTriggerCatalog.shouldExecuteAnalyzer('complexity', content)) {
-        next &= ~AnalyzerBit.COMPLEXITY;
-    }
-    if (!defaultTriggerCatalog.shouldExecuteAnalyzer('concurrency', content)) {
-        next &= ~AnalyzerBit.CONCURRENCY;
-    }
-    if (
-        (next & AnalyzerBit.VSCODE_EXTENSION) !== 0 &&
-        !isDomainTriggerActive('vscode-extension', content, VSCODE_CI_FALLBACK_RE)
-    ) {
-        next &= ~AnalyzerBit.VSCODE_EXTENSION;
-    }
-    if (
-        (next & AnalyzerBit.CLIENT_EXPOSURE) !== 0 &&
-        !isDomainTriggerActive('client-exposure', content, CLIENT_EXPOSURE_CI_FALLBACK_RE)
-    ) {
-        next &= ~AnalyzerBit.CLIENT_EXPOSURE;
-    }
-    if (
-        (next & AnalyzerBit.DATA_ARCHITECTURE) !== 0 &&
-        !isDomainTriggerActive('data-architecture', content, DATA_ARCHITECTURE_CI_FALLBACK_RE)
-    ) {
-        next &= ~AnalyzerBit.DATA_ARCHITECTURE;
+    for (let i = 0; i < DOMAIN_TRIGGER_BITS.length; i++) {
+        const [domain, bit, fallbackRe] = DOMAIN_TRIGGER_BITS[i];
+        if ((next & bit) !== 0 && !isDomainTriggerActive(domain, content, fallbackRe)) {
+            next &= ~bit;
+        }
     }
     return next;
 }

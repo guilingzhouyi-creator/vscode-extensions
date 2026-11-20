@@ -287,7 +287,8 @@ export function maskSourceText(content: string, config: SourceMaskConfig): Maske
     const masked = new Array<string>(len);
     const tables = getCompiledMaskTables(config);
     const useFullRawMode = Boolean(config.rawStrings) || config.lineComment === COMMENT_HASH_LINE;
-    const useHtml = !useFullRawMode && Boolean(config.htmlComment) && content.includes(HTML_COMMENT_OPEN);
+    const useHtml =
+        !useFullRawMode && Boolean(config.htmlComment) && content.includes(HTML_COMMENT_OPEN);
     const state: MaskState = {
         inBlockComment: false,
         inHtmlComment: false,
@@ -298,11 +299,7 @@ export function maskSourceText(content: string, config: SourceMaskConfig): Maske
             : useHtml
               ? tables.fastHtmlTable
               : tables.fastTable,
-        searchRe: useFullRawMode
-            ? null
-            : useHtml
-              ? tables.fastHtmlSearchRe
-              : tables.fastSearchRe,
+        searchRe: useFullRawMode ? null : useHtml ? tables.fastHtmlSearchRe : tables.fastSearchRe,
         close: config.blockComment?.close ?? '',
         config,
     };
@@ -519,7 +516,10 @@ interface MaskState {
     rawString: number | null;
     /** Precomputed 128-entry ASCII trigger table for the active file variant. */
     triggerTable: Uint8Array;
-    /** Precompiled native RegExp trigger scanner for lines in normal state, or null when raw/fallback mode is active. */
+    /**
+     * Precompiled native RegExp trigger scanner for lines in normal state, or null when
+     * raw/fallback mode is active.
+     */
     searchRe: RegExp | null;
     /** Block-comment closing delimiter, or empty string if none. */
     close: string;
@@ -1039,7 +1039,8 @@ function isExtendedTriggerHit(line: string, index: number, trig: number): boolea
 }
 
 /**
- * Walk backwards from an ASCII double quote to any `[bc]?r#*` raw-string opener at or after `minBound`.
+ * Walk backwards from an ASCII double quote to any `[bc]?r#*` raw-string opener at or after
+ * `minBound`.
  */
 function adjustRawStringTrigger(line: string, quoteIdx: number, minBound: number): number {
     const prev = line.charCodeAt(quoteIdx - 1);

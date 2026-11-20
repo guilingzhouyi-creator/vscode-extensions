@@ -493,7 +493,10 @@ export const GDSCRIPT_VARIANT_CALL_PATTERN = /\.get\(|\bget\(.*Variant|Variant.*
 /** Matches collection indexing on a variable. */
 export const GDSCRIPT_COLLECTION_ACCESS_PATTERN = /^\s*[a-zA-Z_][a-zA-Z0-9_]*\s*[\[.]/;
 
-/** Matches known non-Variant GDScript singleton calls (e.g. `*Config.*`, `*RNG.*`, `*IdGenerator.*`). */
+/**
+ * Matches known non-Variant GDScript singleton calls
+ * (e.g. `*Config.*`, `*RNG.*`, `*IdGenerator.*`).
+ */
 export const GDSCRIPT_NON_VARIANT_SINGLETONS_PATTERN =
     /\b(?:(?:[A-Z][A-Za-z0-9_]*)?Config|(?:[A-Z][A-Za-z0-9_]*)?RNG|(?:[A-Z][A-Za-z0-9_]*)?IdGenerator)\./;
 
