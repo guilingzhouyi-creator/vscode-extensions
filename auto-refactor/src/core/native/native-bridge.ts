@@ -156,7 +156,7 @@ const NATIVE_CORE_CAPABILITIES: readonly string[] = Object.freeze([...SHIM_CAPAB
  * Provides Git-grade histogram diff, Tarjan strongly connected components,
  * deterministic topological sorting, and MinHash clone detection without native dependencies.
  */
-export class PureJsNativeShim implements INativeCore {
+class LegacyPureJsNativeShim {
     private readonly defaultContextLines: number;
 
     public constructor(defaultContextLines = DEFAULT_CONTEXT_LINES) {
@@ -418,25 +418,16 @@ export class PureJsNativeShim implements INativeCore {
 }
 
 interface RawNativeBinding {
-    readonly scanSecretsNative?: (
-        sourceText: string,
-        options?: NativeSecretScanOptions,
-    ) => NativeSecretFinding[];
     readonly computeHistogramDiff: (oldContent: string, newContent: string) => NativeDiffHunk[];
     readonly analyzeDependencyGraph: (edges: [string, string][]) => NativeGraphAnalysis;
-    readonly fastPatternMatch?: (sourceText: string, patterns: string[]) => NativePatternMatch[];
-    readonly hasAnyPattern?: (sourceText: string, patterns: string[]) => boolean;
-    readonly countDuplicateLines?: (content: string) => number;
-    readonly detectCloneBlocks?: (content: string, minCloneLines: number) => NativeCloneBlock[];
-    readonly computeMinHash?: (content: string, numPermutations?: number) => number[];
-    readonly computeMinhash?: (content: string, numPermutations?: number) => number[];
-    readonly findClonePairs?: (signatures: number[][], threshold: number) => NativeClonePair[];
-    readonly computeDominatorTree?: (
-        entry: string,
-        nodes: string[],
-        edges: Array<[string, string]>,
-    ) => NativeDominatorTreeResult;
-    readonly solveDataflow?: (
+    readonly fastPatternMatch: (sourceText: string, patterns: string[]) => NativePatternMatch[];
+    readonly hasAnyPattern: (sourceText: string, patterns: string[]) => boolean;
+    readonly countDuplicateLines: (content: string) => number;
+    readonly detectCloneBlocks: (content: string, minCloneLines: number) => NativeCloneBlock[];
+    readonly computeMinHash: (content: string, numPermutations?: number) => number[];
+    readonly findClonePairs: (signatures: number[][], threshold: number) => NativeClonePair[];
+    readonly computeDominatorTree: (entry: string, nodes: string[], edges: Array<[string, string]>) => NativeDominatorTreeResult;
+    readonly solveDataflow: (
         entry: string,
         nodes: string[],
         edges: Array<[string, string]>,
@@ -444,43 +435,27 @@ interface RawNativeBinding {
         gen: Record<string, string[]>,
         kill: Record<string, string[]>,
     ) => NativeDataflowResult;
-    readonly computeBitParallelDistance?: (pattern: Uint32Array, text: Uint32Array) => number;
-    readonly computeSimHash64?: (tokens: readonly string[]) => string;
-    readonly calculateSimHashHammingSimilarity?: (hashA: string, hashB: string) => number;
-    readonly calculateTrigramCosineSimilarity?: (
-        tokensA: readonly string[],
-        tokensB: readonly string[],
-    ) => number;
-    readonly computeTemporalCoupling?: (
-        changesets: number[][],
-        minShared: number,
-        minJaccard: number,
-    ) => NativeTemporalCouplingPair[];
-    readonly evaluateBumpyRoad?: (
-        lines: readonly string[],
-        startLine: number,
-        endLine: number,
-    ) => NativeBumpyRoadResult;
-    readonly batchProbeTriggers?: (
-        content: string,
-        triggerGroups: readonly (readonly string[])[],
-    ) => boolean[];
-    readonly computeShannonEntropy?: (text: string) => number;
-    readonly computeStatisticalMoments?: (values: readonly number[]) => NativeStatisticalMoments;
-    readonly calculatePopoviciuDispersionPenalty?: (
-        standardDeviation: number,
-        maxSigma?: number,
-        gamma?: number,
-    ) => number;
-    readonly countBracesDetailed?: (line: string) => NativeBraceBalance;
-    readonly computeWarshallTransitiveClosure?: (matrix: Uint8Array, size: number) => Uint8Array;
+    readonly computeBitParallelDistance: (pattern: Uint32Array, text: Uint32Array) => number;
+    readonly computeSimHash64: (tokens: readonly string[]) => string;
+    readonly calculateSimHashHammingSimilarity: (hashA: string, hashB: string) => number;
+    readonly calculateTrigramCosineSimilarity: (tokensA: readonly string[], tokensB: readonly string[]) => number;
+    readonly computeTemporalCoupling: (changesets: number[][], minShared: number, minJaccard: number) => NativeTemporalCouplingPair[];
+    readonly evaluateBumpyRoad: (lines: readonly string[], startLine: number, endLine: number) => NativeBumpyRoadResult;
+    readonly batchProbeTriggers: (content: string, triggerGroups: readonly (readonly string[])[]) => boolean[];
+    readonly computeShannonEntropy: (text: string) => number;
+    readonly computeStatisticalMoments: (values: readonly number[]) => NativeStatisticalMoments;
+    readonly calculatePopoviciuDispersionPenalty: (standardDeviation: number, maxSigma?: number, gamma?: number) => number;
+    readonly countBracesDetailed: (line: string) => NativeBraceBalance;
+    readonly computeWarshallTransitiveClosure: (matrix: Uint8Array, size: number) => Uint8Array;
+    readonly scanSecretsNative: (sourceText: string, options?: NativeSecretScanOptions) => NativeSecretFinding[];
+    readonly computeMinhash?: (content: string, numPermutations?: number) => number[];
     readonly version?: string;
     readonly VERSION?: string;
 }
 
 function resolveMinHashBinding(
     binding: RawNativeBinding,
-    jsShim: PureJsNativeShim,
+    jsShim: LegacyPureJsNativeShim,
 ): (content: string, numPermutations?: number) => number[] {
     if (typeof binding.computeMinHash === 'function') {
         return binding.computeMinHash;
@@ -497,7 +472,7 @@ function resolveNativeVersion(binding: RawNativeBinding): string {
 
 function assembleDiffAndGraphOps(
     binding: RawNativeBinding,
-    jsShim: PureJsNativeShim,
+    jsShim: LegacyPureJsNativeShim,
 ): Pick<
     INativeCore,
     | 'computeHistogramDiff'
@@ -554,7 +529,7 @@ function assembleDiffAndGraphOps(
 
 function assembleCloneOps(
     binding: RawNativeBinding,
-    jsShim: PureJsNativeShim,
+    jsShim: LegacyPureJsNativeShim,
 ): Pick<
     INativeCore,
     | 'countDuplicateLines'
@@ -583,7 +558,7 @@ function assembleCloneOps(
 
 function assembleHashingOps(
     binding: RawNativeBinding,
-    jsShim: PureJsNativeShim,
+    jsShim: LegacyPureJsNativeShim,
 ): Pick<
     INativeCore,
     | 'computeSimHash64'
@@ -630,7 +605,7 @@ function assembleHashingOps(
 
 function assembleMathAndSecretOps(
     binding: RawNativeBinding,
-    jsShim: PureJsNativeShim,
+    jsShim: LegacyPureJsNativeShim,
 ): Pick<
     INativeCore,
     | 'computeShannonEntropy'
@@ -677,23 +652,77 @@ function assembleMathAndSecretOps(
     };
 }
 
-function assembleNativeBindingCore(
-    binding: RawNativeBinding,
-    jsShim: PureJsNativeShim,
-): INativeCore {
+function assembleNativeBindingCore(binding: RawNativeBinding): INativeCore {
+    const version = binding.version || binding.VERSION || VERSION_NATIVE_FALLBACK;
     return {
-        ...assembleDiffAndGraphOps(binding, jsShim),
-        ...assembleCloneOps(binding, jsShim),
-        ...assembleHashingOps(binding, jsShim),
-        ...assembleMathAndSecretOps(binding, jsShim),
+        computeHistogramDiff: (oldContent, newContent) => binding.computeHistogramDiff(oldContent, newContent),
+        analyzeDependencyGraph: (edges) =>
+            !edges || edges.length === 0
+                ? { cycles: [], topologicalOrder: [], stronglyConnectedComponents: [], isAcyclic: true }
+                : binding.analyzeDependencyGraph(edges),
+        fastPatternMatch: (sourceText, patterns) =>
+            !sourceText || !patterns || patterns.length === 0 ? [] : binding.fastPatternMatch(sourceText, patterns),
+        hasAnyPattern: (sourceText, patterns) =>
+            !sourceText || !patterns || patterns.length === 0 ? false : binding.hasAnyPattern(sourceText, patterns),
+        countDuplicateLines: (content) => (!content ? 0 : binding.countDuplicateLines(content)),
+        detectCloneBlocks: (content, minCloneLines) =>
+            !content || minCloneLines <= 0 ? [] : binding.detectCloneBlocks(content, minCloneLines),
+        computeMinHash: (content, numPermutations = DEFAULT_MINHASH_PERMUTATIONS) =>
+            !content || numPermutations <= 0 ? [] : binding.computeMinHash(content, numPermutations),
+        findClonePairs: (signatures, threshold) =>
+            !signatures || signatures.length === 0 || threshold < 0
+                ? []
+                : binding.findClonePairs(signatures, threshold),
+        computeDominatorTree: (entry, nodes, edges) =>
+            binding.computeDominatorTree(entry, nodes ?? [], edges ?? []),
+        solveDataflow: (params: NativeDataflowParams) =>
+            !params || !params.entry
+                ? { inSets: {}, outSets: {}, iterations: 0 }
+                : binding.solveDataflow(
+                    params.entry,
+                    params.nodes ?? [],
+                    params.edges ?? [],
+                    params.forward ?? true,
+                    params.gen ?? {},
+                    params.kill ?? {},
+                ),
+        computeBitParallelDistance: (pattern, text) => binding.computeBitParallelDistance(pattern, text),
+        computeSimHash64: (tokens) => binding.computeSimHash64(tokens),
+        calculateSimHashHammingSimilarity: (hashA, hashB) =>
+            binding.calculateSimHashHammingSimilarity(hashA, hashB),
+        calculateTrigramCosineSimilarity: (tokensA, tokensB) =>
+            binding.calculateTrigramCosineSimilarity(tokensA, tokensB),
+        computeTemporalCoupling: (changesets, minShared, minJaccard) =>
+            !changesets || changesets.length === 0
+                ? []
+                : binding.computeTemporalCoupling(changesets, Math.max(0, minShared), minJaccard),
+        evaluateBumpyRoad: (lines, startLine, endLine) =>
+            binding.evaluateBumpyRoad(lines, Math.max(0, startLine), Math.max(0, endLine)),
+        batchProbeTriggers: (content, triggerGroups) => binding.batchProbeTriggers(content, triggerGroups),
+        computeShannonEntropy: (text) => (!text ? 0.0 : binding.computeShannonEntropy(text)),
+        computeStatisticalMoments: (values) => binding.computeStatisticalMoments(values),
+        calculatePopoviciuDispersionPenalty: (standardDeviation, maxSigma, gamma) =>
+            binding.calculatePopoviciuDispersionPenalty(standardDeviation, maxSigma, gamma),
+        countBracesDetailed: (line) =>
+            !line ? { opens: 0, closes: 0, delta: 0 } : binding.countBracesDetailed(line),
+        computeWarshallTransitiveClosure: (matrix, size) =>
+            binding.computeWarshallTransitiveClosure(matrix, Math.max(0, size)),
+        scanSecretsNative: (sourceText, options) =>
+            !sourceText ? [] : binding.scanSecretsNative(sourceText, options),
         getStatus: () => ({
             isNativeAvailable: true,
             activeEngine: ENGINE_RUST_NATIVE,
-            version: resolveNativeVersion(binding),
+            version,
             capabilities: [...NATIVE_CORE_CAPABILITIES],
         }),
     };
 }
+
+/**
+ * Exposes the raw underlying compiled native binding for differential diagnostics.
+ *
+ * @returns Raw native binding module handle, or null when not yet initialized.
+ */
 
 /**
  * Records why the last compiled binding was rejected, so a degraded run can be distinguished from
@@ -770,8 +799,7 @@ export function getRawNativeBinding(): RawNativeBinding | null {
 function probeNativeBinding(): INativeCore | null {
     const binding = loadNativeBindingModule();
     if (!binding) return null;
-    const jsShim = new PureJsNativeShim();
-    return assembleNativeBindingCore(binding, jsShim);
+    return assembleNativeBindingCore(binding);
 }
 
 /**
