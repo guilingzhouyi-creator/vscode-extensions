@@ -14,7 +14,7 @@
  *   False negatives are preferred over false positives — patterns are only reported
  *   when the heuristic is highly confident.
  */
-import { SEVERITY_INFO, type Issue, type AgentActionType } from '../core/types';
+import { SEVERITY_INFO, type Severity, type Issue, type AgentActionType } from '../core/types';
 import { ANALYZER_SIMPLIFY } from '../core/scoring/dimension-literals';
 import { REGEX } from '../core/constants';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
@@ -30,15 +30,26 @@ import type { SimplifyOptions } from './simplify';
 
 const DEFAULT_MAX_GUARD_NESTING = 3;
 const MAX_HEADER_SEARCH_LINES = 5;
+const DEFAULT_MIN_COMMENTED_CODE_LINES = 3;
 
 const RULE_SIM_ELSE_001 = 'SIM-ELSE-001';
 const RULE_SIM_BOOL_001 = 'SIM-BOOL-001';
 const RULE_SIM_GUARD_001 = 'SIM-GUARD-001';
+const RULE_SIM_COMC_001 = 'SIM-COMC-001';
 
 const ACTION_SIMPLIFY_CONTROL_FLOW: AgentActionType = 'simplify_control_flow';
+const ACTION_REPLACE_TOKEN: AgentActionType = 'replace_token';
+const ACTION_CODE_SIM_003 = 'AR:SIM:003';
 const ACTION_CODE_SIM_011 = 'AR:SIM:011';
 const ACTION_CODE_SIM_012 = 'AR:SIM:012';
 const ACTION_CODE_SIM_013 = 'AR:SIM:013';
+
+const CHAR_SLASH = 47;
+const CHAR_HASH = 35;
+const CHAR_ASTERISK = 42;
+const PREFIX_SLASH_SLASH = '//';
+const CODE_SHAPED_RE =
+    /^(?:def|class|function|fn|func|return|raise|throw|import|from|if|for|while|switch|try|except|catch|with|const|let|var|public|private|protected|async|await|yield|break|continue|else|elif|namespace|using|struct|enum|interface)\b/;
 
 const PATTERNS = {
     braceElse: 'brace-if-terminating-else',
@@ -71,6 +82,11 @@ const SIMPLIFY_ACTIONABLE_MAP: Record<
     string,
     { action: AgentActionType; code: string; safeToAutomate: boolean }
 > = {
+    [RULE_SIM_COMC_001]: {
+        action: ACTION_REPLACE_TOKEN,
+        code: ACTION_CODE_SIM_003,
+        safeToAutomate: false,
+    },
     [RULE_SIM_ELSE_001]: {
         action: ACTION_SIMPLIFY_CONTROL_FLOW,
         code: ACTION_CODE_SIM_011,
@@ -97,6 +113,7 @@ interface SimplifyIssueSpec {
     readonly file: string;
     readonly startLine: number;
     readonly endLine: number;
+    readonly severity?: Severity;
     readonly message: string;
     readonly suggestion: string;
     readonly detail: Record<string, unknown>;
@@ -129,7 +146,7 @@ function makeIssue(spec: SimplifyIssueSpec): Issue {
     const issue = createLineIssue(ANALYZER_SIMPLIFY, spec.file, {
         lineIdx: Math.max(0, spec.startLine - 1),
         rule: spec.rule,
-        severity: SEVERITY_INFO,
+        severity: spec.severity ?? SEVERITY_INFO,
         message: spec.message,
         detail: spec.detail,
         suggestion: spec.suggestion,
@@ -145,11 +162,30 @@ function makeIssue(spec: SimplifyIssueSpec): Issue {
     return issue;
 }
 
+function hasSubstr(text: string, token: string): boolean {
+    return text.length >= token.length && text.indexOf(token) !== -1;
+}
+
 // ─── SIM-ELSE-001 ───────────────────────────────────────────────────────────
 
 const ELSE_MSG =
     'Redundant `else` after terminating statement — the `if` block always returns/exits, so `else` can be flattened.';
 const ELSE_SUGGESTION = 'Remove the `else` keyword and de-indent its body to reduce nesting.';
+
+function resolveBraceElseLine(lines: string[], closeIdx: number): number {
+    const closeLine = lines[closeIdx];
+    if (
+        hasSubstr(closeLine, 'else') &&
+        ELSE_START_RE.test(closeLine.replace(LEADING_CLOSE_BRACE_RE, ''))
+    ) {
+        return closeIdx;
+    }
+    const nextIdx = advancePastBlanksAndComments(lines, closeIdx + 1);
+    if (nextIdx >= lines.length || !REGEX.SYNTAX.ELSE_CLAUSE.test(lines[nextIdx])) {
+        return -1;
+    }
+    return nextIdx;
+}
 
 /**
  * Scans brace-delimited languages (TypeScript, JavaScript, C#, etc.) to detect redundant
@@ -158,29 +194,20 @@ const ELSE_SUGGESTION = 'Remove the `else` keyword and de-indent its body to red
 function auditRedundantElseBrace(lines: string[], file: string, issues: Issue[]): void {
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
         const line = lines[lineIndex];
-        if (!line.includes('if') || !line.includes('{') || !REGEX.SYNTAX.IF_OPEN.test(line)) {
+        if (!hasSubstr(line, 'if') || !hasSubstr(line, '{') || !REGEX.SYNTAX.IF_OPEN.test(line)) {
             continue;
         }
 
         const closeIdx = findMatchingBraceInLines(lines, lineIndex);
         if (closeIdx === -1 || closeIdx <= lineIndex) continue;
 
-        const closeLine = lines[closeIdx];
-        const hasElseSameLine =
-            closeLine.includes('else') &&
-            ELSE_START_RE.test(closeLine.replace(LEADING_CLOSE_BRACE_RE, ''));
-
-        let elseLineIdx = closeIdx;
-        if (!hasElseSameLine) {
-            const nextIdx = advancePastBlanksAndComments(lines, closeIdx + 1);
-            if (nextIdx >= lines.length) continue;
-            if (!REGEX.SYNTAX.ELSE_CLAUSE.test(lines[nextIdx])) continue;
-            elseLineIdx = nextIdx;
-        }
+        const elseLineIdx = resolveBraceElseLine(lines, closeIdx);
+        if (elseLineIdx === -1) continue;
 
         const lastStmtIdx = findLastMeaningfulLine(lines, lineIndex + 1, closeIdx - 1);
-        if (lastStmtIdx === -1) continue;
-        if (!REGEX.SYNTAX.TERMINATING_STMT.test(lines[lastStmtIdx].trim())) continue;
+        if (lastStmtIdx === -1 || !REGEX.SYNTAX.TERMINATING_STMT.test(lines[lastStmtIdx].trim())) {
+            continue;
+        }
 
         issues.push(
             makeIssue({
@@ -353,7 +380,10 @@ function checkInlineBoolReturnLine(
 
 function findElseBodyStart(lines: string[], closeIdx: number): number {
     const closeLine = lines[closeIdx];
-    if (closeLine.includes('else') && ELSE_START_RE.test(closeLine.replace(LEADING_CLOSE_BRACE_RE, ''))) {
+    if (
+        closeLine.includes('else') &&
+        ELSE_START_RE.test(closeLine.replace(LEADING_CLOSE_BRACE_RE, ''))
+    ) {
         return closeIdx;
     }
     const nextIdx = advancePastBlanksAndComments(lines, closeIdx + 1);
@@ -444,15 +474,18 @@ function auditBraceBoolReturnSinglePass(context: LineAuditContext): void {
     const lines = context.lines;
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
         const line = lines[lineIndex];
-        if (line.includes('?')) {
+        if (hasSubstr(line, '?')) {
             checkTernaryBoolReturnLine(context, line, lineIndex);
         }
-        if (!line.includes('if')) continue;
+        if (!hasSubstr(line, 'if')) continue;
         const trimmed = line.trim();
-        if (trimmed.includes('return') && checkInlineBoolReturnLine(context, trimmed, lineIndex)) {
+        if (
+            hasSubstr(trimmed, 'return') &&
+            checkInlineBoolReturnLine(context, trimmed, lineIndex)
+        ) {
             continue;
         }
-        if (trimmed.includes('{')) {
+        if (hasSubstr(trimmed, '{')) {
             checkBlockBoolReturnLine(context, trimmed, lineIndex);
         }
     }
@@ -524,7 +557,7 @@ function auditPyBoolNoElse(spec: PyNoElseSpec): void {
 function auditPythonBoolReturn(context: LineAuditContext): void {
     for (let lineIndex = 0; lineIndex < context.lines.length; lineIndex++) {
         const raw = context.lines[lineIndex];
-        if (!raw.includes('if')) continue;
+        if (!hasSubstr(raw, 'if')) continue;
         const trimmed = raw.trim();
         if (!REGEX.PYTHON.IF_STMT.test(trimmed)) continue;
 
@@ -603,7 +636,7 @@ function emitGuardClauseIssue(
 
 function resolveGuardIfSpan(lines: string[], lineIndex: number): number {
     const raw = lines[lineIndex];
-    if (!raw.includes('if')) return -1;
+    if (!hasSubstr(raw, 'if')) return -1;
     const trimmed = raw.trim();
     if (GUARD_INLINE_RETURN_RE.test(trimmed)) return lineIndex;
     if (GUARD_BLOCK_IF_RE.test(trimmed)) {
@@ -623,7 +656,7 @@ function resolveGuardIfSpan(lines: string[], lineIndex: number): number {
 function findFunctionOpeningBrace(lines: string[], start: number): number {
     const limit = Math.min(lines.length, start + MAX_HEADER_SEARCH_LINES);
     for (let braceIdx = start; braceIdx < limit; braceIdx++) {
-        if (lines[braceIdx].includes('{')) return braceIdx;
+        if (hasSubstr(lines[braceIdx], '{')) return braceIdx;
     }
     return -1;
 }
@@ -661,7 +694,7 @@ function auditGuardClausePatternsBrace(
 ): void {
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
         const raw = lines[lineIndex];
-        if (!raw.includes('function') && !raw.includes('fn') && !raw.includes('func')) {
+        if (!hasSubstr(raw, 'function') && !hasSubstr(raw, 'fn') && !hasSubstr(raw, 'func')) {
             continue;
         }
         const trimmed = raw.trim();
@@ -698,7 +731,8 @@ function advancePastPythonDocstrings(lines: string[], startIndex: number): numbe
             const marker = trimmed.startsWith('"""') ? '"""' : "'''";
             if (trimmed.split(marker).length - 1 < 2) {
                 lineIndex++;
-                while (lineIndex < lines.length && !lines[lineIndex].includes(marker)) lineIndex++;
+                while (lineIndex < lines.length && !hasSubstr(lines[lineIndex], marker))
+                    lineIndex++;
                 lineIndex++;
             } else {
                 lineIndex++;
@@ -767,7 +801,7 @@ function auditGuardClausePatternsPython(
 ): void {
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
         const line = lines[lineIndex];
-        if (!line.includes('def') || !REGEX.SYNTAX.PYTHON_DEF.test(line)) continue;
+        if (!hasSubstr(line, 'def') || !REGEX.SYNTAX.PYTHON_DEF.test(line)) continue;
         const funcIndent = line.length - line.trimStart().length;
 
         const startIdx = advancePastPythonDocstrings(lines, lineIndex + 1);
@@ -804,4 +838,94 @@ export function auditGuardClausePatterns(
     const isPython = file.endsWith('.py');
     const dispatchAudit = isPython ? auditGuardClausePatternsPython : auditGuardClausePatternsBrace;
     dispatchAudit(lines, file, threshold, issues);
+}
+
+// ─── SIM-COMC-001 ───────────────────────────────────────────────────────────
+
+function isCodeShapedCommentLine(trimmed: string): boolean {
+    const firstChar = trimmed.length > 0 ? trimmed.charCodeAt(0) : 0;
+    let markerLen = 0;
+    if (firstChar === CHAR_SLASH && trimmed.startsWith(PREFIX_SLASH_SLASH)) {
+        markerLen = 2;
+    } else if (firstChar === CHAR_HASH || firstChar === CHAR_ASTERISK) {
+        markerLen = 1;
+    }
+    if (markerLen === 0) return false;
+    const body = trimmed.slice(markerLen).trim();
+    if (body.length === 0) return false;
+    return CODE_SHAPED_RE.test(body) || REGEX.SYNTAX.CODE_ASSIGN_LINE.test(body);
+}
+
+function emitCommentedOutCodeIssue(spec: {
+    lines: string[];
+    file: string;
+    start: number;
+    endIndex: number;
+    streak: number;
+    severity: Severity;
+    issues: Issue[];
+}): void {
+    spec.issues.push(
+        makeIssue({
+            rule: RULE_SIM_COMC_001,
+            file: spec.file,
+            startLine: spec.start + 1,
+            endLine: spec.endIndex,
+            severity: spec.severity,
+            message: `Suspected commented-out code: ${spec.streak} consecutive code-shaped comment lines.`,
+            detail: { lines: spec.streak, first: spec.lines[spec.start].trim() },
+            suggestion: 'Delete the block (history lives in git) or restore it to real code.',
+        }),
+    );
+}
+
+/**
+ * Flag blocks of consecutive code-shaped comment lines.
+ *
+ * @param lines - File content split into physical lines.
+ * @param file - Normalized file path.
+ * @param opts - Analyzer options (`commentedCodeMinLines`).
+ * @param severity - Severity level for emitted findings.
+ * @param issues - Accumulator for emitted issues.
+ */
+export function detectCommentedOutCode(
+    lines: string[],
+    file: string,
+    opts: SimplifyOptions,
+    severity: Severity,
+    issues: Issue[],
+): void {
+    const min = opts.commentedCodeMinLines ?? DEFAULT_MIN_COMMENTED_CODE_LINES;
+    let streak = 0;
+    let start = 0;
+    for (let i = 0; i < lines.length; i++) {
+        if (isCodeShapedCommentLine(lines[i].trim())) {
+            if (streak === 0) start = i;
+            streak++;
+            continue;
+        }
+        if (streak >= min) {
+            emitCommentedOutCodeIssue({
+                lines,
+                file,
+                start,
+                endIndex: i,
+                streak,
+                severity,
+                issues,
+            });
+        }
+        streak = 0;
+    }
+    if (streak >= min) {
+        emitCommentedOutCodeIssue({
+            lines,
+            file,
+            start,
+            endIndex: lines.length,
+            streak,
+            severity,
+            issues,
+        });
+    }
 }

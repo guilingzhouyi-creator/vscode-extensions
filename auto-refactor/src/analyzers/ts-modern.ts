@@ -40,7 +40,7 @@ const TYPED_EXTENSIONS = ['.ts', '.tsx'];
 const TS_MASK: SourceMaskConfig = {
     lineComment: '//',
     blockComment: { open: '/*', close: '*/' },
-    quoteChars: "'\"`",
+    quoteChars: '\'"`',
     multilineTemplates: true,
 };
 
@@ -274,7 +274,7 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
             if (trimmed.length === 0) continue;
 
             const isStartOfDisposable =
-                (line.includes('vscode.') || line.includes('setInterval')) &&
+                (hasSubstr(line, 'vscode.') || hasSubstr(line, 'setInterval')) &&
                 ISOLATED_DISPOSABLE_RE.test(line);
             const notPassedAsArg = !isArgOnPreviousLine(masked, i);
             if (isStartOfDisposable && openParenDepth === 0 && notPassedAsArg) {
@@ -317,19 +317,45 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
         }
     }
 
+    private collectImportLineIndices(masked: readonly string[]): Set<number> {
+        const importLines = new Set<number>();
+        for (let index = 0; index < masked.length; index += 1) {
+            const line = masked[index];
+            if (hasSubstr(line, 'import') && REGEX.SYNTAX.TS_NAMED_IMPORT.test(line)) {
+                importLines.add(index);
+            }
+        }
+        return importLines;
+    }
+
+    private collectTypeOnlyClauseNames(
+        names: readonly string[],
+        masked: readonly string[],
+        importLines: Set<number>,
+        isTypeByNameMap: Map<string, boolean>,
+    ): string[] {
+        const typeOnly: string[] = [];
+        for (let nameIdx = 0; nameIdx < names.length; nameIdx++) {
+            const name = names[nameIdx];
+            let isType = isTypeByNameMap.get(name);
+            if (isType === undefined) {
+                isType = this.isTypeOnlyName(name, masked, importLines);
+                isTypeByNameMap.set(name, isType);
+            }
+            if (isType) {
+                typeOnly.push(name);
+            }
+        }
+        return typeOnly;
+    }
+
     private reportTypeOnlyImports(
         masked: readonly string[],
         raw: readonly string[],
         file: string,
         out: Issue[],
     ): void {
-        const importLines = new Set<number>();
-        for (let index = 0; index < masked.length; index += 1) {
-            const line = masked[index];
-            if (line.includes('import') && REGEX.SYNTAX.TS_NAMED_IMPORT.test(line)) {
-                importLines.add(index);
-            }
-        }
+        const importLines = this.collectImportLineIndices(masked);
         if (importLines.size === 0) return;
 
         const clauses = collectImportClauses(masked, importLines);
@@ -338,18 +364,12 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
 
         for (let clauseIdx = 0; clauseIdx < clauses.length; clauseIdx++) {
             const { lineIndex, names } = clauses[clauseIdx];
-            const typeOnly: string[] = [];
-            for (let nameIdx = 0; nameIdx < names.length; nameIdx++) {
-                const name = names[nameIdx];
-                let isType = isTypeByNameMap.get(name);
-                if (isType === undefined) {
-                    isType = this.isTypeOnlyName(name, masked, importLines);
-                    isTypeByNameMap.set(name, isType);
-                }
-                if (isType) {
-                    typeOnly.push(name);
-                }
-            }
+            const typeOnly = this.collectTypeOnlyClauseNames(
+                names,
+                masked,
+                importLines,
+                isTypeByNameMap,
+            );
             if (typeOnly.length === 0) continue;
             const label = typeOnly.length > 1 ? LABEL_IMPORTS : LABEL_IMPORT;
             const dynamicRule: DeclarativeLineRule = {
@@ -379,7 +399,7 @@ export class TsModernAnalyzer extends DeclarativeModernAnalyzer {
         for (let index = 0; index < masked.length; index++) {
             if (importLines.has(index)) continue;
             const line = masked[index];
-            if (line.length === 0 || !line.includes(name)) continue;
+            if (line.length === 0 || !hasSubstr(line, name)) continue;
             const { lineTotal, lineTyped } = countTypeUsageOnLine(line, name);
             if (lineTyped < lineTotal) {
                 return false;
@@ -404,6 +424,21 @@ const PRE_UNION_INTERSECT_RE = /(?<![|&])[|&]\s*$/;
 const POST_UNION_INTERSECT_RE = /^\s*[|&](?![|&])/;
 const POST_ARRAY_TYPE_RE = /^\s*\[\s*\]/;
 
+const PRE_ONLY_TYPE_CONTEXT_RES: readonly RegExp[] = [PRE_AS_RE, PRE_EXTENDS_RE, PRE_IMPLEMENTS_RE];
+const POST_ONLY_TYPE_CONTEXT_RES: readonly RegExp[] = [POST_UNION_INTERSECT_RE, POST_ARRAY_TYPE_RE];
+
+function hasSubstr(text: string, token: string): boolean {
+    return text.length >= token.length && text.indexOf(token) !== -1;
+}
+
+function countMatchingPatterns(text: string, patterns: readonly RegExp[]): number {
+    let hits = 0;
+    for (let i = 0; i < patterns.length; i++) {
+        if (patterns[i].test(text)) hits++;
+    }
+    return hits;
+}
+
 function isCandidateTypeIdentifier(name: string): boolean {
     return !VALUE_ONLY_IDENTIFIER_RE.test(name);
 }
@@ -419,19 +454,18 @@ function isWordCharCode(code: number): boolean {
 
 function countTypeContextHits(pre: string, post: string): number {
     const notCallOrMember = !NOT_CALL_OR_MEMBER_RE.test(post);
-    let hits = 0;
+    let hits = countMatchingPatterns(pre, PRE_ONLY_TYPE_CONTEXT_RES);
+    hits += countMatchingPatterns(post, POST_ONLY_TYPE_CONTEXT_RES);
     if (PRE_COLON_RE.test(pre) && notCallOrMember) hits++;
-    if (PRE_AS_RE.test(pre)) hits++;
     if (PRE_GENERIC_OPEN_RE.test(pre) && POST_GENERIC_CLOSE_RE.test(post)) hits++;
-    if (PRE_EXTENDS_RE.test(pre)) hits++;
-    if (PRE_IMPLEMENTS_RE.test(pre)) hits++;
     if (PRE_UNION_INTERSECT_RE.test(pre) && notCallOrMember) hits++;
-    if (POST_UNION_INTERSECT_RE.test(post)) hits++;
-    if (POST_ARRAY_TYPE_RE.test(post)) hits++;
     return hits;
 }
 
-function countTypeUsageOnLine(code: string, name: string): { lineTotal: number; lineTyped: number } {
+function countTypeUsageOnLine(
+    code: string,
+    name: string,
+): { lineTotal: number; lineTyped: number } {
     let lineTotal = 0;
     let lineTyped = 0;
     const nameLen = name.length;

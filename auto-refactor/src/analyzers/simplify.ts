@@ -44,6 +44,7 @@ import {
     auditRedundantElse,
     auditBooleanReturn,
     auditGuardClausePatterns,
+    detectCommentedOutCode,
 } from './simplify-linecheck';
 import {
     generateParameterObjectSnippet,
@@ -83,8 +84,6 @@ const RULE_SIM_FLAT_002 = 'SIM-FLAT-002';
 const RULE_SIM_ARGS_001 = 'SIM-ARGS-001';
 // rule: 'SIM-ARGS-002'
 const RULE_SIM_ARGS_002 = 'SIM-ARGS-002';
-// rule: 'SIM-COMC-001'
-const RULE_SIM_COMC_001 = 'SIM-COMC-001';
 // rule: 'SIM-EMPTY-001'
 const RULE_SIM_EMPTY_001 = 'SIM-EMPTY-001';
 // rule: 'SIM-PRNT-001'
@@ -125,7 +124,6 @@ const ACTION_REPLACE_TOKEN: AgentActionType = 'replace_token';
 
 const CODE_AR_SIM_001 = 'AR:SIM:001';
 const CODE_AR_SIM_002 = 'AR:SIM:002';
-const CODE_AR_SIM_003 = 'AR:SIM:003';
 const CODE_AR_SIM_004 = 'AR:SIM:004';
 const CODE_AR_SIM_005 = 'AR:SIM:005';
 const CODE_AR_SIM_006 = 'AR:SIM:006';
@@ -150,7 +148,6 @@ function buildSimplifyActionable(
 
 const DEFAULT_MAX_FUNCTION_LINES = 60;
 const DEFAULT_MAX_FUNCTION_PARAMETERS = 4;
-const DEFAULT_MIN_COMMENTED_CODE_LINES = 3;
 const DEFAULT_MAX_GUARD_CLAUSE_NESTING = 3;
 const DEFAULT_PRINT_ALLOW_PATTERNS = [
     '**/cli/**',
@@ -169,13 +166,6 @@ const CUSTOM_PRINT_ALLOW_CACHE = new WeakMap<readonly string[], RegExp[]>();
 const HANDLER_SOLVER_TOKEN_RE =
     /\b(?:on[A-Z]|handle[A-Z]|resolve[A-Z]|solve[A-Z]|dispatch[A-Z]|_on_[a-z0-9]|_input\b|_gui_input\b|_unhandled_input\b)/;
 
-/** Keyword-anchored "this comment is code" heuristic, language-neutral. */
-const CODE_SHAPED_RE =
-    /^(?:def|class|function|fn|func|return|raise|throw|import|from|if|for|while|switch|try|except|catch|with|const|let|var|public|private|protected|async|await|yield|break|continue|else|elif|namespace|using|struct|enum|interface)\b/;
-
-const CHAR_SLASH = 47;
-const CHAR_HASH = 35;
-const CHAR_ASTERISK = 42;
 const PREFIX_SLASH_SLASH = '//';
 const CHAR_DOUBLE_QUOTE = '"';
 
@@ -225,14 +215,23 @@ function hasMinCommas(content: string, minCount: number): boolean {
     return false;
 }
 
+function containsSubstring(text: string, token: string): boolean {
+    return text.length >= token.length && text.indexOf(token) !== -1;
+}
+
+function hasClosingBraceWithin(lines: readonly string[], startIdx: number, len: number): boolean {
+    const limit = Math.min(len, startIdx + 8);
+    for (let j = startIdx; j < limit; j++) {
+        if (containsSubstring(lines[j], '}')) return true;
+    }
+    return false;
+}
+
 function hasShortBraceBlock(lines: readonly string[]): boolean {
     const len = lines.length;
     for (let i = 0; i < len; i++) {
-        const line = lines[i];
-        if (!line.includes('(')) continue;
-        const limit = Math.min(len, i + 8);
-        for (let j = i; j < limit; j++) {
-            if (lines[j].includes('}')) return true;
+        if (containsSubstring(lines[i], '(') && hasClosingBraceWithin(lines, i, len)) {
+            return true;
         }
     }
     return false;
@@ -622,7 +621,11 @@ export class SimplifyAnalyzer implements Analyzer {
         );
     }
 
-    private shouldRunInliningAudit(content: string, ctx: AnalyzerContext, hasFnKw: boolean): boolean {
+    private shouldRunInliningAudit(
+        content: string,
+        ctx: AnalyzerContext,
+        hasFnKw: boolean,
+    ): boolean {
         if (!hasFnKw) return false;
         const normalizedPath = ctx.filePath.replace(/\\/g, '/');
         if (
@@ -652,6 +655,32 @@ export class SimplifyAnalyzer implements Analyzer {
         return { needsTernary, needsFnParams, needsInlining };
     }
 
+    private hasAnyPlannedAudit(plan: {
+        needsTernary: boolean;
+        needsFnParams: boolean;
+        needsInlining: boolean;
+    }): boolean {
+        return plan.needsTernary || plan.needsFnParams || plan.needsInlining;
+    }
+
+    private runPlannedAstAudits(
+        sourceFile: ts.SourceFile,
+        ctx: AnalyzerContext,
+        opts: SimplifyOptions,
+        plan: { needsTernary: boolean; needsFnParams: boolean; needsInlining: boolean },
+        issues: Issue[],
+    ): void {
+        if (plan.needsTernary) {
+            detectTernaryOpportunities(sourceFile, ctx, opts, issues);
+        }
+        if (plan.needsFnParams) {
+            this.auditTypeScriptFunctions(sourceFile, ctx, opts, issues);
+        }
+        if (plan.needsInlining) {
+            auditOrphanInlining(sourceFile, ctx, opts, issues);
+        }
+    }
+
     private dispatchSourceAudits(
         explicitSourceFile: ts.SourceFile | null,
         ctx: AnalyzerContext,
@@ -670,22 +699,14 @@ export class SimplifyAnalyzer implements Analyzer {
         }
 
         const plan = this.planAstSourceAudits(content, ctx, opts);
-        if (!plan.needsTernary && !plan.needsFnParams && !plan.needsInlining) {
+        if (!this.hasAnyPlannedAudit(plan)) {
             return;
         }
 
         const sourceFile = explicitSourceFile ?? this.getOrParseSourceFile(ctx);
         if (!sourceFile) return;
 
-        if (plan.needsTernary) {
-            detectTernaryOpportunities(sourceFile, ctx, opts, issues);
-        }
-        if (plan.needsFnParams) {
-            this.auditTypeScriptFunctions(sourceFile, ctx, opts, issues);
-        }
-        if (plan.needsInlining) {
-            auditOrphanInlining(sourceFile, ctx, opts, issues);
-        }
+        this.runPlannedAstAudits(sourceFile, ctx, opts, plan, issues);
     }
 
     /**
@@ -755,89 +776,24 @@ export class SimplifyAnalyzer implements Analyzer {
         const issues: Issue[] = [];
 
         if (content.includes('//') || content.includes('#') || content.includes('*')) {
-            this.detectCommentedOutCode(lines, file, opts, issues);
+            detectCommentedOutCode(lines, file, opts, this.defaultSeverity, issues);
         }
         this.detectEmptyImplementations(lines, file, ctx, issues);
-        if (
-            content.includes('console.') ||
-            content.includes('print') ||
-            content.includes('dbg!')
-        ) {
+        if (content.includes('console.') || content.includes('print') || content.includes('dbg!')) {
             this.detectDebugOutput(lines, file, opts, issues);
         }
         auditRedundantElse(lines, file, opts, issues);
-        if (content.includes('true') || content.includes('false') || content.includes('True') || content.includes('False')) {
+        if (
+            content.includes('true') ||
+            content.includes('false') ||
+            content.includes('True') ||
+            content.includes('False')
+        ) {
             auditBooleanReturn(lines, file, opts, issues);
         }
         auditGuardClausePatterns(lines, file, opts, issues);
 
         return issues;
-    }
-
-    /**
-     * Flag blocks of consecutive code-shaped comment lines.
-     *
-     * @param lines - File content split into physical lines.
-     * @param file - Normalized file path.
-     * @param opts - Analyzer options (`commentedCodeMinLines`).
-     * @param issues - Accumulator for emitted issues.
-     */
-    private detectCommentedOutCode(
-        lines: string[],
-        file: string,
-        opts: SimplifyOptions,
-        issues: Issue[],
-    ): void {
-        const min = opts.commentedCodeMinLines ?? DEFAULT_MIN_COMMENTED_CODE_LINES;
-        let streak = 0;
-        let start = 0;
-        const flush = (endIndex: number): void => {
-            if (streak >= min) {
-                const issue = createLineIssue(ANALYZER_SIMPLIFY, file, {
-                    lineIdx: start,
-                    rule: RULE_SIM_COMC_001,
-                    severity: this.defaultSeverity,
-                    message: `Suspected commented-out code: ${streak} consecutive code-shaped comment lines.`,
-                    detail: { lines: streak, first: lines[start].trim() },
-                    suggestion:
-                        'Delete the block (history lives in git) or restore it to real code.',
-                });
-                issue.location = {
-                    file,
-                    start: { line: start + 1, column: 1 },
-                    end: { line: endIndex, column: 1 },
-                };
-                issue.actionable = buildSimplifyActionable({
-                    action: ACTION_REPLACE_TOKEN,
-                    code: CODE_AR_SIM_003,
-                    safeToAutomate: false,
-                });
-                issues.push(issue);
-            }
-            streak = 0;
-        };
-        for (let i = 0; i < lines.length; i++) {
-            const trimmed = lines[i].trim();
-            const firstChar = trimmed.length > 0 ? trimmed.charCodeAt(0) : 0;
-            let markerLen = 0;
-            if (firstChar === CHAR_SLASH && trimmed.startsWith(PREFIX_SLASH_SLASH)) {
-                markerLen = 2;
-            } else if (firstChar === CHAR_HASH || firstChar === CHAR_ASTERISK) {
-                markerLen = 1;
-            }
-            const body = markerLen > 0 ? trimmed.slice(markerLen).trim() : '';
-            const codeShaped =
-                markerLen > 0 &&
-                body.length > 0 &&
-                (CODE_SHAPED_RE.test(body) || REGEX.SYNTAX.CODE_ASSIGN_LINE.test(body));
-            if (codeShaped) {
-                if (streak === 0) start = i;
-                streak++;
-            } else {
-                flush(i);
-            }
-        }
-        flush(lines.length);
     }
 
     /**
@@ -925,7 +881,8 @@ export class SimplifyAnalyzer implements Analyzer {
         inTriple: DocstringQuote | null,
     ): DocstringQuote | null {
         if (inTriple) {
-            const marker = inTriple === CHAR_DOUBLE_QUOTE ? TRIPLE_DOUBLE_QUOTE : TRIPLE_SINGLE_QUOTE;
+            const marker =
+                inTriple === CHAR_DOUBLE_QUOTE ? TRIPLE_DOUBLE_QUOTE : TRIPLE_SINGLE_QUOTE;
             return countMarkerOccurrences(raw, marker) > 0 ? null : inTriple;
         }
         if (trimmed.startsWith(TRIPLE_DOUBLE_QUOTE) || trimmed.startsWith(TRIPLE_SINGLE_QUOTE)) {
