@@ -33,47 +33,28 @@ import type {
     NativeStatisticalMoments,
     NativeTemporalCouplingPair,
 } from './native-types';
-import {
-    analyzeDependencyGraphShim,
-    computeDominatorTreeShim,
-    computeHistogramDiffShim,
-    fastPatternMatchShim,
-    hasAnyPatternShim,
-    solveDataflowShim,
-} from './native-shims-structural';
-import {
-    calculatePopoviciuPenaltyShim,
-    scanSecretsShim,
-    selectBinding,
-} from './native-shims-metrics';
-import { calculateShannonEntropy } from '../math/information-entropy';
-import { computeStatisticalMoments } from '../math/descriptive-statistics';
-import { countBracesDetailed } from '../algorithms/text-metrics';
-import { computeWarshallTransitiveClosure } from '../algorithms/graph';
-import {
-    countDuplicateLinesShim,
-    detectCloneBlocksShim,
-    computeMinHashShim,
-    findClonePairsShim,
-    computeBitParallelDistanceShim,
-    computeSimHash64Shim,
-    calculateSimHashHammingSimilarityShim,
-    calculateTrigramSimilarityShim,
-    computeTemporalCouplingShim,
-    evaluateBumpyRoadShim,
-    batchProbeTriggersShim,
-    HASH_COEFFS,
-} from './native-shims-clone';
 
-export { HASH_COEFFS };
+export const HASH_COEFFS: Array<[number, number]> = [
+    [1103515245, 12345], [1664525, 1013904223], [22695477, 1], [69069, 5],
+    [134775813, 1], [214013, 2531011], [16807, 0], [48271, 0],
+    [65539, 0], [314159269, 271828183], [271828183, 314159269], [1234567891, 987654321],
+    [987654321, 1234567891], [362436069, 521288629], [521288629, 362436069], [1588635695, 1111111111],
+    [1111111111, 1588635695], [17711, 28657], [28657, 17711], [46368, 75025],
+    [75025, 46368], [121393, 196418], [196418, 121393], [317811, 514229],
+    [514229, 317811], [832040, 1346269], [1346269, 832040], [2178309, 3524578],
+    [3524578, 2178309], [5702887, 9227465], [9227465, 5702887], [14930352, 24157817],
+    [24157817, 14930352], [39088169, 63245986], [63245986, 39088169], [102334155, 165580141],
+    [165580141, 102334155], [267914296, 433494437], [433494437, 267914296], [701408733, 1134903170],
+    [1134903170, 701408733], [1836311903, 1969814873], [1969814873, 1836311903], [2042071191, 1374719261],
+    [1374719261, 2042071191], [3416790453, 2748779069], [2748779069, 3416790453], [1867169421, 3928172901],
+    [3928172901, 1867169421], [2491823901, 1928374191], [1928374191, 2491823901], [3918274191, 1029384751],
+    [1029384751, 3918274191], [2938471921, 4019283741], [4019283741, 2938471921], [1938472911, 2039481721],
+    [2039481721, 1938472911], [3049581921, 1928374651], [1928374651, 3049581921], [2938471021, 3928174651],
+    [3928174651, 2938471021], [1827364519, 2938475619], [2938475619, 1827364519], [3847562911, 1928374653],
+];
 
 const DEFAULT_CONTEXT_LINES = 3;
 const DEFAULT_MINHASH_PERMUTATIONS = 64;
-const KIB_FACTOR = 1024;
-const LARGE_DIFF_KIB = 4;
-const LARGE_DIFF_BYTES_THRESHOLD = LARGE_DIFF_KIB * KIB_FACTOR;
-const LARGE_GRAPH_EDGES_THRESHOLD = 10000;
-const MIN_NATIVE_TRIGRAM_TOKEN_COUNT = 500;
 
 const NATIVE_BINDING_PATH = '../../../crates/auto-refactor-core/index.node';
 
@@ -156,118 +137,6 @@ const NATIVE_CORE_CAPABILITIES: readonly string[] = Object.freeze([...SHIM_CAPAB
  * Provides Git-grade histogram diff, Tarjan strongly connected components,
  * deterministic topological sorting, and MinHash clone detection without native dependencies.
  */
-class LegacyPureJsNativeShim {
-    private readonly defaultContextLines: number;
-
-    public constructor(defaultContextLines = DEFAULT_CONTEXT_LINES) {
-        this.defaultContextLines = defaultContextLines;
-    }
-
-    /**
-     * @override interface implementation
-     * Computes line-level histogram diff hunks between oldContent and newContent.
-     */
-    public computeHistogramDiff(oldContent: string, newContent: string): NativeDiffHunk[] {
-        return computeHistogramDiffShim(oldContent, newContent, this.defaultContextLines);
-    }
-
-    /**
-     * @override interface implementation
-     * Analyzes directed dependency graph edges: [from, to] (where `from` depends on `to`).
-     * Implements Tarjan's SCC algorithm and topological sort.
-     */
-    public analyzeDependencyGraph(edges: [string, string][]): NativeGraphAnalysis {
-        return analyzeDependencyGraphShim(edges);
-    }
-
-    /**
-     * @override interface implementation
-     * Fast multi-pattern textual scanner locating occurrences with 1-based line and column.
-     */
-    public fastPatternMatch(sourceText: string, patterns: string[]): NativePatternMatch[] {
-        if (!sourceText || !patterns || patterns.length === 0) {
-            return [];
-        }
-        return fastPatternMatchShim(sourceText, patterns);
-    }
-
-    /**
-     * @override interface implementation
-     * Existence check over a pattern set, without building match records.
-     */
-    public hasAnyPattern(sourceText: string, patterns: string[]): boolean {
-        if (!sourceText || !patterns || patterns.length === 0) {
-            return false;
-        }
-        return hasAnyPatternShim(sourceText, patterns);
-    }
-
-    /**
-     * @override interface implementation
-     * Counts duplicated non-blank lines using 32-bit line hashes.
-     */
-    public countDuplicateLines(content: string): number {
-        const textToCount = content ?? '';
-        if (textToCount.length === 0) {
-            return 0;
-        }
-        const duplicateCount = countDuplicateLinesShim(textToCount);
-        return duplicateCount;
-    }
-
-    /**
-     * @override interface implementation
-     * Detects repeated code blocks within a single file.
-     */
-    public detectCloneBlocks(content: string, minCloneLines: number): NativeCloneBlock[] {
-        return !content || minCloneLines <= 0 ? [] : detectCloneBlocksShim(content, minCloneLines);
-    }
-
-    /**
-     * @override interface implementation
-     * Computes a MinHash signature vector for a source file.
-     */
-    public computeMinHash(
-        content: string,
-        numPermutations = DEFAULT_MINHASH_PERMUTATIONS,
-    ): number[] {
-        return !content ? [] : computeMinHashShim(content, numPermutations);
-    }
-
-    /**
-     * @override interface implementation
-     * Discovers similar file pairs using Locality Sensitive Hashing (LSH).
-     */
-    public findClonePairs(signatures: number[][], threshold: number): NativeClonePair[] {
-        if (!signatures || signatures.length === 0 || threshold < 0) {
-            return [];
-        }
-        return findClonePairsShim(signatures, threshold);
-    }
-
-    /**
-     * @override interface implementation
-     * Computes the immediate dominator tree and dominance frontiers for a graph.
-     */
-    public computeDominatorTree(
-        entry: string,
-        nodes: string[],
-        edges: Array<[string, string]>,
-    ): NativeDominatorTreeResult {
-        if ((!nodes || nodes.length === 0) && (!edges || edges.length === 0)) {
-            return {
-                entry,
-                reachableNodes: [entry],
-                idom: {},
-                dominanceFrontiers: {},
-                loopHeaders: [],
-                backEdges: [],
-            };
-        }
-        return computeDominatorTreeShim(entry, nodes || [], edges);
-    }
-
-}
 
 interface RawNativeBinding {
     readonly computeHistogramDiff: (oldContent: string, newContent: string) => NativeDiffHunk[];
@@ -515,14 +384,6 @@ export function nativeHistogramDiff(oldContent: string, newContent: string): Nat
  * @returns Graph analysis result with cycles, topological order, and SCCs.
  */
 export function nativeAnalyzeDependencyGraph(edges: [string, string][]): NativeGraphAnalysis {
-    if (!edges || edges.length === 0) {
-        return {
-            cycles: [],
-            topologicalOrder: [],
-            stronglyConnectedComponents: [],
-            isAcyclic: true,
-        };
-    }
     return nativeCore.analyzeDependencyGraph(edges);
 }
 
@@ -622,8 +483,5 @@ export function scanNativeSecrets(
     sourceText: string,
     options?: NativeSecretScanOptions,
 ): NativeSecretFinding[] {
-    if (typeof nativeCore.scanSecretsNative === 'function') {
-        return nativeCore.scanSecretsNative(sourceText, options);
-    }
-    return scanSecretsShim(sourceText, options);
+    return nativeCore.scanSecretsNative(sourceText, options);
 }
