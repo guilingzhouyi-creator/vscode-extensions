@@ -17,12 +17,11 @@
 import type { NormalizedNode } from './multilang';
 import { NodeKind } from './multilang';
 import { REGEX } from '../constants';
+import { maskGoLine } from './go-line-masker';
 
 const MIN_SIGNIFICANT_STRING_LENGTH = 3;
 const KEYWORD_STRUCT = 'struct';
-const BLOCK_COMMENT_START = '/*';
 const BLOCK_COMMENT_END = '*/';
-const LINE_COMMENT_PREFIX = '//';
 const EMPTY_NUMERIC_POSITION_SET: ReadonlySet<number> = Object.freeze(new Set<number>());
 
 const CALL_KEYWORD_EXCLUSIONS = new Set([
@@ -546,32 +545,17 @@ function parseCallExpressions(
     }
 }
 
-/**
- * Count open/close braces to detect block boundaries.
- *
- * @param codeOnly - Line with comments and strings stripped.
- * @returns Number of open braces minus close braces (net nesting change).
- */
-function braceDelta(codeOnly: string): number {
-    let opens = 0;
-    let closes = 0;
-    for (const charStr of codeOnly) {
-        if (charStr === OPEN_BRACE) opens++;
-        else if (charStr === CLOSE_BRACE) closes++;
-    }
-    return opens - closes;
-}
+/** Scope classification for brace-delimited AST containers in Go. */
+export type GoScopeKind = 'struct' | 'interface' | 'switch' | 'select' | 'func' | 'other';
 
-/**
- * Strip line comments from a line and return the code-only portion.
- * Does NOT handle block comments (handled separately by state machine).
- *
- * @param trimmed - Trimmed line.
- * @returns Line with any `//` comment removed.
- */
-function stripLineComment(trimmed: string): string {
-    const idx = trimmed.indexOf(LINE_COMMENT_PREFIX);
-    return idx === -1 ? trimmed : trimmed.slice(0, idx).trim();
+/** Active AST container frame tracked on the brace stack. */
+export interface GoScopeFrame {
+    /** Declaration or control-flow node owning this block (updated with closing end line). */
+    ownerNode: NormalizedNode | null;
+    /** Block node receiving statements inside `{ ... }`. */
+    blockNode: NormalizedNode;
+    /** Lexical kind of the scope for struct field and switch/select case tracking. */
+    kind: GoScopeKind;
 }
 
 /**
@@ -580,6 +564,8 @@ function stripLineComment(trimmed: string): string {
 export interface ParseContext {
     /** Inside a `/* ... *‍/` block comment. */
     inBlockComment: boolean;
+    /** Inside a multi-line raw backtick string literal. */
+    inRawString?: boolean;
     /** Current brace nesting depth (0 = top level). */
     braceDepth: number;
     /** Whether we are currently inside a struct type body. */
@@ -597,71 +583,160 @@ export interface ParseContext {
         depth: number;
         kind: 'struct' | 'switch' | 'select' | 'func' | 'const' | 'var' | 'other';
     }>;
+    /** Active AST scope frames mirroring `{ ... }` nesting. */
+    scopeStack?: GoScopeFrame[];
+    /** Declaration or control-flow node awaiting its opening `{`. */
+    pendingOwner?: { node: NormalizedNode; kind: GoScopeKind } | null;
+    /** Root SourceFile children array (used when scopeStack is empty). */
+    rootChildren?: NormalizedNode[];
 }
 
 interface GoLineContext {
     codeOnly: string;
+    codeWithStrings: string;
     rawLine: string;
     lineNum: number;
     ctx: ParseContext;
     children: NormalizedNode[];
+    pendingOwner: { node: NormalizedNode; kind: GoScopeKind } | null;
+}
+
+const EMPTY_TYPE_LITERAL_RE = /\b(?:interface|struct)\s*$/;
+const LEADING_ELSE_IF_RE = /^else\s+(?=if\b)/;
+const LEADING_ELSE_BLOCK_RE = /^else\s*(?=\{)/;
+
+function ensureScopeStack(ctx: ParseContext): GoScopeFrame[] {
+    if (!ctx.scopeStack) {
+        ctx.scopeStack = [];
+    }
+    return ctx.scopeStack;
+}
+
+function getActiveChildren(ctx: ParseContext, rootChildren: NormalizedNode[]): NormalizedNode[] {
+    const stack = ensureScopeStack(ctx);
+    const top = stack[stack.length - 1];
+    if (top) {
+        if (!top.blockNode.children) {
+            top.blockNode.children = [];
+        }
+        return top.blockNode.children;
+    }
+    return rootChildren;
+}
+
+function syncScopeFlags(ctx: ParseContext): void {
+    const stack = ensureScopeStack(ctx);
+    const top = stack[stack.length - 1];
+    ctx.inStruct = top?.kind === 'struct';
+    ctx.inSwitchSelect = top?.kind === 'switch' || top?.kind === 'select';
+    ctx.braceDepth = stack.length;
+}
+
+function popScopeFrame(ctx: ParseContext, lineNum: number, colEnd: number): void {
+    const stack = ensureScopeStack(ctx);
+    const popped = stack.pop();
+    if (popped) {
+        popped.blockNode.end = { line: lineNum, column: colEnd };
+        if (popped.ownerNode) {
+            popped.ownerNode.end = { line: lineNum, column: colEnd };
+        }
+    }
+    syncScopeFlags(ctx);
+}
+
+function pushScopeFrame(
+    lineCtx: GoLineContext,
+    openCol: number,
+    colEnd: number,
+): void {
+    const { ctx, children, lineNum } = lineCtx;
+    const owner = lineCtx.pendingOwner ?? ctx.pendingOwner ?? null;
+    lineCtx.pendingOwner = null;
+    ctx.pendingOwner = null;
+
+    const blockNode: NormalizedNode = {
+        kind: NodeKind.Block,
+        increasesNesting: true,
+        start: { line: lineNum, column: openCol },
+        end: { line: lineNum, column: colEnd },
+        children: [],
+    };
+    if (owner) {
+        if (!owner.node.children) {
+            owner.node.children = [];
+        }
+        owner.node.children.push(blockNode);
+    } else {
+        getActiveChildren(ctx, children).push(blockNode);
+    }
+
+    ensureScopeStack(ctx).push({
+        ownerNode: owner ? owner.node : null,
+        blockNode,
+        kind: owner ? owner.kind : 'other',
+    });
+    syncScopeFlags(ctx);
 }
 
 /**
- * Update brace depth, create Block nodes for open braces, and pop context stack
- * when closing braces. Called from every code path that contains braces so the
- * nesting state stays consistent regardless of statement type.
+ * Consume leading `}` tokens (such as `}` or `} else if ... {`) before classifying the line.
  */
-function trackBraceDelta(lineCtx: GoLineContext): void {
-    const { codeOnly, rawLine, lineNum, ctx, children } = lineCtx;
-    const delta = braceDelta(codeOnly);
-    if (delta === 0) return;
-    // Push block nodes for each open brace
-    for (let i = 0; i < Math.max(0, delta); i++) {
-        children.push({
-            kind: NodeKind.Block,
-            increasesNesting: true,
-            start: { line: lineNum, column: 1 },
-            end: { line: lineNum, column: rawLine.length + 1 },
-            children: [],
-        });
+function consumeLeadingClosers(
+    codeNoStr: string,
+    codeWithStr: string,
+    lineNum: number,
+    rawLen: number,
+    ctx: ParseContext,
+): { codeNoStr: string; codeWithStr: string } {
+    let curNoStr = codeNoStr.trim();
+    let curWithStr = codeWithStr.trim();
+    while (curNoStr.startsWith(CLOSE_BRACE)) {
+        popScopeFrame(ctx, lineNum, rawLen + 1);
+        const afterBrace = curNoStr.slice(1);
+        const wsLen = afterBrace.length - afterBrace.trimStart().length;
+        curNoStr = afterBrace.slice(wsLen);
+        curWithStr = curWithStr.slice(1 + wsLen);
     }
-    ctx.braceDepth += delta;
-
-    // Pop context stack when closing braces
-    while (
-        ctx.braceStack.length > 0 &&
-        ctx.braceDepth <= ctx.braceStack[ctx.braceStack.length - 1].depth
-    ) {
-        const popped = ctx.braceStack.pop();
-        if (popped?.kind === 'struct') ctx.inStruct = false;
-        if (popped?.kind === 'switch' || popped?.kind === 'select') {
-            ctx.inSwitchSelect = false;
-        }
+    const elseIfMatch = LEADING_ELSE_IF_RE.exec(curNoStr);
+    if (elseIfMatch) {
+        const skip = elseIfMatch[0].length;
+        curNoStr = curNoStr.slice(skip);
+        curWithStr = curWithStr.slice(skip);
     }
+    return { codeNoStr: curNoStr, codeWithStr: curWithStr };
 }
 
 /**
- * Handle block-comment and line-comment state for a single line.
- *
- * @param trimmed - Trimmed source line.
- * @param ctx - Parse context (mutated in place).
- * @returns True when the line is entirely a comment (caller should skip further processing).
+ * Process `{` and `}` characters left-to-right on a masked code segment, maintaining scopeStack
+ * and updating `end` line numbers on closed blocks and owners.
  */
-function handleCommentLine(trimmed: string, ctx: ParseContext): boolean {
-    if (ctx.inBlockComment) {
-        if (trimmed.includes(BLOCK_COMMENT_END)) {
-            ctx.inBlockComment = false;
+function trackBracesInLine(lineCtx: GoLineContext): void {
+    const { codeOnly, rawLine, lineNum, ctx } = lineCtx;
+    const colEnd = rawLine.length + 1;
+    let i = 0;
+    while (i < codeOnly.length) {
+        const ch = codeOnly[i];
+        if (ch === OPEN_BRACE) {
+            const ownerKind = (lineCtx.pendingOwner ?? ctx.pendingOwner)?.kind;
+            const tailTrimmed = codeOnly.slice(i + 1).trimStart();
+            if (
+                ownerKind === 'func' &&
+                EMPTY_TYPE_LITERAL_RE.test(codeOnly.slice(0, i)) &&
+                tailTrimmed.startsWith(CLOSE_BRACE)
+            ) {
+                i = codeOnly.indexOf(CLOSE_BRACE, i + 1) + 1;
+                continue;
+            }
+            pushScopeFrame(lineCtx, i + 1, colEnd);
+        } else if (ch === CLOSE_BRACE) {
+            popScopeFrame(ctx, lineNum, colEnd);
         }
-        return true;
+        i++;
     }
-    if (trimmed.startsWith(BLOCK_COMMENT_START)) {
-        if (!trimmed.includes(BLOCK_COMMENT_END)) {
-            ctx.inBlockComment = true;
-        }
-        return true;
+    if (lineCtx.pendingOwner) {
+        ctx.pendingOwner = lineCtx.pendingOwner;
+        lineCtx.pendingOwner = null;
     }
-    return trimmed.startsWith(LINE_COMMENT_PREFIX);
 }
 
 /**
@@ -691,23 +766,25 @@ function handlePackageAndImport(
 
 function handleTypeOrFunc(lineCtx: GoLineContext): boolean {
     const { codeOnly, rawLine, lineNum, ctx, children } = lineCtx;
+    const target = getActiveChildren(ctx, children);
     const typeNode = parseTypeDeclaration(codeOnly, rawLine, lineNum);
     if (typeNode) {
-        children.push(typeNode);
-        if (typeNode.kind === NodeKind.Struct && codeOnly.includes(OPEN_BRACE)) {
-            ctx.inStruct = true;
-            ctx.braceStack.push({ depth: ctx.braceDepth, kind: 'struct' });
-        }
-        trackBraceDelta(lineCtx);
+        ctx.pendingOwner = null;
+        typeNode.topLevel = ctx.braceDepth === 0;
+        target.push(typeNode);
+        const typeKind: GoScopeKind =
+            typeNode.kind === NodeKind.Struct ? 'struct' : 'interface';
+        lineCtx.pendingOwner = { node: typeNode, kind: typeKind };
+        trackBracesInLine(lineCtx);
         return true;
     }
     const funcNode = parseFuncOrMethod(codeOnly, rawLine, lineNum);
     if (funcNode) {
-        children.push(funcNode);
-        if (codeOnly.includes(OPEN_BRACE)) {
-            ctx.braceStack.push({ depth: ctx.braceDepth, kind: 'func' });
-        }
-        trackBraceDelta(lineCtx);
+        ctx.pendingOwner = null;
+        funcNode.topLevel = ctx.braceDepth === 0;
+        target.push(funcNode);
+        lineCtx.pendingOwner = { node: funcNode, kind: 'func' };
+        trackBracesInLine(lineCtx);
         return true;
     }
     return false;
@@ -719,11 +796,12 @@ function handleVarOrConst(lineCtx: GoLineContext, wasTopLevel: boolean): boolean
         ctx.inVarBlock = true;
         return true;
     }
+    const target = getActiveChildren(ctx, children);
     const varNode = parseVarDeclaration(codeOnly, rawLine, lineNum);
     if (varNode) {
         varNode.topLevel = wasTopLevel;
-        children.push(varNode);
-        trackBraceDelta(lineCtx);
+        target.push(varNode);
+        trackBracesInLine(lineCtx);
         return true;
     }
     if (wasTopLevel && REGEX.SYNTAX.GO_CONST_BLOCK_START.test(codeOnly)) {
@@ -733,8 +811,8 @@ function handleVarOrConst(lineCtx: GoLineContext, wasTopLevel: boolean): boolean
     const constNode = parseConstDeclaration(codeOnly, rawLine, lineNum);
     if (constNode) {
         constNode.topLevel = wasTopLevel;
-        children.push(constNode);
-        trackBraceDelta(lineCtx);
+        target.push(constNode);
+        trackBracesInLine(lineCtx);
         return true;
     }
     return false;
@@ -749,7 +827,7 @@ function handleBlockEntries(lineCtx: GoLineContext): boolean {
         return true;
     }
     const entryNode = parseBlockEntry(codeOnly, rawLine, lineNum, ctx.inConstBlock);
-    if (entryNode) children.push(entryNode);
+    if (entryNode) getActiveChildren(ctx, children).push(entryNode);
     return true;
 }
 
@@ -767,34 +845,40 @@ function handleDeclarationLine(lineCtx: GoLineContext): boolean {
  * Handle control-flow statements: if/for/switch/select and case/default labels.
  */
 function handleControlFlowLine(lineCtx: GoLineContext): boolean {
-    const { codeOnly, rawLine, lineNum, ctx, children } = lineCtx;
+    const { codeOnly, codeWithStrings, rawLine, lineNum, ctx, children } = lineCtx;
     const cfNode = parseControlFlow(codeOnly, rawLine, lineNum);
     if (!cfNode) return false;
 
-    children.push(cfNode);
+    getActiveChildren(ctx, children).push(cfNode);
+    const cfChildren = (cfNode.children ??= []);
+    parseStringLiterals({
+        trimmed: codeWithStrings,
+        line: rawLine,
+        lineNum,
+        out: cfChildren,
+        inImport: ctx.inImport,
+    });
+    parseCallExpressions(codeOnly, rawLine, lineNum, cfChildren);
+    parseNumericLiterals(codeOnly, rawLine, lineNum, cfChildren);
+    parseNamedLiterals(codeOnly, rawLine, lineNum, cfChildren);
+
     const cfMatch = /^\s*(switch|select)\b/.exec(codeOnly);
-    if (cfMatch && codeOnly.includes(OPEN_BRACE)) {
-        ctx.inSwitchSelect = true;
-        ctx.braceStack.push({
-            depth: ctx.braceDepth,
-            kind: cfMatch[1] as 'switch' | 'select',
-        });
-    }
-    trackBraceDelta(lineCtx);
-    parseCallExpressions(codeOnly, rawLine, lineNum, children);
-    parseNumericLiterals(codeOnly, rawLine, lineNum, children);
-    parseNamedLiterals(codeOnly, rawLine, lineNum, children);
+    const cfKind: GoScopeKind = cfMatch
+        ? (cfMatch[1] as 'switch' | 'select')
+        : 'other';
+    lineCtx.pendingOwner = { node: cfNode, kind: cfKind };
+    trackBracesInLine(lineCtx);
     return true;
 }
 
 /**
- * Process a single line of Go source code, emitting detected nodes into children array.
- * Updates the parse context for multi-line constructs.
+ * Process a single line of Go source code, emitting detected nodes into the active AST scope.
+ * Updates the parse context for multi-line constructs and nested `{ ... }` blocks.
  *
  * @param rawLine - Raw source line.
  * @param lineNum - 1-based line number.
  * @param ctx - Parse context (mutated in place).
- * @param children - Output array to append nodes to.
+ * @param children - Root SourceFile children array.
  */
 export function processGoLine(
     rawLine: string,
@@ -805,34 +889,55 @@ export function processGoLine(
     const trimmed = rawLine.trim();
     if (!trimmed) return;
 
-    // Comments: check and consume comment lines (no further processing if comment)
-    if (handleCommentLine(trimmed, ctx)) return;
+    const masked = maskGoLine(rawLine, ctx);
+    if (masked.isCommentOnly) return;
 
-    const codeOnly = stripLineComment(trimmed);
+    const consumed = consumeLeadingClosers(
+        masked.codeNoStrings,
+        masked.codeWithStrings,
+        lineNum,
+        rawLine.length,
+        ctx,
+    );
+    const codeOnly = consumed.codeNoStr;
     if (!codeOnly) return;
 
-    const lineCtx: GoLineContext = { codeOnly, rawLine, lineNum, ctx, children };
+    const lineCtx: GoLineContext = {
+        codeOnly,
+        codeWithStrings: consumed.codeWithStr,
+        rawLine,
+        lineNum,
+        ctx,
+        children,
+        pendingOwner: null,
+    };
 
-    // Declarations: top-level declarations (package, import, type, func, var, const)
+    if (LEADING_ELSE_BLOCK_RE.test(codeOnly)) {
+        trackBracesInLine(lineCtx);
+        return;
+    }
+
+    // Declarations: top-level and local declarations (package, import, type, func, var, const)
     if (handleDeclarationLine(lineCtx)) return;
 
     // Control flow: branch and loop constructs (if/for/switch/select)
     if (handleControlFlowLine(lineCtx)) return;
 
+    const target = getActiveChildren(ctx, children);
+
     // Statements: case labels, simple statements, and struct field definitions
     const caseNode = parseCaseLabel(codeOnly, rawLine, lineNum, ctx.inSwitchSelect);
-    if (caseNode) children.push(caseNode);
+    if (caseNode) target.push(caseNode);
 
     const stmtNode = parseSimpleStatement(codeOnly, rawLine, lineNum);
-    if (stmtNode) children.push(stmtNode);
+    if (stmtNode) target.push(stmtNode);
 
-    // Struct fields (inside struct body, indented lines)
-    const wasTopLevel = ctx.braceDepth === 0;
-    if (ctx.inStruct && !wasTopLevel) {
+    // Struct fields (inside struct body)
+    if (ctx.inStruct && ctx.braceDepth > 0) {
         const fieldMatch = STRUCT_FIELD_RE.exec(rawLine);
         if (fieldMatch && !/^\s*\}/.test(rawLine)) {
             const fieldName = fieldMatch[1];
-            children.push({
+            target.push({
                 kind: NodeKind.Field,
                 name: fieldName,
                 exported: /^[A-Z]/.test(fieldName),
@@ -844,18 +949,18 @@ export function processGoLine(
 
     // Literals and calls: string/numeric/named literals and function invocations
     parseStringLiterals({
-        trimmed: codeOnly,
+        trimmed: lineCtx.codeWithStrings,
         line: rawLine,
         lineNum,
-        out: children,
+        out: target,
         inImport: ctx.inImport,
     });
-    parseNumericLiterals(codeOnly, rawLine, lineNum, children);
-    parseNamedLiterals(codeOnly, rawLine, lineNum, children);
-    parseCallExpressions(codeOnly, rawLine, lineNum, children);
+    parseNumericLiterals(codeOnly, rawLine, lineNum, target);
+    parseNamedLiterals(codeOnly, rawLine, lineNum, target);
+    parseCallExpressions(codeOnly, rawLine, lineNum, target);
 
     // Block nesting: brace depth tracking and block boundary management
-    trackBraceDelta(lineCtx);
+    trackBracesInLine(lineCtx);
 }
 
 /**
