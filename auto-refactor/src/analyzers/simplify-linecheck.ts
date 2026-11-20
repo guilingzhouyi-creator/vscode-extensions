@@ -53,6 +53,20 @@ const PATTERNS = {
 
 const PREFIX_HASH = '#';
 
+const LEADING_CLOSE_BRACE_RE = /^\s*\}\s*/;
+const ELSE_START_RE = /^else\b/;
+const PY_TERMINATING_RE = /^(?:return|raise|break|continue)\b/;
+const PY_ELSE_ELIF_RE = /^(else|elif)\b/;
+const TERNARY_BOOL_CAPTURE_RE = /return\s+(.+?)\?\s*(true|false)\s*:\s*(true|false)/;
+const BLOCK_IF_OPEN_RE = /^if\s*\((.+)\)\s*\{\s*$/;
+const PY_ELSE_COLON_RE = /^else\s*:/;
+const PY_RETURN_BOOL_EXACT_RE = /^return\s+(True|False)\s*$/;
+const GUARD_INLINE_RETURN_RE = /^if\s*\([^)]*\)\s*(?:return|throw)\b/;
+const GUARD_BLOCK_IF_RE = /^if\s*\([^)]*\)\s*\{\s*$/;
+const TERM_RETURN_THROW_RE = /^(?:return|throw)\b/;
+const FN_HEADER_RE = /\b(?:function|fn|func)\s+[A-Za-z_]\w*/;
+const PY_RETURN_OR_RAISE_RE = /^(?:return|raise)\b/;
+
 const SIMPLIFY_ACTIONABLE_MAP: Record<
     string,
     { action: AgentActionType; code: string; safeToAutomate: boolean }
@@ -143,14 +157,18 @@ const ELSE_SUGGESTION = 'Remove the `else` keyword and de-indent its body to red
  */
 function auditRedundantElseBrace(lines: string[], file: string, issues: Issue[]): void {
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-        if (!REGEX.SYNTAX.IF_OPEN.test(lines[lineIndex])) continue;
+        const line = lines[lineIndex];
+        if (!line.includes('if') || !line.includes('{') || !REGEX.SYNTAX.IF_OPEN.test(line)) {
+            continue;
+        }
 
         const closeIdx = findMatchingBraceInLines(lines, lineIndex);
         if (closeIdx === -1 || closeIdx <= lineIndex) continue;
 
         const closeLine = lines[closeIdx];
-        const afterClose = closeLine.replace(/^\s*\}\s*/, '');
-        const hasElseSameLine = /^else\b/.test(afterClose);
+        const hasElseSameLine =
+            closeLine.includes('else') &&
+            ELSE_START_RE.test(closeLine.replace(LEADING_CLOSE_BRACE_RE, ''));
 
         let elseLineIdx = closeIdx;
         if (!hasElseSameLine) {
@@ -196,14 +214,14 @@ function findPythonIfBodyEnd(lines: string[], start: number, ifIndent: number): 
 
 function findPythonTerminatingElse(lines: string[], lastStmtIdx: number, ifIndent: number): number {
     const lastStmt = lines[lastStmtIdx].trim();
-    if (!/^(?:return|raise|break|continue)\b/.test(lastStmt)) return -1;
+    if (!PY_TERMINATING_RE.test(lastStmt)) return -1;
     const searchLineIndex = advancePastBlanksAndComments(lines, lastStmtIdx + 1);
     if (
         searchLineIndex >= lines.length ||
         calculateIndentWidth(lines[searchLineIndex]) !== ifIndent
     )
         return -1;
-    return /^(else|elif)\b/.test(lines[searchLineIndex].trim()) ? searchLineIndex : -1;
+    return PY_ELSE_ELIF_RE.test(lines[searchLineIndex].trim()) ? searchLineIndex : -1;
 }
 
 /**
@@ -295,50 +313,49 @@ function emitBooleanIssue(
  * Inspects source lines for ternary expressions returning literal booleans
  * (e.g. `return cond ? true : false`).
  */
-function auditTernaryBoolReturn(context: LineAuditContext): void {
-    for (let lineIndex = 0; lineIndex < context.lines.length; lineIndex++) {
-        if (!REGEX.SYNTAX.TERNARY_BOOL_RETURN.test(context.lines[lineIndex])) continue;
-        const match = context.lines[lineIndex].match(
-            /return\s+(.+?)\?\s*(true|false)\s*:\s*(true|false)/,
-        );
-        if (!match || match[2] === match[3]) continue;
-        emitBooleanIssue(
-            context,
-            [lineIndex + 1, lineIndex + 1],
-            BOOL_MSG_TERNARY,
-            PATTERNS.ternaryBool,
-        );
-    }
+function checkTernaryBoolReturnLine(
+    context: LineAuditContext,
+    line: string,
+    lineIndex: number,
+): void {
+    if (!line.includes('?') || !REGEX.SYNTAX.TERNARY_BOOL_RETURN.test(line)) return;
+    const match = line.match(TERNARY_BOOL_CAPTURE_RE);
+    if (!match || match[2] === match[3]) return;
+    emitBooleanIssue(
+        context,
+        [lineIndex + 1, lineIndex + 1],
+        BOOL_MSG_TERNARY,
+        PATTERNS.ternaryBool,
+    );
 }
 
-/**
- * Inspects single-line inline if constructs returning boolean literals.
- */
-function auditInlineBoolReturn(context: LineAuditContext): void {
-    for (let lineIndex = 0; lineIndex < context.lines.length; lineIndex++) {
-        const trimmed = context.lines[lineIndex].trim();
-        const match = REGEX.SYNTAX.INLINE_IF_BOOL_RETURN.exec(trimmed);
-        if (!match) continue;
-        const ifBool = match[2] === 'true';
-        const searchLineIndex = advancePastBlanksAndComments(context.lines, lineIndex + 1);
-        if (searchLineIndex >= context.lines.length) continue;
-        const nextBool = REGEX.SYNTAX.RETURN_BOOL.exec(context.lines[searchLineIndex].trim());
-        if (!nextBool) continue;
-        if (ifBool === (nextBool[1] === 'true')) continue;
+function checkInlineBoolReturnLine(
+    context: LineAuditContext,
+    trimmed: string,
+    lineIndex: number,
+): boolean {
+    const match = REGEX.SYNTAX.INLINE_IF_BOOL_RETURN.exec(trimmed);
+    if (!match) return false;
+    const ifBool = match[2] === 'true';
+    const searchLineIndex = advancePastBlanksAndComments(context.lines, lineIndex + 1);
+    if (searchLineIndex >= context.lines.length) return true;
+    const nextBool = REGEX.SYNTAX.RETURN_BOOL.exec(context.lines[searchLineIndex].trim());
+    if (!nextBool || ifBool === (nextBool[1] === 'true')) return true;
 
-        emitBooleanIssue(
-            context,
-            [lineIndex + 1, searchLineIndex + 1],
-            BOOL_MSG_IF,
-            PATTERNS.singleLineIfBool,
-        );
-    }
+    emitBooleanIssue(
+        context,
+        [lineIndex + 1, searchLineIndex + 1],
+        BOOL_MSG_IF,
+        PATTERNS.singleLineIfBool,
+    );
+    return true;
 }
 
 function findElseBodyStart(lines: string[], closeIdx: number): number {
     const closeLine = lines[closeIdx];
-    const afterClose = closeLine.replace(/^\s*\}\s*/, '');
-    if (/^else\b/.test(afterClose)) return closeIdx;
+    if (closeLine.includes('else') && ELSE_START_RE.test(closeLine.replace(LEADING_CLOSE_BRACE_RE, ''))) {
+        return closeIdx;
+    }
     const nextIdx = advancePastBlanksAndComments(lines, closeIdx + 1);
     return nextIdx < lines.length && REGEX.SYNTAX.ELSE_CLAUSE.test(lines[nextIdx]) ? nextIdx : -1;
 }
@@ -397,27 +414,46 @@ function checkBlockIfElse(spec: BlockIfElseSpec): void {
     );
 }
 
-function auditBlockBoolReturn(context: LineAuditContext): void {
-    for (let lineIndex = 0; lineIndex < context.lines.length; lineIndex++) {
-        const trimmed = context.lines[lineIndex].trim();
-        if (!/^if\s*\((.+)\)\s*\{\s*$/.test(trimmed)) continue;
+function checkBlockBoolReturnLine(
+    context: LineAuditContext,
+    trimmed: string,
+    lineIndex: number,
+): void {
+    if (!BLOCK_IF_OPEN_RE.test(trimmed)) return;
 
-        const closeIdx = findMatchingBraceInLines(context.lines, lineIndex);
-        if (closeIdx === -1) continue;
+    const closeIdx = findMatchingBraceInLines(context.lines, lineIndex);
+    if (closeIdx === -1) return;
 
-        const lastStmtIdx = findLastMeaningfulLine(context.lines, lineIndex + 1, closeIdx - 1);
-        if (lastStmtIdx === -1) continue;
-        const ifBoolMatch = REGEX.SYNTAX.RETURN_BOOL.exec(context.lines[lastStmtIdx].trim());
-        if (!ifBoolMatch) continue;
-        const ifBool = ifBoolMatch[1] === 'true';
+    const lastStmtIdx = findLastMeaningfulLine(context.lines, lineIndex + 1, closeIdx - 1);
+    if (lastStmtIdx === -1) return;
+    const ifBoolMatch = REGEX.SYNTAX.RETURN_BOOL.exec(context.lines[lastStmtIdx].trim());
+    if (!ifBoolMatch) return;
+    const ifBool = ifBoolMatch[1] === 'true';
 
-        if (countMeaningfulStatements(context.lines, lineIndex + 1, closeIdx) !== 1) continue;
+    if (countMeaningfulStatements(context.lines, lineIndex + 1, closeIdx) !== 1) return;
 
-        const elseBodyStart = findElseBodyStart(context.lines, closeIdx);
-        if (elseBodyStart === -1) {
-            checkBlockIfNoElse({ context, lineIndex, closeIdx, ifBool });
-        } else {
-            checkBlockIfElse({ context, lineIndex, elseBodyStart, ifBool });
+    const elseBodyStart = findElseBodyStart(context.lines, closeIdx);
+    if (elseBodyStart === -1) {
+        checkBlockIfNoElse({ context, lineIndex, closeIdx, ifBool });
+    } else {
+        checkBlockIfElse({ context, lineIndex, elseBodyStart, ifBool });
+    }
+}
+
+function auditBraceBoolReturnSinglePass(context: LineAuditContext): void {
+    const lines = context.lines;
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+        const line = lines[lineIndex];
+        if (line.includes('?')) {
+            checkTernaryBoolReturnLine(context, line, lineIndex);
+        }
+        if (!line.includes('if')) continue;
+        const trimmed = line.trim();
+        if (trimmed.includes('return') && checkInlineBoolReturnLine(context, trimmed, lineIndex)) {
+            continue;
+        }
+        if (trimmed.includes('{')) {
+            checkBlockBoolReturnLine(context, trimmed, lineIndex);
         }
     }
 }
@@ -487,10 +523,12 @@ function auditPyBoolNoElse(spec: PyNoElseSpec): void {
 
 function auditPythonBoolReturn(context: LineAuditContext): void {
     for (let lineIndex = 0; lineIndex < context.lines.length; lineIndex++) {
-        const trimmed = context.lines[lineIndex].trim();
+        const raw = context.lines[lineIndex];
+        if (!raw.includes('if')) continue;
+        const trimmed = raw.trim();
         if (!REGEX.PYTHON.IF_STMT.test(trimmed)) continue;
 
-        const ifIndent = calculateIndentWidth(context.lines[lineIndex]);
+        const ifIndent = calculateIndentWidth(raw);
         const bodyLineIndex = advancePastBlanksAndComments(context.lines, lineIndex + 1);
         if (
             bodyLineIndex >= context.lines.length ||
@@ -511,9 +549,9 @@ function auditPythonBoolReturn(context: LineAuditContext): void {
             continue;
 
         const afterTrimmed = context.lines[blockEndIndex].trim();
-        if (/^else\s*:/.test(afterTrimmed)) {
+        if (PY_ELSE_COLON_RE.test(afterTrimmed)) {
             auditPyBoolWithElse({ context, lineIndex, blockEndIndex, ifIndent, ifBool });
-        } else if (/^return\s+(True|False)\s*$/.test(afterTrimmed)) {
+        } else if (PY_RETURN_BOOL_EXACT_RE.test(afterTrimmed)) {
             auditPyBoolNoElse({ context, lineIndex, blockEndIndex, afterTrimmed, ifBool });
         }
     }
@@ -539,9 +577,7 @@ export function auditBooleanReturn(
         auditPythonBoolReturn(context);
         return;
     }
-    auditTernaryBoolReturn(context);
-    auditInlineBoolReturn(context);
-    auditBlockBoolReturn(context);
+    auditBraceBoolReturnSinglePass(context);
 }
 
 // ─── SIM-GUARD-001 ──────────────────────────────────────────────────────────
@@ -566,40 +602,28 @@ function emitGuardClauseIssue(
 }
 
 function resolveGuardIfSpan(lines: string[], lineIndex: number): number {
-    const trimmed = lines[lineIndex].trim();
-    if (/^if\s*\([^)]*\)\s*(?:return|throw)\b/.test(trimmed)) return lineIndex;
-    if (/^if\s*\([^)]*\)\s*\{\s*$/.test(trimmed)) {
+    const raw = lines[lineIndex];
+    if (!raw.includes('if')) return -1;
+    const trimmed = raw.trim();
+    if (GUARD_INLINE_RETURN_RE.test(trimmed)) return lineIndex;
+    if (GUARD_BLOCK_IF_RE.test(trimmed)) {
         const closeIdx = findMatchingBraceInLines(lines, lineIndex);
         if (closeIdx === -1) return -1;
         const stmts = countMeaningfulStatements(lines, lineIndex + 1, closeIdx);
         if (stmts !== 1) return -1;
         const lastIdx = findLastMeaningfulLine(lines, lineIndex + 1, closeIdx - 1);
         if (lastIdx === -1) return -1;
-        if (/^(?:return|throw)\b/.test(lines[lastIdx].trim())) {
+        if (TERM_RETURN_THROW_RE.test(lines[lastIdx].trim())) {
             return closeIdx;
         }
     }
     return -1;
 }
 
-function buildBraceLineIndexSet(lines: string[]): Set<number> {
-    const set = new Set<number>();
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-        if (/\{/.test(lines[lineIndex])) {
-            set.add(lineIndex);
-        }
-    }
-    return set;
-}
-
-function findFunctionOpeningBraceIndexed(
-    braceSet: Set<number>,
-    start: number,
-    maxLines: number,
-): number {
-    const limit = Math.min(maxLines, start + MAX_HEADER_SEARCH_LINES);
+function findFunctionOpeningBrace(lines: string[], start: number): number {
+    const limit = Math.min(lines.length, start + MAX_HEADER_SEARCH_LINES);
     for (let braceIdx = start; braceIdx < limit; braceIdx++) {
-        if (braceSet.has(braceIdx)) return braceIdx;
+        if (lines[braceIdx].includes('{')) return braceIdx;
     }
     return -1;
 }
@@ -635,14 +659,17 @@ function auditGuardClausePatternsBrace(
     threshold: number,
     issues: Issue[],
 ): void {
-    const braceSet = buildBraceLineIndexSet(lines);
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-        const trimmed = lines[lineIndex].trim();
-        if (!/\b(?:function|fn|func)\s+[A-Za-z_]\w*/.test(trimmed) || trimmed.endsWith(';')) {
+        const raw = lines[lineIndex];
+        if (!raw.includes('function') && !raw.includes('fn') && !raw.includes('func')) {
+            continue;
+        }
+        const trimmed = raw.trim();
+        if (!FN_HEADER_RE.test(trimmed) || trimmed.endsWith(';')) {
             continue;
         }
 
-        const braceIdx = findFunctionOpeningBraceIndexed(braceSet, lineIndex, lines.length);
+        const braceIdx = findFunctionOpeningBrace(lines, lineIndex);
         if (braceIdx === -1) continue;
 
         const { count, firstIfLine } = countConsecutiveGuardClauses(lines, braceIdx + 1);
@@ -687,7 +714,7 @@ function resolvePythonGuardIfEnd(lines: string[], lineIndex: number, ifIndent: n
     const bodyIdx = advancePastBlanksAndComments(lines, lineIndex + 1);
     if (bodyIdx >= lines.length) return -1;
     if (calculateIndentWidth(lines[bodyIdx]) <= ifIndent) return -1;
-    if (!/^(?:return|raise)\b/.test(lines[bodyIdx].trim())) return -1;
+    if (!PY_RETURN_OR_RAISE_RE.test(lines[bodyIdx].trim())) return -1;
 
     let nextIdx = bodyIdx + 1;
     while (
@@ -740,7 +767,7 @@ function auditGuardClausePatternsPython(
 ): void {
     for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
         const line = lines[lineIndex];
-        if (!REGEX.SYNTAX.PYTHON_DEF.test(line)) continue;
+        if (!line.includes('def') || !REGEX.SYNTAX.PYTHON_DEF.test(line)) continue;
         const funcIndent = line.length - line.trimStart().length;
 
         const startIdx = advancePastPythonDocstrings(lines, lineIndex + 1);

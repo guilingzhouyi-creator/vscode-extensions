@@ -37,6 +37,7 @@ import { NodeKind } from '../core/ast/multilang';
 import { locN } from '../utils/normalized';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import { globToRegExp, matchAny } from '../core/file-discovery';
+import { isFixtureOrMockPath, isTestFilePath } from '../core/path';
 import { isCommentOrBlankLine, calculateIndentWidth } from '../core/ast/block-scope-utils';
 import { detectTernaryOpportunities } from './simplify-ternary';
 import {
@@ -161,16 +162,91 @@ const DEFAULT_PRINT_ALLOW_PATTERNS = [
     '**/*.test.*',
     '**/*.spec.*',
 ];
+const DEFAULT_PRINT_ALLOW_REGEXPS: RegExp[] = DEFAULT_PRINT_ALLOW_PATTERNS.map((pattern) =>
+    globToRegExp(pattern),
+);
+const CUSTOM_PRINT_ALLOW_CACHE = new WeakMap<readonly string[], RegExp[]>();
+const HANDLER_SOLVER_TOKEN_RE =
+    /\b(?:on[A-Z]|handle[A-Z]|resolve[A-Z]|solve[A-Z]|dispatch[A-Z]|_on_[a-z0-9]|_input\b|_gui_input\b|_unhandled_input\b)/;
 
 /** Keyword-anchored "this comment is code" heuristic, language-neutral. */
 const CODE_SHAPED_RE =
     /^(?:def|class|function|fn|func|return|raise|throw|import|from|if|for|while|switch|try|except|catch|with|const|let|var|public|private|protected|async|await|yield|break|continue|else|elif|namespace|using|struct|enum|interface)\b/;
 
+const CHAR_SLASH = 47;
+const CHAR_HASH = 35;
+const CHAR_ASTERISK = 42;
 const PREFIX_SLASH_SLASH = '//';
-const PREFIX_HASH = '#';
-const PREFIX_STAR = '*';
-const COMMENT_MARKERS = [PREFIX_SLASH_SLASH, PREFIX_HASH, PREFIX_STAR];
 const CHAR_DOUBLE_QUOTE = '"';
+
+function isTsOrJsPath(filePath: string): boolean {
+    const lower = filePath.toLowerCase();
+    return (
+        lower.endsWith('.ts') ||
+        lower.endsWith('.tsx') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.jsx') ||
+        lower.endsWith('.mjs') ||
+        lower.endsWith('.cjs')
+    );
+}
+
+function splitContentLines(content: string): string[] {
+    if (!content) return [];
+    const raw = content.split('\n');
+    if (content.indexOf('\r') === -1) return raw;
+    for (let i = 0; i < raw.length; i++) {
+        if (raw[i].endsWith('\r')) {
+            raw[i] = raw[i].slice(0, -1);
+        }
+    }
+    return raw;
+}
+
+function countMarkerOccurrences(text: string, marker: string): number {
+    let count = 0;
+    let pos = 0;
+    while ((pos = text.indexOf(marker, pos)) !== -1) {
+        count++;
+        pos += marker.length;
+    }
+    return count;
+}
+
+function hasMinCommas(content: string, minCount: number): boolean {
+    if (minCount <= 0) return true;
+    let count = 0;
+    let pos = 0;
+    while ((pos = content.indexOf(',', pos)) !== -1) {
+        count++;
+        if (count >= minCount) return true;
+        pos++;
+    }
+    return false;
+}
+
+function hasShortBraceBlock(lines: readonly string[]): boolean {
+    const len = lines.length;
+    for (let i = 0; i < len; i++) {
+        const line = lines[i];
+        if (!line.includes('(')) continue;
+        const limit = Math.min(len, i + 8);
+        for (let j = i; j < limit; j++) {
+            if (lines[j].includes('}')) return true;
+        }
+    }
+    return false;
+}
+
+function resolvePrintAllowRegexps(patterns?: string[]): RegExp[] {
+    if (!patterns) return DEFAULT_PRINT_ALLOW_REGEXPS;
+    let cached = CUSTOM_PRINT_ALLOW_CACHE.get(patterns);
+    if (!cached) {
+        cached = patterns.map((pattern) => globToRegExp(pattern));
+        CUSTOM_PRINT_ALLOW_CACHE.set(patterns, cached);
+    }
+    return cached;
+}
 
 function countEffectiveFunctionLines(lines: string[], startLine: number, endLine: number): number {
     const startIdx = Math.max(0, startLine - 1);
@@ -243,26 +319,47 @@ export class SimplifyAnalyzer implements Analyzer {
     private readonly defaultSeverity = SEVERITY_WARNING;
     private longFunctions: Issue[] = [];
     private contentLines: string[] | null = null;
+    private cachedLinesContent: string | null = null;
     private cachedSourceFile: ts.SourceFile | null | undefined = undefined;
+    private cachedAstPath: string | null = null;
+    private cachedAstContent: string | null = null;
 
     public resetState(): void {
         this.longFunctions = [];
         this.contentLines = null;
+        this.cachedLinesContent = null;
         this.cachedSourceFile = undefined;
+        this.cachedAstPath = null;
+        this.cachedAstContent = null;
     }
 
     private getContentLines(ctx: AnalyzerContext): string[] {
-        if (!this.contentLines) {
-            this.contentLines =
-                (ctx.lines as string[] | undefined) ?? (ctx.content ? ctx.content.split('\n') : []);
+        if (ctx.lines) {
+            return ctx.lines as string[];
         }
+        const content = ctx.content || '';
+        if (this.contentLines && this.cachedLinesContent === content) {
+            return this.contentLines;
+        }
+        this.cachedLinesContent = content;
+        this.contentLines = splitContentLines(content);
         return this.contentLines;
     }
 
     private getOrParseSourceFile(ctx: AnalyzerContext): ts.SourceFile | null {
-        if (this.cachedSourceFile !== undefined) {
+        if (ctx.sourceFile) {
+            return ctx.sourceFile as ts.SourceFile;
+        }
+        const content = ctx.content || '';
+        if (
+            this.cachedSourceFile !== undefined &&
+            this.cachedAstPath === ctx.filePath &&
+            this.cachedAstContent === content
+        ) {
             return this.cachedSourceFile;
         }
+        this.cachedAstPath = ctx.filePath;
+        this.cachedAstContent = content;
         this.cachedSourceFile = this.parseTsSource(ctx);
         return this.cachedSourceFile;
     }
@@ -458,8 +555,10 @@ export class SimplifyAnalyzer implements Analyzer {
         const file = ctx.filePath.replace(/\\/g, '/');
         const startLine = node.start?.line ?? 1;
 
+        const isTsFile = isTsOrJsPath(ctx.filePath);
+
         // SIM-ARGS-001 for non-TS (TS handles via type signatures in auditTypeScriptFunctions)
-        if (!this.getOrParseSourceFile(ctx) && params.length > limit) {
+        if (!isTsFile && params.length > limit) {
             const issue = createLineIssue(ANALYZER_SIMPLIFY, file, {
                 lineIdx: Math.max(0, startLine - 1),
                 rule: RULE_SIM_ARGS_001,
@@ -480,11 +579,7 @@ export class SimplifyAnalyzer implements Analyzer {
 
         // SIM-ARGS-002: Minimum parameter count on specialized handlers/solvers
         // (TS handled in auditTypeScriptFunctions)
-        if (
-            !this.getOrParseSourceFile(ctx) &&
-            params.length === 0 &&
-            isSemanticHandlerOrSolver(name)
-        ) {
+        if (!isTsFile && params.length === 0 && isSemanticHandlerOrSolver(name)) {
             const issue = createLineIssue(ANALYZER_SIMPLIFY, file, {
                 lineIdx: Math.max(0, startLine - 1),
                 rule: RULE_SIM_ARGS_002,
@@ -518,20 +613,77 @@ export class SimplifyAnalyzer implements Analyzer {
         this.checkFunctionParameters(node, ctx, opts, name);
     }
 
+    private hasTernaryStructuralTokens(content: string): boolean {
+        return (
+            content.includes('?') &&
+            content.includes(':') &&
+            content.includes('true') &&
+            content.includes('false')
+        );
+    }
+
+    private shouldRunInliningAudit(content: string, ctx: AnalyzerContext, hasFnKw: boolean): boolean {
+        if (!hasFnKw) return false;
+        const normalizedPath = ctx.filePath.replace(/\\/g, '/');
+        if (
+            isTestFilePath(normalizedPath) ||
+            isFixtureOrMockPath(normalizedPath) ||
+            normalizedPath.endsWith('.d.ts')
+        ) {
+            return false;
+        }
+        return hasShortBraceBlock(this.getContentLines(ctx));
+    }
+
+    private planAstSourceAudits(
+        content: string,
+        ctx: AnalyzerContext,
+        opts: SimplifyOptions,
+    ): { needsTernary: boolean; needsFnParams: boolean; needsInlining: boolean } {
+        const needsTernary =
+            opts.checkTernarySimplification !== false &&
+            content.includes('if') &&
+            (content.includes('else') || content.includes('return'));
+        const maxParams = opts.maxFunctionParameters ?? DEFAULT_MAX_FUNCTION_PARAMETERS;
+        const hasFnKw = hasFunctionKeywords(content);
+        const needsFnParams =
+            hasFnKw && (hasMinCommas(content, maxParams) || HANDLER_SOLVER_TOKEN_RE.test(content));
+        const needsInlining = this.shouldRunInliningAudit(content, ctx, hasFnKw);
+        return { needsTernary, needsFnParams, needsInlining };
+    }
+
     private dispatchSourceAudits(
-        sourceFile: ts.SourceFile | null,
+        explicitSourceFile: ts.SourceFile | null,
         ctx: AnalyzerContext,
         opts: SimplifyOptions,
         issues: Issue[],
     ): void {
-        if (!sourceFile) return;
         const content = ctx.content || '';
-        if (content.includes('?') || content.includes('if')) {
-            detectTernaryOpportunities(sourceFile, ctx, opts, issues);
+        if (!content) return;
+
+        if (this.hasTernaryStructuralTokens(content)) {
             auditStructuralPatterns(content, ctx.filePath, issues);
         }
-        if (hasFunctionKeywords(content)) {
+
+        if (!explicitSourceFile && !isTsOrJsPath(ctx.filePath)) {
+            return;
+        }
+
+        const plan = this.planAstSourceAudits(content, ctx, opts);
+        if (!plan.needsTernary && !plan.needsFnParams && !plan.needsInlining) {
+            return;
+        }
+
+        const sourceFile = explicitSourceFile ?? this.getOrParseSourceFile(ctx);
+        if (!sourceFile) return;
+
+        if (plan.needsTernary) {
+            detectTernaryOpportunities(sourceFile, ctx, opts, issues);
+        }
+        if (plan.needsFnParams) {
             this.auditTypeScriptFunctions(sourceFile, ctx, opts, issues);
+        }
+        if (plan.needsInlining) {
             auditOrphanInlining(sourceFile, ctx, opts, issues);
         }
     }
@@ -545,7 +697,7 @@ export class SimplifyAnalyzer implements Analyzer {
     finalize(ctx: AnalyzerContext): Issue[] {
         const issues = this.longFunctions.concat(this.scanContent(ctx));
         const opts = (ctx.options || {}) as SimplifyOptions;
-        this.dispatchSourceAudits(this.getOrParseSourceFile(ctx), ctx, opts, issues);
+        this.dispatchSourceAudits(null, ctx, opts, issues);
         return issues;
     }
 
@@ -569,9 +721,7 @@ export class SimplifyAnalyzer implements Analyzer {
             rawAstOrSource !== null &&
             PROP_FOR_EACH_CHILD in rawAstOrSource &&
             typeof (rawAstOrSource as Record<string, unknown>)[PROP_FOR_EACH_CHILD] === 'function';
-        const sourceFile = isTsSource
-            ? (rawAstOrSource as ts.SourceFile)
-            : this.getOrParseSourceFile(ctx);
+        const sourceFile = isTsSource ? (rawAstOrSource as ts.SourceFile) : null;
         this.dispatchSourceAudits(sourceFile, ctx, opts, issues);
         return issues;
     }
@@ -586,18 +736,7 @@ export class SimplifyAnalyzer implements Analyzer {
         if (ctx.sourceFile) {
             return ctx.sourceFile as ts.SourceFile;
         }
-        if (!ctx.content) return null;
-        const normalizedPath = ctx.filePath.toLowerCase();
-        if (
-            !normalizedPath.endsWith('.ts') &&
-            !normalizedPath.endsWith('.tsx') &&
-            !normalizedPath.endsWith('.js') &&
-            !normalizedPath.endsWith('.jsx') &&
-            !normalizedPath.endsWith('.mjs') &&
-            !normalizedPath.endsWith('.cjs')
-        ) {
-            return null;
-        }
+        if (!ctx.content || !isTsOrJsPath(ctx.filePath)) return null;
         return ts.createSourceFile(ctx.filePath, ctx.content, ts.ScriptTarget.Latest, true);
     }
 
@@ -612,18 +751,24 @@ export class SimplifyAnalyzer implements Analyzer {
         if (!content) return [];
         const file = ctx.filePath.replace(/\\/g, '/');
         const opts = (ctx.options || {}) as SimplifyOptions;
-        const lines =
-            (ctx.lines as string[] | undefined) ??
-            content
-                .split('\n')
-                .map((lineStr) => (lineStr.endsWith('\r') ? lineStr.slice(0, -1) : lineStr));
+        const lines = this.getContentLines(ctx);
         const issues: Issue[] = [];
 
-        this.detectCommentedOutCode(lines, file, opts, issues);
+        if (content.includes('//') || content.includes('#') || content.includes('*')) {
+            this.detectCommentedOutCode(lines, file, opts, issues);
+        }
         this.detectEmptyImplementations(lines, file, ctx, issues);
-        this.detectDebugOutput(lines, file, opts, issues);
+        if (
+            content.includes('console.') ||
+            content.includes('print') ||
+            content.includes('dbg!')
+        ) {
+            this.detectDebugOutput(lines, file, opts, issues);
+        }
         auditRedundantElse(lines, file, opts, issues);
-        auditBooleanReturn(lines, file, opts, issues);
+        if (content.includes('true') || content.includes('false') || content.includes('True') || content.includes('False')) {
+            auditBooleanReturn(lines, file, opts, issues);
+        }
         auditGuardClausePatterns(lines, file, opts, issues);
 
         return issues;
@@ -673,16 +818,16 @@ export class SimplifyAnalyzer implements Analyzer {
         };
         for (let i = 0; i < lines.length; i++) {
             const trimmed = lines[i].trim();
-            let marker: string | undefined;
-            for (const markerToken of COMMENT_MARKERS) {
-                if (trimmed.startsWith(markerToken)) {
-                    marker = markerToken;
-                    break;
-                }
+            const firstChar = trimmed.length > 0 ? trimmed.charCodeAt(0) : 0;
+            let markerLen = 0;
+            if (firstChar === CHAR_SLASH && trimmed.startsWith(PREFIX_SLASH_SLASH)) {
+                markerLen = 2;
+            } else if (firstChar === CHAR_HASH || firstChar === CHAR_ASTERISK) {
+                markerLen = 1;
             }
-            const body = marker ? trimmed.slice(marker.length).trim() : '';
+            const body = markerLen > 0 ? trimmed.slice(markerLen).trim() : '';
             const codeShaped =
-                !!marker &&
+                markerLen > 0 &&
                 body.length > 0 &&
                 (CODE_SHAPED_RE.test(body) || REGEX.SYNTAX.CODE_ASSIGN_LINE.test(body));
             if (codeShaped) {
@@ -727,10 +872,15 @@ export class SimplifyAnalyzer implements Analyzer {
     }
 
     private isBraceBlockEmpty(lines: string[], startIndex: number): boolean {
-        if (REGEX.SYNTAX.BRACE_EMPTY_ONE_LINER.test(lines[startIndex])) {
+        const line = lines[startIndex];
+        if (!line.includes('{')) return false;
+        if (!line.includes('function') && !line.includes('fn') && !line.includes('func')) {
+            return false;
+        }
+        if (REGEX.SYNTAX.BRACE_EMPTY_ONE_LINER.test(line)) {
             return true;
         }
-        if (REGEX.SYNTAX.BRACE_OPEN_FN.test(lines[startIndex])) {
+        if (REGEX.SYNTAX.BRACE_OPEN_FN.test(line)) {
             let lineIndex = startIndex + 1;
             while (
                 lineIndex < lines.length &&
@@ -754,7 +904,7 @@ export class SimplifyAnalyzer implements Analyzer {
             }
             if (trimmed.startsWith('"""') || trimmed.startsWith("'''")) {
                 const marker = trimmed.startsWith('"""') ? '"""' : "'''";
-                if (trimmed.split(marker).length - 1 >= 2) {
+                if (countMarkerOccurrences(trimmed, marker) >= 2) {
                     cursorIndex++;
                     continue;
                 }
@@ -775,18 +925,14 @@ export class SimplifyAnalyzer implements Analyzer {
         inTriple: DocstringQuote | null,
     ): DocstringQuote | null {
         if (inTriple) {
-            const closers =
-                inTriple === CHAR_DOUBLE_QUOTE
-                    ? raw.split(TRIPLE_DOUBLE_QUOTE).length - 1
-                    : raw.split(TRIPLE_SINGLE_QUOTE).length - 1;
-            return closers > 0 ? null : inTriple;
+            const marker = inTriple === CHAR_DOUBLE_QUOTE ? TRIPLE_DOUBLE_QUOTE : TRIPLE_SINGLE_QUOTE;
+            return countMarkerOccurrences(raw, marker) > 0 ? null : inTriple;
         }
         if (trimmed.startsWith(TRIPLE_DOUBLE_QUOTE) || trimmed.startsWith(TRIPLE_SINGLE_QUOTE)) {
             const marker = trimmed.startsWith(TRIPLE_DOUBLE_QUOTE)
                 ? TRIPLE_DOUBLE_QUOTE
                 : TRIPLE_SINGLE_QUOTE;
-            const markerOccurrences = trimmed.split(marker).length - 1;
-            if (markerOccurrences < 2) {
+            if (countMarkerOccurrences(trimmed, marker) < 2) {
                 return marker === TRIPLE_DOUBLE_QUOTE ? CHAR_DOUBLE_QUOTE : CHAR_SINGLE_QUOTE;
             }
             return null;
@@ -800,8 +946,9 @@ export class SimplifyAnalyzer implements Analyzer {
         lineIndex: number,
         issues: Issue[],
     ): void {
-        if (REGEX.SYNTAX.PYTHON_DEF.test(lines[lineIndex])) {
-            const indent = this.getIndentWidth(lines[lineIndex]);
+        const line = lines[lineIndex];
+        if (line.includes('def') && REGEX.SYNTAX.PYTHON_DEF.test(line)) {
+            const indent = this.getIndentWidth(line);
             if (this.checkPythonBodyEmpty(lines, lineIndex, indent)) {
                 this.emitEmptyIssue(lines, file, lineIndex, issues);
             }
@@ -897,11 +1044,9 @@ export class SimplifyAnalyzer implements Analyzer {
         opts: SimplifyOptions,
         issues: Issue[],
     ): void {
-        const patterns = (opts.printAllowPatterns ?? DEFAULT_PRINT_ALLOW_PATTERNS).map((pattern) =>
-            globToRegExp(pattern),
-        );
-        if (patterns.length > 0) {
-            if (matchAny(patterns, file)) return;
+        const patterns = resolvePrintAllowRegexps(opts.printAllowPatterns);
+        if (patterns.length > 0 && matchAny(patterns, file)) {
+            return;
         }
         for (let i = 0; i < lines.length; i++) {
             const trimmed = lines[i].trim();
