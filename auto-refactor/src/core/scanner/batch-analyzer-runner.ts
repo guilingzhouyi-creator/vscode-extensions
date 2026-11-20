@@ -1,7 +1,7 @@
 /**
  * Module: Core Engine — Batch Analyzer Runner Phase
  * File Path: src/core/scanner/batch-analyzer-runner.ts
- * Architecture Role: Single-pass batch analyzer execution stage of the in-process scan path.
+ * Architecture Role: Shared batch analyzer execution stage for in-process and worker paths.
  * Dependencies & Triggers: typescript, ../types, ../analyzerRegistry, ../multilang, and
  *   ./analyzerRunner (shared host and context contracts); invoked by runFileAnalyzers for
  *   analyzers without streaming hooks, such as external TypeScript-only plug-ins.
@@ -23,52 +23,58 @@ import type {
 import { isFileAnalyzerActive } from './file-preflight-gate';
 
 /**
- * Materialize the ts.SourceFile, but only when a legacy TS-only plug-in needs it.
+ * Materialize the ts.SourceFile lazily only when a batch TS-only plug-in needs one.
  *
- * Both TS-family adapters (typescript / oxc) parse TS/JS-family files, so legacy plug-ins keep
- * working regardless of the selected parser. The `../utils/ast` require stays lazy so the
- * oxc + built-in analyzers path never loads `typescript`.
+ * Built-in analyzers are all streaming, so `batchAnalyzers` is empty on built-in scans and
+ * `typescript` is never loaded. When a batch plug-in is active on a TS/JS file (and has not
+ * explicitly opted out via `requiresSourceFile === false`), `../../utils/ast` is required lazily.
  *
  * @param rel - Repository-relative POSIX path of the file.
  * @param content - Raw file content already read by the caller.
- * @param legacy - Legacy analyzers of this file.
+ * @param batchAnalyzers - Non-streaming batch analyzers scheduled for this file.
  * @param adapter - Language adapter selected for the file.
- * @returns The parsed source file, or undefined when no legacy analyzer needs one.
+ * @returns The parsed source file, or undefined when no batch analyzer needs one.
  */
 export function materializeSourceFile(
     rel: string,
     content: string,
-    legacy: ResolvedAnalyzer[],
+    batchAnalyzers: ResolvedAnalyzer[],
     adapter: LanguageAdapter,
 ): ts.SourceFile | undefined {
     const isTsFamily = adapter.id === 'typescript' || adapter.id === 'oxc';
-    if (legacy.length === 0 || !isTsFamily) return undefined;
+    if (
+        batchAnalyzers.length === 0 ||
+        !isTsFamily ||
+        batchAnalyzers.every((item) => item.instance.requiresSourceFile === false)
+    ) {
+        return undefined;
+    }
     const astModule = require('../../utils/ast') as {
         createSourceFile: (filePath: string, text: string) => ts.SourceFile;
-    }; // @lazy deferred load
+    }; // @lazy deferred load so oxc + built-in analyzers never load typescript
     return astModule.createSourceFile(rel, content);
 }
 
 /**
- * Run the legacy analyzers (no streaming hooks) through the original per-analyzer contract.
+ * Run batch analyzers (no streaming hooks) through the per-analyzer `analyze(sf, ctx)` contract.
  *
  * @param host - Runner host carrying the logger.
- * @param legacy - Legacy analyzers of this file.
- * @param outcome - Streaming outcome supplying the AST the legacy contexts must see.
+ * @param batchAnalyzers - Batch analyzers of this file.
+ * @param outcome - Streaming outcome supplying the AST the batch contexts must see.
  * @param parse - Parse artifacts supplying the fallback root when no AST was materialized.
  * @param base - Shared per-file context values.
- * @returns Issues from every legacy analyzer, plus one issue per analyzer that threw.
+ * @returns Issues from every batch analyzer, plus one issue per analyzer that threw.
  */
-export function runLegacyPhase(
+export function runBatchPhase(
     host: AnalyzerHost,
-    legacy: ResolvedAnalyzer[],
+    batchAnalyzers: ResolvedAnalyzer[],
     outcome: StreamingOutcome,
     parse: ParseState,
     base: FileContextBase,
 ): Issue[] {
     const issues: Issue[] = [];
     const sourceFile = base.sourceFile;
-    for (const planItem of legacy) {
+    for (const planItem of batchAnalyzers) {
         if (!sourceFile && planItem.instance.requiresSourceFile) {
             base.execution?.skip(planItem.name, 'requires-source-file');
             continue;

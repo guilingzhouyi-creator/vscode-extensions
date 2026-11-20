@@ -1,13 +1,14 @@
 /**
  * Module: Core Engine — Per-File Analyzer Runner
  * File Path: src/core/scanner/analyzer-runner.ts
- * Architecture Role: Single-file parse + analyzer execution stage of the scan pipeline.
+ * Architecture Role: Single-source per-file parse + analyzer execution stage shared by in-process
+ *   scans and worker threads.
  * Dependencies & Triggers: ../adapters, ../languageSupport, ../multilang, ../traverse,
  *   ../dependencyGraph, ../intelligence/symbolIndex, ../intelligence/literalIndex,
- *   ../../utils/linestats; invoked by Scanner.runAnalyzers for every collected file.
- * Responsibilities: Partition the resolved plan into streaming and legacy analyzers, prepare the
+ *   ../../utils/linestats; invoked by Scanner.runAnalyzers and worker.ts for every file.
+ * Responsibilities: Partition the resolved plan into streaming and batch analyzers, prepare the
  *   lazy projector or the materialized AST, build per-file analyzer contexts, run the shared
- *   traversal with a materialized fallback, run legacy analyzers, and seed the dependency,
+ *   traversal with a materialized fallback, run batch analyzers, and seed the dependency,
  *   symbol, and literal stores.
  * Exit Semantics & Design Rationale: Projector failures degrade to the materialized path (same
  *   output, only a performance regression) and analyzer errors become issues instead of aborting
@@ -23,7 +24,7 @@ import type { ModuleDependencyGraph, ModuleGraphFileSummary } from '../dependenc
 import { extractModuleGraphSummary } from '../dependency-graph';
 import type { SymbolIndex, SymbolDefinition, SymbolReference } from '../intelligence/symbol-index';
 import { collectSymbols } from '../intelligence/symbol-index';
-import type { LiteralIndex, LiteralOccurrence } from '../intelligence/literal-index';
+import { LiteralIndex, type LiteralOccurrence } from '../intelligence/literal-index';
 import type { LoopSite } from '../intelligence/semantic-complexity';
 import {
     OTHER_PLACEHOLDER,
@@ -50,17 +51,20 @@ import {
     runStreamingProjected,
     tryCreateProjector,
 } from '../ast/traverse';
-import { materializeSourceFile, runLegacyPhase } from './batch-analyzer-runner';
+import { materializeSourceFile, runBatchPhase } from './batch-analyzer-runner';
 import { evaluateFilePreflightMask, isFileAnalyzerActive } from './file-preflight-gate';
 
-/** `typeof` tag for callable visit/finalize analyzer methods (streaming vs legacy). */
+/** `typeof` tag for callable visit/finalize analyzer methods (streaming vs batch). */
 const TYPEOF_FUNCTION = 'function';
 
 export type { FileContextBase, ParseState, StreamingOutcome };
 
+/** Minimal logger surface required by per-file runner stages. */
+export type RunnerLogger = Pick<Logger, 'warn' | 'error'>;
+
 /**
- * Host surface the runner needs from the Scanner: the resolved plan plus the cross-file stores
- * it seeds while the file content is in hand.
+ * Host surface the runner needs from the Scanner or worker isolate: the resolved plan plus the
+ * cross-file stores it seeds while the file content is in hand.
  *
  * The stores are passed in rather than imported so this stage stays free of the concrete
  * Scanner class and of any import cycle back into analyzer.ts.
@@ -70,20 +74,22 @@ export interface AnalyzerHost {
     plan: ResolvedAnalyzer[];
     /** Record actual calls only when explicitly requested by a review consumer. */
     observeExecution?: boolean;
-    logger: Logger;
+    logger: RunnerLogger;
     /** Import graph seeded on the in-process path; null when graph seeding is disabled. */
     graph: ModuleDependencyGraph | null;
-    symbolIndex: SymbolIndex;
-    literalIndex: LiteralIndex;
+    symbolIndex: SymbolIndex | null;
+    literalIndex: LiteralIndex | null;
+    /** Optional fail-closed guard override; defaults to `unsupportedLanguageDiagnostic`. */
+    unsupportedLanguageGuard?: (filePath: string, cfg: ScanConfig) => Issue | null;
 }
 
-/** Streaming/legacy split of the resolved plan for one file. */
+/** Streaming/batch split of the resolved plan for one file. */
 interface PlanPartition {
     streaming: ResolvedAnalyzer[];
-    legacy: ResolvedAnalyzer[];
+    batch: ResolvedAnalyzer[];
 }
 
-/** Parse artifacts shared by the streaming and legacy analyzer phases. */
+/** Parse artifacts shared by the streaming and batch analyzer phases. */
 interface ParseState {
     proj: NodeProjector | null;
     ast: NormalizedAst | null;
@@ -106,12 +112,14 @@ interface FileContextBase {
     execution?: FileExecutionObserver;
 }
 
-/** Outcome of the streaming phase, including the state the legacy phase must reuse. */
+/** Outcome of the streaming phase, including the state the batch phase must reuse. */
 interface StreamingOutcome {
     issues: Issue[];
     metric: FileMetricCollector;
-    /** Materialized AST; the fallback replaces it so legacy analyzers see the same tree. */
+    /** Materialized AST; the fallback replaces it so batch analyzers see the same tree. */
     ast: NormalizedAst | null;
+    /** Active complexity analyzer instance from the completed streaming run, if present. */
+    complexityInstance?: { getCurrentFileLoopSites?: () => LoopSite[] };
 }
 
 /**
@@ -126,11 +134,11 @@ function hasStreamingHooks(instance: Analyzer): boolean {
 }
 
 /**
- * Split the resolved plan into streaming and legacy analyzers, honouring an optional allow-list.
+ * Split the resolved plan into streaming and batch analyzers, honouring an optional allow-list.
  *
  * @param plan - Resolved analyzer plan of the scanner.
  * @param activeAnalyzers - Optional allow-list of analyzer names; omitted means the full plan.
- * @returns Streaming and legacy subsets, each preserving the original plan order.
+ * @returns Streaming and batch subsets, each preserving the original plan order.
  */
 function partitionPlan(plan: ResolvedAnalyzer[], activeAnalyzers?: Set<string>): PlanPartition {
     const allowed = plan.filter(
@@ -138,7 +146,7 @@ function partitionPlan(plan: ResolvedAnalyzer[], activeAnalyzers?: Set<string>):
     );
     return {
         streaming: allowed.filter((planItem) => hasStreamingHooks(planItem.instance)),
-        legacy: allowed.filter((planItem) => !hasStreamingHooks(planItem.instance)),
+        batch: allowed.filter((planItem) => !hasStreamingHooks(planItem.instance)),
     };
 }
 
@@ -172,7 +180,7 @@ function seedDependencyGraph(host: AnalyzerHost, rel: string, content: string): 
  * @param content - Raw file content already read by the caller.
  * @param rel - Repository-relative POSIX path of the file.
  * @param seed - Previous incremental state; when present the materialized path is forced.
- * @param partition - Streaming/legacy split used by the projector eligibility gate.
+ * @param partition - Streaming/batch split used by the projector eligibility gate.
  * @returns Projector (or null), materialized AST (or null), and the context root node.
  */
 function prepareParse(
@@ -189,7 +197,7 @@ function prepareParse(
               content,
               rel,
               partition.streaming.map((planItem) => planItem.name),
-              partition.legacy.length,
+              partition.batch.length,
           );
     if (proj) {
         // ctx.root must be the REAL SourceFile projection (L/M detect top-level children via
@@ -299,12 +307,12 @@ function resolveStreamingAnalyzer(planItem: ResolvedAnalyzer, forceFresh = false
  * Build the streaming entries: one reusable or fresh analyzer instance per streaming analyzer,
  * plus the per-run metric collector as the final entry.
  *
- * @param partition - Streaming/legacy split; only streaming analyzers get entries.
+ * @param partition - Streaming/batch split; only streaming analyzers get entries.
  * @param metric - Per-run metric collector appended as the last entry.
  * @param root - Root node the entries traverse.
  * @param base - Shared per-file context values.
  * @param forceFresh - When true, forces fresh factory instantiation.
- * @returns Entries; state never leaks between files or between projection attempts.
+ * @returns Entries and active complexity instance; state never leaks between files.
  */
 function buildStreamingEntries(
     partition: PlanPartition,
@@ -312,33 +320,42 @@ function buildStreamingEntries(
     root: NormalizedNode,
     base: FileContextBase,
     forceFresh = false,
-): StreamingEntry[] {
+): {
+    entries: StreamingEntry[];
+    complexityInstance?: { getCurrentFileLoopSites?: () => LoopSite[] };
+} {
     const entries: StreamingEntry[] = [];
+    let complexityInstance: { getCurrentFileLoopSites?: () => LoopSite[] } | undefined;
     for (const planItem of partition.streaming) {
         if (!isFileAnalyzerActive(base.preflightMask, planItem.name)) {
             base.execution?.skip(planItem.name, 'file-preflight');
             continue;
         }
         const instance = resolveStreamingAnalyzer(planItem, forceFresh);
+        if (planItem.name === 'complexity') {
+            complexityInstance = instance as { getCurrentFileLoopSites?: () => LoopSite[] };
+        }
         entries.push({
             analyzer: base.execution?.streaming(planItem.name, instance) ?? instance,
             ctx: makeContext(base, root, planItem.options),
         });
     }
     entries.push({ analyzer: metric, ctx: makeContext(base, root, {}), exemptFromPruning: true });
-    return entries;
+    return { entries, complexityInstance };
 }
 
 /**
  * Collect the symbol/literal indexes of one projected node during the shared traversal.
  *
- * @param host - Runner host carrying the cross-file stores.
+ * @param host - Runner host carrying the cross-file symbol store.
+ * @param literalIndex - Literal index receiving file occurrences.
  * @param rel - Repository-relative POSIX path of the file being analyzed.
  * @param node - Node visited by the projected traversal.
  * @param caller - Enclosing function name reported by the traversal, when known.
  */
 function indexProjectedNode(
     host: AnalyzerHost,
+    literalIndex: LiteralIndex,
     rel: string,
     node: NormalizedNode,
     caller: string | null,
@@ -349,14 +366,16 @@ function indexProjectedNode(
     }
     try {
         const collected = collectSymbols(node, rel, caller);
-        host.symbolIndex.addDefinitions(collected.definitions);
-        host.symbolIndex.addReferences(collected.references);
+        if (host.symbolIndex) {
+            host.symbolIndex.addDefinitions(collected.definitions);
+            host.symbolIndex.addReferences(collected.references);
+            host.symbolIndex.markBuiltFrom('projection');
+        }
         if (fileSymbols) {
             fileSymbols.definitions.push(...collected.definitions);
             fileSymbols.references.push(...collected.references);
         }
-        host.literalIndex.addTree(rel, node);
-        host.symbolIndex.markBuiltFrom('projection');
+        literalIndex.addTree(rel, node);
     } catch {
         /* Best-effort: index building must not abort the scan */
     }
@@ -366,14 +385,16 @@ function indexProjectedNode(
  * Run the streaming phase, falling back to the materialized traversal on projector failure.
  *
  * @param host - Runner host carrying the logger.
+ * @param literalIndex - Literal index receiving file occurrences.
  * @param adapter - Language adapter selected for the file.
  * @param parse - Parse artifacts prepared for this file.
- * @param partition - Streaming/legacy split.
+ * @param partition - Streaming/batch split.
  * @param base - Shared per-file context values.
- * @returns Emitted issues plus the metric collector and AST the legacy phase must reuse.
+ * @returns Emitted issues plus the metric collector and AST the batch phase must reuse.
  */
 function runStreamingPhase(
     host: AnalyzerHost,
+    literalIndex: LiteralIndex,
     adapter: LanguageAdapter,
     parse: ParseState,
     partition: PlanPartition,
@@ -383,22 +404,28 @@ function runStreamingPhase(
 ): StreamingOutcome {
     const issues: Issue[] = [];
     let metric = new FileMetricCollector();
-    const entries = buildStreamingEntries(partition, metric, parse.rootForCtx, base);
-    if (entries.length === 0) return { issues, metric, ast: parse.ast };
+    const { entries, complexityInstance } = buildStreamingEntries(
+        partition,
+        metric,
+        parse.rootForCtx,
+        base,
+    );
+    if (entries.length === 0) return { issues, metric, ast: parse.ast, complexityInstance };
     if (!parse.proj) {
         issues.push(...runStreaming(adapter, parse.ast!.root!, entries, lineBounds));
-        return { issues, metric, ast: parse.ast };
+        return { issues, metric, ast: parse.ast, complexityInstance };
     }
     try {
         issues.push(
             ...runStreamingProjected(
                 parse.proj,
                 entries,
-                (node, caller) => indexProjectedNode(host, base.rel, node, caller, fileSymbols),
+                (node, caller) =>
+                    indexProjectedNode(host, literalIndex, base.rel, node, caller, fileSymbols),
                 lineBounds,
             ),
         );
-        return { issues, metric, ast: parse.ast };
+        return { issues, metric, ast: parse.ast, complexityInstance };
     } catch (error) {
         // Projector failure → materialized fallback (mirrors worker-pool → in-process fallback
         // semantics): same output, only a performance regression.
@@ -415,9 +442,9 @@ function runStreamingPhase(
         // collector) so the fallback runStreaming sees a clean slate.
         const ast = adapter.parse(base.content, base.rel);
         metric = new FileMetricCollector();
-        const freshEntries = buildStreamingEntries(partition, metric, ast.root, base, true);
-        issues.push(...runStreaming(adapter, ast.root, freshEntries, lineBounds));
-        return { issues, metric, ast };
+        const fresh = buildStreamingEntries(partition, metric, ast.root, base, true);
+        issues.push(...runStreaming(adapter, ast.root, fresh.entries, lineBounds));
+        return { issues, metric, ast, complexityInstance: fresh.complexityInstance };
     }
 }
 
@@ -429,13 +456,15 @@ function runStreamingPhase(
  * analyzers did — and still without a second parse. The projection path records its provenance
  * instead of implying the materialized completeness it never had.
  *
- * @param host - Runner host carrying the cross-file stores.
+ * @param host - Runner host carrying the cross-file symbol store.
+ * @param literalIndex - Literal index receiving file occurrences.
  * @param rel - Repository-relative POSIX path of the file.
  * @param rootForCtx - Materialized root node used when no projector ran.
  * @param proj - Projector that ran for this file, or null on the materialized path.
  */
 function seedIndexes(
     host: AnalyzerHost,
+    literalIndex: LiteralIndex,
     rel: string,
     rootForCtx: NormalizedNode,
     proj: NodeProjector | null,
@@ -444,21 +473,29 @@ function seedIndexes(
     try {
         const collected =
             proj === null ? collectSymbols(rootForCtx, rel) : { definitions: [], references: [] };
-        host.symbolIndex.addDefinitions(collected.definitions);
-        host.symbolIndex.addReferences(collected.references);
+        if (host.symbolIndex) {
+            host.symbolIndex.addDefinitions(collected.definitions);
+            host.symbolIndex.addReferences(collected.references);
+            if (proj !== null) host.symbolIndex.markBuiltFrom('projection');
+        }
         if (proj === null && fileSymbols) {
             fileSymbols.definitions.push(...collected.definitions);
             fileSymbols.references.push(...collected.references);
         }
-        host.literalIndex.addTree(rel, rootForCtx);
-        if (proj !== null) host.symbolIndex.markBuiltFrom('projection');
-        host.literalIndex.markBuiltFrom(proj !== null ? 'projection' : 'materialized');
+        literalIndex.addTree(rel, rootForCtx);
+        literalIndex.markBuiltFrom(proj !== null ? 'projection' : 'materialized');
     } catch {
         /* Best-effort: index building must not abort the scan */
     }
 }
 
-function collectCurrentFileLoopSites(plan: ResolvedAnalyzer[]): LoopSite[] {
+function collectCurrentFileLoopSites(
+    complexityInstance: { getCurrentFileLoopSites?: () => LoopSite[] } | undefined,
+    plan: ResolvedAnalyzer[],
+): LoopSite[] {
+    if (complexityInstance && typeof complexityInstance.getCurrentFileLoopSites === 'function') {
+        return complexityInstance.getCurrentFileLoopSites();
+    }
     for (let i = 0; i < plan.length; i++) {
         if (plan[i].name !== 'complexity') continue;
         const inst = plan[i].instance as { getCurrentFileLoopSites?: () => LoopSite[] };
@@ -475,10 +512,10 @@ function collectCurrentFileLoopSites(plan: ResolvedAnalyzer[]): LoopSite[] {
  * The file's language adapter is selected by extension; the adapter parses the content into a
  * normalized tree and all streaming analyzers share ONE descent over it, together with a
  * `FileMetricCollector` that produces the per-file `FileMetric`. Each streaming analyzer gets a
- * FRESH instance so its visit/finalize state is never shared across concurrently scanned files.
- * Analyzers without `visit` keep using the legacy `analyze` path (e.g. external plug-ins).
+ * FRESH or `resetState()`-cleared instance so state never leaks across files. Analyzers without
+ * `visit`/`finalize` run through `runBatchPhase` (e.g. external plug-ins).
  *
- * @param host - Scanner-provided plan, config, logger, and cross-file stores.
+ * @param host - Scanner/worker-provided plan, config, logger, and optional cross-file stores.
  * @param rel - Repository-relative POSIX path that selects the language adapter.
  * @param content - Raw file content already read by the caller; no second disk read happens.
  * @param seed - Previous incremental state for this file; when present it forces the
@@ -507,6 +544,7 @@ export async function runFileAnalyzers(
     execution?: FileExecutionObservation;
 }> {
     const cfg = host.config;
+    const literalIndex = host.literalIndex ?? new LiteralIndex();
     const execution = host.observeExecution
         ? new FileExecutionObserver(rel, host.plan, { activeAnalyzers, lineBounds })
         : undefined;
@@ -517,7 +555,7 @@ export async function runFileAnalyzers(
     const sourceFile =
         parse.proj?.sourceFile ??
         parse.ast?.sourceFile ??
-        materializeSourceFile(rel, content, partition.legacy, adapter);
+        materializeSourceFile(rel, content, partition.batch, adapter);
     const preflightMask = evaluateFilePreflightMask(content, rel, cfg);
     const base: FileContextBase = {
         rel,
@@ -532,7 +570,8 @@ export async function runFileAnalyzers(
     };
 
     const issues: Issue[] = [];
-    const languageIssue = unsupportedLanguageDiagnostic(rel, cfg);
+    const guard = host.unsupportedLanguageGuard ?? unsupportedLanguageDiagnostic;
+    const languageIssue = guard(rel, cfg);
     if (languageIssue) issues.push(languageIssue);
 
     const fileSymbols: { definitions: SymbolDefinition[]; references: SymbolReference[] } = {
@@ -541,6 +580,7 @@ export async function runFileAnalyzers(
     };
     const outcome = runStreamingPhase(
         host,
+        literalIndex,
         adapter,
         parse,
         partition,
@@ -549,17 +589,18 @@ export async function runFileAnalyzers(
         fileSymbols,
     );
     issues.push(...outcome.issues);
-    issues.push(...runLegacyPhase(host, partition.legacy, outcome, parse, base));
+    issues.push(...runBatchPhase(host, partition.batch, outcome, parse, base));
     seedIndexes(
         host,
+        literalIndex,
         rel,
         outcome.ast?.root ?? parse.rootForCtx,
         outcome.ast ? null : parse.proj,
         fileSymbols,
     );
 
-    const literals = host.literalIndex.extractFileOccurrences(rel);
-    const loopSites = collectCurrentFileLoopSites(host.plan);
+    const literals = literalIndex.extractFileOccurrences(rel);
+    const loopSites = collectCurrentFileLoopSites(outcome.complexityInstance, host.plan);
     const graphEdges =
         host.graph?.extractFileSummary(rel) ?? extractModuleGraphSummary(rel, content);
 
