@@ -190,7 +190,14 @@ export interface RuleDefinition {
     remediation: string;
     /** Documentation section anchor identifier for the rule. */
     docsAnchor: string;
+    /** Whether a built-in automated codemod transform exists for this rule. */
+    readonly fixable?: boolean;
+    /** Built-in codemod transform identifier associated with this rule, if fixable. */
+    readonly codemodId?: string;
 }
+
+/** Alias preserving RuleDescriptor terminology for registry consumers. */
+export type RuleDescriptor = RuleDefinition;
 
 /** Language scope used by rules that are not language-specific. */
 export const ALL_LANGUAGES: readonly string[] = ['all'];

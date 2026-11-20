@@ -170,10 +170,31 @@ export const TOLERANT_CALL_NAMES: ReadonlySet<string> = new Set([
     'rpc_id',
 ]);
 
-const TOLERANT_CALL_RE = new RegExp(
-    `\\b(?:GameConfig\\.[A-Za-z0-9_]+|${[...TOLERANT_CALL_NAMES].join('|')})\\s*\\(`,
-    'g',
-);
+/** Default PascalCase `*Config` singleton receiver pattern (matches `Config.*`, `GameConfig.*`, etc.). */
+const DEFAULT_TOLERANT_CONFIG_RECEIVER_RE = '(?:[A-Z][A-Za-z0-9_]*)?Config';
+
+/** Options customizing GDScript adapter literal tolerance behavior. */
+export interface GDScriptAdapterOptions {
+    /** Custom singleton receiver names whose method arguments carry canonical config keys. */
+    readonly tolerantSingletonPrefixes?: readonly string[];
+}
+
+function escapeRegExpLiteral(value: string): string {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildTolerantCallRegex(singletonPrefixes?: readonly string[]): RegExp {
+    const singletonBranch =
+        singletonPrefixes && singletonPrefixes.length > 0
+            ? singletonPrefixes.map((prefix) => `${escapeRegExpLiteral(prefix)}\\.[A-Za-z0-9_]+`).join('|')
+            : `${DEFAULT_TOLERANT_CONFIG_RECEIVER_RE}\\.[A-Za-z0-9_]+`;
+    return new RegExp(
+        `\\b(?:${singletonBranch}|${[...TOLERANT_CALL_NAMES].join('|')})\\s*\\(`,
+        'g',
+    );
+}
+
+const TOLERANT_CALL_RE = buildTolerantCallRegex();
 
 interface TolerantCallSpan {
     open: number;
@@ -183,9 +204,12 @@ interface TolerantCallSpan {
 /**
  * Line-level single-pass collection of argument spans for tolerant calls.
  */
-function collectTolerantCallSpans(rawLine: string): TolerantCallSpan[] {
+function collectTolerantCallSpans(
+    rawLine: string,
+    tolerantCallPattern: RegExp = TOLERANT_CALL_RE,
+): TolerantCallSpan[] {
     const spans: TolerantCallSpan[] = [];
-    const callRe = new RegExp(TOLERANT_CALL_RE.source, 'g');
+    const callRe = new RegExp(tolerantCallPattern.source, 'g');
     let callMatch: RegExpExecArray | null;
     while ((callMatch = callRe.exec(rawLine)) !== null) {
         let openIdx = callMatch.index + callMatch[0].length - 1;
@@ -335,6 +359,14 @@ function tryParseStructureStmt(
 export class GDScriptAdapter extends BaseAstAdapter {
     id = 'gdscript' as const;
     extensions = ['.gd'];
+    private readonly tolerantCallPattern: RegExp;
+
+    constructor(options?: GDScriptAdapterOptions) {
+        super();
+        this.tolerantCallPattern = options?.tolerantSingletonPrefixes?.length
+            ? buildTolerantCallRegex(options.tolerantSingletonPrefixes)
+            : TOLERANT_CALL_RE;
+    }
 
     parse(content: string, _filePath: string): NormalizedAst {
         const lines = content.split(/\r?\n/);
@@ -446,13 +478,13 @@ export class GDScriptAdapter extends BaseAstAdapter {
         isConstBound: boolean,
     ): void {
         // Check if line contains legacy tolerated idioms (preload/get_node/logging/$) — the whole
-        // line is exempt. GameConfig.* / render_narrative / emit_narrative_by_key calls carry
+        // line is exempt. *Config.* / render_narrative / emit_narrative_by_key calls carry
         // canonical config keys (cf. three-tier configuration reference hierarchy); they
         // are tolerated at token level only (isInsideTolerantCall), so stray hardcoded strings
         // elsewhere on the same line are still flagged.
         const isLegacyToleratedLine =
             /\b(preload|load|get_node|push_error|push_warning|print|printerr)\b|\$/.test(rawLine);
-        const tolerantSpans = collectTolerantCallSpans(rawLine);
+        const tolerantSpans = collectTolerantCallSpans(rawLine, this.tolerantCallPattern);
         const children = (parentNode.children ??= []);
 
         // String literals ("..." or '...')
@@ -519,11 +551,14 @@ export class GDScriptAdapter extends BaseAstAdapter {
 
     /**
      * Token-level tolerance: returns true when the 0-based `col0` position lies inside the
-     * argument span of a GameConfig.* / render_narrative / emit_narrative_by_key or engine
+     * argument span of a *Config.* / render_narrative / emit_narrative_by_key or engine
      * method call. Only literals that are actual arguments of these calls carry canonical
      * names/keys and are exempt; the rest of the line stays analyzable.
      */
     private isInsideTolerantCall(rawLine: string, col0: number): boolean {
-        return isInsideTolerantSpans(col0, collectTolerantCallSpans(rawLine));
+        return isInsideTolerantSpans(
+            col0,
+            collectTolerantCallSpans(rawLine, this.tolerantCallPattern),
+        );
     }
 }

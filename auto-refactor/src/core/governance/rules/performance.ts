@@ -38,7 +38,7 @@ const TEXT_VARIABLE_RE =
     /^(?:line|str|text|content|src|name|token|word|buf|buffer|key|val|value|raw|msg|message|query|url|path|file|specifier|uri|route|comment|prefix|suffix|pattern|char|cmd|arg|call|norm|pkg|trimmed|cleanLine|source|code|chunk|segment|snippet|title|desc|body|header|s|[a-zA-Z0-9_$]*(?:str|text|line|content|name|msg|query|url|path|file|specifier|uri|route|buf|buffer|pattern|chunk|slice|segment|expr|raw|comment|arg|call|norm|pkg|snippet|desc|body|title)|s)$/i;
 const MAX_TEXT_VARIABLE_NAME_LENGTH = 64;
 const EXPENSIVE_OPS_RE =
-    /GameConfig\.get_|JSON\.parse\(|fs\.readFileSync\(|new RegExp\(|readFileSync\(/;
+    /\b(?:[A-Z][A-Za-z0-9_]*)?Config\.get_|JSON\.parse\(|fs\.readFileSync\(|new RegExp\(|readFileSync\(/;
 const TIMER_CALL_RE = /set(?:Timeout|Interval)\s*\(/;
 const TIMER_LITERAL_RE = /,\s*(\d+)\s*[,)]/;
 const SYNC_FS_RE =
@@ -46,12 +46,12 @@ const SYNC_FS_RE =
 /** Substring pre-gate for SYNC_FS_RE — avoids running the long alternation
  *  on non-matching lines. */
 const TRIGGER_SYNC = 'Sync';
-const TRIGGER_GAME_CONFIG = 'GameConfig.get_';
+const TRIGGER_CONFIG_LOOKUP = 'Config.get_';
 const TRIGGER_JSON_PARSE = 'JSON.parse(';
 const TRIGGER_READ_FILE_SYNC = 'readFileSync(';
 const TRIGGER_NEW_REGEXP = 'new RegExp(';
 const LOOP_INVARIANT_TRIGGERS: readonly string[] = [
-    TRIGGER_GAME_CONFIG,
+    TRIGGER_CONFIG_LOOKUP,
     TRIGGER_JSON_PARSE,
     TRIGGER_READ_FILE_SYNC,
     TRIGGER_NEW_REGEXP,

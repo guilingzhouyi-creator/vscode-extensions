@@ -69,11 +69,48 @@ export interface GateScaffoldPayload extends AgentActionablePayload {
     };
 }
 
+/** Options configuring generated gate runner script paths and directory layout. */
+export interface GateScaffoldOptions {
+    /** Base scripts directory used by generated runners and routers (default: 'scripts'). */
+    readonly scriptsDir?: string;
+    /** Override relative path for the Bash pre-commit gate runner script. */
+    readonly preCommitBashPath?: string;
+    /** Override relative path for the PowerShell pre-commit gate runner script. */
+    readonly preCommitPwshPath?: string;
+    /** Override relative path for the Bash commit-msg gate runner script. */
+    readonly commitMsgBashPath?: string;
+    /** Override relative path for the Bash pre-push gate runner script. */
+    readonly prePushBashPath?: string;
+}
+
+const DEFAULT_SCRIPTS_DIR = 'scripts';
+
+function resolvePreCommitPaths(options: GateScaffoldOptions): {
+    readonly scriptsDir: string;
+    readonly preCommitBashPath: string;
+    readonly preCommitPwshPath: string;
+    readonly commitMsgBashPath: string;
+    readonly prePushBashPath: string;
+} {
+    const scriptsDir = (options.scriptsDir || DEFAULT_SCRIPTS_DIR).replace(/\/+$/, '');
+    return {
+        scriptsDir,
+        preCommitBashPath: options.preCommitBashPath || `${scriptsDir}/${SCRIPT_PRE_COMMIT_GATE}.sh`,
+        preCommitPwshPath: options.preCommitPwshPath || `${scriptsDir}/${SCRIPT_PRE_COMMIT_GATE}.ps1`,
+        commitMsgBashPath: options.commitMsgBashPath || `${scriptsDir}/${SCRIPT_COMMIT_MSG_GATE}.sh`,
+        prePushBashPath: options.prePushBashPath || `${scriptsDir}/${SCRIPT_PRE_PUSH_GATE}.sh`,
+    };
+}
+
 /**
  * Hook router template that tries pwsh first on all platforms (avoiding Windows PS 5.1
  * UTF-8 BOM issues), then safely falls back to bash.
  */
-function createHookRouter(hookName: string, scriptBasename: string): string {
+function createHookRouter(
+    hookName: string,
+    pwshRunnerPath: string,
+    bashRunnerPath: string,
+): string {
     const routerScript = `#!/usr/bin/env bash
 # ==============================================================================
 # Git Hook Router: ${hookName}
@@ -83,17 +120,17 @@ set -euo pipefail
 
 # 1. Prefer PowerShell Core (pwsh) if available
 if command -v pwsh >/dev/null 2>&1; then
-    if [ -f "scripts/${scriptBasename}.ps1" ]; then
-        exec pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "scripts/${scriptBasename}.ps1" "$@"
+    if [ -f "${pwshRunnerPath}" ]; then
+        exec pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${pwshRunnerPath}" "$@"
     fi
 fi
 
 # 2. Fall back to POSIX Bash runner
-if [ -f "scripts/${scriptBasename}.sh" ]; then
-    exec bash "scripts/${scriptBasename}.sh" "$@"
+if [ -f "${bashRunnerPath}" ]; then
+    exec bash "${bashRunnerPath}" "$@"
 fi
 
-echo "[GATE ERROR] Missing gate runner script for ${hookName} in scripts/" >&2
+echo "[GATE ERROR] Missing gate runner script for ${hookName} (${pwshRunnerPath} / ${bashRunnerPath})" >&2
 ${SH_EXIT} 1
 `;
     return routerScript;
@@ -420,22 +457,36 @@ jobs:
 /**
  * Builds standard router git hooks.
  */
-function buildScaffoldHooks(): GateScaffoldPayload['suggestedStructure']['hooks'] {
+function buildScaffoldHooks(
+    paths: ReturnType<typeof resolvePreCommitPaths>,
+): GateScaffoldPayload['suggestedStructure']['hooks'] {
     return [
         {
             name: HOOK_PRE_COMMIT,
             filePath: FILE_PRE_COMMIT,
-            content: createHookRouter(HOOK_PRE_COMMIT, SCRIPT_PRE_COMMIT_GATE),
+            content: createHookRouter(
+                HOOK_PRE_COMMIT,
+                paths.preCommitPwshPath,
+                paths.preCommitBashPath,
+            ),
         },
         {
             name: HOOK_COMMIT_MSG,
             filePath: FILE_COMMIT_MSG,
-            content: createHookRouter(HOOK_COMMIT_MSG, SCRIPT_COMMIT_MSG_GATE),
+            content: createHookRouter(
+                HOOK_COMMIT_MSG,
+                `${paths.scriptsDir}/${SCRIPT_COMMIT_MSG_GATE}.ps1`,
+                paths.commitMsgBashPath,
+            ),
         },
         {
             name: HOOK_PRE_PUSH,
             filePath: FILE_PRE_PUSH,
-            content: createHookRouter(HOOK_PRE_PUSH, SCRIPT_PRE_PUSH_GATE),
+            content: createHookRouter(
+                HOOK_PRE_PUSH,
+                `${paths.scriptsDir}/${SCRIPT_PRE_PUSH_GATE}.ps1`,
+                paths.prePushBashPath,
+            ),
         },
     ];
 }
@@ -445,22 +496,23 @@ function buildScaffoldHooks(): GateScaffoldPayload['suggestedStructure']['hooks'
  */
 function buildScaffoldRunners(
     archetype: ProjectArchetype,
+    paths: ReturnType<typeof resolvePreCommitPaths>,
 ): GateScaffoldPayload['suggestedStructure']['runnerScripts'] {
     return [
         {
-            filePath: 'scripts/pre-commit-gate.sh',
+            filePath: paths.preCommitBashPath,
             content: createPreCommitBashRunner(),
         },
         {
-            filePath: 'scripts/pre-commit-gate.ps1',
+            filePath: paths.preCommitPwshPath,
             content: createPreCommitPowerRunner(),
         },
         {
-            filePath: 'scripts/commit-msg-gate.sh',
+            filePath: paths.commitMsgBashPath,
             content: createCommitMsgBashRunner(),
         },
         {
-            filePath: 'scripts/pre-push-gate.sh',
+            filePath: paths.prePushBashPath,
             content: createPrePushBashRunner(archetype),
         },
     ];
@@ -487,13 +539,16 @@ function buildScaffoldInstallScripts(): GateScaffoldPayload['suggestedStructure'
  *
  * @param context - Repository archetype context.
  * @param code - Standardized rule code (default GUARD-SYS-001).
+ * @param options - Optional script layout and pre-commit runner path overrides.
  * @returns Fully populated GateScaffoldPayload.
  */
 export function generateGateScaffold(
     context: RepoArchetypeContext,
     code: string = DEFAULT_GATE_CODE,
+    options: GateScaffoldOptions = {},
 ): GateScaffoldPayload {
     const archetype = context.primaryArchetype;
+    const paths = resolvePreCommitPaths(options);
 
     return {
         action: ACTION_SCAFFOLD,
@@ -503,8 +558,8 @@ export function generateGateScaffold(
         description: `Scaffold standardized 2-tier cross-platform gate architecture for ${archetype} repository.`,
         suggestedStructure: {
             hookDir: DIR_GITHOOKS,
-            hooks: buildScaffoldHooks(),
-            runnerScripts: buildScaffoldRunners(archetype),
+            hooks: buildScaffoldHooks(paths),
+            runnerScripts: buildScaffoldRunners(archetype, paths),
             installScripts: buildScaffoldInstallScripts(),
             ciWorkflow: {
                 filePath: FILE_CI_WORKFLOW,

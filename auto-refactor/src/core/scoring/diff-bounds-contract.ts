@@ -153,14 +153,45 @@ export function matchesContractShape(value: unknown, expected: unknown): boolean
     return true;
 }
 
+const ENV_TELEMETRY_LEDGER_PATH = 'AR_TELEMETRY_LEDGER_PATH';
+const DEFAULT_TAXIS_LEDGER_RELATIVE = '.taxis/telemetry/admission_ledger.ndjson';
+
+/** Options configuring differential bounds contract loading. */
+export interface DiffBoundsContractLoadOptions {
+    /** Explicit relative path override for the primary telemetry admission ledger. */
+    readonly telemetryLedgerPath?: string;
+}
+
+/**
+ * Resolves the primary telemetry ledger relative path from explicit override,
+ * `process.env.AR_TELEMETRY_LEDGER_PATH`, or the contract default.
+ *
+ * @param defaultRelative - Baseline ledger path from contract or defaults.
+ * @param overridePath - Optional caller-supplied ledger relative path override.
+ * @returns Non-empty relative ledger path.
+ */
+export function resolveTelemetryLedgerRelativePath(
+    defaultRelative: string = DEFAULT_TAXIS_LEDGER_RELATIVE,
+    overridePath?: string,
+): string {
+    const explicit = overridePath?.trim();
+    if (explicit) return explicit;
+    const fromEnv = process.env[ENV_TELEMETRY_LEDGER_PATH]?.trim();
+    return fromEnv || defaultRelative;
+}
+
 const readUtf8Sync = fs['readFileSync'];
 
 /**
  * Loads and validates `scripts/common/diff-bounds-contract.json`, falling back when unbundled.
+ * Honors `options.telemetryLedgerPath` or `process.env.AR_TELEMETRY_LEDGER_PATH` when set.
  *
+ * @param options - Optional contract loader overrides.
  * @returns Validated differential bounds contract configuration.
  */
-export function loadDiffBoundsContract(): DiffBoundsContractShape {
+export function loadDiffBoundsContract(
+    options: DiffBoundsContractLoadOptions = {},
+): DiffBoundsContractShape {
     const candidatePaths = [
         path.resolve(__dirname, '../../../../scripts/common/diff-bounds-contract.json'),
         path.resolve(__dirname, '../../../../../scripts/common/diff-bounds-contract.json'),
@@ -168,14 +199,29 @@ export function loadDiffBoundsContract(): DiffBoundsContractShape {
         path.resolve(process.cwd(), '../scripts/common/diff-bounds-contract.json'),
     ];
     const resolvedPath = candidatePaths.find((candidatePath) => fs.existsSync(candidatePath));
-    if (!resolvedPath) return DEFAULT_DIFF_BOUNDS_CONTRACT;
-
-    const raw = readUtf8Sync(resolvedPath, 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    if (!matchesContractShape(parsed, DEFAULT_DIFF_BOUNDS_CONTRACT)) {
-        throw new Error('Differential bounds contract has invalid or missing fields.');
+    let contract: DiffBoundsContractShape = DEFAULT_DIFF_BOUNDS_CONTRACT;
+    if (resolvedPath) {
+        const raw = readUtf8Sync(resolvedPath, 'utf8');
+        const parsed: unknown = JSON.parse(raw);
+        if (!matchesContractShape(parsed, DEFAULT_DIFF_BOUNDS_CONTRACT)) {
+            throw new Error('Differential bounds contract has invalid or missing fields.');
+        }
+        contract = parsed as DiffBoundsContractShape;
     }
-    return parsed as DiffBoundsContractShape;
+    const resolvedTaxisRelative = resolveTelemetryLedgerRelativePath(
+        contract.ledgers.taxisRelative,
+        options.telemetryLedgerPath,
+    );
+    if (resolvedTaxisRelative === contract.ledgers.taxisRelative) {
+        return contract;
+    }
+    return {
+        ...contract,
+        ledgers: {
+            ...contract.ledgers,
+            taxisRelative: resolvedTaxisRelative,
+        },
+    };
 }
 
 /** Loaded differential bounds contract governing commit and diff density budgets. */
