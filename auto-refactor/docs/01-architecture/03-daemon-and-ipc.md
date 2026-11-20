@@ -99,14 +99,17 @@ sequenceDiagram
 | 帧类型 (`type`) | 传输方向 | 核心载荷字段定义 | 协议语义与行为说明 |
 | :--- | :---: | :--- | :--- |
 | **`hello`** | Client $\rightarrow$ Server | `{ version, protocol, projectHash }` | 建立连接后的首个握手帧，通告客户端软件版本与目标工作区哈希 |
-| **`hello_ack`** | Server $\rightarrow$ Client | `{ version, protocol, caps: { cache, stream, maxWorkers: 8, diff } }` | 协商确认握手，声明服务端支持缓存复用、流式响应与 Diff 扫描能力 |
+| **`hello_ack`** | Server $\rightarrow$ Client | `{ version, protocol, caps: { cache, stream, maxWorkers, diff, snapshot, slice, asymmetric } }` | 确认握手并声明当前服务端能力。协议号或构建版本不匹配时返回 `VERSION_DRIFT`。 |
 | **`scan`** | Client $\rightarrow$ Server | `{ params: { requestId, config, options: { cache, cacheDir, cacheCustom, workers, parser } } }` | 触发全量/增量暖扫描；客户端预先完成配置解析以消除客户端与服务端配置漂移 |
 | **`scan_diff`** | Client $\rightarrow$ Server | `{ params: { requestId, config, diffs: DiffInput[], options: { cache, verifyDiskContent, delta } } }` | 触发内存补丁差异扫描，直接传入修改前后的代码文本，免除物理写盘 |
+| **`scan_snapshot`** | Client $\rightarrow$ Server | `{ params: { requestId, config, entries, options: { repositoryId, treeSha1, maxEntries, maxBlobBytes, maxTotalBytes } } }` | 扫描固定内容。提供 `treeSha1` 时，完整的便携路径清单必须重建出同一个 Git SHA-1 树。 |
 | **`scan_data`** | Server $\rightarrow$ Client | `{ requestId, seq, files: string[], issues: unknown[], metrics: unknown[] }` | 流式输出分批次扫描成果，支持长任务进度实时回传 |
 | **`scan_done`** | Server $\rightarrow$ Client | `{ requestId, report: ScanReport, stats: WarmStats }` | 终态成功帧，返回完整聚合并经过后处理的扫描报告与暖缓存命中统计 |
 | **`error`** | Server $\rightarrow$ Client | `{ requestId?, code: string, message: string, detail? }` | 终态失败帧，声明错误类型码（如 `PROTOCOL_PARSE`、`SCAN_FAILED`） |
 | **`ping` / `pong`** | 双向探活 | `{}` | 双向轻量探活心跳，验证套接字连通性并刷新空闲自毁倒计时 |
 | **`shutdown`** | Client $\rightarrow$ Server | `{ reason?: string }` | 优雅退出指令；服务端将立即拒绝新请求，释放 Worker 线程并清理注册表 |
+
+同一连接可提交多个扫描。客户端按帧 `id` 和 `requestId` 关联成功终态。重复或已超时请求的终态会被丢弃。每个 daemon 默认最多接纳 32 个尚未结算的扫描，达到上限时以 `SERVER_BUSY` 拒绝新扫描。断开连接会取消该连接拥有的任务，已接纳的任务结算后释放容量。
 
 ---
 

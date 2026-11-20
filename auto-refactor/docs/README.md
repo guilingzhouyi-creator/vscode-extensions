@@ -27,7 +27,7 @@
 * [04-sparse-reference-replay.md](./03-incremental-and-diff/04-sparse-reference-replay.md): Sparse reference sliding-window replay, composite anchor merging, call-site bridging, and tree-level pruning.
 
 ### 🔍 L4. 4-Stage Rule Hierarchy & Built-in Analyzers (`04-analyzers-and-rules/`)
-* [01-builtin-rules.md](./04-analyzers-and-rules/01-builtin-rules.md): 4-stage rule hierarchy, <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-count --> built-in analyzers, dual-track EN/ZH diagnostics, and <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> dictionary (workspace SSOT <!-- METRICS:BEGIN rule-total -->**536 条规则**<!-- METRICS:END rule-total -->).
+* [01-builtin-rules.md](./04-analyzers-and-rules/01-builtin-rules.md): 4-stage rule hierarchy, <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-count --> built-in analyzers, dual-track EN/ZH diagnostics, and <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> dictionary (workspace SSOT <!-- METRICS:BEGIN rule-total -->**540 条规则**<!-- METRICS:END rule-total -->).
 * [02-custom-analyzer-plugin.md](./04-analyzers-and-rules/02-custom-analyzer-plugin.md): Declarative `PatternKernel` and programmatic `Analyzer` plugin contract, `cacheCustom` isolation, and scoring integration.
 
 ### 📊 L5. Config Contracts, Tri-Plane Scoring & Benchmarks (`05-specs-and-benchmarks/`)

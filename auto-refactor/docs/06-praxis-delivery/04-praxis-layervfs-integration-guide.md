@@ -99,25 +99,26 @@ console.log('Detected deltas:', deltas);
 
 解决 Agent 修改后无法跑原生编译测试的痛点：
 
+将投影目录用作受信测试命令的工作目录。命令继承宿主进程的权限，投影目录提供独立的工作路径。
+
 ```ts
 import { projectWorkspace } from '@auto-refactor';
 
-// 1. 将虚拟 CAS 工作区瞬间投影至 OS 隔离临时路径
 const sandbox = await projectWorkspace(workspace, { cleanOnClose: true });
+try {
+    const result = await sandbox.runCommand(process.execPath, ['--test', 'test/service.test.js']);
+    console.log('Verification outcome:', result.outcome, 'Exit code:', result.exitCode);
 
-// 2. 严格在此隔离路径内执行真实测试套件（宿主 Git 树 100% 不受影响）
-const execResult = await sandbox.runCommand('npm', ['test']);
-console.log('Test success:', execResult.success, 'Exit code:', execResult.exitCode);
-
-// 3. 将测试或编译生成的新代码反向拉取同步进虚拟分支
-if (execResult.success) {
-    const updatedDeltas = await sandbox.syncFromPhysical();
-    await workspace.commit('Verified changes through native test run');
+    if (result.success) {
+        await sandbox.syncFromPhysical();
+        await workspace.commit('Verified changes through native test run');
+    }
+} finally {
+    await sandbox.close();
 }
-
-// 4. 关闭并物理销毁临时沙箱
-await sandbox.close();
 ```
+
+`runCommand` 直接启动可执行文件，逐项传递参数，并限制每个输出流的采集字节数。超限时保留最近的字节，便于查看命令结束前的诊断。调用方可以传入 `timeoutMs`、`signal` 和 `maxOutputBytes`。结果包含启动状态、退出原因、系统信号、耗时和输出截断标记。
 
 ---
 
@@ -137,13 +138,13 @@ const verdict = await explorer.explore(
             strategyId: 'strategy-guard-clause',
             label: '卫语句提前返回平铺',
             fileModifications: new Map([['src/service.ts', codeA]]),
-            verificationCommand: { command: 'npm', args: ['run', 'test:fast'] },
+            verificationCommand: { command: process.execPath, args: ['--test', 'test/service.test.js'] },
         },
         {
             strategyId: 'strategy-lut-table',
             label: '256-LUT 无分支查表',
             fileModifications: new Map([['src/service.ts', codeB]]),
-            verificationCommand: { command: 'npm', args: ['run', 'test:fast'] },
+            verificationCommand: { command: process.execPath, args: ['--test', 'test/service.test.js'] },
         },
     ],
 );
@@ -152,6 +153,8 @@ console.log('Winning strategy:', verdict.winningStrategy?.label);
 console.log('Leaderboard:', verdict.leaderboard);
 // 胜者已被自动提拔并固化为快照，劣质候选已被 0 磁盘残留物理消融！
 ```
+
+候选评分的 `verificationStatus` 记录本次验证结果。`testsPassed` 仅在当前候选实际通过时为 `true`。未配置或跳过验证时，候选仍按静态指标参与排序，测试权重为零。超时、启动失败和信号终止也保留各自的状态，测试权重同样为零。
 
 ---
 
