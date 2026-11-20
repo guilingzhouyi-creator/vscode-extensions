@@ -139,6 +139,23 @@ describe('immutable source snapshot', () => {
         expect(() => captureSourceSnapshot(shortTree, [], budget)).toThrow(/identity/i);
     });
 
+    it('charges shared blobs once while validating every alias payload', () => {
+        const source = entry('src/a.ts', 'const x = 1;');
+        const alias = entry('src/工具.ts', 'const x = 1;', '100755');
+        const limits = { ...budget, maxTotalBytes: source.byteLength };
+        const snapshot = captureSourceSnapshot(descriptor, [source, alias], limits);
+
+        const first = snapshot.read('src/a.ts', source.object);
+        const second = snapshot.read('src/工具.ts', alias.object);
+        expect(first.kind).toBe('text');
+        expect(second.kind).toBe('text');
+        expect(snapshot.entries.map(({ mode }) => mode)).toEqual(['100644', '100755']);
+        alias.bytes.fill(0);
+        expect(snapshot.read('src/工具.ts', alias.object)).toEqual(second);
+        expect(() => captureSourceSnapshot(descriptor, [source, alias], limits))
+            .toThrow(/blob identity/i);
+    });
+
     it('requires finite explicit entry, blob and total memory budgets', () => {
         const sources = [entry('a.ts', '123'), entry('b.ts', '456')];
         expect(() => captureSourceSnapshot(

@@ -6,6 +6,7 @@
  * Responsibilities: Preserve fast speculation and observe analyzer execution rather than plans.
  * Exit Semantics & Design Rationale: The deep promise remains a separate completion boundary.
  */
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { getDefaultConfig } from '../../../src/core/config/config';
@@ -25,6 +26,30 @@ function scanner() {
     });
 }
 describe('dual-track execution observations', () => {
+    it.each([
+        ['literal change', (source: string) => source.replace('a  b', 'a b')],
+        ['comment insertion', (source: string) => `// Label shown to users.\n${source}`],
+    ])('keeps the configured analyzer plan after a previous review and %s', async (_, edit) => {
+        const engine = scanner();
+        const path = 'src/label.ts';
+        const original = 'export function label() {\n    return "a  b";\n}\n';
+        const modified = edit(original);
+        const first = await executeDualTrack(engine, [{
+            filePath: path, oldContent: '', newContent: original,
+        }], { forceFull: true });
+        await first.deepPromise;
+        const observed: FileExecutionObservation[] = [];
+        const second = await executeDualTrack(engine, [{
+            filePath: path, oldContent: original, newContent: modified,
+        }], {
+            forceFull: true,
+            onExecution: event => { if (event.track === 'fast') observed.push(event.execution); },
+        });
+        await second.deepPromise;
+        expect(observed[0]?.analyzers.map(item => item.analyzer)).toContain('performance');
+        const digest = createHash('sha256').update(modified).digest('hex');
+        expect(engine.getReviewMemory().get(path)?.fileHash).toBe(digest);
+    });
     it('reports the real fast invocation and retains its explicit line window', async () => {
         const observed: { track: string; execution: FileExecutionObservation }[] = [];
         const result = await executeDualTrack(scanner(), [{

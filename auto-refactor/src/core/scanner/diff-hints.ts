@@ -436,7 +436,7 @@ export async function processUnchangedFile(
     params: UnchangedFileParams,
     ctx: DiffRoutingContext,
 ): Promise<void> {
-    if (tryResolveUnchangedL1(params, ctx)) {
+    if (!ctx.opts.verifyDiskContent && tryResolveUnchangedL1(params, ctx)) {
         return;
     }
     let buf: Buffer;

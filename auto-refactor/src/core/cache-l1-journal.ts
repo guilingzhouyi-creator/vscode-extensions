@@ -297,10 +297,11 @@ export class L1Journal {
             worker.once('error', (error) => {
                 this.lastError = error;
                 this.workerUnavailable = true;
-                resolve();
             });
             worker.once('exit', (code) => {
                 if (code !== 0 || !this.prepared) {
+                    this.workerUnavailable = true;
+                    this.prepared = undefined;
                     this.lastError ??= new Error(
                         `L1 checkpoint worker exited without a snapshot (${code})`,
                     );

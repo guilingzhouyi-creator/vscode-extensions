@@ -10,6 +10,7 @@
 import { SemanticGraph } from '../semantic/semanticGraph';
 import { defaultSemanticAdapterRegistry } from '../semantic/adapters/registry';
 import { resolveSnapshotModules } from '../semantic/snapshot-module-resolution';
+import type { SemanticExtractionKind } from '../semantic/adapters/base';
 import type { SemanticNode } from '../semantic/types';
 import type { SourceSnapshotIdentity } from './source-snapshot';
 import type { SnapshotInputObservation } from './snapshot-scanner';
@@ -21,6 +22,7 @@ export interface SemanticFileObservation {
     readonly language: string;
     readonly version: string | null;
     readonly assetGeneration: string | null;
+    readonly graphExtraction: SemanticExtractionKind | null;
     readonly status: 'observed' | 'unsupported' | 'failed';
     readonly reason?: string;
 }
@@ -133,6 +135,7 @@ export class SemanticSnapshotBuilder {
             language: adapter?.language ?? 'unknown',
             version: adapter?.version ?? null,
             assetGeneration: adapter?.assetGeneration ?? null,
+            graphExtraction: null,
         };
         if (!adapter) {
             this.observations.push({
@@ -146,7 +149,7 @@ export class SemanticSnapshotBuilder {
             const published = await registry.extractFileToGraph(file, content, this.graph);
             this.observations.push(
                 published
-                    ? { ...declaration, status: 'observed' }
+                    ? { ...declaration, status: 'observed', graphExtraction: adapter.graphExtraction }
                     : {
                           ...declaration,
                           status: 'failed',
