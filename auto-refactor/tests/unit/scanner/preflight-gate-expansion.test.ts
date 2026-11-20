@@ -4,8 +4,10 @@
 import { describe, it, expect } from 'vitest';
 import {
     evaluateFilePreflightMask,
+    evaluateFilePreflightWithStats,
     isFileAnalyzerActive,
 } from '../../../src/core/scanner/file-preflight-gate';
+import { countLineStats } from '../../../src/utils/linestats';
 import { ALL_ANALYZERS_MASK, AnalyzerBit } from '../../../src/core/constants/analyzer-bitmask';
 import {
     CLIENT_EXPOSURE_TRIGGERS,
@@ -200,5 +202,26 @@ describe('preflight-gate-expansion', () => {
         expect((mask & AnalyzerBit.CLIENT_EXPOSURE) !== 0).toBe(true);
         expect((mask & AnalyzerBit.GATE_ARCHITECTURE) !== 0).toBe(true);
         expect((mask & AnalyzerBit.DATA_ARCHITECTURE) !== 0).toBe(true);
+    });
+
+    it('returns fused mask and exact countLineStats parity from evaluateFilePreflightWithStats', () => {
+        const samples = [
+            '',
+            'const x = 1;',
+            'const a = 1;\r\n   \t  \r\n// token\r\n',
+            'alpha\rbeta\n\u00A0\u3000\uFEFF\n\u2028\nz\n',
+        ];
+        for (const sample of samples) {
+            const fused = evaluateFilePreflightWithStats(sample, 'src/domain/sample.ts');
+            expect(fused.lineStats).toEqual(countLineStats(sample));
+            expect(fused.mask).toBe(evaluateFilePreflightMask(sample, 'src/domain/sample.ts'));
+        }
+        const bypassed = evaluateFilePreflightWithStats(
+            'line1\nline2\n',
+            'src/domain/sample.ts',
+            makeConfig({ bypassPreflight: true }),
+        );
+        expect(bypassed.mask).toBe(ALL_ANALYZERS_MASK);
+        expect(bypassed.lineStats).toEqual({ lines: 3, nonBlankLines: 2 });
     });
 });

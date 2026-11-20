@@ -3,15 +3,15 @@
  * File Path: src/core/scanner/file-preflight-gate.ts
  * Architecture Role: Single-pass file preflight filter evaluating syntactic signals and language
  *   bounds to compile a 32-bit active analyzer bitmask prior to AST construction and dispatch.
- * Dependencies & Triggers: Consumes AnalyzerBit constants and trigger-catalog; invoked by
- *   runFileAnalyzers per file before streaming or legacy analyzer iteration.
+ * Dependencies & Triggers: Consumes AnalyzerBit constants and nativeCore.scanBuiltinPreflight;
+ *   invoked by runFileAnalyzers per file before streaming or legacy analyzer iteration.
  * Responsibilities:
  *   1. Evaluate file extension compatibility against language-specific analyzer packs;
- *   2. Probe file content against fast byte trigger catalogs for secrets, comments, and complexity;
+ *   2. Probe content via one zero-copy Rust scanBuiltinPreflight call for triggers and lineStats;
  *   3. Emit a unified 32-bit active analyzer bitmask enabling O(1) single-cycle dispatching;
  *   4. Support `bypassPreflight: true` escape hatch for deterministic unconstrained scanning.
- * Exit Semantics & Design Rationale: Pure, fail-safe evaluation returning 32-bit integer mask;
- *   never throws, allocates zero heap structures during inspection, and reduces dispatch overhead.
+ * Exit Semantics & Design Rationale: Pure, fail-safe evaluation returning 32-bit integer mask and
+ *   lineStats; reduces 10+ full-file JS passes down to one single-pass Rust scan.
  */
 
 import * as path from 'path';
@@ -21,14 +21,9 @@ import {
     ANALYZER_NAME_TO_BIT,
     AnalyzerBit,
 } from '../constants/analyzer-bitmask';
+import { nativeCore } from '../native/native-bridge';
 import { isFixtureOrMockPath, isScriptOrGatePath, isTestFilePath } from '../path';
 import { isToolOrTestScript } from '../governance/path-scope';
-import {
-    buildFirstByteLut,
-    defaultTriggerCatalog,
-    FRONTEND_TRIGGERS,
-    matchAnyTrigger,
-} from './trigger-catalog';
 
 /** Language extension sets for fast compatibility gating. */
 const PYTHON_EXTS = new Set(['.py']);
@@ -67,15 +62,27 @@ const EMBEDDED_TEST_CALL_RE =
     /(?:^|[;{}\s])(?:await\s+)?(?:describe|it|test)(?:\.(?:each|skip|only|concurrent|todo|failing|serial))?\s*\(/m;
 const EMBEDDED_RUST_PY_TEST_RE = /test|__main__/i;
 
-const VSCODE_CI_FALLBACK_RE =
-    /<(?:div|span|p|table|td|th|tr|li|option|svg|path|circle|rect|style|input|select)\b|transition\s*:|:(?:hover|focus|active)\b/i;
-const CLIENT_EXPOSURE_CI_FALLBACK_RE =
-    /\/(?:internal|actuator|debug|private|test|sandbox|preview)|<(?:button|div|span|form)|feature_flags\.|addeventlistener|onmessage/i;
-const DATA_ARCHITECTURE_CI_FALLBACK_RE =
-    /\b(?:repo(?:sitory)?|database|db|pool|client|model|dao|collection|prisma|table|session|orm|store)\s*\.|\.(?:find(?:By|One|First|Many)|fetchRecords|getBy|queryAll)\s*\(|(?:register_resource|registerResource|addAsset|bindResource)\s*\(/i;
-
-const FRONTEND_FIRST_BYTE_LUT = buildFirstByteLut(FRONTEND_TRIGGERS);
 const FRONTEND_TEMPLATE_MARKER = '<template>';
+
+/** Bit flags emitted by Rust `ops_pattern::scan_builtin_preflight`. */
+const PREFLIGHT_BIT_SECRETS = 1 << 0;
+const PREFLIGHT_BIT_COMMENTS = 1 << 1;
+const PREFLIGHT_BIT_COMPLEXITY = 1 << 2;
+const PREFLIGHT_BIT_CONCURRENCY = 1 << 3;
+const PREFLIGHT_BIT_FRONTEND = 1 << 4;
+const PREFLIGHT_BIT_VSCODE = 1 << 5;
+const PREFLIGHT_BIT_CLIENT_EXPOSURE = 1 << 6;
+const PREFLIGHT_BIT_DATA_ARCHITECTURE = 1 << 7;
+
+const PREFLIGHT_TRIGGER_MAPPINGS: ReadonlyArray<readonly [number, number]> = [
+    [PREFLIGHT_BIT_SECRETS, AnalyzerBit.SECRETS],
+    [PREFLIGHT_BIT_COMMENTS, AnalyzerBit.COMMENTS],
+    [PREFLIGHT_BIT_COMPLEXITY, AnalyzerBit.COMPLEXITY],
+    [PREFLIGHT_BIT_CONCURRENCY, AnalyzerBit.CONCURRENCY],
+    [PREFLIGHT_BIT_VSCODE, AnalyzerBit.VSCODE_EXTENSION],
+    [PREFLIGHT_BIT_CLIENT_EXPOSURE, AnalyzerBit.CLIENT_EXPOSURE],
+    [PREFLIGHT_BIT_DATA_ARCHITECTURE, AnalyzerBit.DATA_ARCHITECTURE],
+];
 
 function shouldRunTestModernity(normPath: string, ext: string, content: string): boolean {
     if (isTestFilePath(normPath) || TEST_MODERNITY_PATH_RE.test(normPath)) {
@@ -90,24 +97,20 @@ function shouldRunTestModernity(normPath: string, ext: string, content: string):
     return EMBEDDED_TEST_CALL_RE.test(content);
 }
 
-function shouldRunFrontend(ext: string, content: string): boolean {
-    if (!FRONTEND_EXTS.has(ext) && !content.includes(FRONTEND_TEMPLATE_MARKER)) {
-        return false;
+function shouldRunFrontend(ext: string, content: string, triggerBits: number): boolean {
+    if (!FRONTEND_EXTS.has(ext)) {
+        return (
+            (triggerBits & PREFLIGHT_BIT_FRONTEND) !== 0 &&
+            content.includes(FRONTEND_TEMPLATE_MARKER)
+        );
     }
     if (content.length === 0) {
         return true;
     }
     if (ext === '.ts' || ext === '.js') {
-        return matchAnyTrigger(content, FRONTEND_TRIGGERS, FRONTEND_FIRST_BYTE_LUT);
+        return (triggerBits & PREFLIGHT_BIT_FRONTEND) !== 0;
     }
     return true;
-}
-
-function isDomainTriggerActive(analyzerId: string, content: string, ciFallbackRe: RegExp): boolean {
-    return (
-        defaultTriggerCatalog.shouldExecuteAnalyzer(analyzerId, content) ||
-        ciFallbackRe.test(content)
-    );
 }
 
 function applyLanguageExtensionMask(mask: number, ext: string): number {
@@ -122,7 +125,13 @@ function applyLanguageExtensionMask(mask: number, ext: string): number {
     return next;
 }
 
-function applyDomainPathMask(mask: number, normPath: string, ext: string, content: string): number {
+function applyDomainPathMask(
+    mask: number,
+    normPath: string,
+    ext: string,
+    content: string,
+    triggerBits: number,
+): number {
     let next = mask;
     const baseName = path.posix.basename(normPath);
     if (!GATE_MANIFEST_NAMES.has(baseName) && !GATE_PATH_PATTERN.test(normPath)) {
@@ -131,7 +140,7 @@ function applyDomainPathMask(mask: number, normPath: string, ext: string, conten
     if (!shouldRunTestModernity(normPath, ext, content)) {
         next &= ~AnalyzerBit.TEST_MODERNITY;
     }
-    if (!shouldRunFrontend(ext, content)) {
+    if (!shouldRunFrontend(ext, content, triggerBits)) {
         next &= ~AnalyzerBit.FRONTEND;
     }
     const isExemptUiPath =
@@ -148,44 +157,47 @@ function applyDomainPathMask(mask: number, normPath: string, ext: string, conten
     return next;
 }
 
-const CATALOG_TRIGGER_BITS: ReadonlyArray<readonly [string, number]> = [
-    ['secrets', AnalyzerBit.SECRETS],
-    ['comments', AnalyzerBit.COMMENTS],
-    ['complexity', AnalyzerBit.COMPLEXITY],
-    ['concurrency', AnalyzerBit.CONCURRENCY],
-];
-
-const DOMAIN_TRIGGER_BITS: ReadonlyArray<readonly [string, number, RegExp]> = [
-    ['vscode-extension', AnalyzerBit.VSCODE_EXTENSION, VSCODE_CI_FALLBACK_RE],
-    ['client-exposure', AnalyzerBit.CLIENT_EXPOSURE, CLIENT_EXPOSURE_CI_FALLBACK_RE],
-    ['data-architecture', AnalyzerBit.DATA_ARCHITECTURE, DATA_ARCHITECTURE_CI_FALLBACK_RE],
-];
-
-function applyContentTriggerMask(mask: number, content: string): number {
-    if (content.length === 0) {
-        return (
-            mask &
-            ~(
-                AnalyzerBit.VSCODE_EXTENSION |
-                AnalyzerBit.CLIENT_EXPOSURE |
-                AnalyzerBit.DATA_ARCHITECTURE
-            )
-        );
-    }
+function applyContentTriggerMask(mask: number, triggerBits: number): number {
     let next = mask;
-    for (let i = 0; i < CATALOG_TRIGGER_BITS.length; i++) {
-        const [name, bit] = CATALOG_TRIGGER_BITS[i];
-        if (!defaultTriggerCatalog.shouldExecuteAnalyzer(name, content)) {
-            next &= ~bit;
-        }
-    }
-    for (let i = 0; i < DOMAIN_TRIGGER_BITS.length; i++) {
-        const [domain, bit, fallbackRe] = DOMAIN_TRIGGER_BITS[i];
-        if ((next & bit) !== 0 && !isDomainTriggerActive(domain, content, fallbackRe)) {
-            next &= ~bit;
+    for (let i = 0; i < PREFLIGHT_TRIGGER_MAPPINGS.length; i++) {
+        const [preflightBit, analyzerBit] = PREFLIGHT_TRIGGER_MAPPINGS[i];
+        if ((triggerBits & preflightBit) === 0) {
+            next &= ~analyzerBit;
         }
     }
     return next;
+}
+
+/**
+ * Evaluates file content and path in one fused Rust scan to produce both the 32-bit
+ * active analyzer bitmask and exact line statistics.
+ *
+ * @param content - Raw file content string.
+ * @param filePath - Repository-relative or absolute file path.
+ * @param config - Optional scanner configuration carrying bypassPreflight override.
+ * @returns Combined preflight analyzer bitmask and lineStats summary.
+ */
+export function evaluateFilePreflightWithStats(
+    content: string,
+    filePath: string,
+    config?: ScanConfig,
+): { mask: number; lineStats: { lines: number; nonBlankLines: number } } {
+    const preflight = nativeCore.scanBuiltinPreflight(content);
+    const lineStats = {
+        lines: preflight.lines,
+        nonBlankLines: preflight.nonBlankLines,
+    };
+    if (config?.bypassPreflight === true) {
+        return { mask: ALL_ANALYZERS_MASK, lineStats };
+    }
+
+    const normPath = filePath.replace(/\\/g, '/');
+    const ext = path.extname(normPath).toLowerCase();
+
+    let mask = applyLanguageExtensionMask(ALL_ANALYZERS_MASK, ext);
+    mask = applyDomainPathMask(mask, normPath, ext, content, preflight.triggerBits);
+    mask = applyContentTriggerMask(mask, preflight.triggerBits);
+    return { mask, lineStats };
 }
 
 /**
@@ -204,14 +216,7 @@ export function evaluateFilePreflightMask(
     if (config?.bypassPreflight === true) {
         return ALL_ANALYZERS_MASK;
     }
-
-    const normPath = filePath.replace(/\\/g, '/');
-    const ext = path.extname(normPath).toLowerCase();
-
-    let mask = applyLanguageExtensionMask(ALL_ANALYZERS_MASK, ext);
-    mask = applyDomainPathMask(mask, normPath, ext, content);
-    mask = applyContentTriggerMask(mask, content);
-    return mask;
+    return evaluateFilePreflightWithStats(content, filePath, config).mask;
 }
 
 /**

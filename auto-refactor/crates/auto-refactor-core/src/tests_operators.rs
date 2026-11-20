@@ -240,3 +240,34 @@ fn shannon_entropy_statistical_moments_and_popoviciu_penalty_match_contract() {
         1.0
     );
 }
+
+#[test]
+fn scan_builtin_preflight_fuses_line_stats_and_trigger_bits() {
+    let empty = scan_builtin_preflight(String::new());
+    assert_eq!(empty.lines, 1);
+    assert_eq!(empty.non_blank_lines, 0);
+    assert_eq!(empty.trigger_bits, 0);
+
+    let sample = concat!(
+        "// token check\r\n",
+        "   \r\n",
+        "async function run(db) {\r\n",
+        "  if (FEATURE_FLAGS.beta) {\r\n",
+        "    vscode.window.showInformationMessage('hi');\r\n",
+        "    return JSON.parse('<div/>');\r\n",
+        "  }\r\n",
+        "}\r\n",
+    );
+    let summary = scan_builtin_preflight(sample.to_string());
+    assert_eq!(summary.lines, 9);
+    assert_eq!(summary.non_blank_lines, 7);
+    let expected_bits = ops_pattern::PREFLIGHT_BIT_SECRETS
+        | ops_pattern::PREFLIGHT_BIT_COMMENTS
+        | ops_pattern::PREFLIGHT_BIT_COMPLEXITY
+        | ops_pattern::PREFLIGHT_BIT_CONCURRENCY
+        | ops_pattern::PREFLIGHT_BIT_FRONTEND
+        | ops_pattern::PREFLIGHT_BIT_VSCODE
+        | ops_pattern::PREFLIGHT_BIT_CLIENT_EXPOSURE
+        | ops_pattern::PREFLIGHT_BIT_DATA_ARCHITECTURE;
+    assert_eq!(summary.trigger_bits, expected_bits);
+}

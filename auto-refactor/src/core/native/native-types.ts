@@ -174,6 +174,13 @@ export interface NativeBraceBalance {
     readonly delta: number;
 }
 
+/** Fused single-pass preflight summary containing line counts and builtin trigger bits. */
+export interface NativePreflightSummary {
+    readonly lines: number;
+    readonly nonBlankLines: number;
+    readonly triggerBits: number;
+}
+
 /**
  * Unified interface implemented by the compiled Rust native kernel facade.
  */
@@ -279,6 +286,9 @@ export interface INativeCore {
      * Fast vectorized batch probe testing multiple trigger groups against target content.
      */
     batchProbeTriggers(content: string, triggerGroups: readonly (readonly string[])[]): boolean[];
+
+    /** Single-pass fused line statistics and builtin analyzer trigger bitmask scan. */
+    scanBuiltinPreflight(content: string): NativePreflightSummary;
 
     /**
      * Computes Shannon Information Entropy H(X) in bits.

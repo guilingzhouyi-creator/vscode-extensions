@@ -326,6 +326,28 @@ pub fn batch_probe_triggers(content: String, trigger_groups: Vec<Vec<String>>) -
 }
 
 #[napi(object)]
+pub struct NativePreflightSummary {
+    pub lines: u32,
+    pub non_blank_lines: u32,
+    pub trigger_bits: u32,
+}
+
+impl From<ops_pattern::FilePreflightSummary> for NativePreflightSummary {
+    fn from(summary: ops_pattern::FilePreflightSummary) -> Self {
+        Self {
+            lines: summary.lines,
+            non_blank_lines: summary.non_blank_lines,
+            trigger_bits: summary.trigger_bits,
+        }
+    }
+}
+
+#[napi(js_name = "scanBuiltinPreflight")]
+pub fn scan_builtin_preflight(content: String) -> NativePreflightSummary {
+    ops_pattern::scan_builtin_preflight(&content).into()
+}
+
+#[napi(object)]
 pub struct NativeStatisticalMoments {
     pub mean: f64,
     pub variance: f64,

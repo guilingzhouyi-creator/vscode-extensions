@@ -6,6 +6,8 @@
 //! Exit Semantics & Design Rationale: Pure, zero-panic, zero-heap-allocation byte FSM
 //!   with 256-entry first-byte candidate LUT and early all-bits tail short-circuit.
 
+#[cfg(test)]
+mod tests;
 mod triggers_core;
 mod triggers_domain;
 

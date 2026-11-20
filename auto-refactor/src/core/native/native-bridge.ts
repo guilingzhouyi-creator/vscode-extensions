@@ -1,8 +1,8 @@
 /**
- * Module: Core Engine - Native Acceleration Bridge & Pure JS Fallback Shim
+ * Module: Core Engine - Fail-Closed Rust N-API Kernel Facade
  * File Path: src/core/native/native-bridge.ts
- * Architecture Role: High-performance execution bridge providing transparent dual-track
- *   dispatch between compiled Rust native core (N-API) and deterministic pure JS algorithms.
+ * Architecture Role: Mandatory fail-closed execution bridge binding INativeCore directly
+ *   to the compiled Rust N-API addon (crates/auto-refactor-core/index.node).
  * Dependencies & Triggers: Consumes native-types.ts, edit-diff, and histogram-diff;
  *   invoked by execution schedulers, diff stream processors, and dependency graph analyzers.
  * Responsibilities:
@@ -28,6 +28,7 @@ import type {
     NativeDominatorTreeResult,
     NativeGraphAnalysis,
     NativePatternMatch,
+    NativePreflightSummary,
     NativeSecretFinding,
     NativeSecretScanOptions,
     NativeStatisticalMoments,
@@ -53,7 +54,6 @@ export const HASH_COEFFS: Array<[number, number]> = [
     [3928174651, 2938471021], [1827364519, 2938475619], [2938475619, 1827364519], [3847562911, 1928374653],
 ];
 
-const DEFAULT_CONTEXT_LINES = 3;
 const DEFAULT_MINHASH_PERMUTATIONS = 64;
 
 const NATIVE_BINDING_PATH = '../../../crates/auto-refactor-core/index.node';
@@ -72,65 +72,39 @@ const REQUIRED_BINDING_FIELDS = [
     'countDuplicateLines', 'detectCloneBlocks', 'computeMinHash', 'findClonePairs',
     'computeDominatorTree', 'solveDataflow', 'computeBitParallelDistance', 'computeSimHash64',
     'calculateSimHashHammingSimilarity', 'calculateTrigramCosineSimilarity', 'computeTemporalCoupling',
-    'evaluateBumpyRoad', 'batchProbeTriggers', 'computeShannonEntropy', 'computeStatisticalMoments',
+    'evaluateBumpyRoad', 'batchProbeTriggers', 'scanBuiltinPreflight', 'computeShannonEntropy', 'computeStatisticalMoments',
     'calculatePopoviciuDispersionPenalty', 'countBracesDetailed', 'computeWarshallTransitiveClosure',
     'scanSecretsNative',
 ] as const;
 
-const ENGINE_PURE_JS = 'pure-js-shim' as unknown as NativeCoreEngineType;
 const ENGINE_RUST_NATIVE: NativeCoreEngineType = 'rust-native';
-const VERSION_SHIM = '0.4.0-shim';
 const VERSION_NATIVE_FALLBACK = '0.4.0-native';
 
 // Capability names state what the 5-crate native kernel and shim actually perform.
-const CAPABILITY_HISTOGRAM_DIFF = 'histogram-diff';
-const CAPABILITY_TARJAN_SCC = 'tarjan-scc';
-const CAPABILITY_TOPOLOGICAL_SORT = 'topological-sort';
-const CAPABILITY_FAST_PATTERN_MATCH = 'fast-pattern-match';
-const CAPABILITY_PATTERN_PRESENCE = 'pattern-presence';
-const CAPABILITY_CLONE_DETECTION = 'clone-detection';
-const CAPABILITY_MINHASH_LSH = 'minhash-lsh';
-const CAPABILITY_DOMINATOR_TREE = 'dominator-tree';
-const CAPABILITY_DATAFLOW_SOLVER = 'dataflow-solver';
-const CAPABILITY_BIT_PARALLEL_MYERS = 'bit-parallel-myers';
-const CAPABILITY_SIMHASH_SEMANTIC = 'simhash-semantic';
-const CAPABILITY_TRIGRAM_COSINE = 'trigram-cosine';
-const CAPABILITY_TEMPORAL_COUPLING = 'temporal-coupling';
-const CAPABILITY_BUMPY_ROAD = 'bumpy-road';
-const CAPABILITY_BATCH_TRIGGER_PROBE = 'batch-trigger-probe';
-const CAPABILITY_SHANNON_ENTROPY = 'shannon-entropy';
-const CAPABILITY_STATISTICAL_MOMENTS = 'statistical-moments';
-const CAPABILITY_POPOVICIU_DISPERSION = 'popoviciu-dispersion';
-const CAPABILITY_BRACE_SCAN = 'brace-scan';
-const CAPABILITY_WARSHALL_CLOSURE = 'warshall-closure';
 
-const SHIM_CAPABILITIES: readonly string[] = Object.freeze([
-    CAPABILITY_HISTOGRAM_DIFF,
-    CAPABILITY_TARJAN_SCC,
-    CAPABILITY_TOPOLOGICAL_SORT,
-    CAPABILITY_FAST_PATTERN_MATCH,
-    CAPABILITY_PATTERN_PRESENCE,
-    CAPABILITY_CLONE_DETECTION,
-    CAPABILITY_MINHASH_LSH,
-    CAPABILITY_DOMINATOR_TREE,
-    CAPABILITY_DATAFLOW_SOLVER,
-    CAPABILITY_BIT_PARALLEL_MYERS,
-    CAPABILITY_SIMHASH_SEMANTIC,
-    CAPABILITY_TRIGRAM_COSINE,
-    CAPABILITY_TEMPORAL_COUPLING,
-    CAPABILITY_BUMPY_ROAD,
-    CAPABILITY_BATCH_TRIGGER_PROBE,
-    CAPABILITY_SHANNON_ENTROPY,
-    CAPABILITY_STATISTICAL_MOMENTS,
-    CAPABILITY_POPOVICIU_DISPERSION,
-    CAPABILITY_BRACE_SCAN,
-    CAPABILITY_WARSHALL_CLOSURE,
+const NATIVE_CORE_CAPABILITIES: readonly string[] = Object.freeze([
+    'histogram-diff',
+    'tarjan-scc',
+    'topological-sort',
+    'fast-pattern-match',
+    'pattern-presence',
+    'clone-detection',
+    'minhash-lsh',
+    'dominator-tree',
+    'dataflow-solver',
+    'bit-parallel-myers',
+    'simhash-semantic',
+    'trigram-cosine',
+    'temporal-coupling',
+    'bumpy-road',
+    'batch-trigger-probe',
+    'shannon-entropy',
+    'statistical-moments',
+    'popoviciu-dispersion',
+    'brace-scan',
+    'warshall-closure',
+    'fused-preflight',
 ]);
-
-// The compiled engine exposes the same operator set as the shim, so its name list is derived from
-// the shim list rather than repeated. Adding an operator then reaches both engines at once, and the
-// two lists cannot drift into disagreeing about what the layer supports.
-const NATIVE_CORE_CAPABILITIES: readonly string[] = Object.freeze([...SHIM_CAPABILITIES]);
 
 /**
  * Pure JavaScript fallback implementation of INativeCore.
@@ -163,6 +137,7 @@ interface RawNativeBinding {
     readonly computeTemporalCoupling: (changesets: number[][], minShared: number, minJaccard: number) => NativeTemporalCouplingPair[];
     readonly evaluateBumpyRoad: (lines: readonly string[], startLine: number, endLine: number) => NativeBumpyRoadResult;
     readonly batchProbeTriggers: (content: string, triggerGroups: readonly (readonly string[])[]) => boolean[];
+    readonly scanBuiltinPreflight: (content: string) => NativePreflightSummary;
     readonly computeShannonEntropy: (text: string) => number;
     readonly computeStatisticalMoments: (values: readonly number[]) => NativeStatisticalMoments;
     readonly calculatePopoviciuDispersionPenalty: (standardDeviation: number, maxSigma?: number, gamma?: number) => number;
@@ -221,6 +196,10 @@ function assembleNativeBindingCore(binding: RawNativeBinding): INativeCore {
         evaluateBumpyRoad: (lines, startLine, endLine) =>
             binding.evaluateBumpyRoad(lines, Math.max(0, startLine), Math.max(0, endLine)),
         batchProbeTriggers: (content, triggerGroups) => binding.batchProbeTriggers(content, triggerGroups),
+        scanBuiltinPreflight: (content) =>
+            !content
+                ? { lines: 1, nonBlankLines: 0, triggerBits: 0 }
+                : binding.scanBuiltinPreflight(content),
         computeShannonEntropy: (text) => (!text ? 0.0 : binding.computeShannonEntropy(text)),
         computeStatisticalMoments: (values) => binding.computeStatisticalMoments(values),
         calculatePopoviciuDispersionPenalty: (standardDeviation, maxSigma, gamma) =>
@@ -318,18 +297,12 @@ export function getRawNativeBinding(): RawNativeBinding | null {
     return loadedRawBinding;
 }
 
-function probeNativeBinding(): INativeCore | null {
-    const binding = loadNativeBindingModule();
-    if (!binding) return null;
-    return assembleNativeBindingCore(binding);
-}
-
 /**
- * Global singleton native acceleration instance.
- * Automatically delegates to compiled Rust native core when present, or pure JS shim fallback.
+ * Global singleton native acceleration instance bound to the compiled Rust N-API kernel.
  */
 function requireNativeBinding(): INativeCore {
-    const core = probeNativeBinding();
+    const binding = loadNativeBindingModule();
+    const core = binding ? assembleNativeBindingCore(binding) : null;
     if (!core) {
         throw new Error(
             `Rust native addon failed to load (${rejectedBindingReason ?? 'missing'}). Build via: pwsh -File auto-refactor/scripts/ps1/build-native.ps1`,
@@ -351,16 +324,12 @@ export const nativeCore: INativeCore = requireNativeBinding();
  */
 export function getNativeCoreStatus(): NativeCoreStatus {
     const status = nativeCore.getStatus();
-    const degradedReason =
-        status.isNativeAvailable === false && rejectedBindingReason !== null
-            ? rejectedBindingReason
-            : undefined;
     return Object.freeze({
         isNativeAvailable: status.isNativeAvailable,
         activeEngine: status.activeEngine,
         version: status.version,
         capabilities: Object.freeze([...status.capabilities]) as unknown as string[],
-        degradedReason,
+        degradedReason: undefined,
     });
 }
 
@@ -395,11 +364,7 @@ export function nativeAnalyzeDependencyGraph(edges: [string, string][]): NativeG
  * @param patterns - Pattern strings to match against source.
  * @returns Array of pattern matches with offsets and line numbers.
  */
-export function nativeFastPatternMatch(
-    sourceText: string,
-    patterns: string[],
-): NativePatternMatch[] {
-    if (!sourceText || !patterns || patterns.length === 0) return [];
+export function nativeFastPatternMatch(sourceText: string, patterns: string[]): NativePatternMatch[] {
     return nativeCore.fastPatternMatch(sourceText, patterns);
 }
 
@@ -411,9 +376,6 @@ export function nativeFastPatternMatch(
  * @returns Shannon entropy in bits rounded to 2 decimal places.
  */
 export function nativeShannonEntropy(text: string): number {
-    if (!text || text.length === 0) {
-        return 0.0;
-    }
     return nativeCore.computeShannonEntropy(text);
 }
 
@@ -453,9 +415,6 @@ export function nativePopoviciuPenalty(
  * @override interface implementation vtable proxy
  */
 export function nativeCountBracesDetailed(line: string): NativeBraceBalance {
-    if (!line || line.length === 0) {
-        return { opens: 0, closes: 0, delta: 0 };
-    }
     return nativeCore.countBracesDetailed(line);
 }
 

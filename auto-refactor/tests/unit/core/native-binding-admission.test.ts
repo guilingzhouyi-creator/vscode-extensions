@@ -37,6 +37,7 @@ const ADMITTED_CONTRACT = [
     'computeTemporalCoupling',
     'evaluateBumpyRoad',
     'batchProbeTriggers',
+    'scanBuiltinPreflight',
     'computeShannonEntropy',
     'computeStatisticalMoments',
     'calculatePopoviciuDispersionPenalty',
