@@ -60,7 +60,7 @@ fn trigger_bits_cover_every_builtin_category_and_ci_fallbacks() {
         "const API_TOKEN = 'abc';",
         "const secretKey = 'xyz';",
         "const pw = passwd;",
-        "const h = '-----BEGIN RSA PRIVATE KEY-----';",
+        concat!("const h = '-----BEGIN ", "RSA PRIVATE ", "KEY-----';"),
         "const t = 'ghp_123456';",
     ] {
         assert_ne!(

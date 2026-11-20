@@ -130,47 +130,69 @@ pub(super) fn match_client_exposure_at(rest: &[u8], first: u8) -> bool {
     }
 }
 
+const DATA_ARCH_DOT_PREFIXES: &[&[u8]] = &[
+    b".findby",
+    b".findone",
+    b".findfirst",
+    b".findmany",
+    b".fetchrecords",
+    b".getby",
+    b".queryall",
+];
+
+const DATA_ARCH_CI_PREFIXES: &[&[u8]] = &[
+    b"json.parse",
+    b"json.stringify",
+    b"execsql",
+    b"ensurevalid",
+    b"rawquery",
+    b"requirenonempty",
+    b"register_resource",
+    b"registerresource",
+    b"assert",
+    b"addasset",
+    b"validate",
+    b"checknotnull",
+    b"bindresource",
+];
+
+const DATA_ARCH_WS_DOT_PREFIXES: &[&[u8]] = &[
+    b"repo",
+    b"repository",
+    b"client",
+    b"collection",
+    b"db",
+    b"dao",
+    b"database",
+    b"pool",
+    b"prisma",
+    b"model",
+    b"table",
+    b"session",
+    b"store",
+    b"orm",
+];
+
+#[inline]
+fn matches_any_ci_prefix(rest: &[u8], lower: u8, prefixes: &[&[u8]]) -> bool {
+    prefixes
+        .iter()
+        .any(|needle| needle.first() == Some(&lower) && starts_with_ascii_ci(rest, needle))
+}
+
+#[inline]
+fn matches_any_ws_dot(rest: &[u8], lower: u8, prefixes: &[&[u8]]) -> bool {
+    prefixes
+        .iter()
+        .any(|needle| needle.first() == Some(&lower) && ci_ws_dot(rest, needle))
+}
+
 #[inline]
 pub(super) fn match_data_architecture_at(rest: &[u8], first: u8) -> bool {
-    match first.to_ascii_lowercase() {
-        b'.' => {
-            starts_with_ascii_ci(rest, b".findby")
-                || starts_with_ascii_ci(rest, b".findone")
-                || starts_with_ascii_ci(rest, b".findfirst")
-                || starts_with_ascii_ci(rest, b".findmany")
-                || starts_with_ascii_ci(rest, b".fetchrecords")
-                || starts_with_ascii_ci(rest, b".getby")
-                || starts_with_ascii_ci(rest, b".queryall")
-        }
-        b'j' => {
-            starts_with_ascii_ci(rest, b"json.parse")
-                || starts_with_ascii_ci(rest, b"json.stringify")
-        }
-        b'e' => {
-            starts_with_ascii_ci(rest, b"execsql") || starts_with_ascii_ci(rest, b"ensurevalid")
-        }
-        b'r' => {
-            starts_with_ascii_ci(rest, b"rawquery")
-                || starts_with_ascii_ci(rest, b"requirenonempty")
-                || starts_with_ascii_ci(rest, b"register_resource")
-                || starts_with_ascii_ci(rest, b"registerresource")
-                || ci_ws_dot(rest, b"repo")
-                || ci_ws_dot(rest, b"repository")
-        }
-        b'a' => starts_with_ascii_ci(rest, b"assert") || starts_with_ascii_ci(rest, b"addasset"),
-        b'v' => starts_with_ascii_ci(rest, b"validate"),
-        b'c' => {
-            starts_with_ascii_ci(rest, b"checknotnull")
-                || ci_ws_dot(rest, b"client")
-                || ci_ws_dot(rest, b"collection")
-        }
-        b'b' => starts_with_ascii_ci(rest, b"bindresource"),
-        b'd' => ci_ws_dot(rest, b"db") || ci_ws_dot(rest, b"dao") || ci_ws_dot(rest, b"database"),
-        b'p' => ci_ws_dot(rest, b"pool") || ci_ws_dot(rest, b"prisma"),
-        b'm' => ci_ws_dot(rest, b"model"),
-        b't' => ci_ws_dot(rest, b"table"),
-        b's' => ci_ws_dot(rest, b"session") || ci_ws_dot(rest, b"store"),
-        b'o' => ci_ws_dot(rest, b"orm"),
-        _ => false,
+    let lower = first.to_ascii_lowercase();
+    if lower == b'.' {
+        return matches_any_ci_prefix(rest, lower, DATA_ARCH_DOT_PREFIXES);
     }
+    matches_any_ci_prefix(rest, lower, DATA_ARCH_CI_PREFIXES)
+        || matches_any_ws_dot(rest, lower, DATA_ARCH_WS_DOT_PREFIXES)
 }
