@@ -1,75 +1,40 @@
 /**
  * Module: Core Engine — Parallel Parse/Analyze Worker Isolate
  * File Path: src/core/worker.ts
- * Architecture Role: worker_threads isolate running the scan's CPU-heavy parse+analyze stage.
+ * Architecture Role: worker_threads isolate delegating per-file parse+analyze execution to the
+ *   shared `runFileAnalyzers` pipeline.
  * Dependencies & Triggers: Spawned one per requested thread with workerData { config,
- *   analyzerDescs } by the dispatcher/WorkerPoolManager; parentPort messages carry batches.
- * Responsibilities: Decode transferred Buffers, split streaming vs legacy analyzers, parse
- *   via adapter or lazy NodeProjector, run both passes, cache loaded modules per fingerprint.
+ *   analyzerDescs } by WorkerPoolManager / worker-scheduler; parentPort messages carry batches.
+ * Responsibilities: Decode transferred Buffers, resolve and cache `ResolvedAnalyzer[]` per
+ *   config fingerprint, read missing file contents, delegate per-file execution to
+ *   `runFileAnalyzers`, and encode/post worker batch results.
  * Exit Semantics & Design Rationale: No per-file throw: unreadable files return empty
- *   issues/metric null; analyzer errors become issues at cfg.failOnAnalyzerError severity,
- *   while projection failures retry with a fresh parse and fresh analyzer state.
+ *   issues/metric null; all streaming, batch, preflight, projector fallback, and fail-closed
+ *   language diagnostics share the single-source `analyzer-runner.ts` implementation.
  */
 import { parentPort, workerData } from 'worker_threads';
 import * as fs from 'fs';
-import type * as ts from 'typescript';
-import { countLineStats } from '../utils/linestats';
 import { instantiateAnalyzer } from './load-analyzer';
-import type { AnalyzerContext, Issue, FileMetric, ScanConfig } from './types';
-import {
-    runStreaming,
-    runStreamingProjected,
-    FileMetricCollector,
-    tryCreateProjector,
-    type StreamingEntry,
-} from './ast/traverse';
-import { adapterFor } from './ast/adapters';
+import type { ResolvedAnalyzer } from './analyzer-registry';
+import type { Issue, FileMetric, ScanConfig } from './types';
 import { unsupportedLanguageDiagnostic } from './ast/language-support';
-import {
-    OTHER_PLACEHOLDER,
-    type LanguageAdapter,
-    type NodeProjector,
-    type NormalizedAst,
-    type NormalizedNode,
-} from './ast/multilang';
 import { encodeResults, BINARY_RESULT_ENABLED } from './result-codec';
-import {
-    collectSymbols,
-    type SymbolDefinition,
-    type SymbolReference,
-} from './intelligence/symbol-index';
-import { LiteralIndex, type LiteralOccurrence } from './intelligence/literal-index';
+import type { SymbolDefinition, SymbolReference } from './intelligence/symbol-index';
+import type { LiteralOccurrence } from './intelligence/literal-index';
 import type { LoopSite } from './intelligence/semantic-complexity';
-import { extractModuleGraphSummary, type ModuleGraphFileSummary } from './dependency-graph';
-import { evaluateFilePreflightMask, isFileAnalyzerActive } from './scanner/file-preflight-gate';
-import {
-    getLanguageIdFromPath,
-    getMaskedSource,
-    computeLineFeatureTape,
-    type MaskedSource,
-    type LineFeatureTape,
-} from './policy/source-mask';
+import type { ModuleGraphFileSummary } from './dependency-graph';
 import { Logger, type LogLevel } from './logger';
 import { runFileAnalyzers, type RunnerLogger } from './scanner/analyzer-runner';
-import type { ResolvedAnalyzer } from './analyzer-registry';
 
-type LineStats = ReturnType<typeof countLineStats>;
-
-/**
- * Serialized analyzer descriptor transferred across worker boundary.
- */
+/** Serialized analyzer descriptor transferred across the worker boundary. */
 interface Desc {
-    /** Unique rule or analyzer identifier name. */
     name: string;
-    /** Absolute filesystem path to the compiled analyzer module. */
     modulePath: string;
-    /** User-supplied or preset rule options dictionary. */
     options: Record<string, unknown>;
 }
 
-/**
- * Materialized analyzer instance cached within worker thread memory.
- */
+import type * as ts from 'typescript';
+import type { AnalyzerContext } from './types';
 interface LoadedAnalyzer {
     /** Analyzer identifier name. */
     name: string;
@@ -86,6 +51,19 @@ interface LoadedAnalyzer {
     mod: unknown;
 }
 
+interface WorkerPerf {
+    started: number;
+    loadMs: number;
+    lastMsgEnd: number;
+    msgCount: number;
+    msgWall: number;
+    msgDurs: number[];
+    decodeTotal: number;
+    runOneTotal: number;
+    idleTotal: number;
+    files: number;
+}
+
 const workerDataConfig: ScanConfig = (workerData && workerData.config) || ({} as ScanConfig);
 const workerDataDescs: Desc[] = (workerData && workerData.analyzerDescs) || [];
 
@@ -94,28 +72,23 @@ const AR_TIMING: boolean =
 
 const MS_PER_SECOND = 1000;
 const NANOS_PER_MS = 1_000_000;
-
-const nowMs = (): number => {
-    const [seconds, nanoseconds] = process.hrtime();
-    return seconds * MS_PER_SECOND + nanoseconds / NANOS_PER_MS;
-};
-
 const PERCENT_SCALE = 100;
 const TIMING_DECIMALS = 2;
 const MSG_DURATION_FULL_LIST_LIMIT = 6;
 const MSG_DURATION_HEAD_COUNT = 4;
 const MSG_DURATION_TAIL_COUNT = 2;
-
 const LABEL_MSG_LAST_PREV = 'mLast-1';
 const LABEL_MSG_LAST = 'mLast';
-const SEV_ERROR = 'error';
-const SEV_INFO = 'info';
-const RULE_ANALYZER_ERROR = 'analyzer-error';
 const EVENT_MESSAGE = 'message';
-const TYPEOF_FUNCTION = 'function';
 const PROP_REQUIRE = 'require' as const;
-const MODULE_PATH_AST = '../utils/ast' as const;
+
 const EXIT_KEY = 'exit' as const;
+const nowMs = (): number => {
+    const [seconds, nanoseconds] = process.hrtime();
+    return seconds * MS_PER_SECOND + nanoseconds / NANOS_PER_MS;
+};
+
+const formatMs = (value: number): string => value.toFixed(TIMING_DECIMALS);
 
 const loadedByFp = new Map<string, LoadedAnalyzer[]>();
 
@@ -139,29 +112,6 @@ function loadDescs(descs: Desc[]): LoadedAnalyzer[] {
 
 const initialInstances: LoadedAnalyzer[] = loadDescs(workerDataDescs);
 
-interface WorkerPerf {
-    started: number;
-    loadMs: number;
-    lastMsgEnd: number;
-    msgCount: number;
-    msgWall: number;
-    msgDurs: number[];
-    decodeTotal: number;
-    runOneTotal: number;
-    idleTotal: number;
-    files: number;
-    adapterParse: number;
-    adapterProject: number;
-    countLineStats: number;
-    filterTotal: number;
-    filterCalls: number;
-    instantiateTotal: number;
-    instantiateCalls: number;
-    createSourceFile: number;
-    runStreaming: number;
-    legacy: number;
-}
-
 const perf: WorkerPerf = {
     started: nowMs(),
     loadMs: 0,
@@ -173,19 +123,7 @@ const perf: WorkerPerf = {
     runOneTotal: 0,
     idleTotal: 0,
     files: 0,
-    adapterParse: 0,
-    adapterProject: 0,
-    countLineStats: 0,
-    filterTotal: 0,
-    filterCalls: 0,
-    instantiateTotal: 0,
-    instantiateCalls: 0,
-    createSourceFile: 0,
-    runStreaming: 0,
-    legacy: 0,
 };
-
-const formatMs = (value: number): string => value.toFixed(TIMING_DECIMALS);
 
 function printWorkerTable(): void {
     if (!AR_TIMING) return;
@@ -194,7 +132,6 @@ function printWorkerTable(): void {
     const idle = perf.idleTotal;
     const pct = (valMs: number): string =>
         ((valMs / Math.max(1, wall)) * PERCENT_SCALE).toFixed(TIMING_DECIMALS);
-    const fileCount = perf.files || 1;
     console.error(
         `[AR-TIMING worker] wall=${formatMs(wall)}ms busy=${formatMs(busy)}ms(${pct(busy)}%) ` +
             `idle=${formatMs(idle)}ms(${pct(idle)}%) msgs=${perf.msgCount} files=${perf.files} load=${formatMs(perf.loadMs)}ms`,
@@ -214,17 +151,6 @@ function printWorkerTable(): void {
               ];
     console.error(
         `[AR-TIMING worker] msgDurs: ${show.map((duration, i) => `${labels[i]}=${formatMs(duration)}ms`).join(' ')}`,
-    );
-    console.error(
-        `[AR-TIMING worker] per-file avg (${perf.files} files): ` +
-            `parse/mat=${formatMs(perf.adapterParse / fileCount)}ms ` +
-            `adapterProject=${formatMs(perf.adapterProject / fileCount)}ms ` +
-            `countLines=${formatMs(perf.countLineStats / fileCount)}ms ` +
-            `filter=${formatMs(perf.filterTotal / fileCount)}ms(${perf.filterCalls} calls) ` +
-            `instantiate=${formatMs(perf.instantiateTotal / fileCount)}ms(${perf.instantiateCalls}) ` +
-            `createSourceFile=${formatMs(perf.createSourceFile / fileCount)}ms ` +
-            `runStreaming=${formatMs(perf.runStreaming / fileCount)}ms ` +
-            `legacy=${formatMs(perf.legacy / fileCount)}ms`,
     );
 }
 
