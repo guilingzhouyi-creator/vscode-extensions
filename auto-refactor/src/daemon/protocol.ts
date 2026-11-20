@@ -65,6 +65,7 @@ export interface HelloAckMessage {
         diff: boolean;
         snapshot?: boolean;
         slice?: boolean;
+        asymmetric?: boolean;
     };
 }
 

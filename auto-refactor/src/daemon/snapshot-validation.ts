@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import type { ProjectArchetype, ScanConfig } from '../core/types';
 import { resolveConfig } from '../core/config/config';
+import { assertSnapshotPath } from '../core/review/source-snapshot';
 import type { SnapshotCaptureEntry, SnapshotFileMode } from '../core/review/source-snapshot';
 import type { SnapshotScanEntryInput } from './protocol';
 
@@ -32,6 +33,8 @@ const DEFAULT_REPOSITORY_ID = 'snapshot-repo';
 const MODE_REGULAR_FILE: SnapshotFileMode = '100644';
 const MODE_GIT_SUBMODULE = '160000' as const;
 const ALGO_GIT_SHA1 = 'git-sha1' as const;
+const GIT_SHA1_BYTES = 20;
+const MODE_GIT_TREE = '40000' as const;
 const DEFAULT_SILENT_LOG_LEVEL = 'silent' as const;
 
 /** Options controlling daemon-side immutable snapshot scan execution. */
@@ -54,19 +57,60 @@ export function computeGitBlobSha1(bytes: Uint8Array): string {
     return createHash('sha1').update(`blob ${bytes.byteLength}\0`).update(bytes).digest('hex');
 }
 
+type TreeChild =
+    | { readonly mode: SnapshotFileMode; readonly oid: Buffer }
+    | { readonly mode: typeof MODE_GIT_TREE; readonly children: Map<string, TreeChild> };
+
 /**
- * Derive deterministic canonical tree SHA-1 over sorted snapshot capture entries.
+ * Hash a complete portable tree manifest using Git tree object serialization.
  *
- * @param entries - Verified snapshot capture entries with Git object digests.
- * @returns Deterministic canonical tree SHA-1 hex digest.
+ * @param entries - Flat paths and Git object IDs including links and gitlinks.
+ * @returns Git SHA-1 identifier of the root tree.
  */
 export function deriveSnapshotTreeSha1(entries: readonly SnapshotCaptureEntry[]): string {
-    const hash = createHash('sha1');
-    const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    for (const entry of sorted) {
-        hash.update(`${entry.mode} ${entry.path}\0${entry.object.value}\n`);
+    const rootByName = new Map<string, TreeChild>();
+    for (const entry of entries) addTreeEntry(rootByName, entry);
+    return hashTreeObject(rootByName).toString('hex');
+}
+
+function addTreeEntry(root: Map<string, TreeChild>, entry: SnapshotCaptureEntry): void {
+    assertSnapshotPath(entry.path);
+    const components = entry.path.split('/');
+    const basename = components.pop() ?? '';
+    let directory = root;
+    for (const component of components) {
+        const child = directory.get(component);
+        if (child) {
+            if (child.mode !== MODE_GIT_TREE) throw new Error('Snapshot file/directory collision');
+            directory = child.children;
+        } else {
+            directory = createTreeDirectory(directory, component);
+        }
     }
-    return hash.digest('hex');
+    if (directory.has(basename)) throw new Error('Snapshot path collision');
+    directory.set(basename, { mode: entry.mode, oid: Buffer.from(entry.object.value, 'hex') });
+}
+
+function createTreeDirectory(parent: Map<string, TreeChild>, name: string): Map<string, TreeChild> {
+    const childrenByName = new Map<string, TreeChild>();
+    parent.set(name, { mode: MODE_GIT_TREE, children: childrenByName });
+    return childrenByName;
+}
+
+function hashTreeObject(children: ReadonlyMap<string, TreeChild>): Buffer {
+    const records = [...children].map(([basename, child]) => ({
+        order: Buffer.from(child.mode === MODE_GIT_TREE ? `${basename}/` : basename),
+        prefix: Buffer.from(`${child.mode} ${basename}\0`),
+        child,
+    }));
+    records.sort((a, b) => a.order.compare(b.order));
+    const size = records.reduce((total, { prefix }) => total + prefix.length + GIT_SHA1_BYTES, 0);
+    const hash = createHash('sha1').update(`tree ${size}\0`);
+    for (const { prefix, child } of records) {
+        const oid = child.mode === MODE_GIT_TREE ? hashTreeObject(child.children) : child.oid;
+        hash.update(prefix).update(oid);
+    }
+    return hash.digest();
 }
 
 /**
@@ -177,6 +221,9 @@ export function buildSnapshotCaptureEntry(rawEntry: SnapshotScanEntryInput): Sna
             mode: MODE_GIT_SUBMODULE,
             object: { algorithm: ALGO_GIT_SHA1, value: rawEntry.gitSha1 },
         };
+    }
+    if (mode !== '100644' && mode !== '100755' && mode !== '120000') {
+        throw new Error('INVALID_SNAPSHOT_ENTRY: unsupported Git mode');
     }
     let bytes: Buffer | null = null;
     if (typeof rawEntry.bytesBase64 === 'string') {

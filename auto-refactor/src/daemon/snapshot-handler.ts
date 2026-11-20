@@ -58,8 +58,18 @@ export async function handleSnapshotScan(
     if (!Array.isArray(entries) || entries.length === 0) {
         throw new Error('SNAPSHOT_EMPTY: scan_snapshot requires at least one entry');
     }
+    const maxEntries = Math.min(
+        options.maxEntries ?? DEFAULT_SNAPSHOT_MAX_ENTRIES,
+        DEFAULT_SNAPSHOT_MAX_ENTRIES,
+    );
+    if (!Number.isSafeInteger(maxEntries) || entries.length > maxEntries) {
+        throw new Error('Snapshot entry budget exceeded');
+    }
     const captureEntries = entries.map(buildSnapshotCaptureEntry);
-    const treeValue = options.treeSha1 ?? deriveSnapshotTreeSha1(captureEntries);
+    const treeValue = deriveSnapshotTreeSha1(captureEntries);
+    if (options.treeSha1 !== undefined && options.treeSha1 !== treeValue) {
+        throw new Error('SNAPSHOT_TREE_MISMATCH: manifest does not match declared Git tree');
+    }
     const repositoryId = sanitizeRepositoryId(
         options.repositoryId ?? path.basename(path.resolve(resolvedConfig.root)),
     );
@@ -67,10 +77,7 @@ export async function handleSnapshotScan(
         { repositoryId, tree: { algorithm: ALGO_GIT_SHA1, value: treeValue } },
         captureEntries,
         {
-            maxEntries: Math.min(
-                options.maxEntries ?? DEFAULT_SNAPSHOT_MAX_ENTRIES,
-                DEFAULT_SNAPSHOT_MAX_ENTRIES,
-            ),
+            maxEntries,
             maxBlobBytes: Math.min(
                 options.maxBlobBytes ?? DEFAULT_SNAPSHOT_MAX_BLOB_BYTES,
                 DEFAULT_SNAPSHOT_MAX_BLOB_BYTES,
@@ -82,6 +89,7 @@ export async function handleSnapshotScan(
         },
     );
     const workspace = await executeWorkspaceReview(resolvedConfig, snapshot);
+    options.signal?.throwIfAborted();
     const aas = buildAasReport(workspace.report);
     return {
         report: workspace.report,

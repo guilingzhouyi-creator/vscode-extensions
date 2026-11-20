@@ -142,7 +142,9 @@ async function runStdioEofChild(distServerPath: string, rootDir: string) {
     const exitPromise = once(child, 'exit');
     const hello = JSON.stringify({ v: 1, id: 1, type: 'hello', version: '0.1.0', protocol: 1 });
     const ping = JSON.stringify({ v: 1, id: 2, type: 'ping' });
-    child.stdin?.write(`${hello}\n${ping}\n`);
+    const badProtocol = JSON.stringify({ v: 1, id: 3, type: 'hello', version: '0.1.0', protocol: 2 });
+    const badBuild = JSON.stringify({ v: 1, id: 4, type: 'hello', version: '0.0.0', protocol: 1 });
+    child.stdin?.write(`${badProtocol}\n${badBuild}\n${hello}\n${ping}\n`);
     child.stdin?.end();
     let timer: NodeJS.Timeout | null = null;
     try {
@@ -177,7 +179,9 @@ describe('Daemon keep-alive capabilities & stdio EOF lifecycle', () => {
         socket.emit('data', `${buildKeepAliveFramesPayload(scratchRoot)}\n`);
 
         const frames = await flushAsyncFrames(socket, 4);
-        expect(frames.find((f) => f.type === 'hello_ack')?.caps).toMatchObject({ diff: true, snapshot: true, slice: true });
+        expect(frames.find((f) => f.type === 'hello_ack')?.caps).toMatchObject({
+            diff: true, snapshot: true, slice: true, asymmetric: true,
+        });
         expect(frames.find((f) => f.requestId === 'slice-1')?.type).toBe('scan_done');
         const asymDone = frames.find((f) => f.requestId === 'asym-1');
         expect(asymDone?.message ?? asymDone?.type).toBe('scan_done');
@@ -196,7 +200,9 @@ describe('Daemon keep-alive capabilities & stdio EOF lifecycle', () => {
         const { exitCode, stdout } = await runStdioEofChild(distServerPath, scratchRoot);
         expect(exitCode).toBe(0);
         const lines = stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
-        expect(lines.some((msg) => msg.type === 'hello_ack')).toBe(true);
+        expect(lines.find((msg) => msg.id === 3)).toMatchObject({ type: 'error', code: 'VERSION_DRIFT' });
+        expect(lines.find((msg) => msg.id === 4)).toMatchObject({ type: 'error', code: 'VERSION_DRIFT' });
+        expect(lines.find((msg) => msg.id === 1)).toMatchObject({ type: 'hello_ack', protocol: 1 });
         expect(lines.some((msg) => msg.type === 'pong')).toBe(true);
     }, 20_000);
 });
