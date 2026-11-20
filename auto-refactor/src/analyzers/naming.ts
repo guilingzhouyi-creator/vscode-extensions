@@ -133,6 +133,10 @@ export interface VariableTarget {
 const JS_TS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs']);
 
 const CATALOG_PATH_RE = /(?:literals|constants|dictionar(?:y|ies)|tokens|rule-?table)/i;
+const BACKSLASH_RE = /\\/g;
+const PASCAL_CASE_RE = /^[A-Z][a-zA-Z0-9]*$/;
+const MEMBER_CAMEL_RE = /^[_]?[a-z][a-zA-Z0-9]*$/;
+const MEMBER_UPPER_RE = /^[A-Z0-9_]+$/;
 
 const KIND_CONSTANT: SymbolDeclarationKind = 'constant';
 const KIND_VARIABLE: SymbolDeclarationKind = 'variable';
@@ -140,8 +144,129 @@ const KIND_TYPE: SymbolDeclarationKind = 'type';
 const KIND_METHOD: SymbolDeclarationKind = 'method';
 const KIND_FUNCTION: SymbolDeclarationKind = 'function';
 
+const CLUSTER_ELIGIBLE_KINDS: ReadonlySet<SymbolDeclarationKind> = new Set<SymbolDeclarationKind>([
+    'type',
+    'class',
+    'interface',
+    'function',
+    'constant',
+]);
+
 const MAX_STATEMENT_PREVIEW_LENGTH = 40;
 const MIN_DECOUPLING_SYMBOLS_COUNT = 4;
+const MIN_DECOUPLING_VARIABLE_LEN = 32;
+const MIN_DECOUPLING_CONSTANT_LEN = 42;
+const MIN_DECOUPLING_CONSTANT_SEGS = 6;
+const MIN_DECOUPLING_TYPE_LEN = 35;
+const MIN_DECOUPLING_TYPE_SEGS = 5;
+const MIN_DECOUPLING_FUNC_LEN = 50;
+const MIN_DECOUPLING_FUNC_SEGS = 8;
+
+function normalizeSlashes(filePath: string): string {
+    return filePath.indexOf('\\') >= 0 ? filePath.replace(BACKSLASH_RE, '/') : filePath;
+}
+
+class LazyNodePos implements ts.LineAndCharacter {
+    private cached: ts.LineAndCharacter | undefined;
+
+    constructor(
+        private readonly node: ts.Node,
+        private readonly sourceFile: ts.SourceFile,
+    ) {}
+
+    private resolve(): ts.LineAndCharacter {
+        if (this.cached === undefined) {
+            this.cached = this.sourceFile.getLineAndCharacterOfPosition(
+                this.node.getStart(this.sourceFile),
+            );
+        }
+        return this.cached;
+    }
+
+    get line(): number {
+        return this.resolve().line;
+    }
+
+    get character(): number {
+        return this.resolve().character;
+    }
+}
+
+interface AstNamingRunContext extends AstNamingContext {
+    readonly symbolIndex?: SymbolIndexLike;
+    readonly emitIssue: (diagnostic: NamingDiagnosticRecord) => void;
+    readonly checkDecoupling: boolean;
+}
+
+function isAsciiLowerOrDigit(ch: number): boolean {
+    return (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57);
+}
+
+function isSegmentBoundaryAt(name: string, index: number, len: number): boolean {
+    const ch = name.charCodeAt(index);
+    if (ch === 95 || ch === 45) return true;
+    if (ch >= 65 && ch <= 90) {
+        const prev = name.charCodeAt(index - 1);
+        const next = index + 1 < len ? name.charCodeAt(index + 1) : 0;
+        return isAsciiLowerOrDigit(prev) || (next >= 97 && next <= 122);
+    }
+    return !isAsciiLowerOrDigit(ch);
+}
+
+function upperBoundIdentifierSegments(name: string): number {
+    const len = name.length;
+    if (len === 0) return 0;
+    let count = 1;
+    for (let i = 1; i < len; i++) {
+        if (isSegmentBoundaryAt(name, i, len)) count++;
+    }
+    return count;
+}
+
+function mayExceedDecouplingBounds(name: string, kind: SymbolDeclarationKind): boolean {
+    const len = name.length;
+    if (len === 0) return false;
+    if (kind === KIND_VARIABLE) return len >= MIN_DECOUPLING_VARIABLE_LEN;
+    if (kind === KIND_CONSTANT) {
+        return (
+            len >= MIN_DECOUPLING_CONSTANT_LEN ||
+            (len >= MIN_DECOUPLING_CONSTANT_SEGS &&
+                upperBoundIdentifierSegments(name) >= MIN_DECOUPLING_CONSTANT_SEGS)
+        );
+    }
+    if (kind === KIND_TYPE || kind === 'class' || kind === 'interface') {
+        return (
+            len >= MIN_DECOUPLING_TYPE_LEN ||
+            (len >= MIN_DECOUPLING_TYPE_SEGS &&
+                upperBoundIdentifierSegments(name) >= MIN_DECOUPLING_TYPE_SEGS)
+        );
+    }
+    if (kind === KIND_FUNCTION || kind === KIND_METHOD) {
+        return (
+            len >= MIN_DECOUPLING_FUNC_LEN ||
+            (len >= MIN_DECOUPLING_FUNC_SEGS &&
+                upperBoundIdentifierSegments(name) >= MIN_DECOUPLING_FUNC_SEGS)
+        );
+    }
+    return len >= MIN_DECOUPLING_VARIABLE_LEN;
+}
+
+function hasAllAstChecksDisabled(opts: NamingOptions): boolean {
+    return (
+        opts.checkGlobals === false &&
+        opts.checkTypes === false &&
+        opts.checkMembers === false &&
+        opts.checkVagueNames === false &&
+        opts.checkSingleLetters === false &&
+        opts.checkCollections === false &&
+        opts.checkJargon === false &&
+        opts.checkDecoupling === false &&
+        opts.checkLengths === false &&
+        opts.checkAbbreviations === false &&
+        opts.enforceVerbNounContract === false &&
+        opts.enforceMorphemeCheck === false
+    );
+}
 
 /**
  * Determines whether a file path represents a dedicated constants, literals, or dictionary table
@@ -149,7 +274,7 @@ const MIN_DECOUPLING_SYMBOLS_COUNT = 4;
  * would cause harmful mechanical fragmentation.
  */
 function isCatalogOrLiteralsPath(filePath: string): boolean {
-    return Boolean(filePath && CATALOG_PATH_RE.test(filePath.replace(/\\/g, '/')));
+    return Boolean(filePath && CATALOG_PATH_RE.test(normalizeSlashes(filePath)));
 }
 
 /**
@@ -166,7 +291,7 @@ export class NamingAnalyzer implements Analyzer {
     analyze(sourceFile: ts.SourceFile | undefined, ctx: AnalyzerContext): Issue[] {
         const issues: Issue[] = [];
         const opts = (ctx.options || {}) as NamingOptions;
-        const filePath = ctx.filePath.replace(/\\/g, '/');
+        const filePath = normalizeSlashes(ctx.filePath);
 
         if (opts.checkFiles !== false || opts.checkDirectories !== false) {
             auditFileAndDirectoryPaths({
@@ -193,14 +318,17 @@ export class NamingAnalyzer implements Analyzer {
 
     private resolveSourceFile(ctx: AnalyzerContext): ts.SourceFile | undefined {
         const cachedCtx = ctx as { _cachedSourceFile?: ts.SourceFile };
-        const cached = cachedCtx._cachedSourceFile ?? ctx.sourceFile;
-        if (cached) {
-            (ctx as { _cachedSourceFile?: ts.SourceFile })._cachedSourceFile = cached;
-            return cached;
+        if (cachedCtx._cachedSourceFile) {
+            return cachedCtx._cachedSourceFile;
         }
         if (!ctx.content) return undefined;
+        const fromCtx = ctx.sourceFile;
+        if (fromCtx) {
+            cachedCtx._cachedSourceFile = fromCtx;
+            return fromCtx;
+        }
         const sf = ts.createSourceFile(ctx.filePath, ctx.content, ts.ScriptTarget.Latest, true);
-        (ctx as { _cachedSourceFile?: ts.SourceFile })._cachedSourceFile = sf;
+        cachedCtx._cachedSourceFile = sf;
         return sf;
     }
 
@@ -215,6 +343,7 @@ export class NamingAnalyzer implements Analyzer {
     ): void {
         const opts = (ctx.options || {}) as NamingOptions;
         if (JS_TS_EXTS.has(ext)) {
+            if (hasAllAstChecksDisabled(opts)) return;
             const resolvedSourceFile = sourceFile ?? this.resolveSourceFile(ctx);
             if (resolvedSourceFile) {
                 this.auditTypeScriptAst(resolvedSourceFile, opts, ctx, issues);
@@ -283,16 +412,6 @@ export class NamingAnalyzer implements Analyzer {
         return direct ?? fromOpts;
     }
 
-    private resolveSymbolIndexAndEmitter(aCtx: AstNamingContext): {
-        readonly index: SymbolIndexLike | undefined;
-        readonly emit: (diagnostic: NamingDiagnosticRecord) => void;
-    } {
-        return {
-            index: this.extractSymbolIndex(aCtx.ctx),
-            emit: (diagnostic: NamingDiagnosticRecord) => this.emitDiagnostic(aCtx, diagnostic),
-        };
-    }
-
     /**
      * Audits function name lengths, abbreviations, and verb-noun contract.
      */
@@ -300,20 +419,23 @@ export class NamingAnalyzer implements Analyzer {
         name: string,
         node: ts.Node,
         pos: ts.LineAndCharacter,
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
     ): void {
-        const { index, emit } = this.resolveSymbolIndexAndEmitter(aCtx);
         auditFunctionName(
             { name, node, pos },
-            { ctx: aCtx.ctx, opts: aCtx.opts, symbolIndex: index, emitIssue: emit },
+            {
+                ctx: aCtx.ctx,
+                opts: aCtx.opts,
+                symbolIndex: aCtx.symbolIndex,
+                emitIssue: aCtx.emitIssue,
+            },
         );
     }
 
     /**
      * Audits variable naming lengths, abbreviations, and scope contracts.
      */
-    private checkVariableName(target: VariableTarget, aCtx: AstNamingContext): void {
-        const { index, emit } = this.resolveSymbolIndexAndEmitter(aCtx);
+    private checkVariableName(target: VariableTarget, aCtx: AstNamingRunContext): void {
         auditVariableName(
             {
                 name: target.name,
@@ -321,7 +443,12 @@ export class NamingAnalyzer implements Analyzer {
                 pos: target.pos,
                 isTopLevel: target.isTopLevel ?? false,
             },
-            { ctx: aCtx.ctx, opts: aCtx.opts, symbolIndex: index, emitIssue: emit },
+            {
+                ctx: aCtx.ctx,
+                opts: aCtx.opts,
+                symbolIndex: aCtx.symbolIndex,
+                emitIssue: aCtx.emitIssue,
+            },
         );
     }
 
@@ -336,19 +463,23 @@ export class NamingAnalyzer implements Analyzer {
         name: string,
         kind: SymbolDeclarationKind,
         pos: { line: number; character: number },
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
         topLevel = false,
     ): void {
-        if (aCtx.symbols) {
+        if (aCtx.symbols && (!aCtx.sourceFile || (topLevel && CLUSTER_ELIGIBLE_KINDS.has(kind)))) {
             aCtx.symbols.push({
                 name,
                 kind,
-                line: pos.line + 1,
-                column: pos.character + 1,
+                get line(): number {
+                    return pos.line + 1;
+                },
+                get column(): number {
+                    return pos.character + 1;
+                },
                 topLevel,
             });
         }
-        if (aCtx.opts.checkDecoupling === false || isCatalogOrLiteralsPath(aCtx.ctx.filePath)) {
+        if (!aCtx.checkDecoupling || !mayExceedDecouplingBounds(name, kind)) {
             return;
         }
         const finding = this.decouplingAuditor.auditIdentifier(
@@ -380,52 +511,21 @@ export class NamingAnalyzer implements Analyzer {
         }
     }
 
-    /** Predicate determining whether an AST node represents a type declaration. */
-    private isTypeDecl(node: ts.Node): boolean {
-        return (
-            ts.isClassDeclaration(node) ||
-            ts.isInterfaceDeclaration(node) ||
-            ts.isTypeAliasDeclaration(node) ||
-            ts.isEnumDeclaration(node)
-        );
-    }
-
-    /**
-     * Predicate determining whether an AST node represents a class member.
-     *
-     * Object-literal property assignments are deliberately excluded. A key such as
-     * `business_domain_module` is a protocol identifier owned by an external data contract
-     * (serialized payloads, rule tables, schema keys); renaming it to camelCase would change
-     * the produced data rather than improve readability, so camelCase governance must not
-     * reach into literal keys.
-     */
-    private isMemberDecl(node: ts.Node): boolean {
-        return ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node);
-    }
-
-    /** Predicate determining whether an AST node represents a function structure. */
-    private isFunctionDecl(node: ts.Node): boolean {
-        return (
-            ts.isFunctionDeclaration(node) ||
-            ts.isArrowFunction(node) ||
-            ts.isFunctionExpression(node)
-        );
-    }
-
     /** Audits individual binding element in destructuring patterns. */
     private auditBindingElement(
         elem: ts.BindingElement,
         inLoop: boolean,
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
     ): void {
         if (!ts.isIdentifier(elem.name)) return;
         const elemName = elem.name.text;
-        const elemPos = aCtx.sourceFile.getLineAndCharacterOfPosition(
-            elem.name.getStart(aCtx.sourceFile),
-        );
         const isPropertyMatch =
             !elem.propertyName ||
             (ts.isIdentifier(elem.propertyName) && elem.propertyName.text === elemName);
+        if (isPropertyMatch && (aCtx.opts.checkSingleLetters === false || elemName.length !== 1)) {
+            return;
+        }
+        const elemPos = new LazyNodePos(elem.name, aCtx.sourceFile);
         if (!isPropertyMatch) {
             this.checkVariableName({ name: elemName, decl: elem, pos: elemPos }, aCtx);
             checkIdentifierVaguenessHelper(elemName, elemPos, aCtx);
@@ -437,7 +537,7 @@ export class NamingAnalyzer implements Analyzer {
     private checkBindingPattern(
         pattern: ts.BindingPattern,
         inLoop: boolean,
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
     ): void {
         for (const elem of pattern.elements) {
             if (ts.isBindingElement(elem)) {
@@ -449,13 +549,11 @@ export class NamingAnalyzer implements Analyzer {
     private checkVariableDeclaration(
         decl: ts.VariableDeclaration,
         scope: VariableScope,
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
     ): void {
         if (ts.isIdentifier(decl.name)) {
             const name = decl.name.text;
-            const pos = aCtx.sourceFile.getLineAndCharacterOfPosition(
-                decl.name.getStart(aCtx.sourceFile),
-            );
+            const pos = new LazyNodePos(decl.name, aCtx.sourceFile);
 
             if (scope.isTopLevel && scope.isConst && aCtx.opts.checkGlobals !== false) {
                 checkTopLevelConstantHelper(decl, name, pos, aCtx);
@@ -486,7 +584,7 @@ export class NamingAnalyzer implements Analyzer {
     private checkVariableStatement(
         node: ts.VariableStatement,
         inLoopDepth: number,
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
     ): void {
         const isConst = Boolean(node.declarationList.flags & ts.NodeFlags.Const);
         const isTopLevel = node.parent === aCtx.sourceFile;
@@ -524,7 +622,7 @@ export class NamingAnalyzer implements Analyzer {
         }
     }
 
-    private checkTypeDeclaration(node: ts.Node, aCtx: AstNamingContext): void {
+    private checkTypeDeclaration(node: ts.Node, aCtx: AstNamingRunContext): void {
         if (aCtx.opts.checkTypes === false) return;
         const namedNode = node as
             | ts.ClassDeclaration
@@ -534,10 +632,8 @@ export class NamingAnalyzer implements Analyzer {
         if (!namedNode.name || !ts.isIdentifier(namedNode.name)) return;
 
         const typeName = namedNode.name.text;
-        const pos = aCtx.sourceFile.getLineAndCharacterOfPosition(
-            namedNode.name.getStart(aCtx.sourceFile),
-        );
-        if (!/^[A-Z][a-zA-Z0-9]*$/.test(typeName)) {
+        const pos = new LazyNodePos(namedNode.name, aCtx.sourceFile);
+        if (!PASCAL_CASE_RE.test(typeName)) {
             aCtx.issues.push(
                 this.formatIssue(aCtx.ctx, {
                     line: pos.line + 1,
@@ -571,9 +667,9 @@ export class NamingAnalyzer implements Analyzer {
     private auditMemberCamelCase(
         name: string,
         pos: ts.LineAndCharacter,
-        aCtx: AstNamingContext,
+        aCtx: AstNamingRunContext,
     ): void {
-        if (/^[_]?[a-z][a-zA-Z0-9]*$/.test(name) || /^[A-Z0-9_]+$/.test(name)) {
+        if (MEMBER_CAMEL_RE.test(name) || MEMBER_UPPER_RE.test(name)) {
             return;
         }
         aCtx.issues.push(
@@ -589,25 +685,27 @@ export class NamingAnalyzer implements Analyzer {
         );
     }
 
-    private checkMemberDeclaration(node: ts.Node, aCtx: AstNamingContext): void {
+    private checkMemberDeclaration(node: ts.Node, aCtx: AstNamingRunContext): void {
         if (aCtx.opts.checkMembers === false) return;
         const member = node as ts.MethodDeclaration | ts.PropertyDeclaration;
         if (!member.name || !ts.isIdentifier(member.name)) return;
 
         const memberName = member.name.text;
-        const pos = aCtx.sourceFile.getLineAndCharacterOfPosition(
-            member.name.getStart(aCtx.sourceFile),
-        );
+        const pos = new LazyNodePos(member.name, aCtx.sourceFile);
         this.auditMemberCamelCase(memberName, pos, aCtx);
 
         if (ts.isMethodDeclaration(member)) {
             this.checkFunctionName(memberName, member, pos, aCtx);
             this.checkFunctionParameters(member, aCtx);
         } else {
-            const { index, emit } = this.resolveSymbolIndexAndEmitter(aCtx);
             auditMemberName(
                 { name: memberName, node: member, pos },
-                { ctx: aCtx.ctx, opts: aCtx.opts, symbolIndex: index, emitIssue: emit },
+                {
+                    ctx: aCtx.ctx,
+                    opts: aCtx.opts,
+                    symbolIndex: aCtx.symbolIndex,
+                    emitIssue: aCtx.emitIssue,
+                },
             );
         }
 
@@ -627,34 +725,46 @@ export class NamingAnalyzer implements Analyzer {
     private auditFunctionParameter(
         paramDecl: ts.ParameterDeclaration,
         isArrow: boolean,
-        isExemptVague: boolean,
-        aCtx: AstNamingContext,
+        getExemptVague: () => boolean,
+        aCtx: AstNamingRunContext,
     ): void {
         if (!ts.isIdentifier(paramDecl.name)) return;
         const paramName = paramDecl.name.text;
-        const pos = aCtx.sourceFile.getLineAndCharacterOfPosition(
-            paramDecl.name.getStart(aCtx.sourceFile),
-        );
+        const pos = new LazyNodePos(paramDecl.name, aCtx.sourceFile);
         this.checkVariableName({ name: paramName, decl: paramDecl, pos }, aCtx);
-        if (!isExemptVague) {
-            checkIdentifierVaguenessHelper(paramName, pos, aCtx);
-            checkSingleLetterHelper(paramName, pos, isArrow, aCtx);
+
+        const vagueSet = aCtx.vagueSet ?? DEFAULT_VAGUE_BLACKLIST;
+        const mightBeVague =
+            aCtx.opts.checkVagueNames !== false &&
+            (vagueSet !== DEFAULT_VAGUE_BLACKLIST ||
+                (paramName.length >= 3 && paramName.length <= 6)) &&
+            vagueSet.has(paramName.toLowerCase());
+        const mightBeSingle =
+            aCtx.opts.checkSingleLetters !== false && paramName.length === 1;
+
+        if (mightBeVague || mightBeSingle) {
+            if (!getExemptVague()) {
+                if (mightBeVague) {
+                    checkIdentifierVaguenessHelper(paramName, pos, aCtx);
+                }
+                if (mightBeSingle) {
+                    checkSingleLetterHelper(paramName, pos, isArrow, aCtx);
+                }
+            }
         }
         if (aCtx.opts.checkJargon !== false) {
             checkSymbolJargonHelper(paramName, pos, aCtx);
         }
     }
 
-    private checkFunctionParameters(node: ts.Node, aCtx: AstNamingContext): void {
+    private checkFunctionParameters(node: ts.Node, aCtx: AstNamingRunContext): void {
         const funcNode = node as
             | ts.FunctionDeclaration
             | ts.ArrowFunction
             | ts.FunctionExpression
             | ts.MethodDeclaration;
         if (ts.isFunctionDeclaration(node) && node.name) {
-            const pos = aCtx.sourceFile.getLineAndCharacterOfPosition(
-                node.name.getStart(aCtx.sourceFile),
-            );
+            const pos = new LazyNodePos(node.name, aCtx.sourceFile);
             this.checkFunctionName(node.name.text, node, pos, aCtx);
             if (aCtx.opts.checkJargon !== false) {
                 checkSymbolJargonHelper(node.name.text, pos, aCtx);
@@ -667,10 +777,23 @@ export class NamingAnalyzer implements Analyzer {
                 node.parent === aCtx.sourceFile,
             );
         }
-        const isArrow = ts.isArrowFunction(node) || ts.isFunctionExpression(node);
-        const isExemptVague = isSimpleArrowFunction(node, aCtx.sourceFile);
-        for (const paramDecl of funcNode.parameters) {
-            this.auditFunctionParameter(paramDecl, isArrow, isExemptVague, aCtx);
+        const params = funcNode.parameters;
+        if (params.length === 0) return;
+
+        const isArrow =
+            node.kind === ts.SyntaxKind.ArrowFunction ||
+            node.kind === ts.SyntaxKind.FunctionExpression;
+        let cachedExemptVague: boolean | undefined;
+        const getExemptVague = (): boolean => {
+            if (cachedExemptVague === undefined) {
+                cachedExemptVague =
+                    node.kind === ts.SyntaxKind.ArrowFunction &&
+                    isSimpleArrowFunction(node, aCtx.sourceFile);
+            }
+            return cachedExemptVague;
+        };
+        for (let i = 0; i < params.length; i++) {
+            this.auditFunctionParameter(params[i], isArrow, getExemptVague, aCtx);
         }
     }
 
@@ -692,23 +815,29 @@ export class NamingAnalyzer implements Analyzer {
             : DEFAULT_SINGLE_LETTER_ALLOWED;
 
         const discoveredSymbols: SymbolEntry[] = [];
-        const aCtx: AstNamingContext = {
+        const checkDecoupling =
+            opts.checkDecoupling !== false && !isCatalogOrLiteralsPath(ctx.filePath);
+        const aCtx: AstNamingRunContext = {
             ctx,
             opts,
             issues,
             sourceFile,
             vagueSet,
             singleAllowed,
-            symbols: discoveredSymbols,
+            symbols: checkDecoupling ? discoveredSymbols : undefined,
+            symbolIndex: this.extractSymbolIndex(ctx),
+            emitIssue: (diagnostic: NamingDiagnosticRecord) => this.emitDiagnostic(aCtx, diagnostic),
+            checkDecoupling,
         };
 
         let inLoopDepth = 0;
         const visit = (node: ts.Node): void => {
+            const kind = node.kind;
             const isLoop =
-                ts.isForStatement(node) ||
-                ts.isForInStatement(node) ||
-                ts.isForOfStatement(node) ||
-                ts.isWhileStatement(node);
+                kind === ts.SyntaxKind.ForStatement ||
+                kind === ts.SyntaxKind.ForInStatement ||
+                kind === ts.SyntaxKind.ForOfStatement ||
+                kind === ts.SyntaxKind.WhileStatement;
             if (isLoop) inLoopDepth++;
 
             this.dispatchAstNode(node, inLoopDepth, aCtx);
@@ -720,38 +849,49 @@ export class NamingAnalyzer implements Analyzer {
 
         ts.forEachChild(sourceFile, visit);
 
-        if (
-            opts.checkDecoupling !== false &&
-            discoveredSymbols.length >= MIN_DECOUPLING_SYMBOLS_COUNT
-        ) {
+        if (checkDecoupling && discoveredSymbols.length >= MIN_DECOUPLING_SYMBOLS_COUNT) {
             this.auditDecouplingClusters(aCtx);
         }
     }
 
-    private auditDecouplingClusters(aCtx: AstNamingContext): void {
-        if (!aCtx.symbols || isCatalogOrLiteralsPath(aCtx.ctx.filePath)) return;
+    private auditDecouplingClusters(aCtx: AstNamingRunContext): void {
+        if (!aCtx.symbols || !aCtx.checkDecoupling) return;
         auditDecouplingClustersHelper(aCtx.symbols, this.decouplingAuditor, aCtx);
     }
 
-    private dispatchAstNode(node: ts.Node, inLoopDepth: number, aCtx: AstNamingContext): void {
-        if (ts.isVariableStatement(node)) {
-            this.checkVariableStatement(node, inLoopDepth, aCtx);
-            return;
-        }
-        if (this.isTypeDecl(node)) {
-            this.checkTypeDeclaration(node, aCtx);
-            return;
-        }
-        if (this.isMemberDecl(node)) {
-            this.checkMemberDeclaration(node, aCtx);
-            return;
-        }
-        if (this.isFunctionDecl(node)) {
-            this.checkFunctionParameters(node, aCtx);
-            return;
-        }
-        if (ts.isCallExpression(node) && aCtx.opts.checkJargon !== false) {
-            checkCallExpressionJargonHelper(node, aCtx.sourceFile, aCtx);
+    private dispatchAstNode(node: ts.Node, inLoopDepth: number, aCtx: AstNamingRunContext): void {
+        switch (node.kind) {
+            case ts.SyntaxKind.VariableStatement:
+                this.checkVariableStatement(node as ts.VariableStatement, inLoopDepth, aCtx);
+                return;
+            case ts.SyntaxKind.ClassDeclaration:
+            case ts.SyntaxKind.InterfaceDeclaration:
+            case ts.SyntaxKind.TypeAliasDeclaration:
+            case ts.SyntaxKind.EnumDeclaration:
+                this.checkTypeDeclaration(node, aCtx);
+                return;
+            // Object-literal property assignments are deliberately excluded: literal keys belong
+            // to external data contracts rather than camelCase class member governance.
+            case ts.SyntaxKind.MethodDeclaration:
+            case ts.SyntaxKind.PropertyDeclaration:
+                this.checkMemberDeclaration(node, aCtx);
+                return;
+            case ts.SyntaxKind.FunctionDeclaration:
+            case ts.SyntaxKind.ArrowFunction:
+            case ts.SyntaxKind.FunctionExpression:
+                this.checkFunctionParameters(node, aCtx);
+                return;
+            case ts.SyntaxKind.CallExpression:
+                if (aCtx.opts.checkJargon !== false) {
+                    checkCallExpressionJargonHelper(
+                        node as ts.CallExpression,
+                        aCtx.sourceFile,
+                        aCtx,
+                    );
+                }
+                return;
+            default:
+                return;
         }
     }
 
@@ -763,6 +903,8 @@ export class NamingAnalyzer implements Analyzer {
         const vagueSet = opts.vagueBlacklist
             ? new Set(opts.vagueBlacklist)
             : DEFAULT_VAGUE_BLACKLIST;
+        const checkDecoupling =
+            opts.checkDecoupling !== false && !isCatalogOrLiteralsPath(ctx.filePath);
 
         auditPythonSourceHelper(
             content,
@@ -772,12 +914,16 @@ export class NamingAnalyzer implements Analyzer {
                 hasTransientJargon,
                 mkIssue: (finding) => this.formatIssue(ctx, finding),
                 checkDecouplingSymbol: (name, kind, loc, syms) => {
-                    const pyCtx: AstNamingContext = {
+                    const pyCtx: AstNamingRunContext = {
                         ctx,
                         opts,
                         issues,
                         sourceFile: undefined as unknown as ts.SourceFile,
                         symbols: syms,
+                        symbolIndex: undefined,
+                        emitIssue: (diagnostic: NamingDiagnosticRecord) =>
+                            this.emitDiagnostic(pyCtx, diagnostic),
+                        checkDecoupling,
                     };
                     this.checkDecouplingSymbol(
                         name,
