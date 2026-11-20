@@ -57,13 +57,20 @@ export interface PerformanceOptions {
  * Regex pattern matching loop construct keywords across polyglot source languages.
  */
 export const LOOP_KEYWORD_RE =
-    /\b(?:for\s*\(|for\s+await\s*\(|while\s*\(|for\s+[A-Za-z0-9_$]+\s+in\s+|for\s+[A-Za-z0-9_$]+\s+of\s+|while\s+[^\n:]+:|for\s+[A-Za-z0-9_$]+\s*:=\s*range\b|for\s+[^{;]+\bin\b[^{;]*\{|loop\s*\{|for\s*\{)/;
+    /\b(?:for\s*\(|for\s+await\s*\(|while\s*\(|for\s+[A-Za-z0-9_$]+\s+in\s+|for\s+[A-Za-z0-9_$,\s()*]+\s+in\s+[^\n;{}]+:|for\s+[A-Za-z0-9_$]+\s+of\s+|while\s+[^\n:]+:|for\s+[^\n{;]+\s*:=\s*range\b|for\s+[^;{\n]+;[^;{\n]*;[^;{\n]*\{|for\s+[^{;]+\bin\b[^{;]*\{|loop\s*\{|for\s*\{)/;
 
 /**
  * General transient allocations in loop: temporary buffers, arrays, slices (PRF-MEM-001).
  */
 export const TRANSIENT_ALLOC_RE =
     /(?:\bnew\s+(?:Array|Object|Map|Set|RegExp|Buffer)\b|\bBuffer\.alloc\b|\[\s*\]|\{\s*\}|\bVec::new\b|\bHashMap::new\b|\bHashSet::new\b|\bBTreeMap::new\b|\bvec!\s*\[|\bString::(?:from|new)\b|\bformat!\s*\(|\bBox::new\b|\.to_string\(\)|\.to_owned\(\)|\.to_vec\(\)|\bArray\(\)|\bDictionary\(\)|\blist\(\)|\bdict\(\)|\.new\(|\.duplicate\(|\bRegex::new\b|\bre\.compile\b)/;
+
+/**
+ * Python-specific transient allocations inside loops (PRF-MEM-001):
+ * repeated list allocations (`[0] * n`), `list(...)`, `dict(...)`, `set(...)`, and `re.compile(...)`.
+ */
+export const PYTHON_TRANSIENT_ALLOC_RE =
+    /(?:(?<![A-Za-z0-9_)\].])\[[^\]\n]+\]\s*\*|(?<![.\w])(?:list|dict|set)\s*\(|\bre\.compile\s*\()/;
 
 /**
  * High-pressure class instantiations and deep copies violating object pooling contracts
@@ -157,6 +164,7 @@ export interface PerformanceScanConfig {
     syncIoAllowlisted: boolean;
     allocAllowlisted: boolean;
     isIndentBased: boolean;
+    isPython: boolean;
     checkLinearLookups: boolean;
 }
 
@@ -183,7 +191,8 @@ export function createScanConfig(opts: PerformanceOptions, file: string): Perfor
     );
     const allocAllowlisted = allocAllowPatterns.length > 0 && matchAny(allocAllowPatterns, file);
 
-    const isIndentBased = file.endsWith('.py') || file.endsWith('.gd');
+    const isPython = file.endsWith('.py');
+    const isIndentBased = isPython || file.endsWith('.gd');
 
     return {
         maxNesting,
@@ -192,6 +201,7 @@ export function createScanConfig(opts: PerformanceOptions, file: string): Perfor
         syncIoAllowlisted,
         allocAllowlisted,
         isIndentBased,
+        isPython,
         checkLinearLookups,
     };
 }

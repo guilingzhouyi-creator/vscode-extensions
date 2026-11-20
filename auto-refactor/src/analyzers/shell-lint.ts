@@ -254,7 +254,7 @@ export class ShellLintAnalyzer implements Analyzer {
             this.checkArraySyntax(trimmed, i, emit);
             this.checkEchoPortability(trimmed, i, emit);
             checkUnquotedVariables(line, maskedTrimmed, i, emit);
-            checkShellDynamicSecurity(trimmed, i, emit);
+            checkShellDynamicSecurity(trimmed, i, emit, maskedTrimmed);
             checkShellSafety(lineCtx, hasTtyGuard, emit);
             checkShellStrictExitCapture(trimmed, i, hasE, emit);
 
