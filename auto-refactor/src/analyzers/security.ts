@@ -376,7 +376,7 @@ export class SecurityAnalyzer implements Analyzer {
             issues,
         };
 
-        this.scanLines(content, session);
+        this.scanLines(content, session, ctx.lines);
         this.attachActionables(issues);
 
         return issues;
@@ -389,8 +389,8 @@ export class SecurityAnalyzer implements Analyzer {
         return !nativeCore.hasAnyPattern(content, SECURITY_FAST_FILTER_TOKENS as string[]);
     }
 
-    private scanLines(content: string, session: ScanSession): void {
-        const lines = content.split(/\r?\n/);
+    private scanLines(content: string, session: ScanSession, ctxLines?: readonly string[]): void {
+        const lines = ctxLines ?? content.split(/\r?\n/);
         const { file, isTestOrFixture, opts, level, cap, issues } = session;
 
         // Hoist single mutable context outside the loop to eliminate transient allocations

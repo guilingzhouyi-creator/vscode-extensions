@@ -277,8 +277,8 @@ interface IssueDescriptor {
  * Failure semantics: deterministic line scan that never throws, including for languages
  * it only partially understands.
  */
-function isExemptCommentTerminologyPath(filePath: string): boolean {
-    return EXEMPT_TERMINOLOGY_PATH_RE.test(normalizeSlashes(filePath));
+function isExemptCommentTerminologyPath(normalizedPath: string): boolean {
+    return EXEMPT_TERMINOLOGY_PATH_RE.test(normalizedPath);
 }
 
 function shouldRunSubAudit(
@@ -367,7 +367,7 @@ export class CommentAnalyzer implements Analyzer {
         // dedicated `docs` analyzer, so header/doc rules must not fire on .md files.
         if (file.endsWith('.md')) return [];
 
-        const lines = ctx.lines ?? content.split('\n');
+        const lines = ctx.lines ?? content.split(/\r?\n/);
         const state: FileAuditState = { file, level, opts, ctx, issues };
 
         this.auditFileHeader(content, len, state);
@@ -381,21 +381,13 @@ export class CommentAnalyzer implements Analyzer {
      * Audit public API doc contracts and language-agnostic comment hygiene in a single line pass,
      * preserving emission order (public API issues, then hygiene issues, then separator issues).
      */
-    private normalizeSinglePassLine(
-        rawLine: string,
-        flags: number | undefined,
-    ): { line: string; trimmed: string } {
+    private processSinglePassLine(rawLine: string, lineIdx: number, pass: SinglePassState): void {
+        const flags = pass.lineFlags ? pass.lineFlags[lineIdx] : undefined;
         const line =
             rawLine.length > 0 && rawLine.charCodeAt(rawLine.length - 1) === CHAR_CODE_CR
                 ? rawLine.slice(0, -1)
                 : rawLine;
         const trimmed = flags !== undefined && (flags & LINE_FLAG_BLANK) !== 0 ? '' : line.trim();
-        return { line, trimmed };
-    }
-
-    private processSinglePassLine(rawLine: string, lineIdx: number, pass: SinglePassState): void {
-        const flags = pass.lineFlags ? pass.lineFlags[lineIdx] : undefined;
-        const { line, trimmed } = this.normalizeSinglePassLine(rawLine, flags);
 
         const isCode = this.collectRecentComments(
             trimmed,
@@ -486,8 +478,8 @@ export class CommentAnalyzer implements Analyzer {
             this.processSinglePassLine(lines[lineIdx], lineIdx, pass);
         }
 
-        if (hygieneIssues.length > 0) {
-            state.issues.push(...hygieneIssues);
+        for (let i = 0; i < hygieneIssues.length; i++) {
+            state.issues.push(hygieneIssues[i]);
         }
         this.auditSeparators(shortLines, longLines, state);
     }
@@ -673,7 +665,8 @@ export class CommentAnalyzer implements Analyzer {
      */
     private extractCommentBody(trimmed: string, isRust = false): string {
         const markers = isRust ? RUST_COMMENT_MARKERS : COMMENT_MARKERS;
-        for (const marker of markers) {
+        for (let i = 0; i < markers.length; i++) {
+            const marker = markers[i];
             if (trimmed.startsWith(marker)) return trimmed.slice(marker.length).trim();
         }
         return trimmed;

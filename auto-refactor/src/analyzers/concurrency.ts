@@ -119,7 +119,7 @@ export class ConcurrencyAnalyzer implements Analyzer {
      */
     public finalize(context: AnalyzerContext): Issue[] {
         const issues: Issue[] = [];
-        const lines = context.maskedLines ?? context.lines ?? context.content.split('\n');
+        const lines = context.maskedLines ?? context.lines ?? context.content.split(/\r?\n/);
 
         let hasListenerAttach = false;
         let hasTeardown = false;

@@ -92,6 +92,18 @@ const HIGH_LOAD_ELOC_THRESHOLD = 600;
 const MIN_CONTRACT_COMMENT_RATIO = 0.08;
 /** Physical lines below which a file is too small for the density floor to mean anything. */
 const MIN_REPRESENTATIVE_LOC = 250;
+const FAST_TAU_SAFE_MIN = 3.5;
+const FAST_TAU_SAFE_MAX = 15.0;
+
+const CHAR_TOKEN_LUT = (() => {
+    const table = new Uint8Array(128);
+    const idents = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz$';
+    const delims = '(){}[];,.';
+    table.fill(3, 33);
+    for (let i = 0; i < idents.length; i++) table[idents.charCodeAt(i)] = 1;
+    for (let i = 0; i < delims.length; i++) table[delims.charCodeAt(i)] = 2;
+    return table;
+})();
 
 const VOLUME_SUGGESTION_DECOMPOSE = DIAGNOSTIC_CATALOG[RULE_VOL_ELOC].suggestion;
 const VOLUME_SUGGESTION_SPLIT = DIAGNOSTIC_CATALOG[RULE_VOL_LOC].suggestion;
@@ -485,6 +497,104 @@ function resolveLineCounts(ctx: AnalyzerContext): { lines: number; nonBlankLines
     return countLinesFromString(content);
 }
 
+function positiveOrInf(value: number | undefined): number {
+    return value && value > 0 ? value : Number.POSITIVE_INFINITY;
+}
+
+function isCommentOrBlankLine(raw: string): boolean {
+    let i = 0;
+    while (i < raw.length && raw.charCodeAt(i) <= 32) i++;
+    if (i === raw.length) return true;
+    const c0 = raw.charCodeAt(i);
+    if (c0 === 35 || c0 === 42) return true;
+    return (
+        c0 === 47 &&
+        i + 1 < raw.length &&
+        (raw.charCodeAt(i + 1) === 47 || raw.charCodeAt(i + 1) === 42)
+    );
+}
+
+function scanMaskedTokens(line: string): number {
+    let tokens = 0;
+    let prevClass = 0;
+    let hasAngle = false;
+    let hasColon = false;
+    for (let i = 0; i < line.length; i++) {
+        const ch = line.charCodeAt(i);
+        if (ch === 60) hasAngle = true;
+        else if (ch === 58) hasColon = true;
+        const cls = ch < 128 ? CHAR_TOKEN_LUT[ch] : 1;
+        if (cls === 0) {
+            prevClass = 0;
+            continue;
+        }
+        if (cls === 2 || cls !== prevClass) tokens++;
+        prevClass = cls;
+    }
+    return hasAngle || (hasColon && tokens <= 5) ? -tokens : tokens;
+}
+
+function isTauSafelyInsideBand(
+    lines: readonly string[],
+    maskedLines: readonly string[],
+): { tau: number; denseLines: number } | null {
+    let tokens = 0;
+    let codeLines = 0;
+    let nonBlankMasked = 0;
+    let denseLines = 0;
+    const count = Math.min(lines.length, maskedLines.length);
+    for (let i = 0; i < count; i++) {
+        if (isCommentOrBlankLine(lines[i])) continue;
+        codeLines++;
+        const rawTokens = scanMaskedTokens(maskedLines[i]);
+        if (rawTokens === 0) continue;
+        nonBlankMasked++;
+        tokens += rawTokens < 0 ? -rawTokens : rawTokens;
+        if (rawTokens >= 4) denseLines++;
+    }
+    if (codeLines === 0 || nonBlankMasked * 2 < codeLines) return null;
+    const approxTau = tokens / codeLines;
+    if (approxTau < FAST_TAU_SAFE_MIN || approxTau > FAST_TAU_SAFE_MAX) return null;
+    return { tau: Number(approxTau.toFixed(2)), denseLines };
+}
+
+function canEarlyExitSmallFile(
+    ctx: AnalyzerContext,
+    lineCount: number,
+    nonBlankLines: number,
+    functionCount: number,
+): { skip: boolean; tau?: number } {
+    const t = (ctx.options || {}) as LargeFileThresholds;
+    if (t.enableElasticBudget === true || t.flagZonePartitioner === true) return { skip: false };
+    const minLineCap = Math.min(
+        positiveOrInf(t.fileLinesWarn),
+        positiveOrInf(t.fileLinesFail),
+        positiveOrInf(t.effectiveLocWarn),
+        positiveOrInf(t.effectiveLocFail),
+        t.maxEloc ?? DEFAULT_VOLUME_MAX_ELOC,
+        t.maxLoc ?? DEFAULT_VOLUME_MAX_LOC,
+    );
+    if (
+        Math.max(1, lineCount) >= minLineCap ||
+        functionCount >= positiveOrInf(t.fileFunctionsWarn)
+    ) {
+        return { skip: false };
+    }
+    if (lineCount <= DYNAMIC_MIN_PHYSICAL_LOC && nonBlankLines < MIN_TAU_SAMPLE_ELOC) {
+        return { skip: true };
+    }
+    const band =
+        ctx.lines && ctx.maskedLines ? isTauSafelyInsideBand(ctx.lines, ctx.maskedLines) : null;
+    if (lineCount <= DYNAMIC_MIN_PHYSICAL_LOC) return { skip: band !== null, tau: band?.tau };
+    if (lineCount >= HIGH_LOAD_ELOC_THRESHOLD || !band) return { skip: false, tau: band?.tau };
+    const content = ctx.content || '';
+    if (EMBEDDED_TEST_HEADER_RE.test(content) || content.includes('@generated')) {
+        return { skip: false, tau: band.tau };
+    }
+    const ratioTarget = t.densityRatioTarget ?? DEFAULT_DENSITY_RATIO_TARGET;
+    return { skip: band.denseLines * ratioTarget >= lineCount * 1.25, tau: band.tau };
+}
+
 function buildEvaluationContext(
     ctx: AnalyzerContext,
     metrics: FileMetric,
@@ -511,8 +621,16 @@ function buildEvaluationContext(
     let effDensityComputed = false;
 
     const resolveTokensPerEloc = (): number | undefined => {
+        if (metrics.tokensPerEloc !== undefined) return metrics.tokensPerEloc;
         if (!effDensityComputed) {
             effDensityComputed = true;
+            if (ctx.lines && ctx.maskedLines) {
+                const band = isTauSafelyInsideBand(ctx.lines, ctx.maskedLines);
+                if (band !== null) {
+                    metrics.tokensPerEloc = band.tau;
+                    return band.tau;
+                }
+            }
             if (content) {
                 const effDensity = computeEffectiveCodeDensity(content);
                 metrics.tokensPerEloc = effDensity.tokensPerEloc;
@@ -766,6 +884,8 @@ export class LargeFileAnalyzer implements Analyzer {
         const { lines, nonBlankLines } = resolveLineCounts(ctx);
         this.lines = lines;
         this.nonBlankLines = nonBlankLines;
+        const earlyExit = canEarlyExitSmallFile(ctx, lines, nonBlankLines, this.functions);
+        if (earlyExit.skip) return [];
 
         const content = ctx.content || '';
         const roleInference = inferFineGrainedFileRole(
@@ -784,6 +904,7 @@ export class LargeFileAnalyzer implements Analyzer {
             maxNestingDepth: this.maxNesting,
             topLevelDeclarations: this.topLevelDeclarations,
             exportedSymbols: this.exportedSymbols,
+            tokensPerEloc: earlyExit.tau,
         };
 
         const evalCtx = buildEvaluationContext(ctx, metrics, fileExt, roleInference);

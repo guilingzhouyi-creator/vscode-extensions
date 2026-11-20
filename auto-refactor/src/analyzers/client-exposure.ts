@@ -232,7 +232,7 @@ export class ClientExposureAnalyzer implements Analyzer {
         }
 
         const issues: Issue[] = [];
-        const rawLines = context.lines ?? context.content.split('\n');
+        const rawLines = context.lines ?? context.content.split(/\r?\n/);
 
         auditInternalApiEndpoints(file, rawLines, issues);
         auditCssAuthorizationBypass(file, rawLines, issues);
