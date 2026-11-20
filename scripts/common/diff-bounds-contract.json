@@ -98,6 +98,11 @@
     "stdDevDiscountFactor": 0.5,
     "maxNoiseCeiling": 4.0
   },
+  "retirementPolicy": {
+    "enabled": true,
+    "requireWholeFileDeletion": true,
+    "requireZeroLiveReferences": true
+  },
   "ledgers": {
     "taxisRelative": ".taxis/telemetry/admission_ledger.ndjson",
     "taxisLegacyRelative": ".git/telemetry/admission_ledger.ndjson",

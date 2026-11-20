@@ -1,0 +1,219 @@
+/**
+ * Module: Unit Test Suite — STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness
+ * File Path: tests/unit/scoring/diff-retirement-witness.test.ts
+ * Architecture Role: Verifies fail-closed reference detection and micro/macro envelope behavior
+ *   for zero-reference whole-file retirements versus live deletions and partial truncations.
+ */
+
+import { describe, it, expect } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+
+const LIB_DIR = path.resolve(__dirname, '../../../../scripts/common/lib');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const retirementWitness = require(path.join(LIB_DIR, 'diff-retirement-witness.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const envelopeJudge = require(path.join(LIB_DIR, 'diff-envelope-judge.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const batchJudge = require(path.join(LIB_DIR, 'diff-batch-judge.js'));
+
+describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
+    it('distinguishes relative TS/JS imports, manifest hooks, comments, and same-basename sibling modules', () => {
+        const deleted = 'auto-refactor/src/core/ast/typescript-adapter.ts';
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/src/core/ast/adapters.ts',
+                "import { TypeScriptAdapter } from './typescript-adapter';",
+                deleted,
+            ),
+        ).toBe(true);
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/src/core/semantic/adapters/registry.ts',
+                "import { TypeScriptSemanticAdapter } from './typescript-adapter';",
+                deleted,
+            ),
+        ).toBe(false);
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/src/utils/ast.ts',
+                ' *   core/ast/typescript-adapter.ts legacy note',
+                deleted,
+            ),
+        ).toBe(false);
+
+        const deletedScript = 'auto-refactor/scripts/validate-expert-manifest.js';
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/package.json',
+                '    "validate:experts": "node scripts/validate-expert-manifest.js"',
+                deletedScript,
+            ),
+        ).toBe(true);
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/scripts/validate-role-inference.js',
+                "assert.strictEqual(inferCodeRoleFromPath('scripts/validate-expert-manifest.js'), 'TOOL_SCRIPT');",
+                deletedScript,
+            ),
+        ).toBe(false);
+    });
+
+    it('detects Rust crate Cargo.toml wiring and intra-crate mod declarations accurately', () => {
+        const deletedMod = 'auto-refactor/crates/ops-mask/src/utf16.rs';
+        expect(
+            retirementWitness.lineReferencesRustFile(
+                'auto-refactor/crates/ops-mask/src/lib.rs',
+                'mod utf16;',
+                deletedMod,
+            ),
+        ).toBe(true);
+        expect(
+            retirementWitness.lineReferencesRustFile(
+                'auto-refactor/crates/ops-pattern/src/lib.rs',
+                'mod utf16;',
+                deletedMod,
+            ),
+        ).toBe(false);
+
+        const deletedLib = 'auto-refactor/crates/ops-mask/src/lib.rs';
+        expect(
+            retirementWitness.lineReferencesRustFile(
+                'auto-refactor/crates/Cargo.toml',
+                '  "ops-mask",',
+                deletedLib,
+            ),
+        ).toBe(true);
+        expect(
+            retirementWitness.lineReferencesRustFile(
+                'auto-refactor/crates/ops-mask/src/tests.rs',
+                '// retired ops-mask test comment',
+                deletedLib,
+            ),
+        ).toBe(false);
+    });
+
+    it('admits verified whole-file retirement while blocking partial truncation and unverified deletion', () => {
+        const retiredSet = new Set(['auto-refactor/src/core/ast/typescript-adapter.ts']);
+
+        const verifiedViolations: Array<{ type: string }> = [];
+        envelopeJudge.checkFileMicroViolations(
+            [
+                {
+                    path: 'auto-refactor/src/core/ast/typescript-adapter.ts',
+                    isNew: false,
+                    physAdd: 0,
+                    physDel: 750,
+                    elocAdd: 0,
+                    elocDel: 600,
+                    substantiveRatio: 1.0,
+                    tspr: 1.0,
+                },
+            ],
+            0,
+            verifiedViolations,
+            { retiredPaths: retiredSet },
+        );
+        expect(verifiedViolations).toHaveLength(0);
+
+        const partialViolations: Array<{ type: string }> = [];
+        envelopeJudge.checkFileMicroViolations(
+            [
+                {
+                    path: 'auto-refactor/src/core/ast/typescript-adapter.ts',
+                    isNew: false,
+                    physAdd: 2,
+                    physDel: 500,
+                    elocAdd: 2,
+                    elocDel: 400,
+                    substantiveRatio: 1.0,
+                    tspr: 1.0,
+                },
+            ],
+            2,
+            partialViolations,
+            { retiredPaths: retiredSet },
+        );
+        expect(partialViolations.some((v) => v.type === 'CAPABILITY_EROSION')).toBe(true);
+
+        const unverifiedViolations: Array<{ type: string }> = [];
+        envelopeJudge.checkFileMicroViolations(
+            [
+                {
+                    path: 'auto-refactor/src/core/scanner/analyzer-runner.ts',
+                    isNew: false,
+                    physAdd: 0,
+                    physDel: 520,
+                    elocAdd: 0,
+                    elocDel: 420,
+                    substantiveRatio: 1.0,
+                    tspr: 1.0,
+                },
+            ],
+            0,
+            unverifiedViolations,
+            { retiredPaths: retiredSet },
+        );
+        expect(unverifiedViolations.some((v) => v.type === 'CAPABILITY_EROSION')).toBe(true);
+    });
+
+    it('subtracts only verified retired ELOC in macro batch deletion checks and still blocks excessive live deletion', () => {
+        const admittedBatchViolations: Array<{ type: string }> = [];
+        batchJudge.checkBatchMacroViolations(
+            {
+                totalElocAdd: 0,
+                weightedElocAdd: 0,
+                totalElocDel: 1800,
+                totalTurnover: 1440,
+                admissionThreshold: 3.0,
+                hasAuditableCode: true,
+                batchRefactorWitness: false,
+                retiredElocDel: 1800,
+            },
+            admittedBatchViolations,
+        );
+        expect(admittedBatchViolations).toHaveLength(0);
+
+        const mixedOverflowViolations: Array<{ type: string }> = [];
+        batchJudge.checkBatchMacroViolations(
+            {
+                totalElocAdd: 0,
+                weightedElocAdd: 0,
+                totalElocDel: 1800,
+                totalTurnover: 1440,
+                admissionThreshold: 3.0,
+                hasAuditableCode: true,
+                batchRefactorWitness: false,
+                retiredElocDel: 1300,
+            },
+            mixedOverflowViolations,
+        );
+        expect(mixedOverflowViolations.some((v) => v.type === 'BATCH_DEL_OVERFLOW')).toBe(true);
+    });
+
+    it('verifies zero-reference whole-file retirement against a real staged Git index', () => {
+        const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-retire-git-'));
+        try {
+            const git = (args: string[]) => execFileSync('git', args, { cwd: tmpRepo, encoding: 'utf8', stdio: 'pipe' });
+            git(['init', '-q']);
+            git(['config', 'user.email', 'test@example.com']);
+            git(['config', 'user.name', 'Test']);
+            fs.mkdirSync(path.join(tmpRepo, 'src'), { recursive: true });
+            fs.writeFileSync(path.join(tmpRepo, 'src', 'live-target.ts'), 'export const alive = 1;\n');
+            fs.writeFileSync(path.join(tmpRepo, 'src', 'dead-target.ts'), 'export const dead = 1;\nexport const dead2 = 2;\n');
+            fs.writeFileSync(path.join(tmpRepo, 'src', 'consumer.ts'), "import { alive } from './live-target';\nexport const x = alive;\n");
+            git(['add', '.']);
+            git(['commit', '-q', '-m', 'init']);
+
+            git(['rm', '-q', 'src/live-target.ts', 'src/dead-target.ts']);
+            const measured = retirementWitness.measureStagedRetiredElocDel(tmpRepo);
+            expect(measured.retiredPaths.has('src/dead-target.ts')).toBe(true);
+            expect(measured.retiredPaths.has('src/live-target.ts')).toBe(false);
+            expect(measured.retiredElocDel).toBe(2);
+        } finally {
+            fs.rmSync(tmpRepo, { recursive: true, force: true });
+        }
+    });
+});

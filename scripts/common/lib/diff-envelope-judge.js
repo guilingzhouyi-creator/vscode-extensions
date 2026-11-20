@@ -29,6 +29,7 @@ const {
     FILE_ADD_BANDS,
     TEST_FILE_ADD_BANDS,
     FILE_DEL_BANDS,
+    RETIREMENT_POLICY,
     REFACTOR_WITNESS_MIN_DEL_ELOC,
     SUBSTANTIVE_RATIO_BAND,
     TSPR_BAND,
@@ -41,6 +42,7 @@ const {
     isTestFilePath,
     BAND_ABOVE_CEILING,
 } = require('./diff-bounds-policy');
+const { resolveVerifiedRetiredPaths } = require('./diff-retirement-witness');
 
 /** Fraction of a deletion that a preceding commit's additions must cover to witness a refactor. */
 const WITNESS_COVERAGE_RATIO = DIFF_BOUNDS_CONTRACT.expansionPolicy.witnessCoverageRatio;
@@ -119,16 +121,31 @@ function checkAddEnvelope(metrics, violations, batchRefactorWitness = false) {
     });
 }
 
+function isVerifiedWholeFileRetirement(metrics, retirementState) {
+    if (!RETIREMENT_POLICY.enabled) return false;
+    if (RETIREMENT_POLICY.requireWholeFileDeletion && (metrics.physAdd > 0 || metrics.elocAdd > 0)) {
+        return false;
+    }
+    if (!retirementState.resolved) {
+        retirementState.paths = retirementState.providedPaths || resolveVerifiedRetiredPaths(REPO_ROOT);
+        retirementState.resolved = true;
+    }
+    const normalized = String(metrics.path || '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    return retirementState.paths.has(normalized);
+}
+
 /**
  * Checks the removed-logic envelope of one file.
  *
  * @param metrics - Per-file metrics.
  * @param batchAddEloc - Added weighted ELOC across the whole batch.
  * @param violations - Collector that surviving violations are pushed onto.
+ * @param retirementState - Lazy whole-file retirement verifier context.
  */
-function checkDelEnvelope(metrics, batchAddEloc, violations) {
+function checkDelEnvelope(metrics, batchAddEloc, violations, retirementState = { resolved: false, paths: null }) {
     const ceiling = resolveDelCeiling(metrics, batchAddEloc);
     if (classifyBand(metrics.elocDel, Object.freeze({ ceiling })) !== BAND_ABOVE_CEILING) return;
+    if (isVerifiedWholeFileRetirement(metrics, retirementState)) return;
     violations.push({
         type: 'CAPABILITY_EROSION',
         ruleId: DIFF_RULES.bound,
@@ -225,9 +242,11 @@ function checkDensityEnvelopes(metrics, violations) {
  */
 function checkFileMicroViolations(fileMetricsList, batchAddEloc, violations, options = {}) {
     const batchRefactorWitness = Boolean(options && options.batchRefactorWitness);
+    const providedPaths = options && options.retiredPaths instanceof Set ? options.retiredPaths : null;
+    const retirementState = { resolved: Boolean(providedPaths), paths: providedPaths, providedPaths };
     for (const metrics of fileMetricsList) {
         checkAddEnvelope(metrics, violations, batchRefactorWitness);
-        checkDelEnvelope(metrics, batchAddEloc, violations);
+        checkDelEnvelope(metrics, batchAddEloc, violations, retirementState);
         checkDensityEnvelopes(metrics, violations);
     }
 }

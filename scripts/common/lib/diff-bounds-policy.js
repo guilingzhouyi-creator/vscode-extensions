@@ -119,6 +119,19 @@ const EMPIRICAL_ADMISSION_POLICY = Object.freeze({
     ...DIFF_BOUNDS_CONTRACT.empiricalAdmission,
 });
 
+/** Zero-reference whole-file retirement policy from SSOT contract. */
+const RETIREMENT_POLICY = Object.freeze({
+    enabled: Boolean(DIFF_BOUNDS_CONTRACT.retirementPolicy && DIFF_BOUNDS_CONTRACT.retirementPolicy.enabled),
+    requireWholeFileDeletion: Boolean(
+        !DIFF_BOUNDS_CONTRACT.retirementPolicy ||
+        DIFF_BOUNDS_CONTRACT.retirementPolicy.requireWholeFileDeletion !== false,
+    ),
+    requireZeroLiveReferences: Boolean(
+        !DIFF_BOUNDS_CONTRACT.retirementPolicy ||
+        DIFF_BOUNDS_CONTRACT.retirementPolicy.requireZeroLiveReferences !== false,
+    ),
+});
+
 /**
  * Point above which the payload ratio vouches for the density band.
  *
@@ -304,6 +317,7 @@ const DIFF_RULES = Object.freeze({
 module.exports = {
     DIFF_BOUNDS_CONTRACT,
     EMPIRICAL_ADMISSION_POLICY,
+    RETIREMENT_POLICY,
     DIFF_RULES,
     FILE_ADD_BANDS,
     TEST_FILE_ADD_BANDS,

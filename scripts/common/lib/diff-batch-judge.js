@@ -20,11 +20,13 @@
 const {
     DIFF_RULES,
     BATCH_BANDS,
+    RETIREMENT_POLICY,
     classifyBand,
     hasCrossFileRefactorWitness,
     BAND_BELOW_FLOOR,
     BAND_ABOVE_CEILING,
 } = require('./diff-bounds-policy');
+const { measureStagedRetiredElocDel } = require('./diff-retirement-witness');
 
 /**
  * Pushes a batch overflow violation when the measurement clears its ceiling.
@@ -76,9 +78,16 @@ function checkBatchMacroViolations(params, violations) {
         },
         violations,
     );
+    let effectiveBatchDel = totalElocDel;
+    if (RETIREMENT_POLICY.enabled && totalElocDel > BATCH_BANDS.del.ceiling) {
+        const retiredElocDel = typeof params.retiredElocDel === 'number'
+            ? params.retiredElocDel
+            : measureStagedRetiredElocDel().retiredElocDel;
+        effectiveBatchDel = Math.max(0, totalElocDel - Math.max(0, retiredElocDel));
+    }
     checkBatchOverflow(
         {
-            measured: totalElocDel,
+            measured: effectiveBatchDel,
             ceiling: BATCH_BANDS.del.ceiling,
             type: 'BATCH_DEL_OVERFLOW',
             describe: (value, ceiling) =>
