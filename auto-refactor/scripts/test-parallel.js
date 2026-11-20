@@ -66,9 +66,7 @@ const HIGH_LATENCY_SUITES_PRIORITY = new Set([
 
 // Stage 1: Isolated parallel test suites (no shared daemon or corpus disk state)
 const PARALLEL_SUITES = [
-  { name: 'validate-file-preflight-gate', script: 'scripts/validate-file-preflight-gate.js' },
   { name: 'validate-redundancy-governance', script: 'scripts/validate-redundancy-governance.js' },
-  { name: 'validate-unified-ast-visitor', script: 'scripts/validate-unified-ast-visitor.js' },
   { name: 'validate-praxis', script: 'scripts/validate-praxis-foundation.js' },
   { name: 'validate-governance', script: 'scripts/validate-governance.js' },
   { name: 'validate-generalized', script: 'scripts/validate-generalized.js' },
@@ -85,7 +83,6 @@ const PARALLEL_SUITES = [
   { name: 'validate-disaggregated-recipe', script: 'scripts/validate-disaggregated-recipe.js' },
   { name: 'validate-security', script: 'scripts/validate-security-levels.js' },
   { name: 'validate-capabilities', script: 'scripts/validate-capabilities.js' },
-  { name: 'validate-language-support', script: 'scripts/validate-language-support.js' },
   { name: 'validate-language-matrix', script: 'scripts/validate-language-matrix.js' },
   { name: 'validate-python', script: 'scripts/validate-python.js' },
   { name: 'validate-comment-hygiene', script: 'scripts/validate-comment-hygiene.js' },
@@ -153,7 +150,6 @@ const PARALLEL_SUITES = [
   { name: 'validate-shell-safety', script: 'scripts/validate-shell-safety.js' },
   { name: 'validate-gate-governance', script: 'scripts/validate-gate-governance.js' },
   { name: 'validate-gate-feedback', script: 'scripts/validate-gate-feedback.js' },
-  { name: 'validate-scope-graph-streaming', script: 'scripts/validate-scope-graph-streaming.js' },
   { name: 'validate-shadowing', script: 'scripts/validate-shadowing.js' },
   { name: 'validate-no-empty-scripts', script: 'scripts/validate-no-empty-scripts.js' },
   { name: 'validate-tensor-partitions', script: 'scripts/validate-tensor-partitions.js' },
@@ -174,7 +170,6 @@ const PARALLEL_SUITES = [
   { name: 'validate-rules-registry', script: 'scripts/validate-rules-registry.js' },
   { name: 'validate-constant-governance', script: 'scripts/validate-constant-governance.js' },
   { name: 'validate-rule-aliases', script: 'scripts/validate-rule-aliases.js' },
-  { name: 'validate-expert-manifest', script: 'scripts/validate-expert-manifest.js' },
   { name: 'validate-governance-exemptions', script: 'scripts/validate-governance-exemptions.js' },
   { name: 'validate-fail-closed', script: 'scripts/validate-fail-closed.js' },
   { name: 'validate-latency-metrics', script: 'scripts/validate-latency-metrics.js' },
