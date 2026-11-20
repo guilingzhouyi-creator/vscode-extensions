@@ -2,19 +2,17 @@
  * Module: Core Engine — Asymmetric Dual-Track Audit Pipeline
  * File Path: src/core/pipeline/dualTrackPipeline.ts
  * Architecture Role: Orchestration layer between Scanner and the router/scoring/memory
- *   subsystems; Track 1 (FastTrack) is a localized, sparse-routed speculative audit with
- *   Review Memory reuse (< 15ms) producing verdicts, scores and agent prompts, while Track 2
+ *   subsystems; Track 1 (FastTrack) is a localized, sparse-routed speculative audit producing verdicts, scores and agent prompts, while Track 2
  *   (DeepTrack) asynchronously audits global dependency impact, cycles and architectural
  *   boundaries, escalating violations.
  * Dependencies & Triggers: Imports path, Scanner, Issue/Severity/FileMetric, classifyDiff,
  *   routeDiffToAnalyzers, EscalationChannel/EscalationEvent, LoadGovernor, QualityScorer,
- *   review-memory domain fingerprinting/matching, AgentConstraintGenerator,
+ *   review-revision recorder, AgentConstraintGenerator,
  *   ModuleDependencyGraph and FileRevision; triggered per executeDualTrack call, with
  *   detectDependencyCycles available to dependency-graph consumers.
  * Responsibilities: detectDependencyCycles runs an iterative three-color DFS with an explicit
  *   frame stack over the dependency graph, normalizes target roots and returns deduplicated
- *   cycle paths; executeDualTrack classifies each diff, sparsely routes analyzers, narrows the
- *   active set on Review Memory domain reuse, runs localized scans, scores files, updates
+ *   cycle paths; executeDualTrack classifies each diff, sparsely routes analyzers, runs localized scans, scores files, updates
  *   Review Memory and change trajectory, and generates agent guidance; its background track
  *   registers modified content into the dependency graph, computes reverse-dependency affected
  *   files, detects cycles, and flags core/domain imports of ui/view/frontend/cli/controllers
@@ -32,7 +30,6 @@ import type { FileExecutionObservation } from '../review/analyzer-execution';
 import type { Issue, FileMetric, ProjectArchetype } from '../types';
 import { SEVERITY_ERROR } from '../types';
 import { classifyDiff } from '../router/diffClassifier';
-import type { DiffClassificationResult } from '../router/diffClassifier';
 import type { SparseRouteResult } from '../router/sparseRuleRouter';
 import { routeDiffToAnalyzers } from '../router/sparseRuleRouter';
 import type { EscalationEvent } from './escalationChannel';
@@ -40,15 +37,11 @@ import { EscalationChannel } from './escalationChannel';
 import { LoadGovernor } from '../profiler/loadGovernor';
 import type { QualityScoreBreakdown } from '../scoring/scoringTypes';
 import type { QualityScorer } from '../scoring/qualityScorer';
-import { extractCodeDomains, computeAstDigest } from '../memory/domainFingerprint';
-import { matchDomains } from '../memory/semanticMatcher';
 import { AgentConstraintGenerator } from '../guidance/agentConstraintGenerator';
 import { ModuleDependencyGraph } from '../dependency-graph';
-import type { FileRevision } from '../trajectory/types';
 import type { ReviewMemoryManager } from '../memory/reviewMemory';
-import type { CodeDomainFingerprint, ReviewMemoryRecord } from '../memory/types';
-import { deriveResolvedRules, reconcileFixResults } from '../memory/fix-outcome-tracker';
 import type { ChangeTrajectoryManager } from '../trajectory/changeTrajectory';
+import { recordReviewRevision } from './review-revision';
 import { detectDependencyCycles, detectDependencyCyclesAsync } from './cycle-detector';
 import type {
     SparseReferenceReplayManager,
@@ -71,9 +64,6 @@ import {
     summarizeRework,
 } from './confidence-rework';
 
-/** Number of leading digest hex characters kept as the short revision identifier. */
-const REVISION_ID_LENGTH = 16;
-
 /**
  * Reusable singleton instance of AgentConstraintGenerator to eliminate
  * per-invocation heap churn.
@@ -88,18 +78,6 @@ const ANALYZER_ARCHITECTURE = 'architecture';
 
 /** Dependency graph analyzer identifier for circular dependency checks. */
 const ANALYZER_DEPENDENCY_GRAPH = 'dependency-graph';
-
-/** Comments analyzer identifier. */
-const ANALYZER_COMMENTS = 'comments';
-
-/** Constants analyzer identifier. */
-const ANALYZER_CONSTANTS = 'constants';
-
-/** Secrets analyzer identifier. */
-const ANALYZER_SECRETS = 'secrets';
-
-/** Diff classification literal only category identifier. */
-const DIFF_CATEGORY_LITERAL_ONLY = 'LITERAL_ONLY';
 
 /** Clean layer violation rule identifier. */
 const RULE_CLEAN_LAYER_VIOLATION = 'clean-layer-violation';
@@ -121,15 +99,6 @@ const STATUS_ESCALATED = 'ESCALATED';
 
 /** DeepTrack status when no escalation events were published. */
 const STATUS_CONFIRMED = 'CONFIRMED';
-
-/** Memory record status when rejected. */
-const STATUS_REJECTED = 'REJECTED';
-
-/** Memory record status when approved. */
-const STATUS_APPROVED = 'APPROVED';
-
-/** Memory record status when contaminated. */
-const STATUS_CONTAMINATED = 'CONTAMINATED';
 
 /** FastTrack verdict status when passed. */
 const VERDICT_SPECULATIVE_PASSED = 'SPECULATIVE_PASSED';
@@ -280,30 +249,6 @@ export interface DualTrackOptions {
 
 export { detectDependencyCycles, detectDependencyCyclesAsync };
 
-/** Parameter context for refining active analyzers based on ReviewMemory match. */
-export interface RefineAnalyzersContext {
-    readonly existingRecord?: ReviewMemoryRecord;
-    readonly isTainted: boolean;
-    readonly newContent: string;
-    readonly currentDomains: CodeDomainFingerprint[];
-    readonly classification: DiffClassificationResult;
-    readonly defaultAnalyzers: Set<string>;
-}
-
-/** Parameter context for persisting audit findings to review memory and trajectory. */
-export interface MemoryTrajectoryContext {
-    readonly memory: ReviewMemoryManager;
-    readonly trajectory: ChangeTrajectoryManager;
-    readonly filePath: string;
-    readonly newContent: string;
-    readonly currentDomains: CodeDomainFingerprint[];
-    readonly fileIssues: Issue[];
-    readonly scoreBreakdown: QualityScoreBreakdown;
-    readonly author: string;
-    readonly activeAnalyzers: string[];
-    readonly allAnomalies: string[];
-}
-
 /** Parameter context for executing background deep analysis track. */
 export interface DeepTrackExecutionPlan {
     readonly scanner: Scanner;
@@ -332,7 +277,6 @@ interface ResolveAnalyzersContext {
     readonly scanner: Scanner;
     readonly input: DiffFileInput;
     readonly options: DualTrackOptions;
-    readonly memory: ReviewMemoryManager;
     readonly archetype: ProjectArchetype | undefined;
     readonly acc: FastTrackAccumulator;
 }
@@ -388,112 +332,6 @@ interface FastTrackVerdictContext {
     readonly memory: ReviewMemoryManager;
     readonly trajectory: ChangeTrajectoryManager;
     readonly fastTrackStartTimeMs: number;
-}
-
-/**
- * Refine active analyzers via ReviewMemory domain matching when clean.
- *
- * @param context - Parameter context for analyzer refinement.
- * @returns Narrowed active analyzer set.
- */
-function computeRefinedActiveAnalyzers(context: RefineAnalyzersContext): Set<string> {
-    const {
-        existingRecord,
-        isTainted,
-        newContent,
-        currentDomains,
-        classification,
-        defaultAnalyzers,
-    } = context;
-    if (!existingRecord || isTainted) return defaultAnalyzers;
-
-    const matchResult = matchDomains(existingRecord, newContent, currentDomains);
-    const isClean =
-        matchResult.isByteEqual ||
-        matchResult.isSemanticEqual ||
-        matchResult.impactedDomains.length === 0;
-
-    if (isClean) {
-        if (classification.isDocOnly) {
-            return new Set([ANALYZER_COMMENTS]);
-        }
-        if (classification.categories.has(DIFF_CATEGORY_LITERAL_ONLY)) {
-            return new Set([ANALYZER_CONSTANTS, ANALYZER_SECRETS]);
-        }
-    }
-    return defaultAnalyzers;
-}
-
-/**
- * Persist audit findings to ReviewMemory and record trajectory revision.
- *
- * @param context - Parameter context for memory and trajectory recording.
- */
-function runMemoryAndTrajectoryRecording(context: MemoryTrajectoryContext): void {
-    const {
-        memory,
-        trajectory,
-        filePath,
-        newContent,
-        currentDomains,
-        fileIssues,
-        scoreBreakdown,
-        author,
-        activeAnalyzers,
-        allAnomalies,
-    } = context;
-
-    const contentDigest = computeAstDigest(undefined, newContent);
-    const hasErrorIssue = fileIssues.some((issue) => issue.severity === SEVERITY_ERROR);
-    const revisionId = contentDigest.slice(0, REVISION_ID_LENGTH);
-    const existingRecord = memory.get(filePath);
-    const auditedAt = Date.now();
-
-    memory.put({
-        filePath,
-        fileHash: contentDigest,
-        astDigest: contentDigest,
-        codeDomains: currentDomains,
-        ruleHits: fileIssues.map((issue) => ({
-            id: issue.id,
-            analyzer: issue.analyzer,
-            rule: issue.rule,
-            severity: issue.severity,
-            line: issue.location.start.line,
-            message: issue.message,
-        })),
-        qualityScores: scoreBreakdown,
-        lastAudited: auditedAt,
-        revisionId,
-        contextWindows: { imports: [], exports: [] },
-        fixResults: reconcileFixResults(
-            existingRecord?.fixResults,
-            deriveResolvedRules(existingRecord, fileIssues, activeAnalyzers),
-            revisionId,
-            auditedAt,
-            author,
-        ),
-        status: hasErrorIssue ? STATUS_REJECTED : STATUS_APPROVED,
-        activeAnalyzers,
-        overallScore: scoreBreakdown.compositeScore,
-    });
-
-    const revision: FileRevision = {
-        revisionId,
-        timestamp: auditedAt,
-        agentUid: author,
-        fileHash: contentDigest,
-        astDigest: contentDigest,
-        qualityScore: scoreBreakdown,
-        ruleHitIds: fileIssues.map((issue) => issue.id),
-    };
-
-    const comparison = trajectory.recordRevision(filePath, revision);
-    if (comparison && comparison.anomalies.length > 0) {
-        for (const anomaly of comparison.anomalies) {
-            allAnomalies.push(anomaly.kind);
-        }
-    }
 }
 
 /**
@@ -747,13 +585,10 @@ interface FastTrackAccumulator {
 }
 
 /**
- * Classify file diff and resolve sparse active analyzers using review memory.
+ * Classify the current diff and resolve its sparse analyzer set.
  */
-function resolveActiveAnalyzersForFile(context: ResolveAnalyzersContext): {
-    activeAnalyzers: Set<string>;
-    currentDomains: ReturnType<typeof extractCodeDomains>;
-} {
-    const { scanner, input, options, memory, archetype, acc } = context;
+function resolveActiveAnalyzersForFile(context: ResolveAnalyzersContext): Set<string> {
+    const { scanner, input, options, archetype, acc } = context;
     const { filePath, oldContent, newContent } = input;
     const classification = classifyDiff(oldContent, newContent, { filePath });
     const routing = routeDiffToAnalyzers(classification, {
@@ -763,21 +598,7 @@ function resolveActiveAnalyzersForFile(context: ResolveAnalyzersContext): {
     });
     acc.sparseRouting[filePath] = routing;
 
-    const currentDomains = extractCodeDomains(undefined, newContent);
-    const existingRecord = memory.get(filePath);
-    const isTainted =
-        existingRecord?.status === STATUS_REJECTED ||
-        existingRecord?.status === STATUS_CONTAMINATED;
-
-    const activeAnalyzers = computeRefinedActiveAnalyzers({
-        existingRecord,
-        isTainted,
-        newContent,
-        currentDomains,
-        classification,
-        defaultAnalyzers: routing.activeAnalyzers,
-    });
-    return { activeAnalyzers, currentDomains };
+    return new Set(routing.activeAnalyzers);
 }
 
 /**
@@ -893,7 +714,7 @@ async function runConfidenceRework(
  */
 async function auditSingleFileInput(context: AuditFileInputContext): Promise<void> {
     const inputTarget = context.input;
-    const { activeAnalyzers, currentDomains } = resolveActiveAnalyzersForFile(context);
+    const activeAnalyzers = resolveActiveAnalyzersForFile(context);
     const { lineBounds, replayWindow, planner } = resolveFastTrackLineBounds(
         inputTarget,
         context.options,
@@ -949,12 +770,11 @@ async function auditSingleFileInput(context: AuditFileInputContext): Promise<voi
     );
     context.acc.lastScoreBreakdown = scoreBreakdown;
 
-    runMemoryAndTrajectoryRecording({
+    recordReviewRevision({
         memory: context.memory,
         trajectory: context.trajectory,
         filePath: inputTarget.filePath,
         newContent: inputTarget.newContent,
-        currentDomains,
         fileIssues: finalIssues,
         scoreBreakdown,
         author: context.author,
