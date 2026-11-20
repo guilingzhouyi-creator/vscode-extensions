@@ -134,6 +134,25 @@ describe('LayerVFS — Physical Projection Engine & Sandbox Runner', () => {
         await sandbox.close();
     });
 
+    it('cancels running commands and drains them before closing a projection', async () => {
+        const workspace = await manager.createWorkspace({
+            cardId: 'CARD-PROJ-CLOSE',
+            cellId: 'cell-runner',
+            agentUid: 'agent-runner',
+        });
+        const sandbox = await projectWorkspace(workspace, {
+            targetDir: path.join(tempDir, 'sandbox-close'),
+            cleanOnClose: true,
+        });
+        const running = sandbox.runCommand(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+            timeoutMs: 2000,
+        });
+        await Promise.all([sandbox.close(), sandbox.close()]);
+        expect((await running).outcome).toBe('cancelled');
+        expect(fs.existsSync(sandbox.projectedPath)).toBe(false);
+        await expect(sandbox.runCommand(process.execPath)).rejects.toThrow('already closed');
+    });
+
     it('leverages sparse hardlink overlay and instant bootstrap for dependencies', async () => {
         const baseDir = path.join(tempDir, 'host-base-repo');
         fs.mkdirSync(path.join(baseDir, 'src'), { recursive: true });

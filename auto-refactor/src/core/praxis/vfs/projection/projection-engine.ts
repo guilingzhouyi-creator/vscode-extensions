@@ -56,7 +56,9 @@ class DefaultProjectedSandbox implements ProjectedSandbox {
     private readonly useSparseLinks: boolean;
     private readonly instantBootstrap: boolean;
     private readonly mountedJunctions = new Set<string>();
-    private isClosed = false;
+    private readonly shutdown = new AbortController();
+    private readonly runningCommands = new Set<Promise<SandboxExecutionResult>>();
+    private closePromise?: Promise<void>;
 
     constructor(
         projectedPath: string,
@@ -202,17 +204,28 @@ class DefaultProjectedSandbox implements ProjectedSandbox {
         options: SandboxCommandOptions = {},
     ): Promise<SandboxExecutionResult> {
         this.assertNotClosed();
-        return runInSandbox({
+        const signal = options.signal
+            ? AbortSignal.any([this.shutdown.signal, options.signal])
+            : this.shutdown.signal;
+        const running = runInSandbox({
             cwd: this.projectedPath,
             command,
             args,
             timeoutMs: options.timeoutMs ?? this.defaultTimeoutMs,
+            maxOutputBytes: options.maxOutputBytes,
+            signal,
             env: { ...this.defaultEnv, ...options.env },
         });
+        this.runningCommands.add(running);
+        try {
+            return await running;
+        } finally {
+            this.runningCommands.delete(running);
+        }
     }
 
     private assertNotClosed(): void {
-        if (this.isClosed) {
+        if (this.shutdown.signal.aborted) {
             throw new Error(`Projected sandbox '${this.sandboxId}' is already closed`);
         }
     }
@@ -229,10 +242,14 @@ class DefaultProjectedSandbox implements ProjectedSandbox {
         }
     }
 
-    public async close(): Promise<void> {
-        if (this.isClosed) return;
-        this.isClosed = true;
+    public close(): Promise<void> {
+        this.closePromise ??= Promise.resolve().then(() => this.drainAndClean());
+        this.shutdown.abort();
+        return this.closePromise;
+    }
 
+    private async drainAndClean(): Promise<void> {
+        await Promise.allSettled(this.runningCommands);
         if (!this.cleanOnClose) return;
 
         for (const junctionPath of this.mountedJunctions) {

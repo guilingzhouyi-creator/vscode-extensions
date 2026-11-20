@@ -44,14 +44,21 @@ export interface CandidateStrategy {
     priority?: number;
 }
 
+/** Outcome of verifying the current candidate's projected workspace. */
+export type CandidateVerificationStatus =
+    | 'unmeasured' | 'passed' | 'failed' | 'spawn-error' | 'timed-out' | 'cancelled'
+    | 'signalled' | 'infrastructure-error';
+
 /**
  * Multi-dimensional heuristic evaluation score computed by Auto analyzers.
  */
 export interface HeuristicScore {
     /** Overall normalized score between 0.0 and 100.0 (higher is better) */
     compositeScore: number;
-    /** Verification test suite passed (true/false) */
+    /** True only when verification completed successfully for this candidate. */
     testsPassed: boolean;
+    /** Completion status of this candidate's verification attempt. */
+    verificationStatus: CandidateVerificationStatus;
     /** Cyclomatic complexity delta (negative is reduction = good) */
     complexityDelta: number;
     /** Number of detected rule violations */
