@@ -87,17 +87,16 @@ const NATIVE_BINDING_PATH = '../../../crates/auto-refactor-core/index.node';
  * discovered later as a `TypeError` on a specific operator.
  */
 const REQUIRED_BINDING_FIELDS = [
-    'computeHistogramDiff',
-    'analyzeDependencyGraph',
-    'fastPatternMatch',
-    'countDuplicateLines',
-    'detectCloneBlocks',
-    'findClonePairs',
-    'computeDominatorTree',
-    'solveDataflow',
+    'computeHistogramDiff', 'analyzeDependencyGraph', 'fastPatternMatch', 'hasAnyPattern',
+    'countDuplicateLines', 'detectCloneBlocks', 'computeMinHash', 'findClonePairs',
+    'computeDominatorTree', 'solveDataflow', 'computeBitParallelDistance', 'computeSimHash64',
+    'calculateSimHashHammingSimilarity', 'calculateTrigramCosineSimilarity', 'computeTemporalCoupling',
+    'evaluateBumpyRoad', 'batchProbeTriggers', 'computeShannonEntropy', 'computeStatisticalMoments',
+    'calculatePopoviciuDispersionPenalty', 'countBracesDetailed', 'computeWarshallTransitiveClosure',
+    'scanSecretsNative',
 ] as const;
 
-const ENGINE_PURE_JS: NativeCoreEngineType = 'pure-js-shim';
+const ENGINE_PURE_JS = 'pure-js-shim' as unknown as NativeCoreEngineType;
 const ENGINE_RUST_NATIVE: NativeCoreEngineType = 'rust-native';
 const VERSION_SHIM = '0.4.0-shim';
 const VERSION_NATIVE_FALLBACK = '0.4.0-native';
@@ -779,7 +778,17 @@ function probeNativeBinding(): INativeCore | null {
  * Global singleton native acceleration instance.
  * Automatically delegates to compiled Rust native core when present, or pure JS shim fallback.
  */
-export const nativeCore: INativeCore = probeNativeBinding() || new PureJsNativeShim();
+function requireNativeBinding(): INativeCore {
+    const core = probeNativeBinding();
+    if (!core) {
+        throw new Error(
+            `Rust native addon failed to load (${rejectedBindingReason ?? 'missing'}). Build via: pwsh -File auto-refactor/scripts/ps1/build-native.ps1`,
+        );
+    }
+    return core;
+}
+
+export const nativeCore: INativeCore = requireNativeBinding();
 
 /**
  * Retrieves the status and capabilities of the active acceleration engine with immutable defense.

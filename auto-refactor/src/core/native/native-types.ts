@@ -1,18 +1,17 @@
 /**
  * Module: Core Engine - Native Acceleration Types and Interfaces
  * File Path: src/core/native/native-types.ts
- * Architecture Role: Contract definitions for the native Rust acceleration core
- *   and pure JS fallback shim.
+ * Architecture Role: Contract definitions for the compiled Rust native acceleration core.
  * Dependencies & Triggers: Consumed by native-bridge.ts, execution schedulers, and diff pipelines.
  * Responsibilities: Declare interfaces for histogram diffs, graph topological analysis,
- *   AST pattern matching, and runtime engine status reporting.
+ *   AST pattern matching, clone detection, math operators, and runtime engine status reporting.
  * Exit Semantics & Design Rationale: Pure type definitions; zero runtime overhead.
  */
 
 /**
- * Identifier distinguishing compiled Rust native core from pure JS fallback shim.
+ * Identifier for the compiled Rust native acceleration core.
  */
-export type NativeCoreEngineType = 'rust-native' | 'pure-js-shim';
+export type NativeCoreEngineType = 'rust-native';
 
 /**
  * Diagnostic status and telemetry for the active native acceleration layer.
@@ -23,10 +22,7 @@ export interface NativeCoreStatus {
     readonly version?: string;
     readonly capabilities: string[];
     /**
-     * Why a shipped compiled addon was refused, populated only when the pure JS shim is active.
-     *
-     * Absent means either the addon loaded cleanly or none was found; present means an addon was
-     * present but rejected, and the text names the members or failure that caused it.
+     * Optional diagnostic reason preserved for status API compatibility.
      */
     readonly degradedReason?: string;
 }
@@ -170,7 +166,7 @@ export interface NativeStatisticalMoments {
 }
 
 /**
- * Detailed count of open and closed curly braces in a line.
+ * Detailed count of open and closing curly braces in a line.
  */
 export interface NativeBraceBalance {
     readonly opens: number;
@@ -179,7 +175,7 @@ export interface NativeBraceBalance {
 }
 
 /**
- * Unified interface implemented by both native Rust core and pure JS shim.
+ * Unified interface implemented by the compiled Rust native kernel facade.
  */
 export interface INativeCore {
     /**
@@ -199,9 +195,6 @@ export interface INativeCore {
 
     /**
      * Reports whether any pattern occurs, without materialising match records.
-     *
-     * Use this where only the existence of a match matters: each record costs two allocations for
-     * its pattern and match text, so a caller that discards the records pays for them anyway.
      */
     hasAnyPattern(sourceText: string, patterns: string[]): boolean;
 
@@ -319,7 +312,7 @@ export interface INativeCore {
     /**
      * High-performance native regex and Shannon entropy scanner for hardcoded credentials.
      */
-    scanSecretsNative?(
+    scanSecretsNative(
         sourceText: string,
         options?: NativeSecretScanOptions,
     ): NativeSecretFinding[];

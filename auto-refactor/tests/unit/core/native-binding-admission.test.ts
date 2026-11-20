@@ -18,16 +18,31 @@ import {
     getNativeCoreStatus,
 } from '../../../src/core/native/native-bridge';
 
-/** Members the assembly layer calls without a shim fallback; mirrored here to pin the contract. */
+/** Members required by the fail-closed Rust N-API kernel facade; mirrored here to pin the contract. */
 const ADMITTED_CONTRACT = [
     'computeHistogramDiff',
     'analyzeDependencyGraph',
     'fastPatternMatch',
+    'hasAnyPattern',
     'countDuplicateLines',
     'detectCloneBlocks',
+    'computeMinHash',
     'findClonePairs',
     'computeDominatorTree',
     'solveDataflow',
+    'computeBitParallelDistance',
+    'computeSimHash64',
+    'calculateSimHashHammingSimilarity',
+    'calculateTrigramCosineSimilarity',
+    'computeTemporalCoupling',
+    'evaluateBumpyRoad',
+    'batchProbeTriggers',
+    'computeShannonEntropy',
+    'computeStatisticalMoments',
+    'calculatePopoviciuDispersionPenalty',
+    'countBracesDetailed',
+    'computeWarshallTransitiveClosure',
+    'scanSecretsNative',
 ] as const;
 
 type Candidate = Record<string, unknown>;

@@ -2,25 +2,19 @@
  * Module: Core Intelligence — 3-gram Semantic Vector & SWAR SimHash Engine
  * File Path: src/core/intelligence/semantic-vector.ts
  * Architecture Role: High-level semantic similarity facade delegating SimHash-64 and
- *   token-array trigram cosine similarity to nativeCore, sharing pure trigram map helpers
- *   from native-shims-clone, and evaluating orphan inlining utility.
- * Dependencies & Triggers: Delegates to ../native/native-bridge and ../native/native-shims-clone;
+ *   token-array trigram cosine similarity to nativeCore while providing local Map-based
+ *   3-gram extraction and orphan inlining utility scoring.
+ * Dependencies & Triggers: Delegates to ../native/native-bridge;
  *   utilized by semantic similarity analyzers and refactoring recommendation engines.
- * Responsibilities: Re-export 3-gram feature extraction; delegate SimHash-64, Hamming similarity,
+ * Responsibilities: Extract 3-gram frequency vectors; delegate SimHash-64, Hamming similarity,
  *   and token-array trigram cosine similarity to nativeCore; evaluate single-use orphan function
  *   inlining payoff utility.
- * Exit Semantics & Design Rationale: Single-source delegation avoids triple implementations
- *   while preserving BigInt SimHash and Map-based trigram APIs; never throws on empty inputs;
- *   strictly conforms to algebraic inlining utility specification.
+ * Exit Semantics & Design Rationale: Zero shim dependencies while preserving BigInt SimHash
+ *   and Map-based trigram APIs; never throws on empty inputs; strictly conforms to algebraic
+ *   inlining utility specification.
  */
 
 import { nativeCore } from '../native/native-bridge';
-import {
-    extractTokenTrigrams,
-    calculateTrigramMapCosineSimilarity,
-} from '../native/native-shims-clone';
-
-export { extractTokenTrigrams };
 
 /**
  * Parameters for calculating orphan inline utility payoff.
@@ -38,6 +32,69 @@ const HEX_WIDTH_64 = 16;
 
 function formatSimHash64Hex(hash: bigint): string {
     return `0x${(hash & MASK_64).toString(16).padStart(HEX_WIDTH_64, '0')}`;
+}
+
+/**
+ * Extract 3-gram sparse token frequency feature vector.
+ *
+ * @param tokens - Ordered array of token strings.
+ * @returns Map of trigram string keys to occurrences count.
+ */
+export function extractTokenTrigrams(tokens: readonly string[]): Map<string, number> {
+    const trigramMap = new Map<string, number>();
+    const len = tokens.length;
+    if (len < 3) {
+        return trigramMap;
+    }
+
+    const bound = len - 2;
+    for (let i = 0; i < bound; i++) {
+        const key = `${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`;
+        trigramMap.set(key, (trigramMap.get(key) ?? 0) + 1);
+    }
+
+    return trigramMap;
+}
+
+function calculateTrigramMapCosineSimilarity(
+    vecA: ReadonlyMap<string, number>,
+    vecB: ReadonlyMap<string, number>,
+): number {
+    if (vecA.size === 0 || vecB.size === 0) {
+        return 0;
+    }
+
+    const [smaller, larger] = vecA.size <= vecB.size ? [vecA, vecB] : [vecB, vecA];
+
+    let dotProduct = 0;
+    for (const [key, countA] of smaller.entries()) {
+        const countB = larger.get(key);
+        if (countB !== undefined) {
+            dotProduct += countA * countB;
+        }
+    }
+
+    if (dotProduct === 0) {
+        return 0;
+    }
+
+    let sumSqA = 0;
+    for (const val of vecA.values()) {
+        sumSqA += val * val;
+    }
+
+    let sumSqB = 0;
+    for (const val of vecB.values()) {
+        sumSqB += val * val;
+    }
+
+    const denominator = Math.sqrt(sumSqA) * Math.sqrt(sumSqB);
+    if (denominator <= 0) {
+        return 0;
+    }
+
+    const sim = dotProduct / denominator;
+    return Math.round(Math.min(1.0, Math.max(0.0, sim)) * 1e6) / 1e6;
 }
 
 /**
