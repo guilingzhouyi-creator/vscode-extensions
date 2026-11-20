@@ -13,6 +13,8 @@ import type { Analyzer, AnalyzerId, ScanConfig } from './types';
 import { AutoRefactorError } from './logger';
 import { instantiateAnalyzer } from './load-analyzer';
 import { ERR_INVALID_CUSTOM_ANALYZER } from './router/sliceTypes';
+import { defaultPluginPackRegistry } from './plugins/plugin-pack-registry';
+import type { AnalyzerDescriptor } from './plugins/plugin-pack-types';
 import { ConstantsAnalyzer } from '../analyzers/constants';
 import { LargeFileAnalyzer } from '../analyzers/large-file';
 import { ComplexityAnalyzer } from '../analyzers/complexity';
@@ -187,6 +189,24 @@ function loadExternalAnalyzer(
     return { analyzer, modulePath: modPath };
 }
 
+function buildResolvedFromDescriptor(
+    desc: AnalyzerDescriptor,
+    baseThresholds: Record<string, any>,
+    declOptions?: Record<string, any>,
+): ResolvedAnalyzer {
+    return {
+        name: desc.id,
+        instance: desc.factory(),
+        options: {
+            ...baseThresholds,
+            ...(desc.defaultOptions || {}),
+            ...(declOptions || {}),
+        },
+        modulePath: desc.modulePath ?? '',
+        factory: desc.factory,
+    };
+}
+
 function computeTopologicalSort(plan: ResolvedAnalyzer[]): ResolvedAnalyzer[] {
     const visited = new Set<string>();
     const inProgress = new Set<string>();
@@ -198,13 +218,15 @@ function computeTopologicalSort(plan: ResolvedAnalyzer[]): ResolvedAnalyzer[] {
         if (visited.has(analyzerItem.name)) return;
         if (inProgress.has(analyzerItem.name)) return;
         inProgress.add(analyzerItem.name);
-        const dependsOn = analyzerItem.instance.dependsOn;
-        if (dependsOn) {
-            dependsOn.forEach((dep) => {
+        const visitDeps = (deps?: readonly string[]) => {
+            if (!deps) return;
+            for (const dep of deps) {
                 const dependentItem = analyzerByNameMap.get(dep);
                 if (dependentItem) visit(dependentItem);
-            });
-        }
+            }
+        };
+        visitDeps(analyzerItem.instance.dependsOn);
+        visitDeps(defaultPluginPackRegistry.getAnalyzerDescriptor(analyzerItem.name)?.dependsOn);
         inProgress.delete(analyzerItem.name);
         visited.add(analyzerItem.name);
         orderedPlan.push(analyzerItem);
@@ -236,7 +258,33 @@ function resolveBuiltinAnalyzers(
                 factory,
             });
             seen.add(name);
+            continue;
         }
+        const packDesc = defaultPluginPackRegistry.getAnalyzerDescriptor(name);
+        if (packDesc) {
+            plan.push(buildResolvedFromDescriptor(packDesc, baseThresholds, decl.options));
+            seen.add(name);
+        }
+    }
+}
+
+function resolvePluginPackAnalyzers(
+    config: ScanConfig,
+    plan: ResolvedAnalyzer[],
+    seen: Set<string>,
+): void {
+    const descriptors = defaultPluginPackRegistry.listAnalyzerDescriptors();
+    if (descriptors.length === 0) return;
+    const baseThresholds = config.thresholds || {};
+    const configuredAnalyzers = config.analyzers;
+
+    for (const desc of descriptors) {
+        if (seen.has(desc.id)) continue;
+        const decl = configuredAnalyzers?.[desc.id];
+        if (decl?.enabled === false) continue;
+        if (desc.defaultEnabled === false && decl?.enabled !== true) continue;
+        plan.push(buildResolvedFromDescriptor(desc, baseThresholds, decl?.options));
+        seen.add(desc.id);
     }
 }
 
@@ -289,6 +337,7 @@ export function resolveAnalyzers(config: ScanConfig, baseDir: string): ResolvedA
 
     resolveBuiltinAnalyzers(config, plan, seen);
     resolveCustomAnalyzers(config, baseDir, plan, seen);
+    resolvePluginPackAnalyzers(config, plan, seen);
 
     return computeTopologicalSort(plan);
 }

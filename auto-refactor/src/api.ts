@@ -984,3 +984,15 @@ export type {
     SemanticAdapterCapabilities,
     SemanticExtractionKind,
 } from './core/semantic/adapters/base';
+export {
+    registerPluginPack,
+    unregisterPluginPack,
+    defaultPluginPackRegistry,
+    PluginPackRegistry,
+} from './core/plugins/plugin-pack-registry';
+export type {
+    PluginPack,
+    AnalyzerDescriptor,
+    AnalyzerStage,
+    PluginPackRegistrationReceipt,
+} from './core/plugins/plugin-pack-types';
