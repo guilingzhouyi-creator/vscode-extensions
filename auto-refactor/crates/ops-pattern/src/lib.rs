@@ -3,7 +3,14 @@
 //! Architecture Role: Fast line-aware multi-pattern search operator
 //! for forbidden tokens, imports, and AST pattern anchors.
 
+pub mod preflight;
 pub mod secrets;
+pub use preflight::{
+    scan_builtin_preflight, FilePreflightSummary, PREFLIGHT_BIT_CLIENT_EXPOSURE,
+    PREFLIGHT_BIT_COMMENTS, PREFLIGHT_BIT_COMPLEXITY, PREFLIGHT_BIT_CONCURRENCY,
+    PREFLIGHT_BIT_DATA_ARCHITECTURE, PREFLIGHT_BIT_FRONTEND, PREFLIGHT_BIT_SECRETS,
+    PREFLIGHT_BIT_VSCODE,
+};
 pub use secrets::{
     calculate_shannon_entropy, scan_secrets_native, SecretFinding, SecretScanOptions,
 };
