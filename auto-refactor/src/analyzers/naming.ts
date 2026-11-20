@@ -166,6 +166,9 @@ function normalizeSlashes(filePath: string): string {
     return filePath.indexOf('\\') >= 0 ? filePath.replace(BACKSLASH_RE, '/') : filePath;
 }
 
+/**
+ * Lazily resolves and caches the 0-based line and column position of a TypeScript AST node.
+ */
 class LazyNodePos implements ts.LineAndCharacter {
     private cached: ts.LineAndCharacter | undefined;
 
@@ -223,49 +226,52 @@ function upperBoundIdentifierSegments(name: string): number {
     return count;
 }
 
+const DECOUPLING_BOUNDS_BY_KIND: Readonly<
+    Record<string, { readonly minLen: number; readonly minSegs: number }>
+> = {
+    [KIND_CONSTANT]: {
+        minLen: MIN_DECOUPLING_CONSTANT_LEN,
+        minSegs: MIN_DECOUPLING_CONSTANT_SEGS,
+    },
+    [KIND_TYPE]: { minLen: MIN_DECOUPLING_TYPE_LEN, minSegs: MIN_DECOUPLING_TYPE_SEGS },
+    class: { minLen: MIN_DECOUPLING_TYPE_LEN, minSegs: MIN_DECOUPLING_TYPE_SEGS },
+    interface: { minLen: MIN_DECOUPLING_TYPE_LEN, minSegs: MIN_DECOUPLING_TYPE_SEGS },
+    [KIND_FUNCTION]: { minLen: MIN_DECOUPLING_FUNC_LEN, minSegs: MIN_DECOUPLING_FUNC_SEGS },
+    [KIND_METHOD]: { minLen: MIN_DECOUPLING_FUNC_LEN, minSegs: MIN_DECOUPLING_FUNC_SEGS },
+};
+
+const AST_NAMING_OPTION_KEYS: ReadonlyArray<keyof NamingOptions> = [
+    'checkGlobals',
+    'checkTypes',
+    'checkMembers',
+    'checkVagueNames',
+    'checkSingleLetters',
+    'checkCollections',
+    'checkJargon',
+    'checkDecoupling',
+    'checkLengths',
+    'checkAbbreviations',
+    'enforceVerbNounContract',
+    'enforceMorphemeCheck',
+];
+
 function mayExceedDecouplingBounds(name: string, kind: SymbolDeclarationKind): boolean {
     const len = name.length;
     if (len === 0) return false;
     if (kind === KIND_VARIABLE) return len >= MIN_DECOUPLING_VARIABLE_LEN;
-    if (kind === KIND_CONSTANT) {
-        return (
-            len >= MIN_DECOUPLING_CONSTANT_LEN ||
-            (len >= MIN_DECOUPLING_CONSTANT_SEGS &&
-                upperBoundIdentifierSegments(name) >= MIN_DECOUPLING_CONSTANT_SEGS)
-        );
-    }
-    if (kind === KIND_TYPE || kind === 'class' || kind === 'interface') {
-        return (
-            len >= MIN_DECOUPLING_TYPE_LEN ||
-            (len >= MIN_DECOUPLING_TYPE_SEGS &&
-                upperBoundIdentifierSegments(name) >= MIN_DECOUPLING_TYPE_SEGS)
-        );
-    }
-    if (kind === KIND_FUNCTION || kind === KIND_METHOD) {
-        return (
-            len >= MIN_DECOUPLING_FUNC_LEN ||
-            (len >= MIN_DECOUPLING_FUNC_SEGS &&
-                upperBoundIdentifierSegments(name) >= MIN_DECOUPLING_FUNC_SEGS)
-        );
-    }
-    return len >= MIN_DECOUPLING_VARIABLE_LEN;
+    const bounds = DECOUPLING_BOUNDS_BY_KIND[kind];
+    if (!bounds) return len >= MIN_DECOUPLING_VARIABLE_LEN;
+    if (len >= bounds.minLen) return true;
+    return len >= bounds.minSegs && upperBoundIdentifierSegments(name) >= bounds.minSegs;
 }
 
 function hasAllAstChecksDisabled(opts: NamingOptions): boolean {
-    return (
-        opts.checkGlobals === false &&
-        opts.checkTypes === false &&
-        opts.checkMembers === false &&
-        opts.checkVagueNames === false &&
-        opts.checkSingleLetters === false &&
-        opts.checkCollections === false &&
-        opts.checkJargon === false &&
-        opts.checkDecoupling === false &&
-        opts.checkLengths === false &&
-        opts.checkAbbreviations === false &&
-        opts.enforceVerbNounContract === false &&
-        opts.enforceMorphemeCheck === false
-    );
+    for (let i = 0; i < AST_NAMING_OPTION_KEYS.length; i++) {
+        if (opts[AST_NAMING_OPTION_KEYS[i]] !== false) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -721,6 +727,38 @@ export class NamingAnalyzer implements Analyzer {
         }
     }
 
+    private isCandidateVagueParam(paramName: string, aCtx: AstNamingRunContext): boolean {
+        if (aCtx.opts.checkVagueNames === false) return false;
+        const vagueSet = aCtx.vagueSet ?? DEFAULT_VAGUE_BLACKLIST;
+        if (
+            vagueSet === DEFAULT_VAGUE_BLACKLIST &&
+            (paramName.length < 3 || paramName.length > 6)
+        ) {
+            return false;
+        }
+        return vagueSet.has(paramName.toLowerCase());
+    }
+
+    private checkParameterVagueAndSingle(
+        paramName: string,
+        pos: LazyNodePos,
+        isArrow: boolean,
+        getExemptVague: () => boolean,
+        aCtx: AstNamingRunContext,
+    ): void {
+        const mightBeVague = this.isCandidateVagueParam(paramName, aCtx);
+        const mightBeSingle = aCtx.opts.checkSingleLetters !== false && paramName.length === 1;
+        if ((!mightBeVague && !mightBeSingle) || getExemptVague()) {
+            return;
+        }
+        if (mightBeVague) {
+            checkIdentifierVaguenessHelper(paramName, pos, aCtx);
+        }
+        if (mightBeSingle) {
+            checkSingleLetterHelper(paramName, pos, isArrow, aCtx);
+        }
+    }
+
     /** Audits an individual parameter of a function or method. */
     private auditFunctionParameter(
         paramDecl: ts.ParameterDeclaration,
@@ -732,26 +770,7 @@ export class NamingAnalyzer implements Analyzer {
         const paramName = paramDecl.name.text;
         const pos = new LazyNodePos(paramDecl.name, aCtx.sourceFile);
         this.checkVariableName({ name: paramName, decl: paramDecl, pos }, aCtx);
-
-        const vagueSet = aCtx.vagueSet ?? DEFAULT_VAGUE_BLACKLIST;
-        const mightBeVague =
-            aCtx.opts.checkVagueNames !== false &&
-            (vagueSet !== DEFAULT_VAGUE_BLACKLIST ||
-                (paramName.length >= 3 && paramName.length <= 6)) &&
-            vagueSet.has(paramName.toLowerCase());
-        const mightBeSingle =
-            aCtx.opts.checkSingleLetters !== false && paramName.length === 1;
-
-        if (mightBeVague || mightBeSingle) {
-            if (!getExemptVague()) {
-                if (mightBeVague) {
-                    checkIdentifierVaguenessHelper(paramName, pos, aCtx);
-                }
-                if (mightBeSingle) {
-                    checkSingleLetterHelper(paramName, pos, isArrow, aCtx);
-                }
-            }
-        }
+        this.checkParameterVagueAndSingle(paramName, pos, isArrow, getExemptVague, aCtx);
         if (aCtx.opts.checkJargon !== false) {
             checkSymbolJargonHelper(paramName, pos, aCtx);
         }
@@ -826,7 +845,8 @@ export class NamingAnalyzer implements Analyzer {
             singleAllowed,
             symbols: checkDecoupling ? discoveredSymbols : undefined,
             symbolIndex: this.extractSymbolIndex(ctx),
-            emitIssue: (diagnostic: NamingDiagnosticRecord) => this.emitDiagnostic(aCtx, diagnostic),
+            emitIssue: (diagnostic: NamingDiagnosticRecord) =>
+                this.emitDiagnostic(aCtx, diagnostic),
             checkDecoupling,
         };
 
@@ -859,40 +879,54 @@ export class NamingAnalyzer implements Analyzer {
         auditDecouplingClustersHelper(aCtx.symbols, this.decouplingAuditor, aCtx);
     }
 
-    private dispatchAstNode(node: ts.Node, inLoopDepth: number, aCtx: AstNamingRunContext): void {
-        switch (node.kind) {
-            case ts.SyntaxKind.VariableStatement:
-                this.checkVariableStatement(node as ts.VariableStatement, inLoopDepth, aCtx);
-                return;
-            case ts.SyntaxKind.ClassDeclaration:
-            case ts.SyntaxKind.InterfaceDeclaration:
-            case ts.SyntaxKind.TypeAliasDeclaration:
-            case ts.SyntaxKind.EnumDeclaration:
-                this.checkTypeDeclaration(node, aCtx);
-                return;
-            // Object-literal property assignments are deliberately excluded: literal keys belong
-            // to external data contracts rather than camelCase class member governance.
-            case ts.SyntaxKind.MethodDeclaration:
-            case ts.SyntaxKind.PropertyDeclaration:
-                this.checkMemberDeclaration(node, aCtx);
-                return;
-            case ts.SyntaxKind.FunctionDeclaration:
-            case ts.SyntaxKind.ArrowFunction:
-            case ts.SyntaxKind.FunctionExpression:
-                this.checkFunctionParameters(node, aCtx);
-                return;
-            case ts.SyntaxKind.CallExpression:
-                if (aCtx.opts.checkJargon !== false) {
-                    checkCallExpressionJargonHelper(
-                        node as ts.CallExpression,
-                        aCtx.sourceFile,
-                        aCtx,
-                    );
-                }
-                return;
-            default:
-                return;
+    private static readonly TYPE_DECL_KINDS = new Set<ts.SyntaxKind>([
+        ts.SyntaxKind.ClassDeclaration,
+        ts.SyntaxKind.InterfaceDeclaration,
+        ts.SyntaxKind.TypeAliasDeclaration,
+        ts.SyntaxKind.EnumDeclaration,
+    ]);
+
+    private static readonly MEMBER_DECL_KINDS = new Set<ts.SyntaxKind>([
+        ts.SyntaxKind.MethodDeclaration,
+        ts.SyntaxKind.PropertyDeclaration,
+    ]);
+
+    private static readonly FUNC_DECL_KINDS = new Set<ts.SyntaxKind>([
+        ts.SyntaxKind.FunctionDeclaration,
+        ts.SyntaxKind.ArrowFunction,
+        ts.SyntaxKind.FunctionExpression,
+    ]);
+
+    private dispatchDeclarationAstNode(node: ts.Node, aCtx: AstNamingRunContext): void {
+        const kind = node.kind;
+        if (NamingAnalyzer.TYPE_DECL_KINDS.has(kind)) {
+            this.checkTypeDeclaration(node, aCtx);
+            return;
         }
+        // Object-literal property assignments are deliberately excluded: literal keys belong
+        // to external data contracts rather than camelCase class member governance.
+        if (NamingAnalyzer.MEMBER_DECL_KINDS.has(kind)) {
+            this.checkMemberDeclaration(node, aCtx);
+            return;
+        }
+        if (NamingAnalyzer.FUNC_DECL_KINDS.has(kind)) {
+            this.checkFunctionParameters(node, aCtx);
+        }
+    }
+
+    private dispatchAstNode(node: ts.Node, inLoopDepth: number, aCtx: AstNamingRunContext): void {
+        const kind = node.kind;
+        if (kind === ts.SyntaxKind.VariableStatement) {
+            this.checkVariableStatement(node as ts.VariableStatement, inLoopDepth, aCtx);
+            return;
+        }
+        if (kind === ts.SyntaxKind.CallExpression) {
+            if (aCtx.opts.checkJargon !== false) {
+                checkCallExpressionJargonHelper(node as ts.CallExpression, aCtx.sourceFile, aCtx);
+            }
+            return;
+        }
+        this.dispatchDeclarationAstNode(node, aCtx);
     }
 
     /**

@@ -183,7 +183,8 @@ export class HygieneAnalyzer implements Analyzer {
         if (opts.checkNaming !== false) {
             auditFileNaming(file, ctx, issues);
             if (file.endsWith('.py')) this.auditPythonNaming(content, file, ctx, issues);
-            if (isShellFile(file, content)) this.auditShellFunctionNaming(content, file, ctx, issues);
+            if (isShellFile(file, content))
+                this.auditShellFunctionNaming(content, file, ctx, issues);
         }
 
         this.auditLineHygiene({
@@ -207,16 +208,35 @@ export class HygieneAnalyzer implements Analyzer {
         return issues;
     }
 
+    private updateShellHeredoc(trimmed: string, state: { delimiter: string }): boolean {
+        if (state.delimiter !== '') {
+            if (trimmed === state.delimiter) {
+                state.delimiter = '';
+            }
+            return true;
+        }
+        if (trimmed === '' || trimmed.startsWith('#')) {
+            return true;
+        }
+        if (trimmed.indexOf('<<<') === -1) {
+            const hdMatch = REGEX.SHELL.HEREDOC_START.exec(trimmed);
+            if (hdMatch) {
+                state.delimiter = hdMatch[1];
+            }
+        }
+        return false;
+    }
+
+    private isInvalidBashFuncName(fnName: string | undefined): fnName is string {
+        return Boolean(
+            fnName && !BASH_KEYWORD_EXCLUSIONS.has(fnName) && !BASH_SNAKE_CASE_RE.test(fnName),
+        );
+    }
+
     /**
-     * Audit Python naming hygiene: builtin shadowing (HYG-BLT-001), single-letter names
-     * (HYG-SGL-001) and exception-variable naming (HYG-EXC-001).
+     * Audit Bash/Shell function naming conventions (HYG-NAM-001), skipping heredoc bodies.
      *
-     * Python-only guard (indentation-aware): a class-body assignment (a protocol field) is
-     * exempt from the builtin rule while a local assignment is not; `self`/`cls` and the
-     * protocol parameter names stay exempt, and docstring examples are never treated as live
-     * bindings.
-     *
-     * @param content - Raw Python source text.
+     * @param content - Raw shell script source text.
      * @param file - Normalized file path.
      * @param ctx - Analyzer context.
      * @param issues - Accumulator for emitted issues.
@@ -228,31 +248,14 @@ export class HygieneAnalyzer implements Analyzer {
         issues: Issue[],
     ): void {
         const lines = ctx.lines ?? content.split(/\r?\n/);
-        let inHeredoc = false;
-        let heredocDelimiter = '';
+        const heredocState = { delimiter: '' };
         for (let i = 0; i < lines.length; i++) {
             const trimmed = lines[i].trim();
-            if (inHeredoc) {
-                if (trimmed === heredocDelimiter) {
-                    inHeredoc = false;
-                    heredocDelimiter = '';
-                }
-                continue;
-            }
-            if (trimmed === '' || trimmed.startsWith('#')) continue;
-            if (!trimmed.includes('<<<')) {
-                const hdMatch = REGEX.SHELL.HEREDOC_START.exec(trimmed);
-                if (hdMatch) {
-                    inHeredoc = true;
-                    heredocDelimiter = hdMatch[1];
-                }
-            }
+            if (this.updateShellHeredoc(trimmed, heredocState)) continue;
             const fnMatch = BASH_FUNC_DEF_RE.exec(lines[i]);
             if (!fnMatch) continue;
             const fnName = fnMatch[1] || fnMatch[2];
-            if (!fnName || BASH_KEYWORD_EXCLUSIONS.has(fnName) || BASH_SNAKE_CASE_RE.test(fnName)) {
-                continue;
-            }
+            if (!this.isInvalidBashFuncName(fnName)) continue;
             issues.push(
                 this.makeHygieneIssue({
                     ctx,

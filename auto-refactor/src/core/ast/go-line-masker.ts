@@ -92,6 +92,75 @@ function formatMaskedLiteral(quote: string, span: number, closed: boolean): stri
     return `${quote}${' '.repeat(Math.max(0, span - 2))}${closed ? quote : ''}`;
 }
 
+const QUOTE_CHARS = new Set(['"', "'", '`']);
+
+interface GoLineMaskCursor {
+    idx: number;
+    noStr: string;
+    withStr: string;
+    done: boolean;
+}
+
+function findBlockCommentClose(rawLine: string, openIdx: number): number {
+    const closeIdx = rawLine.indexOf(BLOCK_COMMENT_END, openIdx + 2);
+    return closeIdx === -1 ? -1 : closeIdx + 2;
+}
+
+function handleInlineBlockComment(
+    rawLine: string,
+    state: GoLineMaskState,
+    cursor: GoLineMaskCursor,
+): void {
+    const closeEnd = findBlockCommentClose(rawLine, cursor.idx);
+    if (closeEnd === -1) {
+        state.inBlockComment = true;
+        cursor.done = true;
+        return;
+    }
+    const spaces = ' '.repeat(closeEnd - cursor.idx);
+    cursor.noStr += spaces;
+    cursor.withStr += spaces;
+    cursor.idx = closeEnd;
+}
+
+function handleQuotedSegment(
+    rawLine: string,
+    quote: string,
+    state: GoLineMaskState,
+    cursor: GoLineMaskCursor,
+): void {
+    const scanned = scanQuotedLiteral(rawLine, cursor.idx, quote);
+    const span = scanned.endIdx - cursor.idx + 1;
+    cursor.withStr += rawLine.slice(cursor.idx, scanned.endIdx + 1);
+    cursor.noStr += formatMaskedLiteral(quote, span, scanned.closed);
+    if (quote === '`' && !scanned.closed) {
+        state.inRawString = true;
+        cursor.done = true;
+        return;
+    }
+    cursor.idx = scanned.endIdx + 1;
+}
+
+function stepGoMaskChar(rawLine: string, state: GoLineMaskState, cursor: GoLineMaskCursor): void {
+    const ch = rawLine[cursor.idx];
+    const next = rawLine[cursor.idx + 1];
+    if (ch === '/' && next === '/') {
+        cursor.done = true;
+        return;
+    }
+    if (ch === '/' && next === '*') {
+        handleInlineBlockComment(rawLine, state, cursor);
+        return;
+    }
+    if (QUOTE_CHARS.has(ch)) {
+        handleQuotedSegment(rawLine, ch, state, cursor);
+        return;
+    }
+    cursor.noStr += ch;
+    cursor.withStr += ch;
+    cursor.idx++;
+}
+
 /**
  * Strip comments and mask string/rune literals on a single Go source line while preserving offsets.
  *
@@ -103,45 +172,20 @@ export function maskGoLine(rawLine: string, state: GoLineMaskState): MaskedGoLin
     const resumed = resumeMultilineLexState(rawLine, state);
     if (resumed.earlyResult) return resumed.earlyResult;
 
-    let idx = resumed.startIdx;
-    let noStr = ' '.repeat(idx);
-    let withStr = ' '.repeat(idx);
-    while (idx < rawLine.length) {
-        const ch = rawLine[idx];
-        const next = rawLine[idx + 1];
-        if (ch === '/' && next === '/') break;
-        if (ch === '/' && next === '*') {
-            const closeIdx = rawLine.indexOf(BLOCK_COMMENT_END, idx + 2);
-            if (closeIdx === -1) {
-                state.inBlockComment = true;
-                break;
-            }
-            const span = closeIdx + 2 - idx;
-            noStr += ' '.repeat(span);
-            withStr += ' '.repeat(span);
-            idx = closeIdx + 2;
-            continue;
-        }
-        if (ch === '"' || ch === "'" || ch === '`') {
-            const scanned = scanQuotedLiteral(rawLine, idx, ch);
-            const span = scanned.endIdx - idx + 1;
-            withStr += rawLine.slice(idx, scanned.endIdx + 1);
-            noStr += formatMaskedLiteral(ch, span, scanned.closed);
-            if (ch === '`' && !scanned.closed) {
-                state.inRawString = true;
-                break;
-            }
-            idx = scanned.endIdx + 1;
-            continue;
-        }
-        noStr += ch;
-        withStr += ch;
-        idx++;
+    const padding = ' '.repeat(resumed.startIdx);
+    const cursor: GoLineMaskCursor = {
+        idx: resumed.startIdx,
+        noStr: padding,
+        withStr: padding,
+        done: false,
+    };
+    while (cursor.idx < rawLine.length && !cursor.done) {
+        stepGoMaskChar(rawLine, state, cursor);
     }
 
-    const trimmedWithStr = withStr.trim();
+    const trimmedWithStr = cursor.withStr.trim();
     return {
-        codeNoStrings: noStr,
+        codeNoStrings: cursor.noStr,
         codeWithStrings: trimmedWithStr,
         isCommentOnly: trimmedWithStr.length === 0,
     };

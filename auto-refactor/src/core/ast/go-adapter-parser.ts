@@ -21,7 +21,6 @@ import { maskGoLine } from './go-line-masker';
 
 const MIN_SIGNIFICANT_STRING_LENGTH = 3;
 const KEYWORD_STRUCT = 'struct';
-const BLOCK_COMMENT_END = '*/';
 const EMPTY_NUMERIC_POSITION_SET: ReadonlySet<number> = Object.freeze(new Set<number>());
 
 const CALL_KEYWORD_EXCLUSIONS = new Set([
@@ -644,11 +643,7 @@ function popScopeFrame(ctx: ParseContext, lineNum: number, colEnd: number): void
     syncScopeFlags(ctx);
 }
 
-function pushScopeFrame(
-    lineCtx: GoLineContext,
-    openCol: number,
-    colEnd: number,
-): void {
+function pushScopeFrame(lineCtx: GoLineContext, openCol: number, colEnd: number): void {
     const { ctx, children, lineNum } = lineCtx;
     const owner = lineCtx.pendingOwner ?? ctx.pendingOwner ?? null;
     lineCtx.pendingOwner = null;
@@ -706,6 +701,11 @@ function consumeLeadingClosers(
     return { codeNoStr: curNoStr, codeWithStr: curWithStr };
 }
 
+function findClosingBraceIndex(codeOnly: string, openIdx: number): number {
+    if (openIdx + 1 >= codeOnly.length) return -1;
+    return codeOnly.indexOf(CLOSE_BRACE, openIdx + 1);
+}
+
 /**
  * Process `{` and `}` characters left-to-right on a masked code segment, maintaining scopeStack
  * and updating `end` line numbers on closed blocks and owners.
@@ -724,7 +724,7 @@ function trackBracesInLine(lineCtx: GoLineContext): void {
                 EMPTY_TYPE_LITERAL_RE.test(codeOnly.slice(0, i)) &&
                 tailTrimmed.startsWith(CLOSE_BRACE)
             ) {
-                i = codeOnly.indexOf(CLOSE_BRACE, i + 1) + 1;
+                i = findClosingBraceIndex(codeOnly, i) + 1;
                 continue;
             }
             pushScopeFrame(lineCtx, i + 1, colEnd);
@@ -772,8 +772,7 @@ function handleTypeOrFunc(lineCtx: GoLineContext): boolean {
         ctx.pendingOwner = null;
         typeNode.topLevel = ctx.braceDepth === 0;
         target.push(typeNode);
-        const typeKind: GoScopeKind =
-            typeNode.kind === NodeKind.Struct ? 'struct' : 'interface';
+        const typeKind: GoScopeKind = typeNode.kind === NodeKind.Struct ? 'struct' : 'interface';
         lineCtx.pendingOwner = { node: typeNode, kind: typeKind };
         trackBracesInLine(lineCtx);
         return true;
@@ -863,9 +862,7 @@ function handleControlFlowLine(lineCtx: GoLineContext): boolean {
     parseNamedLiterals(codeOnly, rawLine, lineNum, cfChildren);
 
     const cfMatch = /^\s*(switch|select)\b/.exec(codeOnly);
-    const cfKind: GoScopeKind = cfMatch
-        ? (cfMatch[1] as 'switch' | 'select')
-        : 'other';
+    const cfKind: GoScopeKind = cfMatch ? (cfMatch[1] as 'switch' | 'select') : 'other';
     lineCtx.pendingOwner = { node: cfNode, kind: cfKind };
     trackBracesInLine(lineCtx);
     return true;

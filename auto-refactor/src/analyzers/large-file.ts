@@ -37,7 +37,10 @@ import {
     type IntraFileZoneProfile,
 } from '../core/intelligence/zone-partitioner';
 import { isConstantDefinitionFile } from '../core/intelligence/constant-identity';
-import { evaluateTokenDensityBand, MIN_TAU_SAMPLE_ELOC } from '../core/intelligence/payload-density';
+import {
+    evaluateTokenDensityBand,
+    MIN_TAU_SAMPLE_ELOC,
+} from '../core/intelligence/payload-density';
 import { computeEffectiveCodeDensity } from '../core/scoring/effective-density';
 import {
     RULE_VOL_ELOC_001 as RULE_VOL_ELOC,
@@ -446,34 +449,40 @@ function isLineNonBlank(content: string, start: number, end: number): boolean {
     return false;
 }
 
-function resolveLineCounts(ctx: AnalyzerContext): { lines: number; nonBlankLines: number } {
-    if (ctx.lineStats) return ctx.lineStats;
-    if (ctx.lines) {
-        const rawLines = ctx.lines;
-        let nonBlankLines = 0;
-        for (let i = 0; i < rawLines.length; i++) {
-            if (isLineNonBlank(rawLines[i], 0, rawLines[i].length)) nonBlankLines++;
-        }
-        return { lines: rawLines.length, nonBlankLines };
+function countLinesFromArray(rawLines: readonly string[]): {
+    lines: number;
+    nonBlankLines: number;
+} {
+    let nonBlankLines = 0;
+    for (let i = 0; i < rawLines.length; i++) {
+        if (isLineNonBlank(rawLines[i], 0, rawLines[i].length)) nonBlankLines++;
     }
-    const content = ctx.content || '';
-    const len = content.length;
-    if (len === 0) return { lines: 1, nonBlankLines: 0 };
+    return { lines: rawLines.length, nonBlankLines };
+}
 
+function countLinesFromString(content: string): { lines: number; nonBlankLines: number } {
+    const len = content.length;
     let lines = 1;
     let nonBlankLines = 0;
     let lineStart = 0;
     for (let i = 0; i < len; i++) {
-        if (content.charCodeAt(i) === 10) {
-            const lineEnd = i > lineStart && content.charCodeAt(i - 1) === 13 ? i - 1 : i;
-            if (isLineNonBlank(content, lineStart, lineEnd)) nonBlankLines++;
-            lines++;
-            lineStart = i + 1;
-        }
+        if (content.charCodeAt(i) !== 10) continue;
+        const lineEnd = i > lineStart && content.charCodeAt(i - 1) === 13 ? i - 1 : i;
+        if (isLineNonBlank(content, lineStart, lineEnd)) nonBlankLines++;
+        lines++;
+        lineStart = i + 1;
     }
     const tailEnd = len > lineStart && content.charCodeAt(len - 1) === 13 ? len - 1 : len;
     if (isLineNonBlank(content, lineStart, tailEnd)) nonBlankLines++;
     return { lines, nonBlankLines };
+}
+
+function resolveLineCounts(ctx: AnalyzerContext): { lines: number; nonBlankLines: number } {
+    if (ctx.lineStats) return ctx.lineStats;
+    if (ctx.lines) return countLinesFromArray(ctx.lines);
+    const content = ctx.content || '';
+    if (content.length === 0) return { lines: 1, nonBlankLines: 0 };
+    return countLinesFromString(content);
 }
 
 function buildEvaluationContext(
@@ -493,7 +502,9 @@ function buildEvaluationContext(
         thresholds.effectiveLocWarn,
     );
     const isBenignConstant = isBenignConstantLibrary(ctx.filePath, content, metrics);
-    const hasRootChildren = Boolean(ctx.root && Array.isArray(ctx.root.children) && ctx.root.children.length > 0);
+    const hasRootChildren = Boolean(
+        ctx.root && Array.isArray(ctx.root.children) && ctx.root.children.length > 0,
+    );
     const canSkipZoneForEloc = !hasRootChildren && !EMBEDDED_TEST_HEADER_RE.test(content);
 
     let cachedZoneProfile: IntraFileZoneProfile | undefined;
@@ -539,14 +550,8 @@ function buildDetailPayload(
     reasons: string[],
     moduleNames: string[],
 ): Record<string, unknown> {
-    const {
-        metrics,
-        isBenignConstant,
-        thresholds,
-        density,
-        roleInference,
-        elasticEvaluation,
-    } = evalCtx;
+    const { metrics, isBenignConstant, thresholds, density, roleInference, elasticEvaluation } =
+        evalCtx;
     const detailPayload: Record<string, unknown> = {
         file: metrics.file,
         lines: metrics.lines,

@@ -291,6 +291,23 @@ function shouldRunSubAudit(
     return level === AUDIT_LEVEL.STANDARD || level === AUDIT_LEVEL.STRICT;
 }
 
+function hasBacktickToggle(line: string): boolean {
+    return line.indexOf('`') !== -1 && countUnescapedBackticks(line) % 2 === 1;
+}
+
+interface SinglePassState {
+    inTemplateLiteral: boolean;
+    inTriple: typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null;
+    readonly isRust: boolean;
+    readonly lineFlags: AnalyzerContext['lineFlags'];
+    readonly recentCommentLines: Array<{ line: number; text: string }>;
+    readonly lineState: { hadBlankLineSinceComment: boolean };
+    readonly publicApiParams: PublicApiLineParams;
+    readonly lineScanCtx: LineScanContext;
+    readonly state: FileAuditState;
+    readonly hygieneState: FileAuditState;
+}
+
 /**
  * Self-referential analyzer enforcing comment, header, and public API documentation contracts.
  */
@@ -299,6 +316,33 @@ export class CommentAnalyzer implements Analyzer {
 
     public resetState(): void {
         // Stateless line analyzer - safe for pool reuse
+    }
+
+    private runPostPassSubAudits(
+        content: string,
+        opts: CommentOptions,
+        level: CommentLevel,
+        ctx: AnalyzerContext,
+        issues: Issue[],
+    ): void {
+        const issueFactory: IssueFactory = (...args) =>
+            this.createIssue(args[0], args[1], {
+                rule: args[2],
+                message: args[3],
+                severity: args[4],
+                detail: args[5] || {},
+                suggestion: args[6],
+            });
+
+        if (shouldRunSubAudit(opts.enableLanguageGovernance, level)) {
+            auditCommentLanguage(content, opts, ctx, issues, issueFactory);
+        }
+        if (shouldRunSubAudit(opts.enableDensityGovernance, level)) {
+            auditCommentDensity(content, ctx, issues, issueFactory);
+        }
+        if (shouldRunSubAudit(opts.enableSemanticDutyCheck, level, true)) {
+            auditCommentSemanticDuty(content, ctx, issues, issueFactory);
+        }
     }
 
     analyze(
@@ -328,25 +372,7 @@ export class CommentAnalyzer implements Analyzer {
 
         this.auditFileHeader(content, len, state);
         this.auditLinesSinglePass(lines, content, state);
-
-        const issueFactory: IssueFactory = (...args) =>
-            this.createIssue(args[0], args[1], {
-                rule: args[2],
-                message: args[3],
-                severity: args[4],
-                detail: args[5] || {},
-                suggestion: args[6],
-            });
-
-        if (shouldRunSubAudit(opts.enableLanguageGovernance, level)) {
-            auditCommentLanguage(content, opts, ctx, issues, issueFactory);
-        }
-        if (shouldRunSubAudit(opts.enableDensityGovernance, level)) {
-            auditCommentDensity(content, ctx, issues, issueFactory);
-        }
-        if (shouldRunSubAudit(opts.enableSemanticDutyCheck, level, true)) {
-            auditCommentSemanticDuty(content, ctx, issues, issueFactory);
-        }
+        this.runPostPassSubAudits(content, opts, level, ctx, issues);
 
         return issues;
     }
@@ -363,9 +389,48 @@ export class CommentAnalyzer implements Analyzer {
             rawLine.length > 0 && rawLine.charCodeAt(rawLine.length - 1) === CHAR_CODE_CR
                 ? rawLine.slice(0, -1)
                 : rawLine;
-        const trimmed =
-            flags !== undefined && (flags & LINE_FLAG_BLANK) !== 0 ? '' : line.trim();
+        const trimmed = flags !== undefined && (flags & LINE_FLAG_BLANK) !== 0 ? '' : line.trim();
         return { line, trimmed };
+    }
+
+    private processSinglePassLine(rawLine: string, lineIdx: number, pass: SinglePassState): void {
+        const flags = pass.lineFlags ? pass.lineFlags[lineIdx] : undefined;
+        const { line, trimmed } = this.normalizeSinglePassLine(rawLine, flags);
+
+        const isCode = this.collectRecentComments(
+            trimmed,
+            lineIdx,
+            pass.recentCommentLines,
+            pass.lineState,
+        );
+        const wasInTemplate = pass.inTemplateLiteral;
+        if (hasBacktickToggle(line)) {
+            pass.inTemplateLiteral = !pass.inTemplateLiteral;
+        }
+        if (isCode && !wasInTemplate) {
+            pass.publicApiParams.trimmed = trimmed;
+            pass.publicApiParams.lineIdx = lineIdx;
+            pass.publicApiParams.hadBlankLineSinceComment = pass.lineState.hadBlankLineSinceComment;
+            this.processPublicApiLine(pass.publicApiParams, pass.state);
+            pass.recentCommentLines.length = 0;
+            pass.lineState.hadBlankLineSinceComment = false;
+        }
+
+        if (flags === undefined || (flags & LINE_FLAG_HAS_NON_ASCII) !== 0) {
+            this.checkMojibake(line, lineIdx, pass.hygieneState);
+        }
+
+        const insideTriple = pass.inTriple !== null;
+        pass.inTriple = this.stepTripleQuoteState(trimmed, line, pass.inTriple);
+
+        if (!this.isCommentLine(trimmed, insideTriple, pass.isRust)) {
+            return;
+        }
+
+        pass.lineScanCtx.line = line;
+        pass.lineScanCtx.trimmed = trimmed;
+        pass.lineScanCtx.lineIdx = lineIdx;
+        this.scanCommentLine(pass.lineScanCtx, pass.hygieneState, pass.isRust);
     }
 
     private auditLinesSinglePass(
@@ -374,83 +439,51 @@ export class CommentAnalyzer implements Analyzer {
         state: FileAuditState,
     ): void {
         const lineCount = lines.length;
-        const isRust = state.file.endsWith('.rs');
-        const lineFlags = state.ctx.lineFlags;
         const directiveRe = buildDirectiveRe(state.opts.directiveTokens);
         const shouldCheckTerminology =
-            !isExemptCommentTerminologyPath(state.file) &&
-            hasDefaultTerminologyCandidate(content);
+            !isExemptCommentTerminologyPath(state.file) && hasDefaultTerminologyCandidate(content);
         const shortLines: number[] = [];
         const longLines: number[] = [];
         const hygieneIssues: Issue[] = [];
-        const hygieneState: FileAuditState = {
-            file: state.file,
-            level: state.level,
-            opts: state.opts,
-            ctx: state.ctx,
-            issues: hygieneIssues,
-        };
         const recentCommentLines: Array<{ line: number; text: string }> = [];
         const lineState = { hadBlankLineSinceComment: false };
-        const publicApiParams: PublicApiLineParams = {
-            lines,
-            trimmed: '',
-            lineIdx: 0,
-            recentCommentLines,
-            hadBlankLineSinceComment: false,
-        };
-        const lineScanCtx: LineScanContext = {
-            line: '',
-            trimmed: '',
-            lineIdx: 0,
-            lineCount,
-            directiveRe,
-            shortLines,
-            longLines,
-            shouldCheckTerminology,
-        };
 
-        let inTemplateLiteral = false;
-        let inTriple: typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null = null;
+        const pass: SinglePassState = {
+            inTemplateLiteral: false,
+            inTriple: null,
+            isRust: state.file.endsWith('.rs'),
+            lineFlags: state.ctx.lineFlags,
+            recentCommentLines,
+            lineState,
+            publicApiParams: {
+                lines,
+                trimmed: '',
+                lineIdx: 0,
+                recentCommentLines,
+                hadBlankLineSinceComment: false,
+            },
+            lineScanCtx: {
+                line: '',
+                trimmed: '',
+                lineIdx: 0,
+                lineCount,
+                directiveRe,
+                shortLines,
+                longLines,
+                shouldCheckTerminology,
+            },
+            state,
+            hygieneState: {
+                file: state.file,
+                level: state.level,
+                opts: state.opts,
+                ctx: state.ctx,
+                issues: hygieneIssues,
+            },
+        };
 
         for (let lineIdx = 0; lineIdx < lineCount; lineIdx++) {
-            const flags = lineFlags ? lineFlags[lineIdx] : undefined;
-            const { line, trimmed } = this.normalizeSinglePassLine(lines[lineIdx], flags);
-
-            const isCode = this.collectRecentComments(
-                trimmed,
-                lineIdx,
-                recentCommentLines,
-                lineState,
-            );
-            const wasInTemplate = inTemplateLiteral;
-            if (line.indexOf('`') !== -1 && countUnescapedBackticks(line) % 2 === 1) {
-                inTemplateLiteral = !inTemplateLiteral;
-            }
-            if (isCode && !wasInTemplate) {
-                publicApiParams.trimmed = trimmed;
-                publicApiParams.lineIdx = lineIdx;
-                publicApiParams.hadBlankLineSinceComment = lineState.hadBlankLineSinceComment;
-                this.processPublicApiLine(publicApiParams, state);
-                recentCommentLines.length = 0;
-                lineState.hadBlankLineSinceComment = false;
-            }
-
-            if (flags === undefined || (flags & LINE_FLAG_HAS_NON_ASCII) !== 0) {
-                this.checkMojibake(line, lineIdx, hygieneState);
-            }
-
-            const insideTriple = inTriple !== null;
-            inTriple = this.stepTripleQuoteState(trimmed, line, inTriple);
-
-            if (!this.isCommentLine(trimmed, insideTriple, isRust)) {
-                continue;
-            }
-
-            lineScanCtx.line = line;
-            lineScanCtx.trimmed = trimmed;
-            lineScanCtx.lineIdx = lineIdx;
-            this.scanCommentLine(lineScanCtx, hygieneState, isRust);
+            this.processSinglePassLine(lines[lineIdx], lineIdx, pass);
         }
 
         if (hygieneIssues.length > 0) {
