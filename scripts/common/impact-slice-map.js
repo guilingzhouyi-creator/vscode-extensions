@@ -274,7 +274,7 @@ function buildAutoImpactTestCommand(testSuites, changedPaths = []) {
   }
   const hasCodeChanges = changedPaths.some(p => /\.(ts|js|rs|py|gd)$/.test(p));
   if (hasCodeChanges) {
-    parts.push('node scripts/gate-self-slice.js');
+    parts.push('node dist/index.js self-gate slice');
   }
   if (parts.length === 0) {
     return 'echo "impact slice: no auto-refactor test target affected"';

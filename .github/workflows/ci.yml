@@ -205,7 +205,7 @@ jobs:
       - name: Shell syntax check
         run: |
           set -euo pipefail
-          for f in scripts/sh/*.sh; do bash -n "$f"; done
+          for f in scripts/sh/*.sh auto-refactor/scripts/sh/*.sh; do bash -n "$f"; done
 
       - name: Install TypeScript for AST slice gate
         run: npm ci --prefix auto-refactor --legacy-peer-deps --ignore-scripts
@@ -702,13 +702,24 @@ jobs:
 
       - name: Build native addon
         if: steps.scope.outputs.run == 'true'
-        working-directory: auto-refactor
-        run: npm run build:native
+        run: bash auto-refactor/scripts/sh/build-native.sh
+
+      - name: Rust gate (clippy + rustfmt + workspace tests)
+        if: steps.scope.outputs.run == 'true'
+        run: bash auto-refactor/scripts/sh/gate-rust.sh
 
       - name: Gate (format + lint + strict comments + full test suite)
         if: steps.scope.outputs.run == 'true'
         working-directory: auto-refactor
-        run: npm run gate
+        run: |
+          npm run build
+          npm run format:check
+          npm run lint
+          node dist/index.js self-gate comments
+          npm run gate:redundancy
+          node dist/index.js self-gate self
+          npm run self-test
+          npm run test:no-build
 
   # ─── fractal-git 核心引擎门禁（Rust 10大微 Crate 回归套件）───
   fractal-git:

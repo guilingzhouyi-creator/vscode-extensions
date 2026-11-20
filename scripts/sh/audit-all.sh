@@ -227,19 +227,28 @@ else
 fi
 
 if [[ "$FAST_MODE" -eq 0 && "$STATUS_AR" == "PASS" ]]; then
-    for ar_gate_script in "scripts/gate-self.js" "scripts/gate-comments.js" "scripts/gate-rust.js"; do
+    for ar_subcmd in "self" "comments"; do
         [[ "$STATUS_AR" != "PASS" ]] && break
         CODE_GATE_AR=0
-        (cd auto-refactor && "$NODE_BIN" "$ar_gate_script") >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
+        (cd auto-refactor && "$NODE_BIN" dist/index.js self-gate "$ar_subcmd") >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
         if [[ "$CODE_GATE_AR" -ne 0 ]]; then
             STATUS_AR="BLOCK"
             FAILED=1
             cat "$LOG_AR_SELF" >> "$LOG_AR"
         fi
     done
+    if [[ "$STATUS_AR" == "PASS" ]]; then
+        CODE_GATE_AR=0
+        bash auto-refactor/scripts/sh/gate-rust.sh >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
+        if [[ "$CODE_GATE_AR" -ne 0 ]]; then
+            STATUS_AR="BLOCK"
+            FAILED=1
+            cat "$LOG_AR_SELF" >> "$LOG_AR"
+        fi
+    fi
 elif [[ "$FAST_MODE" -eq 1 && "$STATUS_AR" == "PASS" ]]; then
     CODE_GATE_AR=0
-    (cd auto-refactor && "$NODE_BIN" scripts/gate-self-slice.js) >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
+    (cd auto-refactor && "$NODE_BIN" dist/index.js self-gate slice) >"$LOG_AR_SELF" 2>&1 || CODE_GATE_AR=$?
     if [[ "$CODE_GATE_AR" -ne 0 ]]; then
         STATUS_AR="BLOCK"
         FAILED=1

@@ -779,7 +779,7 @@ check(
     const psCompileMatch = /\$hasArCompile\s*=.*-match\s+"([^"]+)"/.exec(psSrc);
     const psCratesMatch = /\$hasArCrates\s*=.*-match\s+"([^"]+)"/.exec(psSrc);
     if (!shCompileMatch || !shCratesMatch || !psCompileMatch || !psCratesMatch) return false;
-    const probeFiles = ['auto-refactor/crates/ops-mask/src/lib.rs', 'auto-refactor/crates/Cargo.toml'];
+    const probeFiles = ['auto-refactor/crates/ops-diff/src/lib.rs', 'auto-refactor/crates/Cargo.toml'];
     const patterns = [shCompileMatch[1], shCratesMatch[1], psCompileMatch[1], psCratesMatch[1]].map(
       (raw) => new RegExp(raw),
     );
@@ -811,7 +811,7 @@ check(
     if (!fs.existsSync(vitestEntry)) return true;
     const probe = spawnSync(
       process.execPath,
-      [vitestEntry, 'related', 'scripts/gate-self.js', '--run', '--passWithNoTests=false'],
+      [vitestEntry, 'related', 'scripts/run-self-audit.js', '--run', '--passWithNoTests=false'],
       { cwd: path.join(REPO_ROOT_DIR, 'auto-refactor'), encoding: 'utf8' },
     );
     return probe.status !== 0;

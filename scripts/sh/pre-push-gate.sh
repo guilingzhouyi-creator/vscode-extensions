@@ -425,22 +425,12 @@ fi
 # --- auto-refactor 引擎全量门禁与回归套件 ---
 if [[ "$RUN_AR" -eq 1 ]]; then
     # 每个步骤由 run_gate_step 自行产出 PASS/BLOCK：聚合判定会让「哪一步失败」丢失。
-    AR_STEPS=(
-        "ENGINE-RUST-08|scripts/gate-rust.js"
-        "ENGINE-BUILD-09|run build"
-        "ENGINE-FACADE-10|scripts/validate-facade-governance.js"
-        "ENGINE-SELF-11|scripts/gate-self.js"
-        "ENGINE-TESTS-12|scripts/test-parallel.js"
-    )
     AR_FAIL=0
-    for spec in "${AR_STEPS[@]}"; do
-        IFS='|' read -r ar_id ar_cmd <<< "$spec"
-        if [[ "$ar_cmd" == "run build" ]]; then
-            run_gate_step "$ar_id" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run build || AR_FAIL=1
-        else
-            run_gate_step "$ar_id" "$ROOT_DIR/auto-refactor" "$NODE_BIN" "$ar_cmd" || AR_FAIL=1
-        fi
-    done
+    run_gate_step "ENGINE-RUST-08" "$ROOT_DIR" bash auto-refactor/scripts/sh/gate-rust.sh || AR_FAIL=1
+    run_gate_step "ENGINE-BUILD-09" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run build || AR_FAIL=1
+    run_gate_step "ENGINE-FACADE-10" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/validate-facade-governance.js || AR_FAIL=1
+    run_gate_step "ENGINE-SELF-11" "$ROOT_DIR/auto-refactor" "$NODE_BIN" dist/index.js self-gate self || AR_FAIL=1
+    run_gate_step "ENGINE-TESTS-12" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/test-parallel.js || AR_FAIL=1
     if [[ "$AR_FAIL" -ne 0 ]]; then
         FAILED=1
     fi
@@ -603,7 +593,7 @@ fi
 if [[ "$RUN_AR" -eq 1 ]]; then
     run_gate_step "ENGINE-FORMAT-42" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run format:check || FAILED=1
     run_gate_step "ENGINE-LINT-43" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run lint || FAILED=1
-    run_gate_step "ENGINE-COMMENTS-44" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/gate-comments.js || FAILED=1
+    run_gate_step "ENGINE-COMMENTS-44" "$ROOT_DIR/auto-refactor" "$NODE_BIN" dist/index.js self-gate comments || FAILED=1
     run_gate_step "ENGINE-REDUNDANCY-45" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/validate-redundancy-governance.js || FAILED=1
 else
     write_step_verdict "ENGINE-FORMAT-42" SKIP "auto-refactor 未受影响"

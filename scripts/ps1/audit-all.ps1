@@ -233,18 +233,22 @@ if (-not $Json -and -not $Agent -and (Test-Path $logFgOut) -and $statusFg -eq "P
 }
 
 if (-not $Fast -and $statusAr -eq "PASS") {
-    foreach ($arGateScript in @("scripts/gate-self.js", "scripts/gate-comments.js", "scripts/gate-rust.js")) {
+    $arGateSpecs = @(
+        @{ Name = "auto-refactor self-gate self"; File = $nodeCmd; Args = @("dist/index.js", "self-gate", "self"); WorkDir = $autoRefactorDir; Timeout = 90 },
+        @{ Name = "auto-refactor self-gate comments"; File = $nodeCmd; Args = @("dist/index.js", "self-gate", "comments"); WorkDir = $autoRefactorDir; Timeout = 90 },
+        @{ Name = "auto-refactor gate-rust"; File = "pwsh"; Args = @("-NoProfile", "-File", "auto-refactor/scripts/ps1/gate-rust.ps1"); WorkDir = $repoRoot; Timeout = 180 }
+    )
+    foreach ($arSpec in $arGateSpecs) {
         if ($statusAr -ne "PASS") { break }
-        $arGateTimeout = if ($arGateScript -eq "scripts/gate-rust.js") { 180 } else { 90 }
-        $procArGate = Start-Process -FilePath $nodeCmd -ArgumentList @($arGateScript) -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArSelfOut -RedirectStandardError $logArSelfErr -PassThru
-        $arGateClean = Wait-ProcessWithTimeout -Process $procArGate -TimeoutSeconds $arGateTimeout -ProcessName "auto-refactor $arGateScript" -LogFiles @($logArSelfOut, $logArSelfErr)
+        $procArGate = Start-Process -FilePath $arSpec.File -ArgumentList $arSpec.Args -WorkingDirectory $arSpec.WorkDir -RedirectStandardOutput $logArSelfOut -RedirectStandardError $logArSelfErr -PassThru
+        $arGateClean = Wait-ProcessWithTimeout -Process $procArGate -TimeoutSeconds $arSpec.Timeout -ProcessName $arSpec.Name -LogFiles @($logArSelfOut, $logArSelfErr)
         if (-not $arGateClean -or $procArGate.ExitCode -ne 0) {
             $statusAr = "BLOCK"
         }
     }
 } elseif ($Fast -and $statusAr -eq "PASS") {
-    $procArSlice = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/gate-self-slice.js") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArSelfOut -RedirectStandardError $logArSelfErr -PassThru
-    $arSliceClean = Wait-ProcessWithTimeout -Process $procArSlice -TimeoutSeconds 60 -ProcessName "auto-refactor scripts/gate-self-slice.js" -LogFiles @($logArSelfOut, $logArSelfErr)
+    $procArSlice = Start-Process -FilePath $nodeCmd -ArgumentList @("dist/index.js", "self-gate", "slice") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArSelfOut -RedirectStandardError $logArSelfErr -PassThru
+    $arSliceClean = Wait-ProcessWithTimeout -Process $procArSlice -TimeoutSeconds 60 -ProcessName "auto-refactor self-gate slice" -LogFiles @($logArSelfOut, $logArSelfErr)
     if (-not $arSliceClean -or $procArSlice.ExitCode -ne 0) {
         $statusAr = "BLOCK"
     }

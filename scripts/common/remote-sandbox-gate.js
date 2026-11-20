@@ -67,7 +67,7 @@ const SLICE_DEFINITIONS = Object.freeze({
     commands: [
       '[ -f auto-refactor/dist/index.js ] || (cd auto-refactor && npm run build)',
       '(cd auto-refactor && npx vitest run tests/unit)',
-      '(cd auto-refactor && node scripts/gate-self.js)'
+      '(cd auto-refactor && node dist/index.js self-gate self)'
     ]
   }),
   webgames: Object.freeze({
