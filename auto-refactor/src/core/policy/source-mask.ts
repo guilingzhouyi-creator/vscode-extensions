@@ -46,6 +46,9 @@ export interface SourceMaskConfig {
 }
 
 import { sharedMemoryGovernor, CacheEvictionTier } from '../memory/memory-governor';
+import { defaultLanguageRegistry } from '../ast/language-registry';
+
+const RUNTIME_MASK_PRESETS = new Map<string, SourceMaskConfig>();
 
 /** Bitmask flag indicating a line is completely blank (whitespace only). */
 export const LINE_FLAG_BLANK = 1 << 0;
@@ -203,26 +206,10 @@ const DEFAULT_MASK: SourceMaskConfig = buildMaskConfig({
     hasMultilineTemplates: true,
 });
 
-/** File extension to canonical language id, for callers that only have a path. */
-const EXTENSION_LANGUAGE: Record<string, string> = {
-    '.ts': MASK_LANGUAGES.TYPESCRIPT,
-    '.tsx': MASK_LANGUAGES.TYPESCRIPT,
+/** Additional mask-only extensions not backed by a dedicated AST language spec. */
+const EXTRA_EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
     '.mts': MASK_LANGUAGES.TYPESCRIPT,
     '.cts': MASK_LANGUAGES.TYPESCRIPT,
-    '.js': MASK_LANGUAGES.JAVASCRIPT,
-    '.jsx': MASK_LANGUAGES.JAVASCRIPT,
-    '.mjs': MASK_LANGUAGES.JAVASCRIPT,
-    '.cjs': MASK_LANGUAGES.JAVASCRIPT,
-    '.py': MASK_LANGUAGES.PYTHON,
-    '.gd': MASK_LANGUAGES.GDSCRIPT,
-    '.rs': MASK_LANGUAGES.RUST,
-    '.go': MASK_LANGUAGES.GO,
-    '.sh': MASK_LANGUAGES.SHELL,
-    '.bash': MASK_LANGUAGES.SHELL,
-    '.zsh': MASK_LANGUAGES.SHELL,
-    '.ps1': MASK_LANGUAGES.POWERSHELL,
-    '.psm1': MASK_LANGUAGES.POWERSHELL,
-    '.psd1': MASK_LANGUAGES.POWERSHELL,
     '.html': MASK_LANGUAGES.JAVASCRIPT,
     '.htm': MASK_LANGUAGES.JAVASCRIPT,
     '.vue': MASK_LANGUAGES.TYPESCRIPT,
@@ -320,6 +307,35 @@ export function maskSourceText(content: string, config: SourceMaskConfig): Maske
     return { raw, masked };
 }
 
+function clearMaskMemo(): void {
+    lastMaskContent = null;
+    lastMaskPreset = null;
+    lastMaskedSource = null;
+}
+
+/**
+ * Register or override a runtime source-masking preset for a language id.
+ *
+ * @param languageId - Canonical language identifier (e.g. `'zig'`).
+ * @param config - Comment and literal masking syntax for that language.
+ */
+export function registerSourceMaskConfig(languageId: string, config: SourceMaskConfig): void {
+    RUNTIME_MASK_PRESETS.set(languageId, Object.freeze({ ...config }));
+    if (lastMaskPreset !== null) clearMaskMemo();
+}
+
+/**
+ * Remove a previously registered runtime source-masking preset.
+ *
+ * @param languageId - Canonical language identifier to unregister.
+ * @returns True if a runtime preset existed and was removed, false otherwise.
+ */
+export function unregisterSourceMaskConfig(languageId: string): boolean {
+    const removed = RUNTIME_MASK_PRESETS.delete(languageId);
+    if (removed && lastMaskPreset !== null) clearMaskMemo();
+    return removed;
+}
+
 /**
  * Resolve a file path to a canonical language id.
  *
@@ -330,7 +346,13 @@ export function getLanguageIdFromPath(filePath: string): string | null {
     const lower = filePath.replace(/\\/g, '/').toLowerCase();
     const slash = lower.lastIndexOf('/');
     const dot = lower.lastIndexOf('.');
-    return dot <= slash ? null : (EXTENSION_LANGUAGE[lower.slice(dot)] ?? null);
+    if (dot <= slash) return null;
+    const ext = lower.slice(dot);
+    return (
+        defaultLanguageRegistry.getMaskLanguageForExtension(ext) ??
+        EXTRA_EXTENSION_LANGUAGE[ext] ??
+        null
+    );
 }
 
 /**
@@ -340,7 +362,8 @@ export function getLanguageIdFromPath(filePath: string): string | null {
  * @returns The preset for that language, or the C-family default.
  */
 export function maskPresetForLanguage(languageId: string | null | undefined): SourceMaskConfig {
-    return languageId ? (SOURCE_MASK_PRESETS[languageId] ?? DEFAULT_MASK) : DEFAULT_MASK;
+    if (!languageId) return DEFAULT_MASK;
+    return RUNTIME_MASK_PRESETS.get(languageId) ?? SOURCE_MASK_PRESETS[languageId] ?? DEFAULT_MASK;
 }
 
 let lastMaskContent: string | null = null;
@@ -350,11 +373,7 @@ let lastMaskedSource: MaskedSource | null = null;
 sharedMemoryGovernor.register({
     name: 'SourceMask.lastMaskedSource',
     tier: CacheEvictionTier.Ephemeral,
-    clear: () => {
-        lastMaskContent = null;
-        lastMaskPreset = null;
-        lastMaskedSource = null;
-    },
+    clear: clearMaskMemo,
     getSize: () => (lastMaskedSource ? 1 : 0),
 });
 

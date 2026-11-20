@@ -18,6 +18,7 @@
 import * as path from 'path';
 import type { LanguageAdapter } from './multilang';
 import type { ParserKind } from '../types';
+import { defaultLanguageRegistry } from './language-registry';
 
 const ADAPTER_ID_OXC = 'oxc';
 const LEGACY_PARSER_TYPESCRIPT = 'typescript';
@@ -35,36 +36,17 @@ const ADAPTER_ID_YAML = 'yaml';
 const ADAPTER_ID_SHELL = 'shell';
 
 /**
- * Extension -> built-in adapter id.
+ * Extension -> built-in adapter id derived from the single-source `defaultLanguageRegistry`.
  *
  * Resolving an extension through this table keeps a scan from CONSTRUCTING every adapter just to
  * learn which one claims the file: construction order used to load the TypeScript compiler and
  * tree-sitter even for a Python-only scan. The table is asserted against each adapter's own
  * `extensions` list by scripts/validate-language-support.js, so it cannot drift silently; anything
- * not listed here (including runtime-registered adapters) takes the historical
- * construction-order path.
+ * not listed here (including runtime-registered adapters) takes the registry or construction-order
+ * path.
  */
-export const EXTENSION_ADAPTER_IDS: Readonly<Record<string, string>> = {
-    '.ts': ADAPTER_ID_OXC,
-    '.tsx': ADAPTER_ID_OXC,
-    '.js': ADAPTER_ID_OXC,
-    '.jsx': ADAPTER_ID_OXC,
-    '.mjs': ADAPTER_ID_OXC,
-    '.cjs': ADAPTER_ID_OXC,
-    '.rs': 'rust',
-    '.gd': 'gdscript',
-    '.py': 'python',
-    '.md': ADAPTER_ID_MARKDOWN,
-    '.go': ADAPTER_ID_GO,
-    '.yml': ADAPTER_ID_YAML,
-    '.yaml': ADAPTER_ID_YAML,
-    '.sh': ADAPTER_ID_SHELL,
-    '.bash': ADAPTER_ID_SHELL,
-    '.zsh': ADAPTER_ID_SHELL,
-    '.ps1': ADAPTER_ID_SHELL,
-    '.psm1': ADAPTER_ID_SHELL,
-    '.psd1': ADAPTER_ID_SHELL,
-};
+export const EXTENSION_ADAPTER_IDS: Readonly<Record<string, string>> =
+    defaultLanguageRegistry.buildExtensionAdapterMap();
 
 const cache: Record<string, LanguageAdapter> = {};
 const registered: Record<string, LanguageAdapter> = {};
@@ -146,14 +128,15 @@ export function registerAdapter(adapter: LanguageAdapter): void {
  */
 export function adapterFor(filePath: string, parser: ParserKind = 'oxc'): LanguageAdapter {
     const ext = path.extname(filePath).toLowerCase();
+    const known =
+        defaultLanguageRegistry.getAdapterIdForExtension(ext) ?? EXTENSION_ADAPTER_IDS[ext];
+    if (known && (registered[known] || factories[known])) {
+        const adapter = getAdapter(known);
+        if (adapterSupportsExtension(adapter, ext)) return adapter;
+    }
     if (parser === ADAPTER_ID_OXC || parser === LEGACY_PARSER_TYPESCRIPT) {
         const oxc = getAdapter(ADAPTER_ID_OXC);
         if (adapterSupportsExtension(oxc, ext)) return oxc;
-    }
-    const known = EXTENSION_ADAPTER_IDS[ext];
-    if (known && !registered[known]) {
-        const adapter = getAdapter(known);
-        if (adapterSupportsExtension(adapter, ext)) return adapter;
     }
     for (const adapterId of Object.keys(factories)) {
         const currentAdapter = getAdapter(adapterId);
@@ -178,15 +161,20 @@ export function adapterFor(filePath: string, parser: ParserKind = 'oxc'): Langua
  */
 export function hasAdapterFor(filePath: string, parser: ParserKind = 'oxc'): boolean {
     const ext = path.extname(filePath).toLowerCase();
+    const known =
+        defaultLanguageRegistry.getAdapterIdForExtension(ext) ?? EXTENSION_ADAPTER_IDS[ext];
+    if (
+        known &&
+        (registered[known] || factories[known]) &&
+        adapterSupportsExtension(getAdapter(known), ext)
+    ) {
+        return true;
+    }
     if (
         (parser === ADAPTER_ID_OXC || parser === LEGACY_PARSER_TYPESCRIPT) &&
         adapterSupportsExtension(getAdapter(ADAPTER_ID_OXC), ext)
     ) {
         return true;
-    }
-    const known = EXTENSION_ADAPTER_IDS[ext];
-    if (known && !registered[known]) {
-        if (adapterSupportsExtension(getAdapter(known), ext)) return true;
     }
     for (const adapterId of Object.keys(factories)) {
         if (adapterSupportsExtension(getAdapter(adapterId), ext)) return true;
