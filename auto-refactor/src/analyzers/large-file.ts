@@ -37,7 +37,7 @@ import {
     type IntraFileZoneProfile,
 } from '../core/intelligence/zone-partitioner';
 import { isConstantDefinitionFile } from '../core/intelligence/constant-identity';
-import { evaluateTokenDensityBand } from '../core/intelligence/payload-density';
+import { evaluateTokenDensityBand, MIN_TAU_SAMPLE_ELOC } from '../core/intelligence/payload-density';
 import { computeEffectiveCodeDensity } from '../core/scoring/effective-density';
 import {
     RULE_VOL_ELOC_001 as RULE_VOL_ELOC,
@@ -127,49 +127,60 @@ export interface AnalysisEvaluationContext {
     isBenignConstant: boolean;
 }
 
+const FIRST_WORD_RE = /^[a-z]+|^[A-Z]+/;
+const STRIP_COMMENTS_RE = /\/\*[\s\S]*?\*\/|\/\/.*/g;
+const EMBEDDED_TEST_HEADER_RE =
+    /(?:#\[cfg\(test\)\]|mod\s+tests\b|if\s+__name__\s*==\s*['"]__main__['"])/;
+
 function extractFirstWord(identifierName: string): string {
-    const matchedTokens = identifierName.match(/^[a-z]+|^[A-Z]+/) || [DEFAULT_MODULE_PREFIX];
-    return matchedTokens[0].toLowerCase();
+    const matchedTokens = FIRST_WORD_RE.exec(identifierName);
+    return matchedTokens ? matchedTokens[0].toLowerCase() : DEFAULT_MODULE_PREFIX;
 }
 
 function isBenignConstantLibrary(filePath: string, content: string, metrics: FileMetric): boolean {
-    if (!isConstantDefinitionFile(filePath, content)) return false;
     if (
         metrics.functions > MAX_BENIGN_CONSTANT_FUNCTIONS ||
         metrics.maxNestingDepth > MAX_BENIGN_CONSTANT_NESTING
     ) {
         return false;
     }
-    const strippedContent = content.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+    if (!isConstantDefinitionFile(filePath, content)) return false;
+    const strippedContent = content.replace(STRIP_COMMENTS_RE, '');
     return (
         countControlFlowBranches(strippedContent, MAX_BENIGN_BRANCHES + 1) <= MAX_BENIGN_BRANCHES
     );
 }
 
+interface InternalEvaluationContext extends AnalysisEvaluationContext {
+    readonly canSkipZoneForEloc?: boolean;
+    readonly resolveTokensPerEloc?: () => number | undefined;
+}
+
 function shouldExemptElastic(evalCtx: AnalysisEvaluationContext): boolean {
-    const { thresholds, density, zoneProfile, elasticEvaluation, metrics, isBenignConstant } =
-        evalCtx;
+    const { thresholds, density, elasticEvaluation, metrics, isBenignConstant } = evalCtx;
     if (isBenignConstant && metrics.lines <= MAX_BENIGN_CONSTANT_LINES) return true;
     if (!thresholds.enableElasticBudget && !density.isLowDensityDocumented) return false;
     const functionsWarnLimit = thresholds.fileFunctionsWarn || DEFAULT_FILE_LINES_WARN;
     if (
         density.effectiveCodeLines >= DENSE_COMPUTATION_LOC_THRESHOLD &&
-        zoneProfile.isDecoupled &&
-        metrics.functions < functionsWarnLimit * DECOUPLED_FUNCTION_MULTIPLIER
+        metrics.functions < functionsWarnLimit * DECOUPLED_FUNCTION_MULTIPLIER &&
+        evalCtx.zoneProfile.isDecoupled
     ) {
         return true;
     }
     return !elasticEvaluation.shouldFlagLargeFile && metrics.functions < functionsWarnLimit;
 }
 
-function getEvaluatedEffectiveLoc(
-    density: CodeDensityMetrics,
-    zoneProfile?: IntraFileZoneProfile,
-): number {
+function resolveEvaluatedEffectiveLoc(evalCtx: AnalysisEvaluationContext): number {
+    const internal = evalCtx as InternalEvaluationContext;
+    if (internal.canSkipZoneForEloc) {
+        return evalCtx.density ? evalCtx.density.effectiveCodeLines : 0;
+    }
+    const zoneProfile = evalCtx.zoneProfile;
     if (zoneProfile && typeof zoneProfile.productionEffectiveLoc === 'number') {
         return zoneProfile.productionEffectiveLoc;
     }
-    return density ? density.effectiveCodeLines : 0;
+    return evalCtx.density ? evalCtx.density.effectiveCodeLines : 0;
 }
 
 /**
@@ -208,7 +219,7 @@ function collectVolumeFindings(evalCtx: AnalysisEvaluationContext): VolumeFindin
  */
 function collectBudgetFindings(evalCtx: AnalysisEvaluationContext): VolumeFinding[] {
     const findings: VolumeFinding[] = [];
-    const eloc = getEvaluatedEffectiveLoc(evalCtx.density, evalCtx.zoneProfile);
+    const eloc = resolveEvaluatedEffectiveLoc(evalCtx);
     const totalLoc = evalCtx.metrics.lines;
     const { maxEloc, maxLoc } = resolveVolumeCaps(evalCtx);
     if (eloc > maxEloc) {
@@ -228,8 +239,14 @@ function collectBudgetFindings(evalCtx: AnalysisEvaluationContext): VolumeFindin
         });
     }
     if (isVolumeEnvelopeExempt(evalCtx)) return findings;
-    const tau = evaluateTokenDensityBand(evalCtx.metrics.tokensPerEloc, eloc);
-    if (tau !== null) findings.push(tau);
+    if (eloc >= MIN_TAU_SAMPLE_ELOC) {
+        const internal = evalCtx as InternalEvaluationContext;
+        const tokensPerEloc = internal.resolveTokensPerEloc
+            ? internal.resolveTokensPerEloc()
+            : evalCtx.metrics.tokensPerEloc;
+        const tau = evaluateTokenDensityBand(tokensPerEloc, eloc);
+        if (tau !== null) findings.push(tau);
+    }
     if (shouldExemptElastic(evalCtx)) return findings;
     const shape = evaluateShapeFindings(evalCtx, eloc, totalLoc);
     if (shape !== null) findings.push(shape);
@@ -246,15 +263,19 @@ function collectBudgetFindings(evalCtx: AnalysisEvaluationContext): VolumeFindin
  * @returns The breach description, or null when no fail band is crossed.
  */
 function checkFailThreshold(evalCtx: AnalysisEvaluationContext): string | null {
-    const { metrics, thresholds, density, zoneProfile } = evalCtx;
-    const effectiveLoc = getEvaluatedEffectiveLoc(density, zoneProfile);
+    const { metrics, thresholds } = evalCtx;
+    const effectiveLoc = resolveEvaluatedEffectiveLoc(evalCtx);
     if (thresholds.effectiveLocFail && effectiveLoc >= thresholds.effectiveLocFail) {
         return `effective LOC ${effectiveLoc} >= fail threshold ${thresholds.effectiveLocFail} (lines: ${metrics.lines})`;
     }
     if (thresholds.fileLinesFail && metrics.lines >= thresholds.fileLinesFail) {
         const testWarn = thresholds.fileLinesWarn || DEFAULT_FILE_LINES_WARN;
-        if (zoneProfile && zoneProfile.embeddedTestLines > 0 && effectiveLoc < testWarn) {
-            return null;
+        const internal = evalCtx as InternalEvaluationContext;
+        if (!internal.canSkipZoneForEloc) {
+            const zoneProfile = evalCtx.zoneProfile;
+            if (zoneProfile && zoneProfile.embeddedTestLines > 0 && effectiveLoc < testWarn) {
+                return null;
+            }
         }
         return `lines ${metrics.lines} >= fail threshold ${thresholds.fileLinesFail}`;
     }
@@ -268,14 +289,19 @@ function checkFailThreshold(evalCtx: AnalysisEvaluationContext): string | null {
  * @returns The band description, or null when no warning band was crossed.
  */
 function evaluateLocWarnReason(evalCtx: AnalysisEvaluationContext): string | null {
-    const { metrics, thresholds, density, zoneProfile } = evalCtx;
-    const effectiveLoc = getEvaluatedEffectiveLoc(density, zoneProfile);
+    const { metrics, thresholds } = evalCtx;
+    const effectiveLoc = resolveEvaluatedEffectiveLoc(evalCtx);
     if (thresholds.effectiveLocWarn && effectiveLoc >= thresholds.effectiveLocWarn) {
         return `effective LOC ${effectiveLoc} >= warn threshold ${thresholds.effectiveLocWarn} (raw lines: ${metrics.lines})`;
     }
     if (thresholds.fileLinesWarn && metrics.lines >= thresholds.fileLinesWarn) {
         const effWarn = thresholds.effectiveLocWarn || DEFAULT_FILE_LINES_WARN;
-        const skip = zoneProfile && zoneProfile.embeddedTestLines > 0 && effectiveLoc < effWarn;
+        const internal = evalCtx as InternalEvaluationContext;
+        const skip =
+            !internal.canSkipZoneForEloc &&
+            evalCtx.zoneProfile &&
+            evalCtx.zoneProfile.embeddedTestLines > 0 &&
+            effectiveLoc < effWarn;
         if (!skip) return `lines ${metrics.lines} >= warn threshold ${thresholds.fileLinesWarn}`;
     }
     return null;
@@ -310,10 +336,10 @@ function collectWarnReasons(evalCtx: AnalysisEvaluationContext): string[] {
     if (locReason) reasons.push(locReason);
     const fnReason = evaluateFunctionWarnReason(evalCtx.metrics, evalCtx.thresholds);
     if (fnReason) reasons.push(fnReason);
-    const { zoneProfile, thresholds } = evalCtx;
+    const { thresholds } = evalCtx;
     const elasticActive = thresholds.enableElasticBudget || thresholds.flagZonePartitioner;
-    if (reasons.length > 0 && !zoneProfile.isDecoupled && elasticActive) {
-        reasons.push(`high intra-file entanglement (EI: ${zoneProfile.entanglementIndex})`);
+    if (reasons.length > 0 && elasticActive && !evalCtx.zoneProfile.isDecoupled) {
+        reasons.push(`high intra-file entanglement (EI: ${evalCtx.zoneProfile.entanglementIndex})`);
     }
     return reasons;
 }
@@ -372,7 +398,7 @@ function buildSplitSuggestions(
     evalCtx: AnalysisEvaluationContext,
     moduleNames: string[],
 ): string[] {
-    const { metrics, density, zoneProfile, thresholds } = evalCtx;
+    const { metrics, density, thresholds } = evalCtx;
     const suggestions: string[] = [
         `Split into smaller modules by responsibility (current: ${metrics.lines} lines, ${density.effectiveCodeLines} effective LOC, ` +
             `${metrics.functions} functions, ${metrics.topLevelDeclarations} top-level declarations, ${metrics.exportedSymbols} exports, max nesting ${metrics.maxNestingDepth}).`,
@@ -384,11 +410,11 @@ function buildSplitSuggestions(
         );
     }
     if (
-        !zoneProfile.isDecoupled &&
-        (thresholds.enableElasticBudget || thresholds.flagZonePartitioner)
+        (thresholds.enableElasticBudget || thresholds.flagZonePartitioner) &&
+        !evalCtx.zoneProfile.isDecoupled
     ) {
         suggestions.push(
-            `Zone partitioner detected ${zoneProfile.segments.length} interleaved transitions between compute and gateway zones. ` +
+            `Zone partitioner detected ${evalCtx.zoneProfile.segments.length} interleaved transitions between compute and gateway zones. ` +
                 `Extract compute kernels into a dedicated internal submodule to reduce entanglement.`,
         );
     }
@@ -407,53 +433,104 @@ function isStdlibExempt(archetype: string | undefined, role: string, lines: numb
     return isStdlib && lines <= STDLIB_MAX_LINE_LIMIT && STDLIB_EXEMPT_ROLES.has(role);
 }
 
+function isLineNonBlank(content: string, start: number, end: number): boolean {
+    for (let i = start; i < end; i++) {
+        const code = content.charCodeAt(i);
+        if (code > 32) {
+            if (code >= 127) {
+                return content.slice(start, end).trim().length > 0;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 function resolveLineCounts(ctx: AnalyzerContext): { lines: number; nonBlankLines: number } {
     if (ctx.lineStats) return ctx.lineStats;
-    const rawLines = (ctx.content || '').split(/\r\n|\n/);
-    return {
-        lines: rawLines.length,
-        nonBlankLines: rawLines.filter((line) => line.trim().length > 0).length,
-    };
+    if (ctx.lines) {
+        const rawLines = ctx.lines;
+        let nonBlankLines = 0;
+        for (let i = 0; i < rawLines.length; i++) {
+            if (isLineNonBlank(rawLines[i], 0, rawLines[i].length)) nonBlankLines++;
+        }
+        return { lines: rawLines.length, nonBlankLines };
+    }
+    const content = ctx.content || '';
+    const len = content.length;
+    if (len === 0) return { lines: 1, nonBlankLines: 0 };
+
+    let lines = 1;
+    let nonBlankLines = 0;
+    let lineStart = 0;
+    for (let i = 0; i < len; i++) {
+        if (content.charCodeAt(i) === 10) {
+            const lineEnd = i > lineStart && content.charCodeAt(i - 1) === 13 ? i - 1 : i;
+            if (isLineNonBlank(content, lineStart, lineEnd)) nonBlankLines++;
+            lines++;
+            lineStart = i + 1;
+        }
+    }
+    const tailEnd = len > lineStart && content.charCodeAt(len - 1) === 13 ? len - 1 : len;
+    if (isLineNonBlank(content, lineStart, tailEnd)) nonBlankLines++;
+    return { lines, nonBlankLines };
 }
 
 function buildEvaluationContext(
     ctx: AnalyzerContext,
     metrics: FileMetric,
-): AnalysisEvaluationContext {
+    fileExt: string,
+    roleInference: FileRoleInferenceResult,
+): InternalEvaluationContext {
     const thresholds = (ctx.options || {}) as LargeFileThresholds;
     const ratioTarget = thresholds.densityRatioTarget ?? DEFAULT_DENSITY_RATIO_TARGET;
     const content = ctx.content || '';
     const density = analyzeCodeDensity(content, ctx.filePath);
-    const effDensity = content ? computeEffectiveCodeDensity(content) : null;
-    if (effDensity) {
-        metrics.tokensPerEloc = effDensity.tokensPerEloc;
-        metrics.effectiveDensity = effDensity.effectiveDensity;
-        metrics.tspr = effDensity.tspr;
-        metrics.por = effDensity.por;
-        metrics.columnDensity = effDensity.columnDensity;
-        metrics.compositeDensity = effDensity.compositeDensity;
-    }
-    const roleInference = inferFineGrainedFileRole(
-        ctx.filePath,
-        content.slice(0, ROLE_SAMPLE_CHAR_LIMIT),
-    );
     const elasticEvaluation = evaluateRoleElasticBudget(
         roleInference.role,
         density,
-        path.extname(ctx.filePath),
+        fileExt,
         thresholds.effectiveLocWarn,
     );
-    const zoneProfile = partitionFileZones(content, ctx.filePath, density, ctx.root);
     const isBenignConstant = isBenignConstantLibrary(ctx.filePath, content, metrics);
+    const hasRootChildren = Boolean(ctx.root && Array.isArray(ctx.root.children) && ctx.root.children.length > 0);
+    const canSkipZoneForEloc = !hasRootChildren && !EMBEDDED_TEST_HEADER_RE.test(content);
+
+    let cachedZoneProfile: IntraFileZoneProfile | undefined;
+    let effDensityComputed = false;
+
+    const resolveTokensPerEloc = (): number | undefined => {
+        if (!effDensityComputed) {
+            effDensityComputed = true;
+            if (content) {
+                const effDensity = computeEffectiveCodeDensity(content);
+                metrics.tokensPerEloc = effDensity.tokensPerEloc;
+                metrics.effectiveDensity = effDensity.effectiveDensity;
+                metrics.tspr = effDensity.tspr;
+                metrics.por = effDensity.por;
+                metrics.columnDensity = effDensity.columnDensity;
+                metrics.compositeDensity = effDensity.compositeDensity;
+            }
+        }
+        return metrics.tokensPerEloc;
+    };
+
     return {
         metrics,
         thresholds,
         densityRatioTarget: ratioTarget,
         density,
-        zoneProfile,
+        get zoneProfile(): IntraFileZoneProfile {
+            if (!cachedZoneProfile) {
+                cachedZoneProfile = partitionFileZones(content, ctx.filePath, density, ctx.root);
+            }
+            return cachedZoneProfile;
+        },
         elasticEvaluation,
         roleInference,
         isBenignConstant,
+        canSkipZoneForEloc,
+        resolveTokensPerEloc,
     };
 }
 
@@ -469,7 +546,6 @@ function buildDetailPayload(
         density,
         roleInference,
         elasticEvaluation,
-        zoneProfile,
     } = evalCtx;
     const detailPayload: Record<string, unknown> = {
         file: metrics.file,
@@ -490,7 +566,7 @@ function buildDetailPayload(
         detailPayload.densityMetrics = density;
         detailPayload.fileRole = roleInference.role;
         detailPayload.elasticEvaluation = elasticEvaluation;
-        detailPayload.zoneProfile = zoneProfile;
+        detailPayload.zoneProfile = evalCtx.zoneProfile;
     }
     return detailPayload;
 }
@@ -631,10 +707,14 @@ export class LargeFileAnalyzer implements Analyzer {
 
     analyze(sourceFile: ts.SourceFile | undefined, ctx: AnalyzerContext): Issue[] {
         this.reset();
+        const fileExt = path.extname(ctx.filePath);
+        if (fileExt === EXT_MARKDOWN || fileExt === EXT_MARKDOWN_ALT) return [];
         const content =
             sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
         const adapter = new TypeScriptAdapter();
-        const ast = adapter.parse(content, ctx.filePath);
+        const ast = sourceFile
+            ? adapter.fromSourceFile(sourceFile)
+            : adapter.parse(content, ctx.filePath);
         return runStreaming(adapter, ast.root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root: ast.root, adapter } },
         ]);
@@ -677,9 +757,21 @@ export class LargeFileAnalyzer implements Analyzer {
     }
 
     finalize(ctx: AnalyzerContext): Issue[] {
+        const fileExt = path.extname(ctx.filePath);
+        if (fileExt === EXT_MARKDOWN || fileExt === EXT_MARKDOWN_ALT) return [];
+
         const { lines, nonBlankLines } = resolveLineCounts(ctx);
         this.lines = lines;
         this.nonBlankLines = nonBlankLines;
+
+        const content = ctx.content || '';
+        const roleInference = inferFineGrainedFileRole(
+            ctx.filePath,
+            content.slice(0, ROLE_SAMPLE_CHAR_LIMIT),
+        );
+        if (isStdlibExempt(ctx.config?.archetype, roleInference.role, this.lines)) {
+            return [];
+        }
 
         const metrics: FileMetric = {
             file: ctx.filePath,
@@ -691,31 +783,29 @@ export class LargeFileAnalyzer implements Analyzer {
             exportedSymbols: this.exportedSymbols,
         };
 
-        const evalCtx = buildEvaluationContext(ctx, metrics);
-
-        const fileExt = path.extname(ctx.filePath);
-        if (fileExt === EXT_MARKDOWN || fileExt === EXT_MARKDOWN_ALT) return [];
-        if (isStdlibExempt(ctx.config?.archetype, evalCtx.roleInference.role, metrics.lines)) {
-            return [];
-        }
-
+        const evalCtx = buildEvaluationContext(ctx, metrics, fileExt, roleInference);
         const findings = collectVolumeFindings(evalCtx);
         if (findings.length === 0) return [];
 
         const moduleNames = [...this.modules];
-        return findings.map((finding: VolumeFinding): Issue =>
-            createLineIssue('large-file', ctx.filePath, {
+        const splitSuggestionSuffix = buildSplitSuggestions(evalCtx, moduleNames).join(' ');
+        const issueCount = findings.length;
+        const issues = new Array<Issue>(issueCount);
+        for (let i = 0; i < issueCount; i++) {
+            const finding = findings[i];
+            issues[i] = createLineIssue('large-file', ctx.filePath, {
                 lineIdx: 0,
                 rule: finding.rule,
                 severity: finding.severity,
                 message: finding.message,
                 detail: buildDetailPayload(
                     evalCtx,
-                    [...(finding.reasons ?? [finding.message])],
+                    finding.reasons ? [...finding.reasons] : [finding.message],
                     moduleNames,
                 ),
-                suggestion: `${finding.suggestion} ${buildSplitSuggestions(evalCtx, moduleNames).join(' ')}`,
-            }),
-        );
+                suggestion: `${finding.suggestion} ${splitSuggestionSuffix}`,
+            });
+        }
+        return issues;
     }
 }

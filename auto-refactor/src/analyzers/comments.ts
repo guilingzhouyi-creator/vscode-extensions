@@ -36,10 +36,11 @@ import {
 } from '../core/comments/comment-auditor';
 import {
     auditTerminologyProse,
-    DEFAULT_RULES_FAST_CANDIDATE_RE,
+    hasDefaultTerminologyCandidate,
 } from '../core/governance/terminology-engine';
 import type { CommentLanguageKind } from '../core/comments/comment-types';
 import { REGEX } from '../core/constants';
+import { LINE_FLAG_BLANK, LINE_FLAG_HAS_NON_ASCII } from '../core/policy/source-mask';
 
 interface CommentOptions {
     level?: CommentLevel;
@@ -80,6 +81,10 @@ const MAX_RECENT_COMMENT_LINES = 8;
  */
 const MAX_DOCSTRING_SCAN_LINES = 3;
 
+const CARET_PREFIX_RE = /^\^/;
+const MAX_DIRECTIVE_CACHE_SIZE = 64;
+const DIRECTIVE_RE_CACHE = new Map<string, RegExp>();
+
 /**
  * Compose the comment-directive matcher for a single analyze call.
  *
@@ -90,11 +95,29 @@ const MAX_DOCSTRING_SCAN_LINES = 3;
  * @returns Anchored case-insensitive matcher over built-ins plus declared tokens.
  */
 function buildDirectiveRe(extraTokens?: string[]): RegExp {
-    const tokens = (extraTokens || []).map((token) => String(token).trim()).filter(Boolean);
+    if (!extraTokens || extraTokens.length === 0) return REGEX.COMMENT.GENERIC_DIRECTIVE;
+    const tokens: string[] = [];
+    for (let i = 0; i < extraTokens.length; i++) {
+        const trimmed = String(extraTokens[i]).trim();
+        if (trimmed) tokens.push(trimmed);
+    }
     if (tokens.length === 0) return REGEX.COMMENT.GENERIC_DIRECTIVE;
-    const literals = tokens.map((token) => REGEX.escape(token));
-    const generic = REGEX.COMMENT.GENERIC_DIRECTIVE.source.replace(/^\^/, '');
-    return new RegExp(`^(?:${generic}|${literals.join('|')})`, 'i');
+
+    const cacheKey = tokens.join('\u0000');
+    let cached = DIRECTIVE_RE_CACHE.get(cacheKey);
+    if (!cached) {
+        const literals = tokens.map((token) => REGEX.escape(token));
+        const generic = REGEX.COMMENT.GENERIC_DIRECTIVE.source.replace(CARET_PREFIX_RE, '');
+        cached = new RegExp(`^(?:${generic}|${literals.join('|')})`, 'i');
+        if (DIRECTIVE_RE_CACHE.size >= MAX_DIRECTIVE_CACHE_SIZE) {
+            const firstKey = DIRECTIVE_RE_CACHE.keys().next().value;
+            if (firstKey !== undefined) {
+                DIRECTIVE_RE_CACHE.delete(firstKey);
+            }
+        }
+        DIRECTIVE_RE_CACHE.set(cacheKey, cached);
+    }
+    return cached;
 }
 
 /** File-level banners are only tolerated in substantial modules. */
@@ -135,6 +158,21 @@ const COMMENT_MARKERS: readonly string[] = Object.freeze(['//', '/*', '*/', '#',
 const RUST_COMMENT_MARKERS: readonly string[] = Object.freeze(['//', '/*', '*/', '*']);
 const URL_OR_INLINE_CODE_RE = REGEX.COMMENT.URL_OR_INLINE_CODE;
 const HEADER_COMMENT_PREFIX_RE = REGEX.COMMENT.HEADER_PREFIX;
+const BACKSLASH_RE = /\\/g;
+const CODING_HEADER_RE = /^#\s*-\*-\s*coding/i;
+const DECLARED_PATH_RE = /(?:文件路径|File Path):\s*([^\r\n]+)/i;
+const DOC_MARKER_STRIP_RE = /[\/*#"]/g;
+const CONCURRENCY_NOTE_RE =
+    /(并发|thread|async|await|reentrant|idempotent|锁|race|单线程|lock|mutex|atomic|sync)/i;
+
+const CHAR_CODE_BOX_HORIZONTAL = 9472; /* '─' */
+const CHAR_CODE_BOX_DOUBLE = 9552; /* '═' */
+const CHAR_CODE_HYPHEN = 45; /* '-' */
+const CHAR_CODE_EQUALS = 61; /* '=' */
+
+function normalizeSlashes(filePath: string): string {
+    return filePath.indexOf('\\') >= 0 ? filePath.replace(BACKSLASH_RE, '/') : filePath;
+}
 
 const HEADER_DEPENDENCY_TRIGGER_ZH = '依赖与触发';
 const HEADER_EXIT_DESIGN_ZH = '退出语义与设计依据';
@@ -190,7 +228,7 @@ interface LineScanContext {
 }
 
 interface PublicApiLineParams {
-    lines: string[];
+    lines: readonly string[];
     trimmed: string;
     lineIdx: number;
     recentCommentLines: Array<{ line: number; text: string }>;
@@ -240,7 +278,7 @@ interface IssueDescriptor {
  * it only partially understands.
  */
 function isExemptCommentTerminologyPath(filePath: string): boolean {
-    return EXEMPT_TERMINOLOGY_PATH_RE.test(filePath.replace(/\\/g, '/'));
+    return EXEMPT_TERMINOLOGY_PATH_RE.test(normalizeSlashes(filePath));
 }
 
 function shouldRunSubAudit(
@@ -280,17 +318,16 @@ export class CommentAnalyzer implements Analyzer {
         if (len === 0) return [];
 
         const issues: Issue[] = [];
-        const file = ctx.filePath.replace(/\\/g, '/');
+        const file = normalizeSlashes(ctx.filePath);
         // Markdown carries no source-comment contract: documentation prose is audited by the
         // dedicated `docs` analyzer, so header/doc rules must not fire on .md files.
         if (file.endsWith('.md')) return [];
 
-        const lines = content.split('\n');
+        const lines = ctx.lines ?? content.split('\n');
         const state: FileAuditState = { file, level, opts, ctx, issues };
 
         this.auditFileHeader(content, len, state);
-        this.auditPublicApi(lines, state);
-        this.verifyCommentHygiene(lines, content, state);
+        this.auditLinesSinglePass(lines, content, state);
 
         const issueFactory: IssueFactory = (...args) =>
             this.createIssue(args[0], args[1], {
@@ -315,52 +352,110 @@ export class CommentAnalyzer implements Analyzer {
     }
 
     /**
-     * Audit language-agnostic comment hygiene: encoding corruption, comment width, separator
-     * style consistency, and file-level banners in small modules.
-     *
-     * One line scanner serves every supported language. Mojibake is checked from `basic`
-     * upward because encoding damage is a correctness defect; the stylistic rules start at
-     * `standard`.
+     * Audit public API doc contracts and language-agnostic comment hygiene in a single line pass,
+     * preserving emission order (public API issues, then hygiene issues, then separator issues).
      */
-    private verifyCommentHygiene(lines: string[], content: string, state: FileAuditState): void {
+    private normalizeSinglePassLine(
+        rawLine: string,
+        flags: number | undefined,
+    ): { line: string; trimmed: string } {
+        const line =
+            rawLine.length > 0 && rawLine.charCodeAt(rawLine.length - 1) === CHAR_CODE_CR
+                ? rawLine.slice(0, -1)
+                : rawLine;
+        const trimmed =
+            flags !== undefined && (flags & LINE_FLAG_BLANK) !== 0 ? '' : line.trim();
+        return { line, trimmed };
+    }
+
+    private auditLinesSinglePass(
+        lines: readonly string[],
+        content: string,
+        state: FileAuditState,
+    ): void {
         const lineCount = lines.length;
+        const isRust = state.file.endsWith('.rs');
+        const lineFlags = state.ctx.lineFlags;
         const directiveRe = buildDirectiveRe(state.opts.directiveTokens);
         const shouldCheckTerminology =
             !isExemptCommentTerminologyPath(state.file) &&
-            DEFAULT_RULES_FAST_CANDIDATE_RE.test(content);
-        let inTriple: typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null = null;
+            hasDefaultTerminologyCandidate(content);
         const shortLines: number[] = [];
         const longLines: number[] = [];
+        const hygieneIssues: Issue[] = [];
+        const hygieneState: FileAuditState = {
+            file: state.file,
+            level: state.level,
+            opts: state.opts,
+            ctx: state.ctx,
+            issues: hygieneIssues,
+        };
+        const recentCommentLines: Array<{ line: number; text: string }> = [];
+        const lineState = { hadBlankLineSinceComment: false };
+        const publicApiParams: PublicApiLineParams = {
+            lines,
+            trimmed: '',
+            lineIdx: 0,
+            recentCommentLines,
+            hadBlankLineSinceComment: false,
+        };
+        const lineScanCtx: LineScanContext = {
+            line: '',
+            trimmed: '',
+            lineIdx: 0,
+            lineCount,
+            directiveRe,
+            shortLines,
+            longLines,
+            shouldCheckTerminology,
+        };
 
-        const isRust = state.file.endsWith('.rs');
-        for (let i = 0; i < lineCount; i++) {
-            let line = lines[i];
-            if (line.endsWith('\r')) line = line.slice(0, -1);
-            const trimmed = line.trim();
+        let inTemplateLiteral = false;
+        let inTriple: typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null = null;
 
-            this.checkMojibake(line, i, state);
+        for (let lineIdx = 0; lineIdx < lineCount; lineIdx++) {
+            const flags = lineFlags ? lineFlags[lineIdx] : undefined;
+            const { line, trimmed } = this.normalizeSinglePassLine(lines[lineIdx], flags);
 
-            const tripleResult = this.updateTripleQuoteState(trimmed, line, inTriple);
-            inTriple = tripleResult.inTriple;
+            const isCode = this.collectRecentComments(
+                trimmed,
+                lineIdx,
+                recentCommentLines,
+                lineState,
+            );
+            const wasInTemplate = inTemplateLiteral;
+            if (line.indexOf('`') !== -1 && countUnescapedBackticks(line) % 2 === 1) {
+                inTemplateLiteral = !inTemplateLiteral;
+            }
+            if (isCode && !wasInTemplate) {
+                publicApiParams.trimmed = trimmed;
+                publicApiParams.lineIdx = lineIdx;
+                publicApiParams.hadBlankLineSinceComment = lineState.hadBlankLineSinceComment;
+                this.processPublicApiLine(publicApiParams, state);
+                recentCommentLines.length = 0;
+                lineState.hadBlankLineSinceComment = false;
+            }
 
-            if (!this.isCommentLine(trimmed, tripleResult.insideTriple, isRust)) {
+            if (flags === undefined || (flags & LINE_FLAG_HAS_NON_ASCII) !== 0) {
+                this.checkMojibake(line, lineIdx, hygieneState);
+            }
+
+            const insideTriple = inTriple !== null;
+            inTriple = this.stepTripleQuoteState(trimmed, line, inTriple);
+
+            if (!this.isCommentLine(trimmed, insideTriple, isRust)) {
                 continue;
             }
 
-            const lineScanCtx: LineScanContext = {
-                line,
-                trimmed,
-                lineIdx: i,
-                lineCount,
-                directiveRe,
-                shortLines,
-                longLines,
-                shouldCheckTerminology,
-            };
-
-            this.scanCommentLine(lineScanCtx, state, isRust);
+            lineScanCtx.line = line;
+            lineScanCtx.trimmed = trimmed;
+            lineScanCtx.lineIdx = lineIdx;
+            this.scanCommentLine(lineScanCtx, hygieneState, isRust);
         }
 
+        if (hygieneIssues.length > 0) {
+            state.issues.push(...hygieneIssues);
+        }
         this.auditSeparators(shortLines, longLines, state);
     }
 
@@ -378,27 +473,24 @@ export class CommentAnalyzer implements Analyzer {
         );
     }
 
-    private updateTripleQuoteState(
+    private stepTripleQuoteState(
         trimmed: string,
         line: string,
         inTriple: typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null,
-    ): { inTriple: typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null; insideTriple: boolean } {
+    ): typeof DOUBLE_QUOTE | typeof SINGLE_QUOTE | null {
         if (inTriple) {
-            const closers =
-                inTriple === DOUBLE_QUOTE
-                    ? line.split('"""').length - 1
-                    : line.split("'''").length - 1;
-            return { inTriple: closers > 0 ? null : inTriple, insideTriple: true };
+            const delim = inTriple === DOUBLE_QUOTE ? '"""' : "'''";
+            return line.includes(delim) ? null : inTriple;
         }
-        if (trimmed.startsWith('"""') || trimmed.startsWith("'''")) {
-            const marker = trimmed.startsWith('"""') ? DOUBLE_QUOTE : SINGLE_QUOTE;
-            const occurrences =
-                marker === DOUBLE_QUOTE
-                    ? line.split('"""').length - 1
-                    : line.split("'''").length - 1;
-            return { inTriple: occurrences < 2 ? marker : null, insideTriple: false };
+        if (trimmed.startsWith('"""')) {
+            const first = line.indexOf('"""');
+            return line.indexOf('"""', first + 3) === -1 ? DOUBLE_QUOTE : null;
         }
-        return { inTriple: null, insideTriple: false };
+        if (trimmed.startsWith("'''")) {
+            const first = line.indexOf("'''");
+            return line.indexOf("'''", first + 3) === -1 ? SINGLE_QUOTE : null;
+        }
+        return null;
     }
 
     private isCommentLine(trimmed: string, insideTriple: boolean, isRust = false): boolean {
@@ -460,6 +552,16 @@ export class CommentAnalyzer implements Analyzer {
         shortLines: number[],
         longLines: number[],
     ): void {
+        if (body.length < 2) return;
+        const firstChar = body.charCodeAt(0);
+        if (
+            firstChar !== CHAR_CODE_BOX_HORIZONTAL &&
+            firstChar !== CHAR_CODE_BOX_DOUBLE &&
+            firstChar !== CHAR_CODE_HYPHEN &&
+            firstChar !== CHAR_CODE_EQUALS
+        ) {
+            return;
+        }
         if (REGEX.COMMENT.BARE_SEPARATOR.test(body)) return;
         if (REGEX.COMMENT.SHORT_SEPARATOR.test(body)) shortLines.push(lineNo);
         else if (REGEX.COMMENT.LONG_SEPARATOR.test(body)) longLines.push(lineNo);
@@ -488,10 +590,7 @@ export class CommentAnalyzer implements Analyzer {
     }
 
     private checkProseTerminology(body: string, lineIdx: number, state: FileAuditState): void {
-        if (
-            isExemptCommentTerminologyPath(state.file) ||
-            !DEFAULT_RULES_FAST_CANDIDATE_RE.test(body)
-        ) {
+        if (!hasDefaultTerminologyCandidate(body)) {
             return;
         }
         for (const finding of auditTerminologyProse(body)) {
@@ -609,7 +708,7 @@ export class CommentAnalyzer implements Analyzer {
                 !trimmed ||
                 trimmed.startsWith('#!') ||
                 (isRust && trimmed.startsWith('#')) ||
-                /^#\s*-\*-\s*coding/i.test(trimmed)
+                CODING_HEADER_RE.test(trimmed)
             ) {
                 return;
             }
@@ -683,10 +782,10 @@ export class CommentAnalyzer implements Analyzer {
     }
 
     private auditDeclaredPath(headerText: string, state: FileAuditState): void {
-        const pathMatch = headerText.match(/(?:文件路径|File Path):\s*([^\r\n]+)/i);
+        const pathMatch = headerText.match(DECLARED_PATH_RE);
         if (!pathMatch) return;
 
-        const declaredPath = pathMatch[1].trim().replace(/\\/g, '/');
+        const declaredPath = normalizeSlashes(pathMatch[1].trim());
         const normalizedDeclared = declaredPath.startsWith(PREFIX_RES)
             ? declaredPath.slice(PREFIX_RES.length)
             : declaredPath;
@@ -711,45 +810,6 @@ export class CommentAnalyzer implements Analyzer {
         );
     }
 
-    private auditPublicApi(lines: string[], state: FileAuditState): void {
-        const lineCount = lines.length;
-        const recentCommentLines: Array<{ line: number; text: string }> = [];
-        const lineState = { hadBlankLineSinceComment: false };
-        let inTemplateLiteral = false;
-
-        for (let lineIdx = 0; lineIdx < lineCount; lineIdx++) {
-            let line = lines[lineIdx];
-            if (line.endsWith('\r')) line = line.slice(0, -1);
-            const trimmed = line.trim();
-
-            const isCode = this.collectRecentComments(
-                trimmed,
-                lineIdx,
-                recentCommentLines,
-                lineState,
-            );
-
-            const backticks = countUnescapedBackticks(line);
-            const wasInTemplate = inTemplateLiteral;
-            if (backticks % 2 === 1) {
-                inTemplateLiteral = !inTemplateLiteral;
-            }
-
-            if (isCode && !wasInTemplate) {
-                const params: PublicApiLineParams = {
-                    lines,
-                    trimmed,
-                    lineIdx,
-                    recentCommentLines,
-                    hadBlankLineSinceComment: lineState.hadBlankLineSinceComment,
-                };
-                this.processPublicApiLine(params, state);
-                recentCommentLines.length = 0;
-                lineState.hadBlankLineSinceComment = false;
-            }
-        }
-    }
-
     private collectRecentComments(
         trimmed: string,
         lineIdx: number,
@@ -763,7 +823,13 @@ export class CommentAnalyzer implements Analyzer {
         if (trimmed.startsWith('@')) {
             return false;
         }
-        if (/^\s*(\/\/|\/\*|\*|#|##|""")/.test(trimmed) && !trimmed.startsWith('#!')) {
+        const isCommentStart =
+            trimmed.startsWith('//') ||
+            trimmed.startsWith('/*') ||
+            trimmed.startsWith('*') ||
+            (trimmed.startsWith('#') && !trimmed.startsWith('#!')) ||
+            trimmed.startsWith('"""');
+        if (isCommentStart) {
             if (lineState.hadBlankLineSinceComment) {
                 recentCommentLines.length = 0;
                 lineState.hadBlankLineSinceComment = false;
@@ -778,6 +844,17 @@ export class CommentAnalyzer implements Analyzer {
     }
 
     private processPublicApiLine(params: PublicApiLineParams, state: FileAuditState): void {
+        const firstChar = params.trimmed.charCodeAt(0);
+        if (
+            firstChar !== 101 && // 'e'
+            firstChar !== 99 && // 'c'
+            firstChar !== 115 && // 's'
+            firstChar !== 102 && // 'f'
+            firstChar !== 100 && // 'd'
+            firstChar !== 112 // 'p'
+        ) {
+            return;
+        }
         const match = params.trimmed.match(REGEX.COMMENT.POLYGLOT_EXPORT);
         if (!match) return;
 
@@ -819,7 +896,7 @@ export class CommentAnalyzer implements Analyzer {
         return { foundDoc: false, docText: '', commentLine: params.lineIdx };
     }
 
-    private scanInlineDocstring(lines: string[], lineIdx: number): SymbolDocInfo {
+    private scanInlineDocstring(lines: readonly string[], lineIdx: number): SymbolDocInfo {
         const total = lines.length;
         for (let scanLines = 0; scanLines < MAX_DOCSTRING_SCAN_LINES; scanLines++) {
             const targetIdx = lineIdx + 1 + scanLines;
@@ -861,7 +938,7 @@ export class CommentAnalyzer implements Analyzer {
         if (state.level !== AUDIT_LEVEL.STANDARD && state.level !== AUDIT_LEVEL.STRICT) return;
 
         const cleanDoc = params.docInfo.docText
-            .replace(/[\/*#"]/g, '')
+            .replace(DOC_MARKER_STRIP_RE, '')
             .trim()
             .toLowerCase();
         if (cleanDoc === params.symbol.toLowerCase()) {
@@ -888,10 +965,7 @@ export class CommentAnalyzer implements Analyzer {
             REGEX.COMMENT.ASYNC_DECLARATION.test(params.trimmed);
         if (!isAsync) return;
 
-        const hasConcurrency =
-            /(并发|thread|async|await|reentrant|idempotent|锁|race|单线程|lock|mutex|atomic|sync)/i.test(
-                params.docInfo.docText,
-            );
+        const hasConcurrency = CONCURRENCY_NOTE_RE.test(params.docInfo.docText);
         if (!hasConcurrency) {
             const desc = CommentMessages.MISSING_CONCURRENCY_NOTE(params.symbol);
             state.issues.push(

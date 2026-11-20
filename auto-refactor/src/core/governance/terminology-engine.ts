@@ -346,52 +346,43 @@ const ASCII_CORE_ROOT_PATTERNS: readonly string[] = Object.freeze([
     'factual\\s+and\\s+pragmatic',
 ]);
 
-function buildDefaultRulesCandidateRegex(): RegExp {
-    const chinesePatterns: string[] = [];
-    for (const rule of DEFAULT_TERMINOLOGY_RULES) {
-        for (const pattern of rule.patterns) {
-            if (pattern) {
-                chinesePatterns.push(
-                    pattern.replace(/[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g, '\\$&'),
-                );
-            }
-        }
-    }
-    const parts = [
-        ...chinesePatterns,
-        `\\b(?:${ASCII_CORE_ROOT_PATTERNS.join('|')})\\b`,
-        '\\b100%',
-    ];
-    return new RegExp(parts.join('|'), 'i');
-}
-
-const ASCII_CANDIDATE_RE = new RegExp(
-    `\\b(?:${ASCII_CORE_ROOT_PATTERNS.join('|')})\\b|\\b100%`,
-    'i',
-);
+const REGEX_META_ESCAPE_RE = /[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g;
+const WHITESPACE_RUN_RE = /\s+/g;
+const ASCII_WHITELIST_TERM_RE = /^[a-zA-Z\s\-]+$/;
 const HAS_NON_ASCII_RE = /[^\u0000-\u007f]/;
+const EXACT_CASE_LOWER_RE = /[a-z]/;
+const EXACT_CASE_UPPER_RE = /[A-Z]/;
+const ESCAPED_CHAR_CLASS_RE = /\\[a-zA-Z]/g;
 
-function buildChineseCandidateRegex(): RegExp | null {
+function collectEscapedChinesePatterns(): string[] {
     const chinesePatterns: string[] = [];
     for (const rule of DEFAULT_TERMINOLOGY_RULES) {
         for (const pattern of rule.patterns) {
             if (pattern) {
-                chinesePatterns.push(
-                    pattern.replace(/[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g, '\\$&'),
-                );
+                chinesePatterns.push(pattern.replace(REGEX_META_ESCAPE_RE, '\\$&'));
             }
         }
     }
-    return chinesePatterns.length > 0 ? new RegExp(chinesePatterns.join('|')) : null;
+    return chinesePatterns;
 }
 
-const CHINESE_CANDIDATE_RE = buildChineseCandidateRegex();
+const DEFAULT_CHINESE_ESCAPED_PATTERNS = collectEscapedChinesePatterns();
+const ASCII_CANDIDATE_SOURCE = `\\b(?:${ASCII_CORE_ROOT_PATTERNS.join('|')})\\b|\\b100%`;
+
+const ASCII_CANDIDATE_RE = new RegExp(ASCII_CANDIDATE_SOURCE, 'i');
+const CHINESE_CANDIDATE_RE =
+    DEFAULT_CHINESE_ESCAPED_PATTERNS.length > 0
+        ? new RegExp(DEFAULT_CHINESE_ESCAPED_PATTERNS.join('|'))
+        : null;
 
 /**
  * Top-level singleton regex matching candidate forbidden terms and roots across all default rules.
  * Enables zero-overhead pre-filtering to short-circuit clean prose lines and documents.
  */
-export const DEFAULT_RULES_FAST_CANDIDATE_RE: RegExp = buildDefaultRulesCandidateRegex();
+export const DEFAULT_RULES_FAST_CANDIDATE_RE: RegExp = new RegExp(
+    [...DEFAULT_CHINESE_ESCAPED_PATTERNS, ASCII_CANDIDATE_SOURCE].join('|'),
+    'i',
+);
 
 /**
  * Splits ASCII case-insensitive scanning from gated non-ASCII checks so V8 keeps Latin1/ASCII
@@ -427,9 +418,9 @@ function buildCompiledWhitelistRegexes(whitelist: readonly string[]): {
     for (const term of whitelist) {
         if (!term) continue;
         const escaped = term
-            .replace(/[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g, '\\$&')
-            .replace(/\s+/g, '\\s+');
-        if (/^[a-zA-Z\s\-]+$/.test(term)) {
+            .replace(REGEX_META_ESCAPE_RE, '\\$&')
+            .replace(WHITESPACE_RUN_RE, '\\s+');
+        if (ASCII_WHITELIST_TERM_RE.test(term)) {
             asciiTerms.push(escaped);
         } else {
             nonAsciiTerms.push(escaped);
@@ -446,10 +437,12 @@ function buildCompiledWhitelistRegexes(whitelist: readonly string[]): {
 const DEFAULT_WHITELIST_COMPILED = buildCompiledWhitelistRegexes(DEFAULT_TECHNICAL_WHITELIST);
 const MAX_TERMINOLOGY_CACHE_SIZE = 128;
 const ASCII_PATTERN_RE_CACHE = new Map<string, RegExp>();
+const DEFAULT_ASCII_PATTERN_MAP = new Map<string, RegExp>();
 const CUSTOM_WHITELIST_CACHE = new Map<
     string,
     { asciiRe: RegExp | null; nonAsciiRe: RegExp | null }
 >();
+const RULE_LEXICON_BY_KEY_CACHE = new Map<string, CompiledRuleLexicon>();
 
 sharedMemoryGovernor.register({
     name: 'terminologyEngineCaches',
@@ -457,11 +450,24 @@ sharedMemoryGovernor.register({
     clear: () => {
         ASCII_PATTERN_RE_CACHE.clear();
         CUSTOM_WHITELIST_CACHE.clear();
+        RULE_LEXICON_BY_KEY_CACHE.clear();
     },
-    getSize: () => ASCII_PATTERN_RE_CACHE.size + CUSTOM_WHITELIST_CACHE.size,
+    getSize: () =>
+        ASCII_PATTERN_RE_CACHE.size + CUSTOM_WHITELIST_CACHE.size + RULE_LEXICON_BY_KEY_CACHE.size,
 });
 
+function compileAsciiPattern(asciiPat: string): RegExp {
+    const unescaped = asciiPat.replace(ESCAPED_CHAR_CLASS_RE, '');
+    const isExactCase = !EXACT_CASE_LOWER_RE.test(unescaped) && EXACT_CASE_UPPER_RE.test(unescaped);
+    return new RegExp(asciiPat, isExactCase ? 'g' : 'gi');
+}
+
 function getOrCompileAsciiPattern(asciiPat: string): RegExp {
+    const builtIn = DEFAULT_ASCII_PATTERN_MAP.get(asciiPat);
+    if (builtIn) {
+        builtIn.lastIndex = 0;
+        return builtIn;
+    }
     let patternRegex = ASCII_PATTERN_RE_CACHE.get(asciiPat);
     if (!patternRegex) {
         if (ASCII_PATTERN_RE_CACHE.size >= MAX_TERMINOLOGY_CACHE_SIZE) {
@@ -470,10 +476,7 @@ function getOrCompileAsciiPattern(asciiPat: string): RegExp {
                 ASCII_PATTERN_RE_CACHE.delete(firstKey);
             }
         }
-        const unescaped = asciiPat.replace(/\\[a-zA-Z]/g, '');
-        const isExactCase = !/[a-z]/.test(unescaped) && /[A-Z]/.test(unescaped);
-        const flags = isExactCase ? 'g' : 'gi';
-        patternRegex = new RegExp(asciiPat, flags);
+        patternRegex = compileAsciiPattern(asciiPat);
         ASCII_PATTERN_RE_CACHE.set(asciiPat, patternRegex);
     } else {
         patternRegex.lastIndex = 0;
@@ -490,49 +493,64 @@ interface CompiledRuleLexicon {
 
 const RULE_LEXICON_CACHE = new WeakMap<TerminologyRule, CompiledRuleLexicon>();
 
+function compileRuleLexicon(rule: TerminologyRule): CompiledRuleLexicon {
+    const validPatterns = rule.patterns.filter((pattern): pattern is string =>
+        Boolean(pattern && pattern.length > 0),
+    );
+    const asciiCombinedRe =
+        rule.asciiPatterns.length > 0
+            ? new RegExp(`(?:${rule.asciiPatterns.join(')|(?:')})`, 'i')
+            : null;
+    if (validPatterns.length === 0) {
+        return {
+            patternRe: null,
+            patternSet: new Set(),
+            allNonAsciiPatterns: false,
+            asciiCombinedRe,
+        };
+    }
+    // Sort by descending length so longer compound phrases match first
+    const sorted = [...validPatterns].sort(
+        (patternA, patternB) => patternB.length - patternA.length,
+    );
+    const escaped = sorted.map((pattern) => pattern.replace(REGEX_META_ESCAPE_RE, '\\$&'));
+    const allNonAsciiPatterns = validPatterns.every((pattern) => HAS_NON_ASCII_RE.test(pattern));
+    return {
+        patternRe: new RegExp(escaped.join('|'), 'g'),
+        patternSet: new Set(validPatterns),
+        allNonAsciiPatterns,
+        asciiCombinedRe,
+    };
+}
+
 function getOrCompileRuleLexicon(rule: TerminologyRule): CompiledRuleLexicon {
     let lexicon = RULE_LEXICON_CACHE.get(rule);
+    if (lexicon) return lexicon;
+
+    const cacheKey = `${rule.patterns.join('\u0000')}\u0001${rule.asciiPatterns.join('\u0000')}`;
+    lexicon = RULE_LEXICON_BY_KEY_CACHE.get(cacheKey);
     if (!lexicon) {
-        const validPatterns = rule.patterns.filter((pattern): pattern is string =>
-            Boolean(pattern && pattern.length > 0),
-        );
-        const asciiCombinedRe =
-            rule.asciiPatterns.length > 0
-                ? new RegExp(`(?:${rule.asciiPatterns.join(')|(?:')})`, 'i')
-                : null;
-        if (validPatterns.length === 0) {
-            lexicon = {
-                patternRe: null,
-                patternSet: new Set(),
-                allNonAsciiPatterns: false,
-                asciiCombinedRe,
-            };
-        } else {
-            // Sort by descending length so longer compound phrases match first
-            const sorted = [...validPatterns].sort(
-                (patternA, patternB) => patternB.length - patternA.length,
-            );
-            const escaped = sorted.map((pattern) =>
-                pattern.replace(/[\-\[\]\/\{\}\(\)\*\+\?\.\\\^\$\|]/g, '\\$&'),
-            );
-            const allNonAsciiPatterns = validPatterns.every((pattern) =>
-                HAS_NON_ASCII_RE.test(pattern),
-            );
-            lexicon = {
-                patternRe: new RegExp(escaped.join('|'), 'g'),
-                patternSet: new Set(validPatterns),
-                allNonAsciiPatterns,
-                asciiCombinedRe,
-            };
+        lexicon = compileRuleLexicon(rule);
+        if (RULE_LEXICON_BY_KEY_CACHE.size >= MAX_TERMINOLOGY_CACHE_SIZE) {
+            const firstKey = RULE_LEXICON_BY_KEY_CACHE.keys().next().value;
+            if (firstKey !== undefined) {
+                RULE_LEXICON_BY_KEY_CACHE.delete(firstKey);
+            }
         }
-        RULE_LEXICON_CACHE.set(rule, lexicon);
+        RULE_LEXICON_BY_KEY_CACHE.set(cacheKey, lexicon);
     }
+    RULE_LEXICON_CACHE.set(rule, lexicon);
     return lexicon;
 }
 
-// Pre-warm the lexicon cache for all default terminology rules
+// Pre-warm the lexicon and ASCII pattern caches for all default terminology rules
 for (const defaultRule of DEFAULT_TERMINOLOGY_RULES) {
-    getOrCompileRuleLexicon(defaultRule);
+    RULE_LEXICON_CACHE.set(defaultRule, compileRuleLexicon(defaultRule));
+    for (const asciiPat of defaultRule.asciiPatterns) {
+        if (!DEFAULT_ASCII_PATTERN_MAP.has(asciiPat)) {
+            DEFAULT_ASCII_PATTERN_MAP.set(asciiPat, compileAsciiPattern(asciiPat));
+        }
+    }
 }
 
 /**
@@ -616,8 +634,11 @@ function getOrCompileCustomWhitelist(whitelist: readonly string[]): {
     let compiled = CUSTOM_WHITELIST_CACHE.get(key);
     if (!compiled) {
         compiled = buildCompiledWhitelistRegexes(whitelist);
-        if (CUSTOM_WHITELIST_CACHE.size >= 50) {
-            CUSTOM_WHITELIST_CACHE.clear();
+        if (CUSTOM_WHITELIST_CACHE.size >= MAX_TERMINOLOGY_CACHE_SIZE) {
+            const firstKey = CUSTOM_WHITELIST_CACHE.keys().next().value;
+            if (firstKey !== undefined) {
+                CUSTOM_WHITELIST_CACHE.delete(firstKey);
+            }
         }
         CUSTOM_WHITELIST_CACHE.set(key, compiled);
     }
@@ -731,12 +752,17 @@ function collectLinePatterns(
     if (lexicon.allNonAsciiPatterns && !HAS_NON_ASCII_RE.test(context.sanitized)) return;
 
     lexicon.patternRe.lastIndex = 0;
-    const seenTerms = new Set<string>();
+    let seenTerms: Set<string> | null = null;
     let match: RegExpExecArray | null;
 
     while ((match = lexicon.patternRe.exec(context.sanitized)) !== null) {
         const pattern = match[0];
-        if (!lexicon.patternSet.has(pattern) || seenTerms.has(pattern)) {
+        if (!lexicon.patternSet.has(pattern)) {
+            continue;
+        }
+        if (seenTerms === null) {
+            seenTerms = new Set<string>();
+        } else if (seenTerms.has(pattern)) {
             continue;
         }
         seenTerms.add(pattern);
@@ -826,6 +852,21 @@ function isEligibleProseLine(line: string, isDefaultRules: boolean): boolean {
     return !isDefaultRules || hasDefaultTerminologyCandidate(line);
 }
 
+function createLineAuditContext(sanitized: string, rawLine: string, lineNum: number): LineAuditContext {
+    let lowerCache: string | undefined;
+    return {
+        sanitized,
+        rawLine,
+        lineNum,
+        get lowerRawLine(): string {
+            if (lowerCache === undefined) {
+                lowerCache = rawLine.toLowerCase();
+            }
+            return lowerCache;
+        },
+    };
+}
+
 /**
  * Evaluates prose text against terminology constraints.
  *
@@ -846,7 +887,6 @@ export function auditTerminologyProse(
         return EMPTY_TERMINOLOGY_FINDINGS;
     }
 
-    const lines = content.split('\n');
     const findings: TerminologyFinding[] = [];
     const customWhitelist = options.customWhitelist || [];
     const allowedCategorySet = options.allowedCategories
@@ -859,18 +899,29 @@ export function auditTerminologyProse(
         allowedCategorySet,
     };
 
+    if (content.indexOf('\n') === -1) {
+        if (content.trim().length > 0) {
+            const sanitized = sanitizeLineForTerminology(content, customWhitelist);
+            auditLineAgainstRules(
+                findings,
+                createLineAuditContext(sanitized, content, 1),
+                dispatch,
+            );
+        }
+        return findings.length === 0 ? EMPTY_TERMINOLOGY_FINDINGS : Object.freeze(findings);
+    }
+
+    const lines = content.split('\n');
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
         if (!isEligibleProseLine(rawLine, isDefaultRules)) continue;
 
         const sanitized = sanitizeLineForTerminology(rawLine, customWhitelist);
-        const context: LineAuditContext = {
-            sanitized,
-            rawLine,
-            lineNum: i + 1,
-            lowerRawLine: rawLine.toLowerCase(),
-        };
-        auditLineAgainstRules(findings, context, dispatch);
+        auditLineAgainstRules(
+            findings,
+            createLineAuditContext(sanitized, rawLine, i + 1),
+            dispatch,
+        );
     }
 
     return findings.length === 0 ? EMPTY_TERMINOLOGY_FINDINGS : Object.freeze(findings);
