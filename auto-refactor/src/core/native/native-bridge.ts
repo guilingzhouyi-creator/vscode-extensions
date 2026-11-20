@@ -165,19 +165,6 @@ class LegacyPureJsNativeShim {
 
     /**
      * @override interface implementation
-     * Inspects active shim status.
-     */
-    public getStatus(): NativeCoreStatus {
-        return {
-            isNativeAvailable: false,
-            activeEngine: ENGINE_PURE_JS,
-            version: VERSION_SHIM,
-            capabilities: [...SHIM_CAPABILITIES],
-        };
-    }
-
-    /**
-     * @override interface implementation
      * Computes line-level histogram diff hunks between oldContent and newContent.
      */
     public computeHistogramDiff(oldContent: string, newContent: string): NativeDiffHunk[] {
@@ -527,35 +514,6 @@ function assembleDiffAndGraphOps(
     };
 }
 
-function assembleCloneOps(
-    binding: RawNativeBinding,
-    jsShim: LegacyPureJsNativeShim,
-): Pick<
-    INativeCore,
-    | 'countDuplicateLines'
-    | 'detectCloneBlocks'
-    | 'computeMinHash'
-    | 'findClonePairs'
-    | 'computeBitParallelDistance'
-> {
-    return {
-        countDuplicateLines: selectBinding(binding.countDuplicateLines, (content) =>
-            jsShim.countDuplicateLines(content),
-        ),
-        detectCloneBlocks: selectBinding(binding.detectCloneBlocks, (content, minCloneLines) =>
-            jsShim.detectCloneBlocks(content, minCloneLines),
-        ),
-        computeMinHash: resolveMinHashBinding(binding, jsShim),
-        findClonePairs: selectBinding(binding.findClonePairs, (signatures, threshold) =>
-            jsShim.findClonePairs(signatures, threshold),
-        ),
-        computeBitParallelDistance: selectBinding(
-            binding.computeBitParallelDistance,
-            (pattern, text) => jsShim.computeBitParallelDistance(pattern, text),
-        ),
-    };
-}
-
 function assembleHashingOps(
     binding: RawNativeBinding,
     jsShim: LegacyPureJsNativeShim,
@@ -599,55 +557,6 @@ function assembleHashingOps(
         ),
         batchProbeTriggers: selectBinding(binding.batchProbeTriggers, (content, groups) =>
             jsShim.batchProbeTriggers(content, groups),
-        ),
-    };
-}
-
-function assembleMathAndSecretOps(
-    binding: RawNativeBinding,
-    jsShim: LegacyPureJsNativeShim,
-): Pick<
-    INativeCore,
-    | 'computeShannonEntropy'
-    | 'computeStatisticalMoments'
-    | 'calculatePopoviciuDispersionPenalty'
-    | 'countBracesDetailed'
-    | 'computeWarshallTransitiveClosure'
-    | 'scanSecretsNative'
-> {
-    return {
-        computeShannonEntropy: (text: string) => {
-            if (
-                text.length < LARGE_DIFF_BYTES_THRESHOLD ||
-                typeof binding.computeShannonEntropy !== 'function'
-            ) {
-                return jsShim.computeShannonEntropy(text);
-            }
-            return binding.computeShannonEntropy(text);
-        },
-        computeStatisticalMoments: selectBinding(binding.computeStatisticalMoments, (values) =>
-            jsShim.computeStatisticalMoments(values),
-        ),
-        calculatePopoviciuDispersionPenalty: selectBinding(
-            binding.calculatePopoviciuDispersionPenalty,
-            (stdDev, maxSigma, gamma) =>
-                jsShim.calculatePopoviciuDispersionPenalty(stdDev, maxSigma, gamma),
-        ),
-        countBracesDetailed: (line: string) => {
-            if (
-                line.length < LARGE_DIFF_BYTES_THRESHOLD ||
-                typeof binding.countBracesDetailed !== 'function'
-            ) {
-                return jsShim.countBracesDetailed(line);
-            }
-            return binding.countBracesDetailed(line);
-        },
-        computeWarshallTransitiveClosure: selectBinding(
-            binding.computeWarshallTransitiveClosure,
-            (matrix, size) => jsShim.computeWarshallTransitiveClosure(matrix, size),
-        ),
-        scanSecretsNative: selectBinding(binding.scanSecretsNative, (sourceText, options) =>
-            jsShim.scanSecretsNative(sourceText, options),
         ),
     };
 }
