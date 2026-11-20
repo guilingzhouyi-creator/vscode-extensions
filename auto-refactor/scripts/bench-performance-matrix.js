@@ -4,15 +4,13 @@
  * File Path: scripts/bench-performance-matrix.js
  * Architecture Role: Measures, evaluates, and reports the multidimensional performance matrix
  *   across compiled Rust native kernels and pure JavaScript shims across scale dimensions.
- * Dependencies & Triggers: Consumes dist/core/native, dist/core/policy/source-mask;
+ * Dependencies & Triggers: Consumes dist/core/native;
  *   invoked via `node scripts/bench-performance-matrix.js`.
  * Responsibilities:
- *   1. Benchmark source masking at varying byte scales (10KB to 1MB);
- *   2. Benchmark lexical scope arena and shadowing analysis across tree depths and binding counts;
- *   3. Benchmark MinHash signature extraction and clone pair detection at varying LOC scales;
- *   4. Benchmark histogram line diff engine across varying edit distances and line counts;
- *   5. Benchmark bit-parallel Myers and SimHash Hamming distance operations;
- *   6. Output a structured Markdown and JSON performance matrix table.
+ *   1. Benchmark MinHash signature extraction and clone pair detection at varying LOC scales;
+ *   2. Benchmark histogram line diff engine across varying edit distances and line counts;
+ *   3. Benchmark bit-parallel Myers and SimHash Hamming distance operations;
+ *   4. Output a structured Markdown and JSON performance matrix table.
  * Exit Semantics & Design Rationale: Exits 0 on completion; records wall-clock timings with I/O
  *   excluded to deliver deterministic profiling metrics.
  */
@@ -21,20 +19,8 @@
 
 const { performance } = require('perf_hooks');
 const { getNativeCoreStatus, nativeCore, PureJsNativeShim } = require('../dist/core/native');
-const { SOURCE_MASK_PRESETS, MASK_LANGUAGES } = require('../dist/core/policy/source-mask');
 
 const shim = new PureJsNativeShim();
-
-function toNativeMaskConfig(preset) {
-  return {
-    lineComment: preset.lineComment,
-    blockCommentOpen: preset.blockComment ? preset.blockComment.open : undefined,
-    blockCommentClose: preset.blockComment ? preset.blockComment.close : undefined,
-    quoteChars: preset.quoteChars,
-    multilineTemplates: preset.multilineTemplates,
-    regexLiterals: preset.regexLiterals,
-  };
-}
 
 function generateSourceCorpus(lineCount) {
   const lines = [];
@@ -72,123 +58,6 @@ function generateSourceCorpus(lineCount) {
     }
   }
   return lines.join('\n');
-}
-
-function benchMaskingSuite() {
-  const scales = [
-    { label: 'Small (15 KB)', lines: 250 },
-    { label: 'Medium (150 KB)', lines: 2500 },
-    { label: 'Large (600 KB)', lines: 10000 },
-  ];
-  const config = toNativeMaskConfig(SOURCE_MASK_PRESETS[MASK_LANGUAGES.TYPESCRIPT]);
-  const rows = [];
-
-  for (const scale of scales) {
-    const corpus = generateSourceCorpus(scale.lines);
-    const bytes = Buffer.byteLength(corpus, 'utf8');
-
-    // Warmup
-    nativeCore.maskSourceCode(corpus, config);
-    shim.maskSourceCode(corpus, config);
-
-    const iters = scale.lines > 5000 ? 5 : 20;
-
-    const t0Native = performance.now();
-    for (let i = 0; i < iters; i++) {
-      nativeCore.maskSourceCode(corpus, config);
-    }
-    const nativeMs = (performance.now() - t0Native) / iters;
-
-    const t0Shim = performance.now();
-    for (let i = 0; i < iters; i++) {
-      shim.maskSourceCode(corpus, config);
-    }
-    const shimMs = (performance.now() - t0Shim) / iters;
-
-    const nativeMbS = bytes / (1024 * 1024) / (nativeMs / 1000);
-    const shimMbS = bytes / (1024 * 1024) / (shimMs / 1000);
-
-    rows.push({
-      operator: `Source Mask (${scale.label})`,
-      nativeMs,
-      shimMs,
-      speedup: shimMs / Math.max(0.001, nativeMs),
-      throughput: `${nativeMbS.toFixed(1)} MB/s (Shim: ${shimMbS.toFixed(1)} MB/s)`,
-    });
-  }
-  return rows;
-}
-
-function createSyntheticScopeGraph(scale) {
-  const scopes = [];
-  for (let i = 0; i < scale.scopesCount; i++) {
-    const parent = i === 0 ? -1 : Math.floor((i - 1) / 3);
-    const kind = i === 0 ? 0 : i % 2 === 0 ? 1 : 2;
-    scopes.push({
-      parent,
-      kind,
-      startLine: i * 20 + 1,
-      endLine: (i + 1) * 20,
-    });
-  }
-
-  const bindings = [];
-  for (let s = 0; s < scale.scopesCount; s++) {
-    for (let b = 0; b < scale.bindingsPerScope; b++) {
-      const isShared = s % 10 === 0 && b === 0;
-      const name = isShared ? 'shared_sym' : `var_${s}_${b}`;
-      bindings.push({
-        scopeId: s,
-        name,
-        kind: b % 3,
-        line: s * 20 + b + 2,
-      });
-    }
-  }
-  return { scopes, bindings };
-}
-
-function benchScopeSuite() {
-  const scales = [
-    { label: 'Small (20 scopes, 200 bindings)', scopesCount: 20, bindingsPerScope: 10 },
-    { label: 'Medium (100 scopes, 1,000 bindings)', scopesCount: 100, bindingsPerScope: 10 },
-    { label: 'Large (500 scopes, 5,000 bindings)', scopesCount: 500, bindingsPerScope: 10 },
-  ];
-  const rows = [];
-
-  for (const scale of scales) {
-    const { scopes, bindings } = createSyntheticScopeGraph(scale);
-
-    // Warmup
-    nativeCore.analyzeScopeShadowing(scopes, bindings);
-    shim.analyzeScopeShadowing(scopes, bindings);
-
-    const iters = scale.scopesCount > 200 ? 10 : 30;
-
-    const t0Native = performance.now();
-    for (let i = 0; i < iters; i++) {
-      nativeCore.analyzeScopeShadowing(scopes, bindings);
-    }
-    const nativeMs = (performance.now() - t0Native) / iters;
-
-    const t0Shim = performance.now();
-    for (let i = 0; i < iters; i++) {
-      shim.analyzeScopeShadowing(scopes, bindings);
-    }
-    const shimMs = (performance.now() - t0Shim) / iters;
-
-    const totalBindings = scale.scopesCount * scale.bindingsPerScope;
-    const nativeRate = (totalBindings / nativeMs).toFixed(0);
-
-    rows.push({
-      operator: `Scope Shadowing (${scale.label})`,
-      nativeMs,
-      shimMs,
-      speedup: shimMs / Math.max(0.001, nativeMs),
-      throughput: `${nativeRate} bindings/ms`,
-    });
-  }
-  return rows;
 }
 
 function benchCloneSuite() {
@@ -329,13 +198,7 @@ function run() {
     `[Native Core Availability] ${status.isNativeAvailable ? 'AVAILABLE (N-API loaded)' : 'UNAVAILABLE'}\n`,
   );
 
-  const allRows = [
-    ...benchMaskingSuite(),
-    ...benchScopeSuite(),
-    ...benchCloneSuite(),
-    ...benchDiffSuite(),
-    ...benchVectorMathSuite(),
-  ];
+  const allRows = [...benchCloneSuite(), ...benchDiffSuite(), ...benchVectorMathSuite()];
 
   console.log(
     '| Operator / Workload Scale                      | Native (ms) | Shim (ms) | Speedup  | Throughput / Rate                 |',

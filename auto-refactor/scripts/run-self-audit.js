@@ -51,7 +51,7 @@ const BASELINE_AAS_OUTPUT = path.join(REPORTS_DIR, FILE_BASELINE_AAS);
 const TRAJECTORY_DIR = path.join(ROOT, '.refactor-trajectory');
 const BASELINE_SIGNATURES_FILE = path.join(TRAJECTORY_DIR, FILE_BASELINE_SIGNATURES);
 
-const MODULE_NAME_AUTO_ENGINE = 'auto-refactor-engine';
+const MODULE_NAME_AUTO_CORE = 'auto-refactor-core';
 const AGENT_NAME_SELF_AUDIT = 'self-audit-engine';
 const DEFAULT_MAX_SCORE = 100.0;
 const DIGEST_REVISION_LENGTH = 8;
@@ -276,7 +276,7 @@ async function recordRunToTrajectory(params) {
     runId: `run-${params.snapshot.snapshotId}`,
     revision,
     sig: ruleSig,
-    module: MODULE_NAME_AUTO_ENGINE,
+    module: MODULE_NAME_AUTO_CORE,
     agent: AGENT_NAME_SELF_AUDIT,
     timestamp: params.startTime,
     scannedFiles: params.scannedFilesList,

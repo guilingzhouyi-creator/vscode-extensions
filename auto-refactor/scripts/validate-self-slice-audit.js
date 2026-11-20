@@ -20,7 +20,7 @@ const { spawnSync } = require('child_process');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const RUNNER = path.join(ROOT, 'scripts', 'gate-self-slice.js');
+const RUNNER = path.join(ROOT, 'dist', 'index.js');
 
 const { ASTSliceExtractor } = require('../dist/core/router/slice-extractor');
 const { SparseMoEGateRouter } = require('../dist/core/router/sparseMoEGate');
@@ -143,10 +143,14 @@ function testCombinedSliceRouting() {
  * Test 4: Validate gate-self-slice CLI script in smoke mode.
  */
 function testGateSelfSliceCLI() {
-  const res = spawnSync(process.execPath, [RUNNER, '--smoke', '--severity', 'warning'], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  });
+  const res = spawnSync(
+    process.execPath,
+    [RUNNER, 'self-gate', 'slice', '--smoke', '--severity', 'warning'],
+    {
+      cwd: ROOT,
+      encoding: 'utf8',
+    },
+  );
   assert.strictEqual(
     res.status,
     0,

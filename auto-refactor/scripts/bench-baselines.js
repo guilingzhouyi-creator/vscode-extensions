@@ -6,7 +6,7 @@
  *     APIs and the validator child process but exposes no reusable exports.
  * Dependencies & Triggers: `npm run bench-baselines` or manual
  *     `node scripts/bench-baselines.js` with --files/--iterations/--vs-mixed/--json/
- *     --update flags on a built dist; spawns validate-equivalence.js, loads dist/api
+ *     --update flags on a built dist; runs Vitest engine-equivalence, loads dist/api
  *     plus an optional MIXED dist, and appends or updates scripts/bench-history.json.
  * Responsibilities: Stage 1 runs the spawned 9/9 equivalence gate; stage 2 times the
  *     default 300-file corpus against the new dist and the optional MIXED dist; stage 3
@@ -185,13 +185,17 @@ async function runStage1Validate(opts) {
     printProgressMessage('[bench-baselines] stage1 validate ....... SKIP (--skip-validate)');
     return { ok: true, passed: 0, total: 0, skipped: true };
   }
-  // Must spawn — validate-equivalence.js ends with process.exit() and would kill a
-  // parent that require()d it. In --json mode capture the child stdout so our own
-  // stdout stays pure JSON (the PASS/FAIL lines are echoed to stderr instead).
+  // Must spawn — Vitest executes in an isolated process and returns exit code 0/1.
+  // In --json mode capture the child stdout so our own stdout stays pure JSON
+  // (the PASS/FAIL lines are echoed to stderr instead).
   const stdio = opts.json ? ['inherit', 'pipe', 'inherit'] : 'inherit';
   const spawnResult = spawnSync(
     process.execPath,
-    [path.join(__dirname, 'validate-equivalence.js')],
+    [
+      path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'),
+      'run',
+      'tests/unit/scanner/engine-equivalence.test.ts',
+    ],
     {
       cwd: ROOT,
       stdio,

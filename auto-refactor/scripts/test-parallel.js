@@ -49,7 +49,6 @@ const HIGH_LATENCY_SUITES_PRIORITY = new Set([
   'validate-consumer-runner',
   'validate-data-flow',
   'validate-review-memory',
-  'validate-equivalence',
   'validate-triplane-cross-project',
   'validate-no-empty-scripts',
   'validate-asymmetric',
@@ -58,7 +57,6 @@ const HIGH_LATENCY_SUITES_PRIORITY = new Set([
   'validate-sparse-ast-hopper',
   'validate-language-matrix',
   'validate-symbol-index',
-  'validate-oxc',
   'validate-grouped-moe-dispatch',
   'validate-governance',
   'validate-self-slice-audit',
@@ -68,11 +66,8 @@ const HIGH_LATENCY_SUITES_PRIORITY = new Set([
 
 // Stage 1: Isolated parallel test suites (no shared daemon or corpus disk state)
 const PARALLEL_SUITES = [
-  { name: 'validate-native-operator', script: 'scripts/validate-native-operator.js' },
   { name: 'validate-file-preflight-gate', script: 'scripts/validate-file-preflight-gate.js' },
   { name: 'validate-redundancy-governance', script: 'scripts/validate-redundancy-governance.js' },
-  { name: 'validate-native-benchmark', script: 'scripts/validate-native-benchmark.js' },
-  { name: 'validate-oxc', script: 'scripts/validate-oxc-keypoints.js' },
   { name: 'validate-unified-ast-visitor', script: 'scripts/validate-unified-ast-visitor.js' },
   { name: 'validate-praxis', script: 'scripts/validate-praxis-foundation.js' },
   { name: 'validate-governance', script: 'scripts/validate-governance.js' },
@@ -107,7 +102,6 @@ const PARALLEL_SUITES = [
   },
   { name: 'validate-physical-naming', script: 'scripts/validate-physical-naming.js' },
   { name: 'validate-python-imports', script: 'scripts/validate-python-imports.js' },
-  { name: 'validate-postscan-parity', script: 'scripts/validate-postscan-parity.js' },
   { name: 'validate-capp-protocol', script: 'scripts/validate-capp-protocol.js' },
   { name: 'validate-sidecar-coverage', script: 'scripts/validate-sidecar-coverage.js' },
   {
@@ -133,8 +127,6 @@ const PARALLEL_SUITES = [
   { name: 'validate-scheduler-pools', script: 'scripts/validate-scheduler-pools.js' },
   { name: 'validate-ring-buffer-bus', script: 'scripts/validate-ring-buffer-bus.js' },
   { name: 'validate-topology-cache', script: 'scripts/validate-topology-cache.js' },
-  { name: 'validate-native-bridge', script: 'scripts/validate-native-bridge.js' },
-  { name: 'validate-native-parity', script: 'scripts/validate-native-parity.js' },
   { name: 'validate-dimension-consistency', script: 'scripts/validate-dimension-consistency.js' },
   {
     name: 'validate-frontend-architecture-governance',
@@ -151,7 +143,6 @@ const PARALLEL_SUITES = [
   { name: 'validate-closed-loop', script: 'scripts/validate-closed-loop.js' },
   { name: 'validate-review-loop', script: 'scripts/validate-review-loop.js' },
   { name: 'validate-stale-dist', script: 'scripts/validate-stale-dist.js' },
-  { name: 'validate-aggregator-parity', script: 'scripts/validate-aggregator-parity.js' },
   { name: 'validate-suite-manifest', script: 'scripts/validate-suite-manifest.js' },
   { name: 'validate-test-runner-harness', script: 'scripts/validate-test-runner-harness.js' },
   { name: 'validate-report-schema', script: 'scripts/validate-report-schema.js' },
@@ -162,9 +153,7 @@ const PARALLEL_SUITES = [
   { name: 'validate-shell-safety', script: 'scripts/validate-shell-safety.js' },
   { name: 'validate-gate-governance', script: 'scripts/validate-gate-governance.js' },
   { name: 'validate-gate-feedback', script: 'scripts/validate-gate-feedback.js' },
-  { name: 'validate-scope-graph', script: 'scripts/validate-scope-graph.js' },
   { name: 'validate-scope-graph-streaming', script: 'scripts/validate-scope-graph-streaming.js' },
-  { name: 'validate-redos-security', script: 'scripts/validate-redos-security.js' },
   { name: 'validate-shadowing', script: 'scripts/validate-shadowing.js' },
   { name: 'validate-no-empty-scripts', script: 'scripts/validate-no-empty-scripts.js' },
   { name: 'validate-tensor-partitions', script: 'scripts/validate-tensor-partitions.js' },
@@ -420,10 +409,6 @@ const PARALLEL_SUITES = [
     name: 'validate-diff',
     script: 'scripts/validate-diff.js',
   },
-  {
-    name: 'validate-equivalence',
-    script: 'scripts/validate-equivalence.js',
-  },
 ];
 
 // Stage 2: Partitioned Stateful Suites.
@@ -452,9 +437,6 @@ const SELF_AUDIT_SUITES = [
     name: 'validate-rule-dictionary-closure',
     script: 'scripts/validate-rule-dictionary-closure.js',
   },
-  // The native kernel is not faster by default, so admission is measured against a baseline
-  // rather than assumed. An unmeasured native path is indistinguishable from no kernel at all.
-  { name: 'validate-native-admission', script: 'scripts/validate-native-admission.js' },
 ];
 
 const SEQUENTIAL_SUITES = [...DAEMON_SUITES, ...SELF_AUDIT_SUITES];

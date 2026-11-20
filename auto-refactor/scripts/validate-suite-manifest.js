@@ -32,34 +32,11 @@ const SCRIPTS_DIR = path.join(ROOT, 'scripts');
 const EXEMPT = new Map([
   // The parallel engine itself: registering it would recurse.
   ['test-parallel.js', 'the parallel engine itself; invoked by npm test, not by itself'],
-  // Fixture builders and shared helpers, not suites.
-  ['build-native.js', 'native build helper invoked by npm run build:native'],
+  // Shared helper and offline maintenance utility, not assertion suites.
   ['run-self-audit.js', 'helper invoked by validate-self-audit.js and validate-self-refactor.js'],
-  ['test-rust.js', 'invoked by gate:rust rather than by the parallel engine'],
-  [
-    'migrate-report-artifacts.js',
-    'offline maintenance utility that rewrites persisted audit artifacts; not an assertion suite',
-  ],
-  [
-    'migrate-trajectory-summaries.js',
-    'offline maintenance utility that migrates historical trajectory summaries; not an assertion suite',
-  ],
-  [
-    'migrate-validator-exit-tail.js',
-    'offline migration utility that rewrites validator exit tails; not an assertion suite',
-  ],
   [
     'harvest-calibration-outcomes.js',
     'offline maintenance utility that regenerates baselines/confidence-calibration.json; validated by validate-confidence-calibration.js',
-  ],
-  // Gate entry points already wired into `npm run gate`; running them again inside
-  // `npm test` would apply the severity ratchet twice.
-  ['gate-comments.js', 'invoked by the gate chain as gate:comments'],
-  ['gate-self.js', 'invoked by the gate chain as gate:self and gate:self:warning'],
-  ['gate-self-slice.js', 'invoked as gate:self:slice; not part of the default gate chain'],
-  [
-    'gate-rust.js',
-    'invoked by the gate chain as gate:rust; runs cargo stages, not a JS assertion suite',
   ],
 ]);
 
