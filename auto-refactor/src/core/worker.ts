@@ -33,24 +33,6 @@ interface Desc {
     options: Record<string, unknown>;
 }
 
-import type * as ts from 'typescript';
-import type { AnalyzerContext } from './types';
-interface LoadedAnalyzer {
-    /** Analyzer identifier name. */
-    name: string;
-    /** Executable analyzer contract object. */
-    analyzer: {
-        name?: string;
-        analyze?(sourceFile: ts.SourceFile, ctx: AnalyzerContext): Issue[];
-        visit?(...args: unknown[]): void;
-        finalize?(ctx: AnalyzerContext): Issue[];
-    };
-    /** Configured analyzer options. */
-    options: Record<string, unknown>;
-    /** Loaded module export object. */
-    mod: unknown;
-}
-
 interface WorkerPerf {
     started: number;
     loadMs: number;
@@ -62,6 +44,25 @@ interface WorkerPerf {
     runOneTotal: number;
     idleTotal: number;
     files: number;
+}
+
+interface WorkerResultItem {
+    file: string;
+    issues: Issue[];
+    metric: FileMetric | null;
+    symbols?: { definitions: SymbolDefinition[]; references: SymbolReference[] };
+    literals?: LiteralOccurrence[];
+    loopSites?: LoopSite[];
+    graphEdges?: ModuleGraphFileSummary;
+}
+
+interface WorkerTaskMessage {
+    tasks?: { file: string; absPath?: string; buf?: Uint8Array }[];
+    flush?: boolean;
+    exit?: boolean;
+    fp?: string;
+    config?: ScanConfig;
+    descs?: Desc[];
 }
 
 const workerDataConfig: ScanConfig = (workerData && workerData.config) || ({} as ScanConfig);
@@ -82,7 +83,9 @@ const LABEL_MSG_LAST = 'mLast';
 const EVENT_MESSAGE = 'message';
 const PROP_REQUIRE = 'require' as const;
 
-const EXIT_KEY = 'exit' as const;
+const loadedByFp = new Map<string, ResolvedAnalyzer[]>();
+const loggerCache = new Map<LogLevel, RunnerLogger>();
+
 const nowMs = (): number => {
     const [seconds, nanoseconds] = process.hrtime();
     return seconds * MS_PER_SECOND + nanoseconds / NANOS_PER_MS;
@@ -90,27 +93,26 @@ const nowMs = (): number => {
 
 const formatMs = (value: number): string => value.toFixed(TIMING_DECIMALS);
 
-const loadedByFp = new Map<string, LoadedAnalyzer[]>();
-
-function loadDynamicModule<T = any>(modulePath: string): T {
+function loadDynamicModule<T = unknown>(modulePath: string): T {
     const importFn = Reflect.get(globalThis, PROP_REQUIRE) ?? require;
     return importFn(modulePath) as T;
 }
 
-function loadDescs(descs: Desc[]): LoadedAnalyzer[] {
+function loadDescs(descs: Desc[]): ResolvedAnalyzer[] {
     return descs.map((descItem) => {
         const mod = loadDynamicModule(descItem.modulePath);
-        const analyzerInstance = instantiateAnalyzer(mod, descItem.name);
+        const instance = instantiateAnalyzer(mod, descItem.name);
         return {
             name: descItem.name,
-            analyzer: analyzerInstance,
+            instance,
             options: descItem.options,
-            mod,
+            modulePath: descItem.modulePath,
+            factory: () => instantiateAnalyzer(mod, descItem.name),
         };
     });
 }
 
-const initialInstances: LoadedAnalyzer[] = loadDescs(workerDataDescs);
+const initialInstances: ResolvedAnalyzer[] = loadDescs(workerDataDescs);
 
 const perf: WorkerPerf = {
     started: nowMs(),
@@ -154,6 +156,16 @@ function printWorkerTable(): void {
     );
 }
 
+function getWorkerLogger(cfg: ScanConfig): RunnerLogger {
+    const level: LogLevel = cfg.logLevel ?? 'error';
+    let logger = loggerCache.get(level);
+    if (!logger) {
+        logger = new Logger(level);
+        loggerCache.set(level, logger);
+    }
+    return logger;
+}
+
 async function loadFileContent(
     absPath: string | undefined,
     content: string | undefined,
@@ -167,56 +179,32 @@ async function loadFileContent(
     }
 }
 
-interface WorkerResultItem {
-    file: string;
-    issues: Issue[];
-    metric: FileMetric | null;
-    symbols?: { definitions: SymbolDefinition[]; references: SymbolReference[] };
-    literals?: LiteralOccurrence[];
-    loopSites?: LoopSite[];
-    graphEdges?: ModuleGraphFileSummary;
-}
-
-
-const loggerCache = new Map<LogLevel, RunnerLogger>();
-function getWorkerLogger(cfg: ScanConfig): RunnerLogger {
-    const level: LogLevel = cfg.logLevel ?? 'error';
-    const existing = loggerCache.get(level);
-    if (existing) return existing;
-    const created: RunnerLogger = new Logger(level);
-    loggerCache.set(level, created);
-    return created;
-}
-function toResolved(instances: LoadedAnalyzer[]): ResolvedAnalyzer[] {
-    return instances.map((item) => ({
-        name: item.name,
-        instance: item.analyzer as ResolvedAnalyzer['instance'],
-        options: item.options,
-        modulePath: '',
-        factory: () => item.analyzer as ResolvedAnalyzer['instance'],
-    }));
-}
-async function executeScanPipeline(
-    rel: string,
-    content: string,
+async function runOne(
+    file: string,
+    absPath: string | undefined,
+    content: string | undefined,
     cfg: ScanConfig,
-    instances: LoadedAnalyzer[],
+    instances: ResolvedAnalyzer[],
 ): Promise<WorkerResultItem> {
+    const fileContent = await loadFileContent(absPath, content);
+    if (fileContent === null) {
+        return { file, issues: [], metric: null };
+    }
     const result = await runFileAnalyzers(
         {
             config: cfg,
-            plan: toResolved(instances),
+            plan: instances,
             logger: getWorkerLogger(cfg),
             graph: null,
             symbolIndex: null,
             literalIndex: null,
             unsupportedLanguageGuard: unsupportedLanguageDiagnostic,
         },
-        rel,
-        content,
+        file,
+        fileContent,
     );
     return {
-        file: rel,
+        file,
         issues: result.issues,
         metric: result.metric,
         ...(result.symbols ? { symbols: result.symbols } : {}),
@@ -225,34 +213,10 @@ async function executeScanPipeline(
         ...(result.graphEdges ? { graphEdges: result.graphEdges } : {}),
     };
 }
-interface RunOneContext {
-    file: string;
-    absPath: string | undefined;
-    content: string | undefined;
-    cfg: ScanConfig;
-    instances: LoadedAnalyzer[];
-}
-
-async function runOne(context: RunOneContext): Promise<WorkerResultItem> {
-    const fileContent = await loadFileContent(context.absPath, context.content);
-    if (fileContent === null) {
-        return { file: context.file, issues: [] as Issue[], metric: null as FileMetric | null };
-    }
-    return executeScanPipeline(context.file, fileContent, context.cfg, context.instances);
-}
-
-interface WorkerTaskMessage {
-    tasks?: { file: string; absPath?: string; buf?: Uint8Array }[];
-    flush?: boolean;
-    [EXIT_KEY]?: boolean;
-    fp?: string;
-    config?: ScanConfig;
-    descs?: Desc[];
-}
 
 function resolveMessageInstances(msg: WorkerTaskMessage): {
     cfg: ScanConfig;
-    instances: LoadedAnalyzer[];
+    instances: ResolvedAnalyzer[];
 } {
     const cfg: ScanConfig = (msg && msg.config) || workerDataConfig || ({} as ScanConfig);
     if (!msg || !msg.fp) {
@@ -282,9 +246,16 @@ export function decodeTaskContents(
     });
 }
 
-function recordBatchTiming(tMsg: number, tDecode0: number, tDecode1: number, tRun1: number): void {
+function recordBatchTiming(
+    tMsg: number,
+    tDecode0: number,
+    tDecode1: number,
+    tRun1: number,
+    fileCount: number,
+): void {
     if (!AR_TIMING) return;
     perf.msgCount++;
+    perf.files += fileCount;
     perf.decodeTotal += tDecode1 - tDecode0;
     perf.runOneTotal += tRun1 - tDecode1;
     perf.msgWall += tRun1 - tMsg;
@@ -333,17 +304,11 @@ if (parentPort) {
         const tDecode1 = AR_TIMING ? nowMs() : 0;
         const results = await Promise.all(
             tasks.map((taskItem, i) =>
-                runOne({
-                    file: taskItem.file,
-                    absPath: taskItem.absPath,
-                    content: contents[i],
-                    cfg,
-                    instances,
-                }),
+                runOne(taskItem.file, taskItem.absPath, contents[i], cfg, instances),
             ),
         );
         const tRun1 = AR_TIMING ? nowMs() : 0;
-        recordBatchTiming(tMsg, tDecode0, tDecode1, tRun1);
+        recordBatchTiming(tMsg, tDecode0, tDecode1, tRun1, tasks.length);
         sendWorkerResults(parentPort!, results);
     };
     parentPort.on(EVENT_MESSAGE, handleWorkerMessage);
