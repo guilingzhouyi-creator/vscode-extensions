@@ -1,14 +1,10 @@
 [workspace]
 members = [
     "auto-refactor-core",
-    "auto-refactor-engine",
     "ops-diff",
     "ops-graph",
     "ops-pattern",
-    "ops-mask",
     "ops-clone",
     "ops-math",
-    "ops-vector",
-    "ops-scope",
 ]
 resolver = "2"
