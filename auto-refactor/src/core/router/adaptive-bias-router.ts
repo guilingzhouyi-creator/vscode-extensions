@@ -15,10 +15,13 @@
  *   pure in-memory hot path with typed array packing; never throws.
  */
 
+import { EMPTY_ANALYZER_MASK, getAnalyzerIdBySlot } from '../constants/analyzer-mask';
+import type { AnalyzerMask } from '../constants/analyzer-mask';
 import { EXPERT_BASE_SCORES } from '../experts/expert-activation-library';
 
-/** Total maximum supported MoE experts matching 32-bit integer capacity. */
+/** Baseline initial capacity for the 32 built-in MoE experts before dynamic growth. */
 export const TOTAL_ROUTER_EXPERTS = 32;
+const SINGLE_BIT = 1n;
 
 /** Baseline fallback expert priority score if unmapped in SSOT. */
 export const DEFAULT_ROUTER_EXPERT_PRIORITY = 10;
@@ -46,8 +49,10 @@ export const YIELD_BONUS_MULTIPLIER = 2.0;
 
 /** Runtime telemetry snapshot of an individual analyzer expert for bias calibration. */
 export interface ExpertTelemetrySnapshot {
-    /** 32-bit single-word bitmask (1 << index). */
+    /** 32-bit single-word bitmask (1 << index), or 0 when slot >= 32 is provided. */
     readonly bit: number;
+    /** Optional canonical slot index (0..31 built-in, >= 32 dynamic). */
+    readonly slot?: number;
     /** Current pending task queue depth waiting for this analyzer. */
     readonly currentQueueDepth: number;
     /** Rolling average execution latency in microseconds. */
@@ -64,9 +69,9 @@ export interface BiasStateSnapshot {
     readonly version: number;
     /** Timestamp of snapshot creation in epoch milliseconds. */
     readonly timestamp: number;
-    /** Array of 32 dynamic load biases. */
+    /** Array of dynamic load biases across allocated slots. */
     readonly dynamicBiases: readonly number[];
-    /** Array of 32 yield rewards. */
+    /** Array of yield rewards across allocated slots. */
     readonly yieldRewards: readonly number[];
 }
 
@@ -78,21 +83,51 @@ export interface ScoredExpertBit {
     readonly score: number;
 }
 
+/** Scored candidate expert slot and computed composite score for unbounded masks. */
+export interface ScoredExpertSlot {
+    /** Canonical registry slot index (0..31 built-in, >= 32 dynamic). */
+    readonly slot: number;
+    /** Canonical string identifier of the expert. */
+    readonly id: string;
+    /** Computed composite score (base + bias + yield). */
+    readonly score: number;
+}
+
 /**
  * AdaptiveExpertBiasRouter implements DeepSeek-V3 style auxiliary-loss-free load balancing.
  *
- * Dynamically balances worker utilization across the 32-expert MoE topology without degrading
- * static rule precision, rewarding high-yield analyzers and throttling overloaded queues.
+ * Dynamically balances worker utilization across both the 32 built-in experts and unbounded
+ * dynamic plugin slots without degrading static rule precision.
  */
 export class AdaptiveExpertBiasRouter {
-    private readonly dynamicBiases = new Float32Array(TOTAL_ROUTER_EXPERTS);
-    private readonly yieldRewards = new Float32Array(TOTAL_ROUTER_EXPERTS);
+    private dynamicBiases = new Float32Array(TOTAL_ROUTER_EXPERTS);
+    private yieldRewards = new Float32Array(TOTAL_ROUTER_EXPERTS);
+
+    /**
+     * Ensures internal Float32Array bias and yield buffers can index the requested slot.
+     * Grows buffers geometrically while preserving existing slot entries.
+     *
+     * @param slot - Zero-based expert slot index.
+     */
+    public ensureSlotCapacity(slot: number): void {
+        if (!Number.isInteger(slot) || slot < 0 || slot < this.dynamicBiases.length) {
+            return;
+        }
+        const nextCapacity = Math.max(this.dynamicBiases.length * 2, slot + 1);
+        const nextBiases = new Float32Array(nextCapacity);
+        nextBiases.set(this.dynamicBiases);
+        this.dynamicBiases = nextBiases;
+
+        const nextRewards = new Float32Array(nextCapacity);
+        nextRewards.set(this.yieldRewards);
+        this.yieldRewards = nextRewards;
+    }
 
     /**
      * Rank candidate routed bits by composite score (base + dynamic bias + yield reward)
      * descending.
      *
-     * @param mask - Unbounded candidate analyzer bitmask.
+     * @param mask - 32-bit candidate analyzer bitmask.
      * @returns Array of scored expert bits sorted in descending priority order.
      */
     public scoreAndRankCandidateBits(mask: number): ScoredExpertBit[] {
@@ -107,6 +142,43 @@ export class AdaptiveExpertBiasRouter {
         }
         scored.sort((firstEntry, secondEntry) => secondEntry.score - firstEntry.score);
         return scored;
+    }
+
+    /**
+     * Rank candidate experts from an unbounded bigint AnalyzerMask by composite score descending.
+     * Seamlessly scores both 0..31 built-in experts and >= 32 dynamic plugin slots.
+     *
+     * @param mask - Unbounded bigint AnalyzerMask.
+     * @returns Array of scored expert slots with slot index, canonical id, and composite score.
+     */
+    public scoreAndRankCandidateMask(mask: AnalyzerMask): ScoredExpertSlot[] {
+        if (mask <= EMPTY_ANALYZER_MASK) {
+            return [];
+        }
+        const scored: ScoredExpertSlot[] = [];
+        let remaining = mask;
+        let slot = 0;
+        while (remaining > EMPTY_ANALYZER_MASK) {
+            if ((remaining & SINGLE_BIT) !== EMPTY_ANALYZER_MASK) {
+                scored.push(this.scoreSlot(slot));
+            }
+            remaining >>= SINGLE_BIT;
+            slot++;
+        }
+        scored.sort((firstEntry, secondEntry) => secondEntry.score - firstEntry.score);
+        return scored;
+    }
+
+    private scoreSlot(slot: number): ScoredExpertSlot {
+        let baseScore = DEFAULT_ROUTER_EXPERT_PRIORITY;
+        if (slot < TOTAL_ROUTER_EXPERTS) {
+            const bit = (1 << slot) >>> 0;
+            baseScore = EXPERT_BASE_SCORES[bit] || DEFAULT_ROUTER_EXPERT_PRIORITY;
+        }
+        const bias = slot < this.dynamicBiases.length ? this.dynamicBiases[slot] : 0;
+        const yieldReward = slot < this.yieldRewards.length ? this.yieldRewards[slot] : 0;
+        const id = getAnalyzerIdBySlot(slot) ?? `unknown_expert_${slot}`;
+        return { slot, id, score: baseScore + bias + yieldReward };
     }
 
     /**
@@ -146,16 +218,17 @@ export class AdaptiveExpertBiasRouter {
     public calibrateBiases(telemetry: readonly ExpertTelemetrySnapshot[]): void {
         for (let i = 0; i < telemetry.length; i++) {
             const snap = telemetry[i];
-            const bitIndex = 31 - Math.clz32(snap.bit);
-            if (bitIndex < 0 || bitIndex >= TOTAL_ROUTER_EXPERTS) {
+            const slotIndex = this.resolveTelemetrySlot(snap);
+            if (slotIndex < 0) {
                 continue;
             }
+            this.ensureSlotCapacity(slotIndex);
 
             // 1. Dynamic load backpressure update: b_i = b_i - gamma * (Q_i - Q_target)
             const queueDelta = snap.currentQueueDepth - TARGET_QUEUE_DEPTH;
             const loadAdjustment = queueDelta * BIAS_LEARNING_RATE_GAMMA;
-            const updatedBias = this.dynamicBiases[bitIndex] - loadAdjustment;
-            this.dynamicBiases[bitIndex] = Math.max(
+            const updatedBias = this.dynamicBiases[slotIndex] - loadAdjustment;
+            this.dynamicBiases[slotIndex] = Math.max(
                 MIN_DYNAMIC_BIAS,
                 Math.min(MAX_DYNAMIC_BIAS, updatedBias),
             );
@@ -164,9 +237,17 @@ export class AdaptiveExpertBiasRouter {
             const dispatches = Math.max(1, snap.totalDispatches);
             const yieldRate = snap.actionableFindingsYield / dispatches;
             const yieldBonus = yieldRate * YIELD_BONUS_MULTIPLIER;
-            this.yieldRewards[bitIndex] =
-                this.yieldRewards[bitIndex] * YIELD_REWARD_DECAY + yieldBonus * YIELD_REWARD_WEIGHT;
+            this.yieldRewards[slotIndex] =
+                this.yieldRewards[slotIndex] * YIELD_REWARD_DECAY +
+                yieldBonus * YIELD_REWARD_WEIGHT;
         }
+    }
+
+    private resolveTelemetrySlot(snap: ExpertTelemetrySnapshot): number {
+        if (snap.slot !== undefined && Number.isInteger(snap.slot) && snap.slot >= 0) {
+            return snap.slot;
+        }
+        return 31 - Math.clz32(snap.bit);
     }
 
     /**
@@ -177,8 +258,18 @@ export class AdaptiveExpertBiasRouter {
      */
     public getBiasForBit(bit: number): number {
         const bitIndex = 31 - Math.clz32(bit);
-        if (bitIndex >= 0 && bitIndex < TOTAL_ROUTER_EXPERTS) {
-            return this.dynamicBiases[bitIndex];
+        return this.getBiasForSlot(bitIndex);
+    }
+
+    /**
+     * Retrieve the current dynamic bias value for a canonical slot index (>= 0).
+     *
+     * @param slot - Zero-based expert slot index.
+     * @returns Current dynamic bias value, or 0 if out of range.
+     */
+    public getBiasForSlot(slot: number): number {
+        if (Number.isInteger(slot) && slot >= 0 && slot < this.dynamicBiases.length) {
+            return this.dynamicBiases[slot];
         }
         return 0;
     }
@@ -191,8 +282,18 @@ export class AdaptiveExpertBiasRouter {
      */
     public getYieldRewardForBit(bit: number): number {
         const bitIndex = 31 - Math.clz32(bit);
-        if (bitIndex >= 0 && bitIndex < TOTAL_ROUTER_EXPERTS) {
-            return this.yieldRewards[bitIndex];
+        return this.getYieldRewardForSlot(bitIndex);
+    }
+
+    /**
+     * Retrieve the current yield reward value for a canonical slot index (>= 0).
+     *
+     * @param slot - Zero-based expert slot index.
+     * @returns Current yield reward value, or 0 if out of range.
+     */
+    public getYieldRewardForSlot(slot: number): number {
+        if (Number.isInteger(slot) && slot >= 0 && slot < this.yieldRewards.length) {
+            return this.yieldRewards[slot];
         }
         return 0;
     }
@@ -220,8 +321,15 @@ export class AdaptiveExpertBiasRouter {
         if (!snapshot || !Array.isArray(snapshot.dynamicBiases)) {
             return;
         }
-        const biasLimit = Math.min(snapshot.dynamicBiases.length, TOTAL_ROUTER_EXPERTS);
-        for (let i = 0; i < biasLimit; i++) {
+        const rewardLength = Array.isArray(snapshot.yieldRewards)
+            ? snapshot.yieldRewards.length
+            : 0;
+        const targetLength = Math.max(snapshot.dynamicBiases.length, rewardLength);
+        if (targetLength > 0) {
+            this.ensureSlotCapacity(targetLength - 1);
+        }
+
+        for (let i = 0; i < snapshot.dynamicBiases.length; i++) {
             const rawBias = snapshot.dynamicBiases[i];
             if (typeof rawBias === 'number' && Number.isFinite(rawBias)) {
                 this.dynamicBiases[i] = Math.max(
@@ -231,8 +339,7 @@ export class AdaptiveExpertBiasRouter {
             }
         }
         if (Array.isArray(snapshot.yieldRewards)) {
-            const rewardLimit = Math.min(snapshot.yieldRewards.length, TOTAL_ROUTER_EXPERTS);
-            for (let i = 0; i < rewardLimit; i++) {
+            for (let i = 0; i < snapshot.yieldRewards.length; i++) {
                 const rawReward = snapshot.yieldRewards[i];
                 if (typeof rawReward === 'number' && Number.isFinite(rawReward)) {
                     this.yieldRewards[i] = Math.max(0, rawReward);

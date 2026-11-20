@@ -15,15 +15,24 @@
  *   safely; guarantees bounded CC <= 15 and Depth <= 4.
  */
 
-import { analyzerMaskToNames } from '../constants/analyzer-bitmask';
+import {
+    EMPTY_ANALYZER_MASK,
+    analyzerBigMaskToNames,
+    getAnalyzerIdBySlot,
+    getRegisteredAnalyzerCount,
+    maskFromLegacy32,
+    maskToLegacy32,
+} from '../constants/analyzer-mask';
+import type { AnalyzerMask } from '../constants/analyzer-mask';
 import { EXPERT_BY_BIT } from './expert-catalog';
 import type { ASTSliceNode } from '../router/sliceTypes';
 
 /** Number of batches processed before yielding the event loop to prevent starvation. */
 const BATCH_YIELD_INTERVAL = 8;
 
-/** Total maximum supported MoE experts matching 32-bit integer capacity. */
+/** Number of legacy 32-bit router expert slots (0..31). */
 const TOTAL_ROUTER_EXPERTS = 32;
+const SINGLE_BIT = 1n;
 
 /**
  * Universal interface for review items that can be routed and grouped for expert execution.
@@ -35,6 +44,8 @@ export interface DispatchableReviewItem {
     readonly filePath: string;
     /** 32-bit active analyzer bitmask computed by MoE CED router. */
     readonly activeMask: number;
+    /** Optional unbounded bigint active analyzer mask supporting >= 32 experts. */
+    readonly activeMaskBigInt?: AnalyzerMask;
     /** Optional source file content. */
     readonly content?: string;
     /** Optional underlying AST slice node reference. */
@@ -47,8 +58,10 @@ export interface DispatchableReviewItem {
 export interface ExpertExecutionBatch<
     TItem extends DispatchableReviewItem = DispatchableReviewItem,
 > {
-    /** 32-bit bitmask corresponding to this expert (1 << index). */
+    /** 32-bit bitmask corresponding to this expert (1 << index), or 0 for slot >= 32. */
     readonly expertBit: number;
+    /** Zero-based canonical slot index in the analyzer registry (0..31 or >= 32). */
+    readonly expertSlot?: number;
     /** Canonical string identifier of this expert (e.g. 'complexity', 'constants'). */
     readonly expertId: string;
     /** Contiguous list of review items routed to this expert. */
@@ -65,8 +78,10 @@ export interface GroupedDispatchPlan<
     readonly totalItems: number;
     /** Dispatched per-expert execution batches. */
     readonly batches: readonly ExpertExecutionBatch<TItem>[];
-    /** Bitwise OR union of all active expert bits across all items. */
+    /** Bitwise OR union of all active expert bits across all items (lower 32 bits). */
     readonly activeExpertMask: number;
+    /** Unbounded bigint union of all active expert bits across all items. */
+    readonly activeExpertMaskBigInt?: AnalyzerMask;
     /** Array of active expert string identifiers. */
     readonly activeExpertIds: readonly string[];
     /** Average activation ratio across all items (0.0 to 1.0). */
@@ -81,6 +96,50 @@ export type BatchedKernelExecutor<TItem extends DispatchableReviewItem, TResult>
     batchItems: readonly TItem[],
 ) => Promise<readonly TResult[]> | readonly TResult[];
 
+function resolveItemBigMask(item: DispatchableReviewItem): AnalyzerMask {
+    const legacyMaskBig = maskFromLegacy32(item.activeMask);
+    if (item.activeMaskBigInt !== undefined && item.activeMaskBigInt > EMPTY_ANALYZER_MASK) {
+        return legacyMaskBig | item.activeMaskBigInt;
+    }
+    return legacyMaskBig;
+}
+
+function scatterItemToBuckets<TItem extends DispatchableReviewItem>(
+    item: TItem,
+    itemMask: AnalyzerMask,
+    buckets: Array<TItem[] | undefined>,
+    totalSlots: number,
+): number {
+    let activeInItem = 0;
+    let remaining = itemMask;
+    let slot = 0;
+    while (remaining > EMPTY_ANALYZER_MASK && slot < totalSlots) {
+        if ((remaining & SINGLE_BIT) !== EMPTY_ANALYZER_MASK) {
+            let bucket = buckets[slot];
+            if (bucket === undefined) {
+                bucket = [];
+                buckets[slot] = bucket;
+            }
+            bucket.push(item);
+            activeInItem++;
+        }
+        remaining >>= SINGLE_BIT;
+        slot++;
+    }
+    return activeInItem;
+}
+
+function resolveExpertIdentity(slot: number): { expertBit: number; expertId: string } {
+    if (slot < TOTAL_ROUTER_EXPERTS) {
+        const expertBit = (1 << slot) >>> 0;
+        const profile = EXPERT_BY_BIT.get(expertBit);
+        const expertId = profile?.id ?? getAnalyzerIdBySlot(slot) ?? `unknown_expert_${slot}`;
+        return { expertBit, expertId };
+    }
+    const expertId = getAnalyzerIdBySlot(slot) ?? `unknown_expert_${slot}`;
+    return { expertBit: 0, expertId };
+}
+
 /**
  * GroupedExpertDispatcher implements DeepEP-style All-to-All Dispatch for AST slices and files.
  */
@@ -88,10 +147,10 @@ export class GroupedExpertDispatcher {
     /**
      * Builds a grouped dispatch plan from an array of review items.
      *
-     * Clusters items by active expert bit, coalescing disparate slices into contiguous batches
-     * so each analyzer runs once across all relevant items rather than per-item.
+     * Clusters items by active expert slot (supporting both legacy 32-bit activeMask and
+     * unbounded activeMaskBigInt), coalescing disparate slices into contiguous batches.
      *
-     * @param items - Array of dispatchable review items with activeMasks.
+     * @param items - Array of dispatchable review items with activeMask/activeMaskBigInt.
      * @returns Consolidated GroupedDispatchPlan.
      */
     public buildDispatchPlan<TItem extends DispatchableReviewItem>(
@@ -102,53 +161,47 @@ export class GroupedExpertDispatcher {
                 totalItems: 0,
                 batches: [],
                 activeExpertMask: 0,
+                activeExpertMaskBigInt: EMPTY_ANALYZER_MASK,
                 activeExpertIds: [],
                 averageActivationRatio: 0,
             };
         }
 
-        const buckets: TItem[][] = Array.from({ length: TOTAL_ROUTER_EXPERTS }, () => []);
-        let unionMask = 0;
+        const totalSlots = Math.max(TOTAL_ROUTER_EXPERTS, getRegisteredAnalyzerCount());
+        const buckets: Array<TItem[] | undefined> = new Array(totalSlots);
+        let unionMask = EMPTY_ANALYZER_MASK;
         let cumulativeRatio = 0;
 
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
-            const mask = item.activeMask >>> 0;
-            unionMask = (unionMask | mask) >>> 0;
-
-            let activeInItem = 0;
-            for (let bitIdx = 0; bitIdx < TOTAL_ROUTER_EXPERTS; bitIdx++) {
-                const bit = (1 << bitIdx) >>> 0;
-                if ((mask & bit) !== 0) {
-                    buckets[bitIdx].push(item);
-                    activeInItem++;
-                }
-            }
-            cumulativeRatio += activeInItem / TOTAL_ROUTER_EXPERTS;
+            const itemMask = resolveItemBigMask(item);
+            unionMask |= itemMask;
+            const activeInItem = scatterItemToBuckets(item, itemMask, buckets, totalSlots);
+            cumulativeRatio += activeInItem / totalSlots;
         }
 
         const batches: ExpertExecutionBatch<TItem>[] = [];
-        for (let bitIdx = 0; bitIdx < TOTAL_ROUTER_EXPERTS; bitIdx++) {
-            const bucketItems = buckets[bitIdx];
-            if (bucketItems.length > 0) {
-                const expertBit = (1 << bitIdx) >>> 0;
-                const profile = EXPERT_BY_BIT.get(expertBit);
-                const expertId = profile?.id ?? `unknown_expert_${bitIdx}`;
+        for (let slot = 0; slot < totalSlots; slot++) {
+            const bucketItems = buckets[slot];
+            if (bucketItems !== undefined && bucketItems.length > 0) {
+                const { expertBit, expertId } = resolveExpertIdentity(slot);
                 batches.push({
                     expertBit,
+                    expertSlot: slot,
                     expertId,
                     items: bucketItems,
                 });
             }
         }
 
-        const activeExpertIds = analyzerMaskToNames(unionMask);
+        const activeExpertIds = analyzerBigMaskToNames(unionMask);
         const averageActivationRatio = Number((cumulativeRatio / items.length).toFixed(3));
 
         return {
             totalItems: items.length,
             batches,
-            activeExpertMask: unionMask >>> 0,
+            activeExpertMask: maskToLegacy32(unionMask),
+            activeExpertMaskBigInt: unionMask,
             activeExpertIds,
             averageActivationRatio,
         };
