@@ -26,45 +26,45 @@ try {
   process.exit(1);
 }
 
-const { EXPERT_MANIFEST, validateExpertManifest, deriveCategoryMatrix, deriveArchetypeMatrix } =
+const { EXPERT_CATALOG, validateExpertManifest, deriveCategoryMatrix, deriveArchetypeMatrix } =
   manifestModule;
 
-console.log('=== Validating MoE Expert Manifest Integrity (C-01, C-02, C-04, N-08) ===');
+console.log('=== Validating MoE Expert Catalog Integrity (C-01, C-02, C-04, N-08) ===');
 
-assert(Array.isArray(EXPERT_MANIFEST), 'EXPERT_MANIFEST must be an array');
+assert(Array.isArray(EXPERT_CATALOG), 'EXPERT_CATALOG must be an array');
 assert.strictEqual(
-  EXPERT_MANIFEST.length,
+  EXPERT_CATALOG.length,
   32,
-  `Expected exactly 32 experts, found ${EXPERT_MANIFEST.length}`,
+  `Expected exactly 32 experts, found ${EXPERT_CATALOG.length}`,
 );
 
-// 1. Validate manifest integrity constraints
+// 1. Validate catalog integrity constraints
 try {
-  validateExpertManifest(EXPERT_MANIFEST);
-  console.log(`✓ Manifest structural validation passed (${EXPERT_MANIFEST.length} experts)`);
+  validateExpertManifest(EXPERT_CATALOG);
+  console.log(`✓ Catalog structural validation passed (${EXPERT_CATALOG.length} experts)`);
 } catch (err) {
   console.error(`✖ BLOCK validateExpertManifest threw: ${err.message}`);
   process.exit(1);
 }
 
 // 2. Validate Security Family Fallback Rule (C-04 & §3-7: Security family forbidden from skip)
-for (const expert of EXPERT_MANIFEST) {
-  if (expert.isSecurityFamily) {
+for (const expert of EXPERT_CATALOG) {
+  if (expert.governance.isSecurityFamily) {
     assert.notStrictEqual(
-      expert.fallback,
+      expert.serving.fallback,
       'skip',
       `[SECURITY_VIOLATION] Security expert ${expert.id} must not declare fallback 'skip'`,
     );
     assert(
-      expert.fallback === 'escalate-deep' || expert.fallback === 'block',
+      expert.serving.fallback === 'escalate-deep' || expert.serving.fallback === 'block',
       `[SECURITY_VIOLATION] Security expert ${expert.id} must declare fallback 'escalate-deep' or 'block'`,
     );
   }
 }
 console.log('✓ Security family fallback policy verified (no skip allowed)');
 
-// 3. Validate Matrix Generation (C-01: Matrices dynamically generated from manifest)
-const categoryMatrix = deriveCategoryMatrix(EXPERT_MANIFEST);
+// 3. Validate Matrix Generation (C-01: Matrices dynamically generated from catalog)
+const categoryMatrix = deriveCategoryMatrix(EXPERT_CATALOG);
 assert(categoryMatrix.LITERAL_ONLY.length > 0, 'Derived LITERAL_ONLY category must not be empty');
 assert(categoryMatrix.CONTROL_FLOW.length > 0, 'Derived CONTROL_FLOW category must not be empty');
 assert(
@@ -73,12 +73,12 @@ assert(
 );
 assert(categoryMatrix.IMPORT_EXPORT.length > 0, 'Derived IMPORT_EXPORT must not be empty');
 assert(
-  categoryMatrix.GENERAL_CODE.length === EXPERT_MANIFEST.length,
+  categoryMatrix.GENERAL_CODE.length === EXPERT_CATALOG.length,
   'Derived GENERAL_CODE must include all experts',
 );
 console.log('✓ Dynamic category matrix derivation verified');
 
-const archetypeMatrix = deriveArchetypeMatrix(EXPERT_MANIFEST);
+const archetypeMatrix = deriveArchetypeMatrix(EXPERT_CATALOG);
 assert(archetypeMatrix.demo.length > 0, 'Archetype demo must have experts');
 assert(archetypeMatrix.web.length > 0, 'Archetype web must have experts');
 assert(archetypeMatrix.game.length > 0, 'Archetype game must have experts');

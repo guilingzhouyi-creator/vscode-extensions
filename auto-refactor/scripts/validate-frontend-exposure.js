@@ -23,7 +23,7 @@ const path = require('path');
 const { FrontendAnalyzer } = require('../dist/analyzers/frontend');
 const { ProductionHygieneAnalyzer } = require('../dist/analyzers/production-hygiene');
 const { ClientExposureAnalyzer } = require('../dist/analyzers/client-exposure');
-const { EXPERT_MANIFEST, validateExpertManifest } = require('../dist/core/experts');
+const { EXPERT_CATALOG, validateExpertManifest } = require('../dist/core/experts');
 const { getDimensionRulesForAnalyzer } = require('../dist/core/scoring/dimension-rule-table');
 
 function mockContext(filePath, content) {
@@ -418,21 +418,25 @@ function testClientExposureAnalyzer() {
 function testScoringAndRoutingIntegration() {
   console.log('Testing Scoring and Router Integration...');
 
-  // 1. Validate Expert Manifest
-  validateExpertManifest(EXPERT_MANIFEST);
-  const frontendExp = EXPERT_MANIFEST.find((e) => e.id === 'frontend');
-  const prodExp = EXPERT_MANIFEST.find((e) => e.id === 'production-hygiene');
-  const clientExp = EXPERT_MANIFEST.find((e) => e.id === 'client-exposure');
+  // 1. Validate Expert Catalog
+  validateExpertManifest(EXPERT_CATALOG);
+  const frontendExp = EXPERT_CATALOG.find((e) => e.id === 'frontend');
+  const prodExp = EXPERT_CATALOG.find((e) => e.id === 'production-hygiene');
+  const clientExp = EXPERT_CATALOG.find((e) => e.id === 'client-exposure');
 
-  assert.ok(frontendExp, 'Frontend expert manifest must be registered');
-  assert.ok(prodExp, 'Production hygiene expert manifest must be registered');
-  assert.ok(clientExp, 'Client exposure expert manifest must be registered');
+  assert.ok(frontendExp, 'Frontend expert profile must be registered');
+  assert.ok(prodExp, 'Production hygiene expert profile must be registered');
+  assert.ok(clientExp, 'Client exposure expert profile must be registered');
   assert.strictEqual(
-    clientExp.isSecurityFamily,
+    clientExp.governance.isSecurityFamily,
     true,
     'Client exposure must be in security family',
   );
-  assert.strictEqual(clientExp.fallback, 'block', 'Security family expert must block on fallback');
+  assert.strictEqual(
+    clientExp.serving.fallback,
+    'block',
+    'Security family expert must block on fallback',
+  );
 
   // 2. Validate Dimension Rules Table Partitioning
   const frontendRules = getDimensionRulesForAnalyzer('frontend');

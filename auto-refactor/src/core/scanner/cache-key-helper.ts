@@ -18,7 +18,7 @@ import {
     ANALYZER_VERSIONS,
     buildFingerprintPayload,
     fpHash,
-    adapterIdFor,
+    getAdapterIdFor,
     computeCustomHash,
     buildPoolFingerprint,
 } from '../cache-key';
@@ -167,7 +167,7 @@ export function buildCacheFingerprintContext(
     const payloadByAdapter = new Map<string, string>();
 
     const fpHashFor = (rel: string): string => {
-        const adapterId = adapterIdFor(rel, cfg.parser);
+        const adapterId = getAdapterIdFor(rel, cfg.parser);
         const fileExt = rel.toLowerCase().endsWith(DTS_EXTENSION)
             ? DTS_EXTENSION
             : path.extname(rel).toLowerCase();
