@@ -3,7 +3,7 @@
  * File Path: src/core/native/native-shims-structural.ts
  * Architecture Role: Pure JavaScript fallback implementation of the structural operator family:
  *   dominator trees, dataflow fixed points, histogram diff hunk assembly, dependency graph
- *   topology, multi-pattern line scanning, and lexical scope shadowing.
+ *   topology, and multi-pattern line scanning.
  * Dependencies & Triggers: Consumes ./native-types, ../diff and ../algorithms primitives;
  *   delegated by ./native-bridge.
  * Responsibilities:
@@ -11,33 +11,27 @@
  *   2. Solve forward and backward monotone dataflow equations to a fixed point;
  *   3. Calculate Git-grade histogram diff and cluster edits into unified hunks;
  *   4. Detect cycles and topologically order dependency graphs (Tarjan + Kahn);
- *   5. Match multiple sub-string patterns with deterministic line-and-column ordering;
- *   6. Detect variable shadowing across nested lexical scopes.
+ *   5. Match multiple sub-string patterns with deterministic line-and-column ordering.
  * Exit Semantics & Design Rationale: Every operator here is deterministic and allocation-bounded
  *   on its inner loops, so the dual-track parity oracle can compare bytes with the Rust kernels.
  *
- * Rust crate mapping — restored because merging five kernels into one module would otherwise
+ * Rust crate mapping — restored because merging kernels into one module would otherwise
  * erase the one-shim-per-crate correspondence that used to be readable from the file name:
  *   - crates/ops-graph/   -> dominator tree, dataflow solver, Tarjan SCC, topological order;
  *   - crates/ops-diff/    -> histogram diff, hunk assembly, line splitting parity helpers;
- *   - crates/ops-pattern/ -> multi-pattern line scanning and deterministic result ordering;
- *   - crates/ops-scope/   -> lexical scope chain analysis and shadowing detection.
+ *   - crates/ops-pattern/ -> multi-pattern line scanning and deterministic result ordering.
  *
- * Volume budget: roughly 813 of a 900 executable-line ceiling, which is the closest any file in
- *   this layer sits to the limit. Treat the remaining headroom as spent: a new operator in any of
- *   the four families above must be split out into its own module rather than appended below.
+ * Volume budget: roughly 765 of a 900 executable-line ceiling; keep new operators in separate
+ *   modules when headroom tightens.
  */
 
 import type {
-    NativeBindingInput,
     NativeDataflowParams,
     NativeDataflowResult,
     NativeDiffHunk,
     NativeDominatorTreeResult,
     NativeGraphAnalysis,
     NativePatternMatch,
-    NativeScopeInput,
-    NativeShadowingResult,
 } from './native-types';
 import type { LineIndex } from '../diff/edit-diff';
 import type { DiffOp } from '../diff/myers-algorithm';
@@ -1076,69 +1070,4 @@ export function hasAnyPatternShim(sourceText: string, patterns: string[]): boole
         if (containsNonEmptyPattern(sourceText, pattern)) return true;
     }
     return false;
-}
-
-// ---------------------------------------------------------------------------
-// Section: native-scope-shim
-// ---------------------------------------------------------------------------
-
-function getOrCreateScopeMap(
-    bindingsByScope: Map<number, Map<string, NativeBindingInput>>,
-    scopeId: number,
-): Map<string, NativeBindingInput> {
-    let scopeMap = bindingsByScope.get(scopeId);
-    if (!scopeMap) {
-        scopeMap = new Map();
-        bindingsByScope.set(scopeId, scopeMap);
-    }
-    return scopeMap;
-}
-
-/**
- * Pure JS fallback analyzing variable scope hierarchy and discovering symbol shadowing.
- * Uses an inverted scope-to-binding index for O(B * D) lookup without deep loop nesting.
- *
- * @param scopes - Flat list of scope descriptors with parent indices.
- * @param bindings - Flat list of symbol bindings with scope IDs and line numbers.
- * @returns Array of detected variable shadowing incidents.
- */
-export function analyzeScopeShadowingShim(
-    scopes: readonly NativeScopeInput[],
-    bindings: readonly NativeBindingInput[],
-): NativeShadowingResult[] {
-    const parentMap = new Map<number, number | null>();
-    for (let i = 0; i < scopes.length; i++) {
-        const parentId = scopes[i].parent;
-        parentMap.set(i, typeof parentId === 'number' && parentId >= 0 ? parentId : null);
-    }
-
-    const bindingsByScope = new Map<number, Map<string, NativeBindingInput>>();
-    for (let i = 0; i < bindings.length; i++) {
-        const bindingItem = bindings[i];
-        const scopeMap = getOrCreateScopeMap(bindingsByScope, bindingItem.scopeId);
-        if (!scopeMap.has(bindingItem.name)) {
-            scopeMap.set(bindingItem.name, bindingItem);
-        }
-    }
-
-    const defects: NativeShadowingResult[] = [];
-    for (let i = 0; i < bindings.length; i++) {
-        const bindingItem = bindings[i];
-        let curr = parentMap.get(bindingItem.scopeId);
-        while (curr !== null && curr !== undefined) {
-            const outer = bindingsByScope.get(curr)?.get(bindingItem.name);
-            if (outer) {
-                defects.push({
-                    symbol: bindingItem.name,
-                    innerScopeId: bindingItem.scopeId,
-                    innerLine: bindingItem.line,
-                    outerScopeId: outer.scopeId,
-                    outerLine: outer.line,
-                    bindingKind: bindingItem.kind,
-                });
-            }
-            curr = parentMap.get(curr);
-        }
-    }
-    return defects;
 }

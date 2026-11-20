@@ -22,12 +22,135 @@ import type {
     NativeTemporalCouplingPair,
 } from './native-types';
 import { bitParallelMyers64Distance } from '../ast/swar';
-import {
-    computeSimHash64,
-    calculateSimHashHammingSimilarity,
-    extractTokenTrigrams,
-    calculateTrigramCosineSimilarity,
-} from '../intelligence/semantic-vector';
+
+const FNV_OFFSET_BASIS_64 = 0xcbf29ce484222325n;
+const FNV_PRIME_64 = 0x100000001b3n;
+const MASK_64 = 0xffffffffffffffffn;
+
+function fnv1a64(str: string): bigint {
+    let hash = FNV_OFFSET_BASIS_64;
+    const len = str.length;
+    for (let i = 0; i < len; i++) {
+        hash = ((hash ^ BigInt(str.charCodeAt(i))) * FNV_PRIME_64) & MASK_64;
+    }
+    return hash;
+}
+
+function popcount32(value32: number): number {
+    let accumulatedBits = value32 - ((value32 >>> 1) & 0x55555555);
+    accumulatedBits = (accumulatedBits & 0x33333333) + ((accumulatedBits >>> 2) & 0x33333333);
+    return (((accumulatedBits + (accumulatedBits >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+/**
+ * Extract 3-gram sparse token frequency feature vector.
+ *
+ * @param tokens - Ordered array of token strings.
+ * @returns Map of trigram string keys to occurrences count.
+ */
+export function extractTokenTrigrams(tokens: readonly string[]): Map<string, number> {
+    const trigramMap = new Map<string, number>();
+    const len = tokens.length;
+    if (len < 3) {
+        return trigramMap;
+    }
+
+    const bound = len - 2;
+    for (let i = 0; i < bound; i++) {
+        const key = `${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`;
+        trigramMap.set(key, (trigramMap.get(key) ?? 0) + 1);
+    }
+
+    return trigramMap;
+}
+
+/**
+ * Calculate cosine similarity between two pre-extracted 3-gram frequency vectors.
+ *
+ * @param vecA - First frequency vector.
+ * @param vecB - Second frequency vector.
+ * @returns Cosine similarity in [0.0, 1.0] rounded to 6 decimal places.
+ */
+export function calculateTrigramMapCosineSimilarity(
+    vecA: ReadonlyMap<string, number>,
+    vecB: ReadonlyMap<string, number>,
+): number {
+    if (vecA.size === 0 || vecB.size === 0) {
+        return 0;
+    }
+
+    const [smaller, larger] = vecA.size <= vecB.size ? [vecA, vecB] : [vecB, vecA];
+
+    let dotProduct = 0;
+    for (const [key, countA] of smaller.entries()) {
+        const countB = larger.get(key);
+        if (countB !== undefined) {
+            dotProduct += countA * countB;
+        }
+    }
+
+    if (dotProduct === 0) {
+        return 0;
+    }
+
+    let sumSqA = 0;
+    for (const val of vecA.values()) {
+        sumSqA += val * val;
+    }
+
+    let sumSqB = 0;
+    for (const val of vecB.values()) {
+        sumSqB += val * val;
+    }
+
+    const denominator = Math.sqrt(sumSqA) * Math.sqrt(sumSqB);
+    if (denominator <= 0) {
+        return 0;
+    }
+
+    const sim = dotProduct / denominator;
+    return Math.round(Math.min(1.0, Math.max(0.0, sim)) * 1e6) / 1e6;
+}
+
+function computeSimHash64BigInt(tokens: readonly string[]): bigint {
+    const len = tokens.length;
+    if (len === 0) {
+        return 0n;
+    }
+
+    const weights = new Int32Array(64);
+
+    for (let i = 0; i < len; i++) {
+        const tokenHash = fnv1a64(tokens[i]);
+        for (let bitIdx = 0; bitIdx < 64; bitIdx++) {
+            const bit = (tokenHash >> BigInt(bitIdx)) & 1n;
+            weights[bitIdx] += bit === 1n ? 1 : -1;
+        }
+    }
+
+    let fingerprint = 0n;
+    for (let bitIdx = 0; bitIdx < 64; bitIdx++) {
+        if (weights[bitIdx] > 0) {
+            fingerprint |= 1n << BigInt(bitIdx);
+        }
+    }
+
+    return fingerprint;
+}
+
+function calculateSimHashHammingSimilarityBigInt(hashA: bigint, hashB: bigint): number {
+    const diff = (hashA ^ hashB) & MASK_64;
+    if (diff === 0n) {
+        return 1.0;
+    }
+
+    const low32 = Number(diff & 0xffffffffn) >>> 0;
+    const high32 = Number((diff >> 32n) & 0xffffffffn) >>> 0;
+    const distance = popcount32(low32) + popcount32(high32);
+
+    const sim = 1.0 - distance / 64.0;
+    return Math.round(Math.min(1.0, Math.max(0.0, sim)) * 1e6) / 1e6;
+}
 
 /**
  * 64 prime coefficient pairs (a, b) for MinHash universal hashing: h(x) = (a * x + b) >>> 0.
@@ -413,7 +536,7 @@ export function computeBitParallelDistanceShim(pattern: Uint32Array, text: Uint3
  * @returns Zero-padded lowercase hexadecimal SimHash, widening the numeric hash to a stable width.
  */
 export function computeSimHash64Shim(tokens: readonly string[]): string {
-    const hash = computeSimHash64(tokens);
+    const hash = computeSimHash64BigInt(tokens);
     return hash.toString(16).padStart(16, '0');
 }
 
@@ -432,7 +555,7 @@ export function computeSimHashSimilarityShim(hashA: string, hashB: string): numb
         }
         return BigInt(`0x${trimmed}`);
     };
-    return calculateSimHashHammingSimilarity(parse(hashA), parse(hashB));
+    return calculateSimHashHammingSimilarityBigInt(parse(hashA), parse(hashB));
 }
 
 /**
@@ -453,7 +576,7 @@ export function calculateTrigramSimilarityShim(
 ): number {
     const vecA = extractTokenTrigrams(tokensA);
     const vecB = extractTokenTrigrams(tokensB);
-    return calculateTrigramCosineSimilarity(vecA, vecB);
+    return calculateTrigramMapCosineSimilarity(vecA, vecB);
 }
 
 interface TemporalMiningState {

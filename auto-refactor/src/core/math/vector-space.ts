@@ -10,7 +10,7 @@
  *   3. Compute cosine similarity with zero-norm and degenerate dimension guards;
  *   4. Provide vector L2 normalization and spatial centroid calculations.
  * Exit Semantics & Design Rationale: CC <= 8; pure functions; zero heap allocations in inner loops;
- *   guarantees 100% floating-point equivalence with Rust native ops-vector.
+ *   single-source TypeScript linear algebra implementation.
  */
 
 const EPSILON_NORM = 1e-12;
