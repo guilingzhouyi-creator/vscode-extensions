@@ -2,7 +2,7 @@
  * Module: Static Analysis — Large File & Decomposition Analyzer
  * File Path: src/analyzers/large-file.ts
  * Architecture Role: Analyzer adapter serving streaming and standalone analysis contracts.
- * Dependencies & Triggers: Core types, NodeKind/NormalizedNode, runStreaming, TypeScriptAdapter.
+ * Dependencies & Triggers: Core types, NodeKind/NormalizedNode, runStreaming, OxcAdapter.
  * Responsibilities: Accumulate metrics and module prefixes; emit large-file split findings.
  * Exit Semantics & Design Rationale: Returns [] within thresholds; severity is error at
  *   lines >= fileLinesFail, warning at lines >= fileLinesWarn or functions >= fileFunctionsWarn.
@@ -19,7 +19,7 @@ import {
 } from '../core/types';
 import { NodeKind, type NormalizedNode } from '../core/ast/multilang';
 import { runStreaming } from '../core/ast/traverse';
-import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
+import { OxcAdapter } from '../core/ast/oxc-adapter';
 import {
     analyzeCodeDensity,
     type CodeDensityMetrics,
@@ -716,10 +716,8 @@ export class LargeFileAnalyzer implements Analyzer {
         if (fileExt === EXT_MARKDOWN || fileExt === EXT_MARKDOWN_ALT) return [];
         const content =
             sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
-        const adapter = new TypeScriptAdapter();
-        const ast = sourceFile
-            ? adapter.fromSourceFile(sourceFile)
-            : adapter.parse(content, ctx.filePath);
+        const adapter = new OxcAdapter();
+        const ast = adapter.parse(content, ctx.filePath);
         return runStreaming(adapter, ast.root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root: ast.root, adapter } },
         ]);

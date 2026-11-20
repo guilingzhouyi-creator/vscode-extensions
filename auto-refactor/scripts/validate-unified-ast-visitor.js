@@ -204,11 +204,11 @@ function testParityWithTraditional() {
     ].join('\n'),
   );
 
-  const repoFilePath = nodePath.join(__dirname, '../src/core/ast/ts-predicates.ts');
-  const realFileSource = parseSource(nodeFs.readFileSync(repoFilePath, 'utf8'), 'ts-predicates.ts');
+  const repoFilePath = nodePath.join(__dirname, '../src/core/ast/oxc-predicates.ts');
+  const realFileSource = parseSource(nodeFs.readFileSync(repoFilePath, 'utf8'), 'oxc-predicates.ts');
 
   verifySourceParity('Synthetic Fixture', syntheticSource);
-  verifySourceParity('Real File (ts-predicates.ts)', realFileSource);
+  verifySourceParity('Real File (oxc-predicates.ts)', realFileSource);
 
   console.log('   ✔ 100% strict parity verified across synthetic and real project files.');
 }

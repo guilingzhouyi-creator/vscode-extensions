@@ -25,7 +25,6 @@ const { scan, resolveConfig } = require('../dist/api');
 const { EXTENSION_ADAPTER_IDS, hasAdapterFor } = require('../dist/core/ast/adapters');
 const { unsupportedLanguageDiagnostic } = require('../dist/core/ast/language-support');
 const { DEFAULT_EXT } = require('../dist/core/file-discovery');
-const { TypeScriptAdapter } = require('../dist/core/ast/typescript-adapter');
 const { RustAdapter } = require('../dist/core/ast/rust-adapter');
 const { OxcAdapter } = require('../dist/core/ast/oxc-adapter');
 const { GDScriptAdapter } = require('../dist/core/ast/gdscript-adapter');
@@ -71,9 +70,8 @@ function guardIssues(report) {
  * language.
  */
 const ADAPTER_CLASSES = {
-  typescript: TypeScriptAdapter,
-  rust: RustAdapter,
   oxc: OxcAdapter,
+  rust: RustAdapter,
   gdscript: GDScriptAdapter,
   python: PythonAdapter,
   markdown: MarkdownAdapter,
@@ -96,10 +94,7 @@ function assertExtensionIndexMatchesAdapters() {
 
   for (const [id, extSet] of adapterExtensionsMap.entries()) {
     for (const extension of extSet) {
-      // Every declared extension must be indexed, and the indexed adapter must claim it. The
-      // TS/JS family intentionally resolves to `typescript` even though the oxc adapter declares
-      // the same six extensions: that is the historical default-parser behaviour, and `parser:
-      // 'oxc'` overrides it before the index is consulted.
+      // Every declared extension must be indexed, and the indexed adapter must claim it.
       const indexed = EXTENSION_ADAPTER_IDS[extension];
       assert.ok(indexed, `every declared extension must be indexed: ${extension} (${id})`);
       const indexedSet = adapterExtensionsMap.get(indexed);

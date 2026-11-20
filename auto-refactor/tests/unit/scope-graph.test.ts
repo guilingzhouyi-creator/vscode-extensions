@@ -10,10 +10,10 @@
  */
 import { describe, it, expect } from 'vitest';
 import { buildScopeGraph, type ScopeGraph } from '../../src/core/ast/scope-graph';
-import { TypeScriptAdapter } from '../../src/core/ast/typescript-adapter';
+import { OxcAdapter } from '../../src/core/ast/oxc-adapter';
 import { PythonAdapter } from '../../src/core/ast/python-adapter';
 
-const tsAdapter = new TypeScriptAdapter();
+const tsAdapter = new OxcAdapter();
 const pyAdapter = new PythonAdapter();
 
 /**

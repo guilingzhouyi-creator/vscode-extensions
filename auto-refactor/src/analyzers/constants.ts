@@ -19,7 +19,7 @@
  */
 import type * as ts from 'typescript';
 import type { Analyzer, AnalyzerContext, Issue } from '../core/types';
-import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
+import { OxcAdapter } from '../core/ast/oxc-adapter';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
 import type { NormalizedNode } from '../core/ast/multilang';
 import { NodeKind } from '../core/ast/multilang';
@@ -143,8 +143,10 @@ export class ConstantsAnalyzer implements Analyzer {
     analyze(sourceFile: ts.SourceFile, ctx: AnalyzerContext): Issue[] {
         this.resetState();
 
-        const adapter = new TypeScriptAdapter();
-        const ast = adapter.parse(sourceFile.text, ctx.filePath);
+        const adapter = new OxcAdapter();
+        const content =
+            sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
+        const ast = adapter.parse(content, ctx.filePath);
         return runStreaming(adapter, ast.root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root: ast.root, adapter } },
         ]);

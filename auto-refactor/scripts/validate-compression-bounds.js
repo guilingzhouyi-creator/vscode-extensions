@@ -313,7 +313,7 @@ const NEGATIVE_FIXTURES = {
       'src/core/governance/rules/exception-safety.ts',
       'src/core/diff/incremental-state.ts',
       'src/core/reporters.ts',
-      'src/core/ast/typescript-adapter.ts',
+      'src/core/ast/oxc-adapter.ts',
       'src/daemon/server.ts',
       'src/index.ts',
       'src/analyzers/security.ts',
@@ -323,7 +323,7 @@ const NEGATIVE_FIXTURES = {
     for (const rel of productionSilent) {
       const abs = path.join(__dirname, '..', rel);
       // Several of these paths have been moved between domain subdirectories over time
-      // (multilang and typescript-adapter now live under core/ast, incremental-state under
+      // (multilang and oxc-adapter now live under core/ast, incremental-state under
       // core/diff). A stale entry used to surface as a raw ENOENT stack, which reads like an
       // analyzer crash rather than a fixture that needs updating.
       if (!fs.existsSync(abs)) {

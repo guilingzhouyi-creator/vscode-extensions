@@ -57,7 +57,7 @@ function parseArgs(argv) {
     bigFiles: parseNumericArg('big-files', 12),
     bigLines: parseNumericArg('big-lines', 2600),
     profileIters: parseNumericArg('profile-iters', 10),
-    parser: extractArg('parser', 'typescript'),
+    parser: extractArg('parser', 'oxc'),
   };
 }
 
@@ -464,7 +464,7 @@ function measureMeanExecutionTime(iterationCount, targetFn) {
 
 function runTypeScriptProfile(content, file, profileIters) {
   const ts = require('typescript');
-  const { TypeScriptAdapter } = require(path.join(ROOT, 'dist', 'core', 'typescriptAdapter'));
+  const { OxcAdapter } = require(path.join(ROOT, 'dist', 'core', 'ast', 'oxc-adapter'));
   let rawParseDurationMs = null;
   try {
     rawParseDurationMs = measureMeanExecutionTime(profileIters, () =>
@@ -474,25 +474,25 @@ function runTypeScriptProfile(content, file, profileIters) {
     console.warn(`[bench-baselines] stage4 createSourceFile 计时失败: ${err.message}`);
   }
 
-  const tsAdapter = new TypeScriptAdapter();
+  const oxcAdapter = new OxcAdapter();
   let tsAst = null;
   let parseTsTime = null;
   try {
     parseTsTime = measureMeanExecutionTime(profileIters, () => {
-      tsAst = tsAdapter.parse(content, file);
+      tsAst = oxcAdapter.parse(content, file);
     });
   } catch (err) {
-    console.warn(`[bench-baselines] stage4 TypeScriptAdapter.parse 计时失败: ${err.message}`);
+    console.warn(`[bench-baselines] stage4 OxcAdapter.parse 计时失败: ${err.message}`);
   }
 
   const mapTsTime =
     parseTsTime != null && rawParseDurationMs != null ? parseTsTime - rawParseDurationMs : null;
 
-  return { rawParseDurationMs, parseTsTime, mapTsTime, tsAdapter, tsAst };
+  return { rawParseDurationMs, parseTsTime, mapTsTime, tsAdapter: oxcAdapter, tsAst };
 }
 
 function runOxcProfile(content, file, profileIters) {
-  const { OxcAdapter } = require(path.join(ROOT, 'dist', 'core', 'oxcAdapter'));
+  const { OxcAdapter } = require(path.join(ROOT, 'dist', 'core', 'ast', 'oxc-adapter'));
   try {
     const oxcAdapter = new OxcAdapter();
     oxcAdapter.parse(content, file); // probe — throws if the native binding is unavailable

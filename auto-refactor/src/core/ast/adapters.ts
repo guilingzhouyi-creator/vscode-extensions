@@ -6,41 +6,21 @@
  * Dependencies & Triggers: Imports `path`, `LanguageAdapter` from ./multilang, and
  *   `ParserKind` from ./types; `adapterFor` is called per file by the scan engine, while
  *   `registerAdapter` lets runtime adapters (e.g. Rust/tree-sitter) register themselves.
- * Responsibilities: Keep the built-in factory map (`typescript`, `rust`, `oxc`, `gdscript`);
+ * Responsibilities: Keep the built-in factory map (`oxc`, `rust`, `gdscript`, etc.);
  *   lazily `require` and cache adapter modules on first use; expose `registerAdapter` to add
  *   or override adapters; resolve a file by lowercased extension, honoring parser='oxc'
  *   first, then built-in factory order, then runtime registrations, and finally falling
- *   back to the TypeScript adapter.
+ *   back to the Oxc adapter.
  * Exit Semantics & Design Rationale: `adapterFor` always returns a LanguageAdapter and never
- *   throws for unknown extensions, preserving historical fallback behavior; lazy loading
- *   keeps the heavy TypeScript stack out of oxc-only workers; deleting the cache entry in
- *   `registerAdapter` makes runtime adapters win over built-ins.
+ *   throws for unknown extensions, preserving historical fallback behavior; deleting the cache
+ *   entry in `registerAdapter` makes runtime adapters win over built-ins.
  */
 import * as path from 'path';
 import type { LanguageAdapter } from './multilang';
 import type { ParserKind } from '../types';
 
-/**
- * Language adapter registry.
- *
- * Adapters are declaratively registered by id; `adapterFor(filePath, parser)` picks one by
- * file extension and parser selection, falling back to TypeScript (so unknown extensions keep
- * the historical behavior). Runtime adapters (e.g. Rust via tree-sitter) register themselves
- * through `registerAdapter` so the engine core never hardcodes the language list.
- *
- * LOADING IS LAZY: adapter modules are `require`d on first use, not at import time. The
- * TypeScript adapter (and the `typescript` module it wraps) is heavy (~200ms per isolate),
- * so an oxc-only worker must never load it. The built-in factories follow the same
- * declaration order the old eager registry used (`typescript`, `rust`, `oxc`), so extension
- * resolution is byte-identical to the previous behavior; runtime-registered adapters are
- * consulted AFTER the built-ins (matching the old insertion-order precedence).
- */
-
-/** Adapter-registry id of the default TypeScript-family adapter, also the fallback resolution. */
-const ADAPTER_ID_TYPESCRIPT = 'typescript';
-
-/** Adapter-registry id of the Rust `oxc-parser` TS/JS adapter (`parser: 'oxc'`). */
 const ADAPTER_ID_OXC = 'oxc';
+const LEGACY_PARSER_TYPESCRIPT = 'typescript';
 
 /** Adapter-registry id of the Go adapter. */
 const ADAPTER_ID_GO = 'go';
@@ -65,12 +45,12 @@ const ADAPTER_ID_SHELL = 'shell';
  * construction-order path.
  */
 export const EXTENSION_ADAPTER_IDS: Readonly<Record<string, string>> = {
-    '.ts': ADAPTER_ID_TYPESCRIPT,
-    '.tsx': ADAPTER_ID_TYPESCRIPT,
-    '.js': ADAPTER_ID_TYPESCRIPT,
-    '.jsx': ADAPTER_ID_TYPESCRIPT,
-    '.mjs': ADAPTER_ID_TYPESCRIPT,
-    '.cjs': ADAPTER_ID_TYPESCRIPT,
+    '.ts': ADAPTER_ID_OXC,
+    '.tsx': ADAPTER_ID_OXC,
+    '.js': ADAPTER_ID_OXC,
+    '.jsx': ADAPTER_ID_OXC,
+    '.mjs': ADAPTER_ID_OXC,
+    '.cjs': ADAPTER_ID_OXC,
     '.rs': 'rust',
     '.gd': 'gdscript',
     '.py': 'python',
@@ -90,9 +70,8 @@ const cache: Record<string, LanguageAdapter> = {};
 const registered: Record<string, LanguageAdapter> = {};
 
 const ADAPTER_MODULES = {
-    typescript: './typescript-adapter',
-    rust: './rust-adapter',
     oxc: './oxc-adapter',
+    rust: './rust-adapter',
     gdscript: './gdscript-adapter',
     python: './python-adapter',
     markdown: './markdown-adapter',
@@ -102,9 +81,8 @@ const ADAPTER_MODULES = {
 } as const;
 
 const factories: Record<string, () => LanguageAdapter> = {
-    typescript: () => new (require(ADAPTER_MODULES.typescript).TypeScriptAdapter)(),
-    rust: () => new (require(ADAPTER_MODULES.rust).RustAdapter)(),
     oxc: () => new (require(ADAPTER_MODULES.oxc).OxcAdapter)(),
+    rust: () => new (require(ADAPTER_MODULES.rust).RustAdapter)(),
     gdscript: () => new (require(ADAPTER_MODULES.gdscript).GDScriptAdapter)(),
     python: () => new (require(ADAPTER_MODULES.python).PythonAdapter)(),
     [ADAPTER_ID_MARKDOWN]: () => new (require(ADAPTER_MODULES.markdown).MarkdownAdapter)(),
@@ -155,21 +133,20 @@ export function registerAdapter(adapter: LanguageAdapter): void {
 }
 
 /**
- * Pick the adapter for a file. `parser` selects between the two TS/JS-family parsers
- * ('oxc' — default Rust parser — or 'typescript'). Non-TS/JS files
- * (e.g. .rs) always resolve by extension regardless of `parser`.
+ * Pick the adapter for a file. `parser` defaults to `'oxc'` (and legacy `'typescript'`
+ * selections route seamlessly to `'oxc'`). Non-TS/JS files (e.g. `.rs`, `.py`) always
+ * resolve by extension regardless of `parser`.
  *
  * @param filePath - Path to classify; only its lower-cased extension participates in the
  *   lookup, so the file does not need to exist on disk.
- * @param parser - Parser family preference for TS/JS-family extensions: 'oxc' consults the oxc
- *   adapter first, while 'typescript' follows built-in factory order and then runtime
- *   registrations.
- * @returns The matching LanguageAdapter; unknown extensions fall back to the TypeScript
+ * @param parser - Parser family preference for TS/JS-family extensions: `'oxc'` (or legacy
+ *   `'typescript'`) consults the oxc adapter first before falling back to extension lookup.
+ * @returns The matching LanguageAdapter; unknown extensions fall back to the Oxc
  *   adapter, so the result is never undefined.
  */
 export function adapterFor(filePath: string, parser: ParserKind = 'oxc'): LanguageAdapter {
     const ext = path.extname(filePath).toLowerCase();
-    if (parser === ADAPTER_ID_OXC) {
+    if (parser === ADAPTER_ID_OXC || parser === LEGACY_PARSER_TYPESCRIPT) {
         const oxc = getAdapter(ADAPTER_ID_OXC);
         if (adapterSupportsExtension(oxc, ext)) return oxc;
     }
@@ -185,23 +162,26 @@ export function adapterFor(filePath: string, parser: ParserKind = 'oxc'): Langua
     for (const regAdapter of Object.values(registered)) {
         if (adapterSupportsExtension(regAdapter, ext)) return regAdapter;
     }
-    return getAdapter(ADAPTER_ID_TYPESCRIPT);
+    return getAdapter(ADAPTER_ID_OXC);
 }
 
 /**
  * Report whether a real language adapter claims this file's extension.
  *
- * `adapterFor` never throws: unknown extensions fall back to the TypeScript adapter for backward
+ * `adapterFor` never throws: unknown extensions fall back to the Oxc adapter for backward
  * compatibility. Callers that must distinguish "parsed by a language adapter" from "silently
- * parsed as TypeScript" use this predicate to fail closed instead of reporting zero findings.
+ * parsed via fallback" use this predicate to fail closed instead of reporting zero findings.
  *
  * @param filePath - File path whose extension is inspected (case-insensitive).
- * @param parser - Selected TS-family parser; only changes which adapter is consulted first.
+ * @param parser - Selected TS-family parser; `'oxc'` or legacy `'typescript'` checks oxc first.
  * @returns True when an adapter explicitly declares the extension, false for the fallback case.
  */
 export function hasAdapterFor(filePath: string, parser: ParserKind = 'oxc'): boolean {
     const ext = path.extname(filePath).toLowerCase();
-    if (parser === ADAPTER_ID_OXC && adapterSupportsExtension(getAdapter(ADAPTER_ID_OXC), ext)) {
+    if (
+        (parser === ADAPTER_ID_OXC || parser === LEGACY_PARSER_TYPESCRIPT) &&
+        adapterSupportsExtension(getAdapter(ADAPTER_ID_OXC), ext)
+    ) {
         return true;
     }
     const known = EXTENSION_ADAPTER_IDS[ext];

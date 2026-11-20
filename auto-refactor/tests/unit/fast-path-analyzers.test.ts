@@ -4,7 +4,7 @@
  * Architecture Role: Regression guard ensuring FAST_PATH_ANALYZERS contains strictly active
  *   built-in streaming analyzers supporting NodeProjector without stale or phantom IDs.
  * Dependencies & Triggers: Consumes FAST_PATH_ANALYZERS, tryCreateProjector, BUILTIN_ANALYZERS,
- *   and TypeScriptAdapter/OxcAdapter; executes in Vitest unit runs.
+ *   and OxcAdapter; executes in Vitest unit runs.
  * Responsibilities: Assert zero phantom analyzer IDs, complete alignment with active built-ins,
  *   and fast-path hit on default analyzer sets (plus fallback for legacy/custom analyzers).
  * Exit Semantics & Design Rationale: Fails immediately if phantom analyzer IDs reappear or default
@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { FAST_PATH_ANALYZERS, tryCreateProjector } from '../../src/core/ast/traverse';
 import { BUILTIN_ANALYZERS } from '../../src/core/constants/rule-codes';
 import { BUILTIN_FACTORIES } from '../../src/core/analyzer-registry';
-import { TypeScriptAdapter } from '../../src/core/ast/typescript-adapter';
+import { OxcAdapter } from '../../src/core/ast/oxc-adapter';
 import { getDefaultConfig } from '../../src/core/config/config';
 
 const PHANTOM_LEGACY_IDS = [
@@ -61,7 +61,7 @@ describe('FAST_PATH_ANALYZERS active registry synchronization', () => {
             .filter(([, decl]) => decl && decl.enabled !== false)
             .map(([name]) => name);
 
-        const adapter = new TypeScriptAdapter();
+        const adapter = new OxcAdapter();
         const sampleCode = 'export function add(a: number, b: number): number { return a + b; }\n';
         const projector = tryCreateProjector(adapter, sampleCode, 'src/sample.ts', enabledNames, 0);
         expect(projector).not.toBeNull();

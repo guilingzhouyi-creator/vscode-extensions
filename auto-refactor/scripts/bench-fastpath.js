@@ -39,9 +39,9 @@ const ITERATION_COUNT = parseInt(
   10,
 );
 const CORPUS_SELECTION = ARGS.find((arg) => arg.startsWith('--corpus='))?.split('=')[1] || 'both';
-const PARSER_NAME = USE_OXC ? 'oxc' : 'typescript';
-const ADAPTER_MODULE = USE_OXC ? 'oxcAdapter' : 'typescriptAdapter';
-const ADAPTER_CLASS = USE_OXC ? 'OxcAdapter' : 'TypeScriptAdapter';
+const PARSER_NAME = 'oxc';
+const ADAPTER_MODULE = path.join('ast', 'oxc-adapter');
+const ADAPTER_CLASS = 'OxcAdapter';
 
 function computeMedianTime(durationList) {
   const sortedDurations = [...durationList].sort((itemA, itemB) => itemA - itemB);

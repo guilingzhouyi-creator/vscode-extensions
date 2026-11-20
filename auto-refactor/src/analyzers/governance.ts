@@ -4,7 +4,7 @@
  * Architecture Role: Registry-driven, cross-language quality gate; converts accumulated rule
  *   violations into canonical, deduplicated Issue records inside the shared traversal
  * Dependencies & Triggers: core types, NormalizedNode, runStreaming, governance
- *   types/languageProfiles/registry, plus a lazy `typescriptAdapter` require; triggered when
+ *   types/languageProfiles/registry, plus `OxcAdapter`; triggered when
  *   the declarative `analyzers.governance` entry is enabled by CLI / CI / daemon scans
  * Responsibilities: Resolve per-language capabilities and rule sets once per file; run
  *   pre-filtered node rules in `visit` and file rules once in `finalize`; map each violation
@@ -27,7 +27,7 @@ import type {
 } from '../core/governance/types';
 import { resolveLanguageProfile } from '../core/governance/language-profiles';
 import { getMaskedSource } from '../core/policy/source-mask';
-import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
+import { OxcAdapter } from '../core/ast/oxc-adapter';
 import type { GovernanceRegistry } from '../core/governance/registry';
 import { getDefaultGovernanceRegistry } from '../core/governance/registry';
 import type { AgentActionablePayload } from '../core/types';
@@ -144,7 +144,7 @@ function buildGovernanceIssue(
     return issue;
 }
 
-const SHARED_TS_ADAPTER = new TypeScriptAdapter();
+const SHARED_OXC_ADAPTER = new OxcAdapter();
 
 /**
  * Static governance analyzer enforcing architectural boundaries,
@@ -242,17 +242,14 @@ export class GovernanceAnalyzer implements Analyzer {
         this.resetState();
         this.ensureInitialized(ctx);
 
-        const adapter = SHARED_TS_ADAPTER;
+        const adapter = SHARED_OXC_ADAPTER;
         if (this.nodeRules.length === 0) {
             return this.finalize({ ...ctx, sourceFile, adapter });
         }
 
-        const isDefaultRegistry = this.registry === getDefaultGovernanceRegistry();
-        const root =
-            ctx.root ??
-            (isDefaultRegistry
-                ? adapter.parseGovernanceRoot(sourceFile)
-                : adapter.fromSourceFile(sourceFile).root);
+        const content =
+            sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
+        const root = ctx.root ?? adapter.parse(content, ctx.filePath).root;
 
         return runStreaming(adapter, root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root, adapter } },

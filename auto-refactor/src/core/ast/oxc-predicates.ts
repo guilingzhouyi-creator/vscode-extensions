@@ -80,7 +80,7 @@ const DECL_KIND_MAP: ReadonlyMap<string, NodeKind> = new Map<string, NodeKind>([
     [NODE_KIND_CLASS_DECLARATION, NodeKind.Class],
     [NODE_KIND_CLASS_EXPRESSION, NodeKind.Class],
     [NODE_TS_INTERFACE_DECL, NodeKind.Interface],
-    [NODE_VARIABLE_DECL, NodeKind.Variable],
+    [NODE_VARIABLE_DECLARATOR, NodeKind.Variable],
 ]);
 
 /** Determine NodeKind for declaration-like oxc AST nodes. */
@@ -232,6 +232,7 @@ const NAMED_DECL_TYPES: ReadonlySet<string> = new Set([
     NODE_TS_DECLARE_FUNCTION,
     NODE_KIND_CLASS_DECLARATION,
     NODE_KIND_CLASS_EXPRESSION,
+    NODE_VARIABLE_DECLARATOR,
 ]);
 
 /**

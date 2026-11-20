@@ -8,23 +8,23 @@
  *     leave-hook ordering correctness, zero-overhead when unused, and performance.
  * Dependencies & Triggers: `node scripts/validate-scope-graph-streaming.js`; imports
  *     ../dist/core/ast/scope-graph (buildScopeGraph, ScopeGraphStreamer), runStreaming
- *     from traverse, plus TypeScriptAdapter and PythonAdapter from dist.
+ *     from traverse, plus OxcAdapter and PythonAdapter from dist.
  * Responsibilities: Assert streaming build produces byte-equivalent scope graphs to the
  *     standalone builder; assert leave hooks run in correct post-order; assert zero
  *     overhead path works when no analyzer uses leave; assert performance benefit.
  * Exit Semantics & Design Rationale: Rejects on first failed assertion and exits 1 so CI
  *     fails loudly. Uses real parsed ASTs (not synthetic nodes) to guard against adapter
- *     flag drift. Both TypeScript and Python adapters are exercised.
+ *     flag drift. Both Oxc and Python adapters are exercised.
  */
 'use strict';
 
 const assert = require('assert');
 const { buildScopeGraph, ScopeGraphStreamer } = require('../dist/core/ast/scope-graph');
 const { runStreaming, FileMetricCollector } = require('../dist/core/ast/traverse');
-const { TypeScriptAdapter } = require('../dist/core/ast/typescript-adapter');
+const { OxcAdapter } = require('../dist/core/ast/oxc-adapter');
 const { PythonAdapter } = require('../dist/core/ast/python-adapter');
 
-const tsAdapter = new TypeScriptAdapter();
+const tsAdapter = new OxcAdapter();
 const pyAdapter = new PythonAdapter();
 
 let passCount = 0;

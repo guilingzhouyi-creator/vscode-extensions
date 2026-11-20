@@ -9,7 +9,7 @@
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FileExecutionObserver } from '../../../src/core/review/analyzer-execution';
-import { TypeScriptAdapter } from '../../../src/core/ast/typescript-adapter';
+import { OxcAdapter } from '../../../src/core/ast/oxc-adapter';
 import type { LanguageAdapter } from '../../../src/core/ast/multilang';
 import type { Scanner as ScannerType } from '../../../src/core/analyzer';
 import type { Analyzer } from '../../../src/core/types';
@@ -132,7 +132,6 @@ describe('actual per-file analyzer execution', () => {
     });
 
     it.each([
-        { parser: 'typescript', fast: '0' }, { parser: 'typescript', fast: '1' },
         { parser: 'oxc', fast: '0' }, { parser: 'oxc', fast: '1' },
     ] as const)('keeps $parser parse recovery partial with fast path $fast', async ({ parser, fast }) => {
         vi.stubEnv('AR_FASTPATH', fast);
@@ -154,7 +153,7 @@ describe('actual per-file analyzer execution', () => {
     });
 
     it.each(['lexical', undefined] as const)('keeps precision %s incomplete despite no diagnostics', (precision) => {
-        const native = new TypeScriptAdapter();
+        const native = new OxcAdapter();
         const parsed = native.parse(content, 'a.ts');
         const adapter = Object.assign(Object.create(native) as LanguageAdapter, { precision });
         const result = new FileExecutionObserver('a.ts', []).finish(adapter, parsed, true);
@@ -182,12 +181,12 @@ describe('actual per-file analyzer execution', () => {
         expect(result.execution!.analyzers[0].status).toBe('partial');
     });
 
-    it('defaults parser resolution to oxc while keeping typescript explicitly supported', () => {
+    it('defaults parser resolution to oxc and routes legacy typescript parser calls to oxc', () => {
         const cfg = getDefaultConfig(process.cwd());
         expect(cfg.parser).toBe('oxc');
         expect(adapterFor('sample.ts').id).toBe('oxc');
         expect(hasAdapterFor('sample.ts')).toBe(true);
-        expect(adapterFor('sample.ts', 'typescript').id).toBe('typescript');
+        expect(adapterFor('sample.ts', 'typescript').id).toBe('oxc');
         expect(hasAdapterFor('sample.ts', 'typescript')).toBe(true);
     });
 

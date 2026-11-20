@@ -3,15 +3,15 @@
  * File Path: src/analyzers/complexity.ts
  * Architecture Role: Language-agnostic analyzer that measures each function-like node during
  *   the engine's single shared traversal and reports `high-complexity` findings
- * Dependencies & Triggers: core types, NodeKind/NormalizedNode, locN, runStreaming, plus a lazy
- *   `typescriptAdapter` require for the standalone path; triggered when the declarative
+ * Dependencies & Triggers: core types, NodeKind/NormalizedNode, locN, runStreaming, plus
+ *   `OxcAdapter` for the standalone path; triggered when the declarative
  *   `analyzers.complexity` entry is enabled by CLI / CI / daemon scans
  * Responsibilities: Compute CC as one plus the summed adapter-precomputed branchWeight, never
  *   descending into nested functions; resolve stable names from class and binding scope;
  *   memoize the CC value for reused subtrees through ctx.incremental; choose `error` at
  *   complexityFail and `warning` at complexityWarn; attach tiered extraction hints
  * Exit Semantics & Design Rationale: finalize() returns the accumulated issues while analyze()
- *   is the standalone contract that re-parses through TypeScriptAdapter; memoization is keyed
+ *   is the standalone contract that re-parses through OxcAdapter; memoization is keyed
  *   by function start position and falls back to recompute on a key mismatch, so warm scans
  *   stay byte-identical to cold ones.
  */
@@ -37,7 +37,7 @@ import type { NormalizedNode } from '../core/ast/multilang';
 import { NodeKind } from '../core/ast/multilang';
 import { locN } from '../utils/normalized';
 import { runStreaming } from '../core/ast/traverse';
-import { TypeScriptAdapter } from '../core/ast/typescript-adapter';
+import { OxcAdapter } from '../core/ast/oxc-adapter';
 import { getMaskedSourceOfPath } from '../core/policy/source-mask';
 import { PathClassifier } from '../core/path';
 import { globToRegExp } from '../core/file-discovery';
@@ -359,8 +359,10 @@ export class ComplexityAnalyzer implements Analyzer {
         this.cachedLines = ms.raw;
         this.maskedFor = ctx.filePath;
 
-        const adapter = new TypeScriptAdapter();
-        const ast = adapter.parse(sourceFile.text, ctx.filePath);
+        const adapter = new OxcAdapter();
+        const content =
+            sourceFile && typeof sourceFile.text === 'string' ? sourceFile.text : ctx.content || '';
+        const ast = adapter.parse(content, ctx.filePath);
         return runStreaming(adapter, ast.root, [
             { analyzer: this, ctx: { ...ctx, sourceFile, root: ast.root, adapter } },
         ]);
