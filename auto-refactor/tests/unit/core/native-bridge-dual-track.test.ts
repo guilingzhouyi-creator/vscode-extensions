@@ -19,18 +19,25 @@
 import { describe, it, expect } from 'vitest';
 import {
     PureJsNativeShim,
-    nativeCore,
     getNativeCoreStatus,
     nativeShannonEntropy,
     nativeStatisticalMoments,
     nativePopoviciuPenalty,
     nativeCountBracesDetailed,
     nativeWarshallClosure,
-    nativeVectorDotProduct,
-    nativeVectorCosineSimilarity,
-    nativeVectorDistance,
     nativeAnalyzeDependencyGraph,
 } from '../../../src/core/native/native-bridge';
+import {
+    probeNativeAccelerationStatus,
+    assertValidNativeStatus,
+} from '../../../src/core/native';
+import {
+    computeVectorDotProduct,
+    computeVectorCosineSimilarity,
+    computeVectorEuclideanDistance,
+} from '../../../src/core/math/vector-space';
+import { buildScopeGraph } from '../../../src/core/ast/scope-graph';
+import { TypeScriptAdapter } from '../../../src/core/ast/typescript-adapter';
 
 describe('Native Bridge Dual-Track Acceleration Suite', () => {
     describe('Engine Status & Capability Registrations', () => {
@@ -45,15 +52,22 @@ describe('Native Bridge Dual-Track Acceleration Suite', () => {
             expect(status.capabilities).toContain('popoviciu-dispersion');
             expect(status.capabilities).toContain('brace-scan');
             expect(status.capabilities).toContain('warshall-closure');
-            expect(status.capabilities).toContain('vector-math');
             expect(status.capabilities).toContain('histogram-diff');
+            expect(status.capabilities).toContain('clone-detection');
+            expect(status.capabilities).toContain('minhash-lsh');
+            expect(status.capabilities).not.toContain('source-mask');
+            expect(status.capabilities).not.toContain('source-mask-compact');
+            expect(status.capabilities).not.toContain('vector-math');
+            expect(status.capabilities).not.toContain('scope-shadowing');
         });
 
-        it('should report frozen immutable capabilities in getNativeCoreStatus', () => {
+        it('should report frozen immutable capabilities in getNativeCoreStatus and validate via assertValidNativeStatus', () => {
             const status = getNativeCoreStatus();
             expect(status.version).toBeDefined();
             expect(status.capabilities.length).toBeGreaterThan(15);
             expect(Object.isFrozen(status)).toBe(true);
+            expect(() => assertValidNativeStatus(probeNativeAccelerationStatus())).not.toThrow();
+            expect(() => assertValidNativeStatus(null)).toThrow(TypeError);
         });
     });
 
@@ -201,40 +215,62 @@ describe('Native Bridge Dual-Track Acceleration Suite', () => {
         });
     });
 
-    describe('Vector Space Linear Metric Operators', () => {
+    describe('Vector Space Linear Metric Operators (Single-Source TS)', () => {
         const v1 = [1.0, 2.0, 3.0, 4.0, 5.0];
         const v2 = [2.0, 3.0, 4.0, 5.0, 6.0];
 
         it('should compute inner dot product correctly', () => {
             // 1*2 + 2*3 + 3*4 + 4*5 + 5*6 = 2 + 6 + 12 + 20 + 30 = 70.0
-            expect(nativeVectorDotProduct(v1, v2)).toBe(70.0);
+            expect(computeVectorDotProduct(v1, v2)).toBe(70.0);
         });
 
         it('should compute Euclidean distance accurately', () => {
             const a = [0.0, 0.0, 0.0];
             const b = [3.0, 4.0, 0.0];
-            expect(nativeVectorDistance(a, b)).toBe(5.0);
+            expect(computeVectorEuclideanDistance(a, b)).toBe(5.0);
         });
 
         it('should compute Cosine Similarity accurately', () => {
             const a = [1.0, 0.0];
             const b = [0.0, 1.0];
             // Orthogonal vectors -> cosine similarity = 0.0
-            expect(nativeVectorCosineSimilarity(a, b)).toBe(0.0);
+            expect(computeVectorCosineSimilarity(a, b)).toBe(0.0);
 
             const c = [2.0, 4.0];
             const d = [4.0, 8.0];
             // Collinear vectors -> cosine similarity = 1.0
-            expect(nativeVectorCosineSimilarity(c, d)).toBeCloseTo(1.0, 5);
+            expect(computeVectorCosineSimilarity(c, d)).toBeCloseTo(1.0, 5);
         });
 
         it('should handle zero-vector cosine similarity gracefully', () => {
             const zeros1 = [0.0, 0.0];
             const zeros2 = [0.0, 0.0];
-            expect(nativeVectorCosineSimilarity(zeros1, zeros2)).toBe(1.0);
+            expect(computeVectorCosineSimilarity(zeros1, zeros2)).toBe(1.0);
 
             const nonZero = [1.0, 2.0];
-            expect(nativeVectorCosineSimilarity(zeros1, nonZero)).toBe(0.0);
+            expect(computeVectorCosineSimilarity(zeros1, nonZero)).toBe(0.0);
+        });
+    });
+
+    describe('Pure-TS ScopeGraph Shadowing Detection', () => {
+        it('detects outer-scope variable shadowing without FFI roundtrip', () => {
+            const adapter = new TypeScriptAdapter();
+            const source = [
+                'const x = 1;',
+                'function outer() {',
+                '  const y = 2;',
+                '  function inner() {',
+                '    const x = 3;',
+                '  }',
+                '}',
+            ].join('\n');
+            const ast = adapter.parse(source, 'shadow.ts');
+            const graph = buildScopeGraph(adapter, adapter.root(ast));
+            const defects = graph.detectAllShadowing();
+            expect(defects).toHaveLength(1);
+            expect(defects[0].symbol).toBe('x');
+            expect(defects[0].innerLine).toBe(5);
+            expect(defects[0].outerLine).toBe(1);
         });
     });
 

@@ -63,29 +63,6 @@ export interface NativePatternMatch {
 }
 
 /**
- * Lexical masking configuration consumed by the native source masking operator.
- */
-export interface NativeMaskConfig {
-    readonly lineComment: string;
-    readonly blockCommentOpen?: string;
-    readonly blockCommentClose?: string;
-    readonly quoteChars: string;
-    readonly multilineTemplates?: boolean;
-    readonly regexLiterals?: boolean;
-    readonly htmlComment?: boolean;
-}
-
-/**
- * Result of native source code masking including raw/masked lines and line counts.
- */
-export interface NativeMaskedSource {
-    readonly raw: string[];
-    readonly masked: string[];
-    readonly lines: number;
-    readonly nonBlankLines: number;
-}
-
-/**
  * Options controlling native secrets scanning.
  */
 export interface NativeSecretScanOptions {
@@ -202,38 +179,6 @@ export interface NativeBraceBalance {
 }
 
 /**
- * Compact input record describing a scope boundary for native scope arena construction.
- */
-export interface NativeScopeInput {
-    readonly parent?: number | null;
-    readonly kind: number;
-    readonly startLine: number;
-    readonly endLine: number;
-}
-
-/**
- * Compact input record describing a symbol binding for native scope arena construction.
- */
-export interface NativeBindingInput {
-    readonly scopeId: number;
-    readonly name: string;
-    readonly kind: number;
-    readonly line: number;
-}
-
-/**
- * Output diagnostic emitted when variable shadowing is discovered in the native scope arena.
- */
-export interface NativeShadowingResult {
-    readonly symbol: string;
-    readonly innerScopeId: number;
-    readonly innerLine: number;
-    readonly outerScopeId: number;
-    readonly outerLine: number;
-    readonly bindingKind: number;
-}
-
-/**
  * Unified interface implemented by both native Rust core and pure JS shim.
  */
 export interface INativeCore {
@@ -259,18 +204,6 @@ export interface INativeCore {
      * its pattern and match text, so a caller that discards the records pays for them anyway.
      */
     hasAnyPattern(sourceText: string, patterns: string[]): boolean;
-
-    /**
-     * Masks comment and literal regions using the native lexer state machine when the assembly
-     * layer selects it; the assembly layer currently always routes this operator to the pure JS
-     * implementation, so the compiled function is exported but never read.
-     */
-    maskSourceCode(content: string, config: NativeMaskConfig): NativeMaskedSource;
-
-    /**
-     * Masks comment and literal regions, returning a single compact string without line splitting.
-     */
-    maskSourceCodeCompact(content: string, config: NativeMaskConfig): string;
 
     /**
      * Counts duplicated non-blank lines in source content.
@@ -382,29 +315,6 @@ export interface INativeCore {
      * Computes transitive closure over a dense boolean adjacency matrix using Warshall's algorithm.
      */
     computeWarshallTransitiveClosure(matrix: Uint8Array, size: number): Uint8Array;
-
-    /**
-     * Computes inner dot product between two vector slices.
-     */
-    computeVectorDotProduct(vectorA: readonly number[], vectorB: readonly number[]): number;
-
-    /**
-     * Computes cosine similarity between two vector slices.
-     */
-    computeVectorCosineSimilarity(vectorA: readonly number[], vectorB: readonly number[]): number;
-
-    /**
-     * Computes Euclidean distance between two vector slices.
-     */
-    computeVectorEuclideanDistance(vectorA: readonly number[], vectorB: readonly number[]): number;
-
-    /**
-     * Analyzes variable scope hierarchy and detects outer-scope symbol shadowing incidents.
-     */
-    analyzeScopeShadowing(
-        scopes: readonly NativeScopeInput[],
-        bindings: readonly NativeBindingInput[],
-    ): NativeShadowingResult[];
 
     /**
      * High-performance native regex and Shannon entropy scanner for hardcoded credentials.

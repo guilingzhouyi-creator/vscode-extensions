@@ -16,7 +16,6 @@
 
 import type {
     INativeCore,
-    NativeBindingInput,
     NativeBraceBalance,
     NativeBumpyRoadResult,
     NativeCloneBlock,
@@ -28,18 +27,13 @@ import type {
     NativeDiffHunk,
     NativeDominatorTreeResult,
     NativeGraphAnalysis,
-    NativeMaskConfig,
-    NativeMaskedSource,
     NativePatternMatch,
-    NativeScopeInput,
     NativeSecretFinding,
     NativeSecretScanOptions,
-    NativeShadowingResult,
     NativeStatisticalMoments,
     NativeTemporalCouplingPair,
 } from './native-types';
 import {
-    analyzeScopeShadowingShim,
     analyzeDependencyGraphShim,
     computeDominatorTreeShim,
     computeHistogramDiffShim,
@@ -47,9 +41,15 @@ import {
     hasAnyPatternShim,
     solveDataflowShim,
 } from './native-shims-structural';
-import { scanSecretsShim } from './native-shims-metrics';
-import { countLineStats } from '../../utils/linestats';
-import { maskSourceText } from '../policy/source-mask';
+import {
+    calculatePopoviciuPenaltyShim,
+    scanSecretsShim,
+    selectBinding,
+} from './native-shims-metrics';
+import { calculateShannonEntropy } from '../math/information-entropy';
+import { computeStatisticalMoments } from '../math/descriptive-statistics';
+import { countBracesDetailed } from '../algorithms/text-metrics';
+import { computeWarshallTransitiveClosure } from '../algorithms/graph';
 import {
     countDuplicateLinesShim,
     detectCloneBlocksShim,
@@ -64,17 +64,6 @@ import {
     batchProbeTriggersShim,
     HASH_COEFFS,
 } from './native-shims-clone';
-import {
-    computeShannonEntropyShim,
-    computeStatisticalMomentsShim,
-    calculatePopoviciuPenaltyShim,
-    countBracesDetailedShim,
-    computeWarshallClosureShim,
-    computeVectorDotProductShim,
-    computeVectorCosineSimilarityShim,
-    computeVectorEuclideanDistanceShim,
-    selectBinding,
-} from './native-shims-metrics';
 
 export { HASH_COEFFS };
 
@@ -84,7 +73,6 @@ const KIB_FACTOR = 1024;
 const LARGE_DIFF_KIB = 4;
 const LARGE_DIFF_BYTES_THRESHOLD = LARGE_DIFF_KIB * KIB_FACTOR;
 const LARGE_GRAPH_EDGES_THRESHOLD = 10000;
-const LARGE_MASK_COMPACT_BYTES_THRESHOLD = 512 * KIB_FACTOR;
 const MIN_NATIVE_TRIGRAM_TOKEN_COUNT = 500;
 
 const NATIVE_BINDING_PATH = '../../../crates/auto-refactor-core/index.node';
@@ -114,19 +102,12 @@ const ENGINE_RUST_NATIVE: NativeCoreEngineType = 'rust-native';
 const VERSION_SHIM = '0.4.0-shim';
 const VERSION_NATIVE_FALLBACK = '0.4.0-native';
 
-// Capability names state what the engine actually does, not what it was expected to do. Four
-// earlier names advertised facilities that no compiled crate contains: the mask operators run in
-// pure JavaScript by design, no crate uses std::arch or target_feature intrinsics, none spawns
-// threads or uses a parallel iterator, and only one function ever reinterprets a buffer in place.
-// A name is consumed as a promise by callers inspecting the status, so an aspirational name is a
-// false one. The names below are limited to what each operator demonstrably performs.
+// Capability names state what the 5-crate native kernel and shim actually perform.
 const CAPABILITY_HISTOGRAM_DIFF = 'histogram-diff';
 const CAPABILITY_TARJAN_SCC = 'tarjan-scc';
 const CAPABILITY_TOPOLOGICAL_SORT = 'topological-sort';
 const CAPABILITY_FAST_PATTERN_MATCH = 'fast-pattern-match';
 const CAPABILITY_PATTERN_PRESENCE = 'pattern-presence';
-const CAPABILITY_SOURCE_MASK = 'source-mask';
-const CAPABILITY_SOURCE_MASK_COMPACT = 'source-mask-compact';
 const CAPABILITY_CLONE_DETECTION = 'clone-detection';
 const CAPABILITY_MINHASH_LSH = 'minhash-lsh';
 const CAPABILITY_DOMINATOR_TREE = 'dominator-tree';
@@ -142,8 +123,6 @@ const CAPABILITY_STATISTICAL_MOMENTS = 'statistical-moments';
 const CAPABILITY_POPOVICIU_DISPERSION = 'popoviciu-dispersion';
 const CAPABILITY_BRACE_SCAN = 'brace-scan';
 const CAPABILITY_WARSHALL_CLOSURE = 'warshall-closure';
-const CAPABILITY_VECTOR_MATH = 'vector-math';
-const CAPABILITY_SCOPE_SHADOWING = 'scope-shadowing';
 
 const SHIM_CAPABILITIES: readonly string[] = Object.freeze([
     CAPABILITY_HISTOGRAM_DIFF,
@@ -151,8 +130,6 @@ const SHIM_CAPABILITIES: readonly string[] = Object.freeze([
     CAPABILITY_TOPOLOGICAL_SORT,
     CAPABILITY_FAST_PATTERN_MATCH,
     CAPABILITY_PATTERN_PRESENCE,
-    CAPABILITY_SOURCE_MASK,
-    CAPABILITY_SOURCE_MASK_COMPACT,
     CAPABILITY_CLONE_DETECTION,
     CAPABILITY_MINHASH_LSH,
     CAPABILITY_DOMINATOR_TREE,
@@ -168,8 +145,6 @@ const SHIM_CAPABILITIES: readonly string[] = Object.freeze([
     CAPABILITY_POPOVICIU_DISPERSION,
     CAPABILITY_BRACE_SCAN,
     CAPABILITY_WARSHALL_CLOSURE,
-    CAPABILITY_VECTOR_MATH,
-    CAPABILITY_SCOPE_SHADOWING,
 ]);
 
 // The compiled engine exposes the same operator set as the shim, so its name list is derived from
@@ -187,20 +162,6 @@ export class PureJsNativeShim implements INativeCore {
 
     public constructor(defaultContextLines = DEFAULT_CONTEXT_LINES) {
         this.defaultContextLines = defaultContextLines;
-    }
-
-    private maskSource(content: string, config: NativeMaskConfig) {
-        return maskSourceText(content, {
-            lineComment: config.lineComment,
-            blockComment:
-                config.blockCommentOpen && config.blockCommentClose
-                    ? { open: config.blockCommentOpen, close: config.blockCommentClose }
-                    : undefined,
-            quoteChars: config.quoteChars,
-            multilineTemplates: config.multilineTemplates,
-            regexLiterals: config.regexLiterals,
-            htmlComment: config.htmlComment,
-        });
     }
 
     /**
@@ -253,30 +214,6 @@ export class PureJsNativeShim implements INativeCore {
             return false;
         }
         return hasAnyPatternShim(sourceText, patterns);
-    }
-
-    /**
-     * @override interface implementation
-     * Pure JS fallback implementation of the native operator library.
-     */
-    public maskSourceCode(content: string, config: NativeMaskConfig): NativeMaskedSource {
-        const maskedResult = this.maskSource(content, config);
-        const stats = countLineStats(content);
-        return {
-            raw: maskedResult.raw,
-            masked: maskedResult.masked,
-            lines: stats.lines,
-            nonBlankLines: stats.nonBlankLines,
-        };
-    }
-
-    /**
-     * @override interface implementation
-     * Pure JS fallback for compact source code masking, emitting a single joined string.
-     */
-    public maskSourceCodeCompact(content: string, config: NativeMaskConfig): string {
-        const maskedResult = this.maskSource(content, config);
-        return maskedResult.masked.join('\n');
     }
 
     /**
@@ -430,7 +367,7 @@ export class PureJsNativeShim implements INativeCore {
      * Computes Shannon Information Entropy H(X) in bits.
      */
     public computeShannonEntropy(text: string): number {
-        return computeShannonEntropyShim(text);
+        return calculateShannonEntropy(text);
     }
 
     /**
@@ -438,7 +375,7 @@ export class PureJsNativeShim implements INativeCore {
      * Computes first and second statistical moments in a single online pass.
      */
     public computeStatisticalMoments(values: readonly number[]): NativeStatisticalMoments {
-        return computeStatisticalMomentsShim(values);
+        return computeStatisticalMoments(values);
     }
 
     /**
@@ -458,7 +395,7 @@ export class PureJsNativeShim implements INativeCore {
      * Counts opening and closing curly braces in a line with detailed breakdown.
      */
     public countBracesDetailed(line: string): NativeBraceBalance {
-        return countBracesDetailedShim(line);
+        return countBracesDetailed(line);
     }
 
     /**
@@ -466,48 +403,7 @@ export class PureJsNativeShim implements INativeCore {
      * Computes transitive closure over a dense boolean adjacency matrix using Warshall's algorithm.
      */
     public computeWarshallTransitiveClosure(matrix: Uint8Array, size: number): Uint8Array {
-        return computeWarshallClosureShim(matrix, size);
-    }
-
-    /**
-     * @override interface implementation
-     * Computes inner dot product between two vector slices.
-     */
-    public computeVectorDotProduct(vectorA: readonly number[], vectorB: readonly number[]): number {
-        return computeVectorDotProductShim(vectorA, vectorB);
-    }
-
-    /**
-     * @override interface implementation
-     * Computes cosine similarity between two vector slices.
-     */
-    public computeVectorCosineSimilarity(
-        vectorA: readonly number[],
-        vectorB: readonly number[],
-    ): number {
-        return computeVectorCosineSimilarityShim(vectorA, vectorB);
-    }
-
-    /**
-     * @override interface implementation
-     * Computes Euclidean distance between two vector slices.
-     */
-    public computeVectorEuclideanDistance(
-        vectorA: readonly number[],
-        vectorB: readonly number[],
-    ): number {
-        return computeVectorEuclideanDistanceShim(vectorA, vectorB);
-    }
-
-    /**
-     * @override interface implementation
-     * Pure JS fallback analyzing variable scope hierarchy and discovering symbol shadowing.
-     */
-    public analyzeScopeShadowing(
-        scopes: readonly NativeScopeInput[],
-        bindings: readonly NativeBindingInput[],
-    ): NativeShadowingResult[] {
-        return analyzeScopeShadowingShim(scopes, bindings);
+        return computeWarshallTransitiveClosure(matrix, size);
     }
 
     /**
@@ -531,13 +427,6 @@ interface RawNativeBinding {
     readonly analyzeDependencyGraph: (edges: [string, string][]) => NativeGraphAnalysis;
     readonly fastPatternMatch?: (sourceText: string, patterns: string[]) => NativePatternMatch[];
     readonly hasAnyPattern?: (sourceText: string, patterns: string[]) => boolean;
-    /**
-     * Present in the compiled addon but never dereferenced by this module: masking always routes to
-     * the shim because returning structured line arrays across N-API costs more than the masking
-     * itself. Kept optional so the type matches how the layer actually uses it.
-     */
-    readonly maskSourceCode?: (content: string, config: NativeMaskConfig) => NativeMaskedSource;
-    readonly maskSourceCodeCompact?: (content: string, config: NativeMaskConfig) => string;
     readonly countDuplicateLines?: (content: string) => number;
     readonly detectCloneBlocks?: (content: string, minCloneLines: number) => NativeCloneBlock[];
     readonly computeMinHash?: (content: string, numPermutations?: number) => number[];
@@ -586,22 +475,6 @@ interface RawNativeBinding {
     ) => number;
     readonly countBracesDetailed?: (line: string) => NativeBraceBalance;
     readonly computeWarshallTransitiveClosure?: (matrix: Uint8Array, size: number) => Uint8Array;
-    readonly computeVectorDotProduct?: (
-        vectorA: readonly number[],
-        vectorB: readonly number[],
-    ) => number;
-    readonly computeVectorCosineSimilarity?: (
-        vectorA: readonly number[],
-        vectorB: readonly number[],
-    ) => number;
-    readonly computeVectorEuclideanDistance?: (
-        vectorA: readonly number[],
-        vectorB: readonly number[],
-    ) => number;
-    readonly analyzeScopeShadowing?: (
-        scopes: readonly NativeScopeInput[],
-        bindings: readonly NativeBindingInput[],
-    ) => NativeShadowingResult[];
     readonly version?: string;
     readonly VERSION?: string;
 }
@@ -634,7 +507,6 @@ function assembleDiffAndGraphOps(
     | 'hasAnyPattern'
     | 'computeDominatorTree'
     | 'solveDataflow'
-    | 'analyzeScopeShadowing'
 > {
     return {
         computeHistogramDiff: (oldContent: string, newContent: string) => {
@@ -678,11 +550,6 @@ function assembleDiffAndGraphOps(
                 params.kill ?? {},
             );
         },
-        analyzeScopeShadowing: (scopes, bindings) => {
-            // Guard: Passing objects across N-API causes FFI property extraction churn.
-            // Under zero-regression mandate, route to optimized pure JS shim.
-            return jsShim.analyzeScopeShadowing(scopes, bindings);
-        },
     };
 }
 
@@ -691,8 +558,6 @@ function assembleCloneOps(
     jsShim: PureJsNativeShim,
 ): Pick<
     INativeCore,
-    | 'maskSourceCode'
-    | 'maskSourceCodeCompact'
     | 'countDuplicateLines'
     | 'detectCloneBlocks'
     | 'computeMinHash'
@@ -700,20 +565,6 @@ function assembleCloneOps(
     | 'computeBitParallelDistance'
 > {
     return {
-        maskSourceCode: (content: string, config: NativeMaskConfig) => {
-            // Guard: Vec<String> arrays across N-API incur heavy V8 string allocations.
-            // jsShim avoids FFI allocation churn for structured line returns.
-            return jsShim.maskSourceCode(content, config);
-        },
-        maskSourceCodeCompact: (content: string, config: NativeMaskConfig) => {
-            if (
-                content.length < LARGE_MASK_COMPACT_BYTES_THRESHOLD ||
-                typeof binding.maskSourceCodeCompact !== 'function'
-            ) {
-                return jsShim.maskSourceCodeCompact(content, config);
-            }
-            return binding.maskSourceCodeCompact(content, config);
-        },
         countDuplicateLines: selectBinding(binding.countDuplicateLines, (content) =>
             jsShim.countDuplicateLines(content),
         ),
@@ -778,7 +629,7 @@ function assembleHashingOps(
     };
 }
 
-function assembleVectorAndMathOps(
+function assembleMathAndSecretOps(
     binding: RawNativeBinding,
     jsShim: PureJsNativeShim,
 ): Pick<
@@ -788,9 +639,6 @@ function assembleVectorAndMathOps(
     | 'calculatePopoviciuDispersionPenalty'
     | 'countBracesDetailed'
     | 'computeWarshallTransitiveClosure'
-    | 'computeVectorDotProduct'
-    | 'computeVectorCosineSimilarity'
-    | 'computeVectorEuclideanDistance'
     | 'scanSecretsNative'
 > {
     return {
@@ -824,18 +672,6 @@ function assembleVectorAndMathOps(
             binding.computeWarshallTransitiveClosure,
             (matrix, size) => jsShim.computeWarshallTransitiveClosure(matrix, size),
         ),
-        computeVectorDotProduct: selectBinding(
-            binding.computeVectorDotProduct,
-            (vectorA, vectorB) => jsShim.computeVectorDotProduct(vectorA, vectorB),
-        ),
-        computeVectorCosineSimilarity: selectBinding(
-            binding.computeVectorCosineSimilarity,
-            (vectorA, vectorB) => jsShim.computeVectorCosineSimilarity(vectorA, vectorB),
-        ),
-        computeVectorEuclideanDistance: selectBinding(
-            binding.computeVectorEuclideanDistance,
-            (vectorA, vectorB) => jsShim.computeVectorEuclideanDistance(vectorA, vectorB),
-        ),
         scanSecretsNative: selectBinding(binding.scanSecretsNative, (sourceText, options) =>
             jsShim.scanSecretsNative(sourceText, options),
         ),
@@ -850,7 +686,7 @@ function assembleNativeBindingCore(
         ...assembleDiffAndGraphOps(binding, jsShim),
         ...assembleCloneOps(binding, jsShim),
         ...assembleHashingOps(binding, jsShim),
-        ...assembleVectorAndMathOps(binding, jsShim),
+        ...assembleMathAndSecretOps(binding, jsShim),
         getStatus: () => ({
             isNativeAvailable: true,
             activeEngine: ENGINE_RUST_NATIVE,
@@ -1017,39 +853,6 @@ export function nativeFastPatternMatch(
 }
 
 /**
- * Reports whether any pattern occurs in the source text.
- *
- * Answers the same question as `nativeFastPatternMatch` without materialising the match records,
- * which is what a gate that only branches on "did anything match" needs.
- *
- * @param sourceText - Target text to search.
- * @param patterns - Pattern strings to probe.
- * @returns True when at least one pattern occurs.
- */
-export function nativeHasAnyPattern(sourceText: string, patterns: string[]): boolean {
-    if (!sourceText || !patterns || patterns.length === 0) return false;
-    return nativeCore.hasAnyPattern(sourceText, patterns);
-}
-
-/**
- * Masks source code comments and literals with blank text guard.
- * @override interface implementation vtable proxy
- *
- * @param content - Target source code content.
- * @param config - Lexical masking configuration.
- * @returns Masked source text structure with line metrics.
- */
-export function nativeMaskSourceCode(
-    content: string,
-    config: NativeMaskConfig,
-): NativeMaskedSource {
-    if (!content) {
-        return { raw: [], masked: [], lines: 0, nonBlankLines: 0 };
-    }
-    return nativeCore.maskSourceCode(content, config);
-}
-
-/**
  * Computes Shannon Information Entropy H(X) in bits.
  * @override interface implementation vtable proxy
  *
@@ -1118,78 +921,6 @@ export function nativeWarshallClosure(matrix: Uint8Array, size: number): Uint8Ar
 }
 
 /**
- * Computes inner dot product between two vector slices.
- *
- * @param vectorA - First numerical vector.
- * @param vectorB - Second numerical vector.
- * @returns Dot product scalar value.
- * @override interface implementation vtable proxy
- */
-export function nativeVectorDotProduct(
-    vectorA: readonly number[],
-    vectorB: readonly number[],
-): number {
-    return nativeCore.computeVectorDotProduct(vectorA, vectorB);
-}
-
-/**
- * Computes cosine similarity between two vector slices.
- *
- * @param vectorA - First numerical vector.
- * @param vectorB - Second numerical vector.
- * @returns Cosine similarity bounded in [-1.0, 1.0].
- * @override interface implementation vtable proxy
- */
-export function nativeVectorCosineSimilarity(
-    vectorA: readonly number[],
-    vectorB: readonly number[],
-): number {
-    return nativeCore.computeVectorCosineSimilarity(vectorA, vectorB);
-}
-
-/**
- * Computes Euclidean distance between two vector slices.
- * @override interface implementation vtable proxy
- *
- * @param vectorA - First numerical vector.
- * @param vectorB - Second numerical vector.
- * @returns Euclidean distance scalar.
- */
-export function nativeVectorDistance(
-    vectorA: readonly number[],
-    vectorB: readonly number[],
-): number {
-    return nativeCore.computeVectorEuclideanDistance(vectorA, vectorB);
-}
-
-/**
- * Calculates SimHash Hamming similarity [0.0, 1.0] between two 64-bit SimHash fingerprints.
- *
- * @param hashA - First 64-bit SimHash (hex or decimal string).
- * @param hashB - Second 64-bit SimHash (hex or decimal string).
- * @returns Similarity score in [0.0, 1.0] rounded to 6 decimal places.
- * @override interface implementation vtable proxy
- */
-export function nativeSimHashSimilarity(hashA: string, hashB: string): number {
-    return nativeCore.calculateSimHashHammingSimilarity(hashA, hashB);
-}
-
-/**
- * Calculates cosine similarity [0.0, 1.0] between two token sequences using 3-gram feature vectors.
- * @override interface implementation vtable proxy
- *
- * @param tokensA - First token sequence.
- * @param tokensB - Second token sequence, expanded into trigram vectors the same way.
- * @returns Cosine similarity score in [0.0, 1.0] rounded to 6 decimal places.
- */
-export function nativeTrigramSimilarity(
-    tokensA: readonly string[],
-    tokensB: readonly string[],
-): number {
-    return nativeCore.calculateTrigramCosineSimilarity(tokensA, tokensB);
-}
-
-/**
  * Scans source code for hardcoded credentials and high-entropy sensitive tokens.
  * @override interface implementation vtable proxy
  *
@@ -1206,130 +937,3 @@ export function scanNativeSecrets(
     }
     return scanSecretsShim(sourceText, options);
 }
-
-/**
- * Counts lines that repeat within one source text.
- *
- * @param content - Source text whose lines are compared.
- * @returns Number of lines that appear more than once; zero for empty input.
- */
-export const nativeCountDuplicateLines = (content: string): number =>
-    !content ? 0 : nativeCore.countDuplicateLines(content);
-
-/**
- * Detects contiguous clone blocks inside one source text.
- *
- * @param content - Source text scanned for repeated line windows.
- * @param minCloneLines - Shortest run that still counts as a clone block.
- * @returns Detected clone blocks; empty for empty input or a non-positive window.
- */
-export const nativeDetectCloneBlocks = (
-    content: string,
-    minCloneLines: number,
-): NativeCloneBlock[] =>
-    !content || minCloneLines <= 0 ? [] : nativeCore.detectCloneBlocks(content, minCloneLines);
-
-/**
- * Builds a MinHash signature for the token stream of one source text.
- *
- * @param content - Source text whose token stream is reduced.
- * @param numPermutations - Signature width; the engine default applies when omitted.
- * @returns Signature vector; empty for empty input.
- */
-export const nativeComputeMinHash = (content: string, numPermutations?: number): number[] =>
-    !content ? [] : nativeCore.computeMinHash(content, numPermutations);
-
-/**
- * Groups MinHash signatures into clone pairs by locality-sensitive hashing.
- *
- * @param signatures - Signature vectors, one per candidate file.
- * @param threshold - Minimum Jaccard similarity for a pair to be reported.
- * @returns Clone pairs above the threshold; empty when no signatures are supplied.
- */
-export const nativeFindClonePairs = (
-    signatures: number[][],
-    threshold: number,
-): NativeClonePair[] =>
-    !signatures || signatures.length === 0 ? [] : nativeCore.findClonePairs(signatures, threshold);
-
-/**
- * Computes the immediate-dominator tree of a control flow graph.
- *
- * @param entry - Name of the graph entry node.
- * @param nodes - All node names in the graph.
- * @param edges - Directed `[from, to]` edges.
- * @returns Dominator tree with idom, dominance frontiers, loop headers and back edges; every
- *     mapping is empty when no nodes are supplied.
- */
-export const nativeComputeDominatorTree = (
-    entry: string,
-    nodes: string[],
-    edges: Array<[string, string]>,
-): NativeDominatorTreeResult => {
-    if (!nodes || nodes.length === 0) {
-        return {
-            entry,
-            reachableNodes: [],
-            idom: {},
-            dominanceFrontiers: {},
-            loopHeaders: [],
-            backEdges: [],
-        };
-    }
-    return nativeCore.computeDominatorTree(entry, nodes, edges);
-};
-
-/**
- * Solves dataflow equations to a fixed point.
- *
- * @param params - Dataflow query carrying the entry node, direction and gen/kill sets.
- * @returns In/out sets per node plus the iteration count; empty when no entry is supplied.
- */
-export const nativeSolveDataflow = (params: NativeDataflowParams): NativeDataflowResult =>
-    !params || !params.entry
-        ? { inSets: {}, outSets: {}, iterations: 0 }
-        : nativeCore.solveDataflow(params);
-
-/**
- * Computes the exact Myers edit distance between two symbol sequences.
- *
- * @param pattern - First sequence, one code point per slot.
- * @param text - Second sequence, one code point per slot.
- * @returns Insert/delete distance between the sequences.
- */
-export const nativeBitParallelMyersDistance = (pattern: Uint32Array, text: Uint32Array): number =>
-    nativeCore.computeBitParallelDistance(pattern, text);
-
-/**
- * Computes the 64-bit SimHash fingerprint of a token sequence.
- *
- * @param tokens - Token sequence to fingerprint.
- * @returns Fingerprint as a lowercase hexadecimal string.
- */
-export const nativeSimHash64 = (tokens: readonly string[]): string =>
-    nativeCore.computeSimHash64(tokens);
-
-/**
- * Masks source code comments and literals into a single compact joined string.
- *
- * @param content - Target source code content.
- * @param config - Lexical masking configuration.
- * @returns Masked single-string payload.
- */
-export const nativeMaskSourceCodeCompact = (content: string, config: NativeMaskConfig): string =>
-    !content ? '' : nativeCore.maskSourceCodeCompact(content, config);
-
-/**
- * Analyzes variable scope bindings for shadowing across nested lexical scopes.
- *
- * @param scopes - Array of lexical scope descriptors.
- * @param bindings - Array of variable binding descriptors.
- * @returns Detected shadowing pairs.
- */
-export const nativeAnalyzeScopeShadowing = (
-    scopes: readonly NativeScopeInput[],
-    bindings: readonly NativeBindingInput[],
-): NativeShadowingResult[] =>
-    !scopes || !bindings || scopes.length === 0 || bindings.length === 0
-        ? []
-        : nativeCore.analyzeScopeShadowing(scopes, bindings);
