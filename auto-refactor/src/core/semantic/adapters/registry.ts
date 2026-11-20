@@ -17,11 +17,8 @@ import type { SemanticAssetCacheOptions, SemanticAssetCacheStats } from '../sema
 import type { SemanticAdapterCapabilities, UnifiedLanguageAdapter } from './base';
 import { TypeScriptSemanticAdapter } from './typescript-adapter';
 import { PythonSemanticAdapter } from './python-adapter';
-import {
-    GoSemanticAdapter,
-    GDScriptSemanticAdapter,
-    RustSemanticAdapter,
-} from './skeleton-adapters';
+import { GoSemanticAdapter, GDScriptSemanticAdapter } from './skeleton-adapters';
+import { RustSemanticAdapter } from './rust-semantic-adapter';
 
 /**
  * Registry managing language adapters for unified semantic graph ingestion.

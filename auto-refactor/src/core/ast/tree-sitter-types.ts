@@ -24,6 +24,8 @@ export interface TreeSitterPoint {
 export interface TreeSitterNode {
     /** Grammar node type name (e.g. 'function_definition', 'identifier'). */
     type: string;
+   /** True if the parser recovered from a syntax error in this subtree. */
+    hasError?: boolean;
     /** Raw source slice text spanned by this CST node. */
     text?: string;
     /** 0-based start byte index. */
