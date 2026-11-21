@@ -259,7 +259,7 @@
     },
     "INVALID_RANGE": {
       "severity": "warn",
-      "message_key": "",
+      "message_key": "errors/invalid_range",
       "domain": "inventory"
     },
     "version_state_machine_illegal_transition": {
@@ -269,12 +269,12 @@
     },
     "NAME_KEY_COLLISION": {
       "severity": "warn",
-      "message_key": "",
+      "message_key": "errors/name_key_collision",
       "domain": "item_namespace_registry"
     },
     "RESTORE_PAYLOAD_MISSING": {
       "severity": "warn",
-      "message_key": "",
+      "message_key": "errors/restore_payload_missing",
       "domain": "inventory"
     },
     "GATEWAY_ERR_SLOT_NOT_FOUND": {
@@ -405,6 +405,916 @@
     "MOD_ERR_MISSING_PROLOGUE_DAG": {
       "severity": "error",
       "message_key": "errors/mod_missing_prologue_dag",
+      "domain": "character_creation"
+    },
+    "ERR_ACCOUNT_ALREADY_EXISTS": {
+      "severity": "error",
+      "message_key": "errors/account_already_exists",
+      "domain": "account"
+    },
+    "ERR_ACCOUNT_MISSING": {
+      "severity": "error",
+      "message_key": "errors/account_missing",
+      "domain": "world_gateway"
+    },
+    "ERR_AGENT_PRIVILEGE_BLOCKED": {
+      "severity": "error",
+      "message_key": "errors/agent_privilege_blocked",
+      "domain": "world_state"
+    },
+    "ERR_ALREADY_EXISTS": {
+      "severity": "error",
+      "message_key": "errors/already_exists",
+      "domain": "world_gateway"
+    },
+    "ERR_ATTACH_CHARACTER": {
+      "severity": "error",
+      "message_key": "errors/attach_character",
+      "domain": "world_gateway"
+    },
+    "ERR_AUTH_FAILED": {
+      "severity": "error",
+      "message_key": "errors/auth_failed",
+      "domain": "account"
+    },
+    "ERR_BACKPRESSURE": {
+      "severity": "error",
+      "message_key": "errors/backpressure",
+      "domain": "persistence"
+    },
+    "ERR_BACKPRESSURE_EXCEEDED": {
+      "severity": "error",
+      "message_key": "errors/backpressure_exceeded",
+      "domain": "persistence"
+    },
+    "ERR_CANCELLED": {
+      "severity": "error",
+      "message_key": "errors/cancelled",
+      "domain": "persistence"
+    },
+    "ERR_CANNOT_SAVE_IN_COMBAT": {
+      "severity": "error",
+      "message_key": "errors/cannot_save_in_combat",
+      "domain": "world_state"
+    },
+    "ERR_CANNOT_SAVE_IN_NARRATIVE": {
+      "severity": "error",
+      "message_key": "errors/cannot_save_in_narrative",
+      "domain": "world_state"
+    },
+    "ERR_CATALOG_NULL": {
+      "severity": "error",
+      "message_key": "errors/catalog_null",
+      "domain": "localization_i18n"
+    },
+    "ERR_CHARACTER_CREATE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/character_create_failed",
+      "domain": "character_creation"
+    },
+    "ERR_CLEAR_SLOT_FAILED": {
+      "severity": "error",
+      "message_key": "errors/clear_slot_failed",
+      "domain": "account"
+    },
+    "ERR_CODE_UNKNOWN": {
+      "severity": "error",
+      "message_key": "errors/code_unknown",
+      "domain": "infrastructure"
+    },
+    "ERR_CORRUPT": {
+      "severity": "error",
+      "message_key": "errors/corrupt",
+      "domain": "persistence"
+    },
+    "ERR_CYCLIC_DEPENDENCY": {
+      "severity": "error",
+      "message_key": "errors/cyclic_dependency",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_DAG_SESSION_CREATION_FAILED": {
+      "severity": "error",
+      "message_key": "errors/dag_session_creation_failed",
+      "domain": "character_creation"
+    },
+    "ERR_DEFERRED_WITHOUT_PHASE": {
+      "severity": "error",
+      "message_key": "errors/deferred_without_phase",
+      "domain": "contracts"
+    },
+    "ERR_DELETE_WHILE_ACTIVE": {
+      "severity": "error",
+      "message_key": "errors/delete_while_active",
+      "domain": "world_gateway"
+    },
+    "ERR_DELETE_WORLD_FAILED": {
+      "severity": "error",
+      "message_key": "errors/delete_world_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_DESTINY_CAUSALITY_IMBALANCE": {
+      "severity": "error",
+      "message_key": "errors/destiny_causality_imbalance",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_DUPLICATE_ORIGIN_ID": {
+      "severity": "error",
+      "message_key": "errors/destiny_duplicate_origin_id",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_EMPTY_PACK_ID": {
+      "severity": "error",
+      "message_key": "errors/destiny_empty_pack_id",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_GOLD_CAP_EXCEEDED": {
+      "severity": "error",
+      "message_key": "errors/destiny_gold_cap_exceeded",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_INVALID_DAG_GRAPH": {
+      "severity": "error",
+      "message_key": "errors/destiny_invalid_dag_graph",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_INVALID_UI_MODE": {
+      "severity": "error",
+      "message_key": "errors/destiny_invalid_ui_mode",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_KIT_INVALID": {
+      "severity": "error",
+      "message_key": "errors/destiny_kit_invalid",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_STAT_BUDGET_EXCEEDED": {
+      "severity": "error",
+      "message_key": "errors/destiny_stat_budget_exceeded",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_UNKNOWN_ATTRIBUTE_KEY": {
+      "severity": "error",
+      "message_key": "errors/destiny_unknown_attribute_key",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_UNKNOWN_DAG_REF": {
+      "severity": "error",
+      "message_key": "errors/destiny_unknown_dag_ref",
+      "domain": "character_creation"
+    },
+    "ERR_DESTINY_UNKNOWN_KIT_REF": {
+      "severity": "error",
+      "message_key": "errors/destiny_unknown_kit_ref",
+      "domain": "character_creation"
+    },
+    "ERR_DIRECTIVE_BLOCKED": {
+      "severity": "error",
+      "message_key": "errors/directive_blocked",
+      "domain": "world_state"
+    },
+    "ERR_DISCOVER_MODS": {
+      "severity": "error",
+      "message_key": "errors/discover_mods",
+      "domain": "world_gateway"
+    },
+    "ERR_DUPLICATE_ENDPOINT": {
+      "severity": "error",
+      "message_key": "errors/duplicate_endpoint",
+      "domain": "contracts"
+    },
+    "ERR_EMPTY_ACTION_TYPE": {
+      "severity": "error",
+      "message_key": "errors/empty_action_type",
+      "domain": "contracts"
+    },
+    "ERR_EMPTY_DIRECTIVE": {
+      "severity": "error",
+      "message_key": "errors/empty_directive",
+      "domain": "world_state"
+    },
+    "ERR_EMPTY_DOMAIN": {
+      "severity": "error",
+      "message_key": "errors/empty_domain",
+      "domain": "contracts"
+    },
+    "ERR_EMPTY_GM_COMMAND": {
+      "severity": "error",
+      "message_key": "errors/empty_gm_command",
+      "domain": "world_state"
+    },
+    "ERR_EMPTY_LOCALE": {
+      "severity": "error",
+      "message_key": "errors/empty_locale",
+      "domain": "localization_i18n"
+    },
+    "ERR_EMPTY_MOD_DIR": {
+      "severity": "error",
+      "message_key": "errors/empty_mod_dir",
+      "domain": "world_gateway"
+    },
+    "ERR_EMPTY_NODE": {
+      "severity": "error",
+      "message_key": "errors/empty_node",
+      "domain": "persistence"
+    },
+    "ERR_EMPTY_ORIGIN_WORLD_ID": {
+      "severity": "error",
+      "message_key": "errors/empty_origin_world_id",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_EMPTY_PAYLOAD": {
+      "severity": "error",
+      "message_key": "errors/empty_payload",
+      "domain": "persistence"
+    },
+    "ERR_EMPTY_PERTURBATION_ID": {
+      "severity": "error",
+      "message_key": "errors/empty_perturbation_id",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_EMPTY_SLOT_ID": {
+      "severity": "error",
+      "message_key": "errors/empty_slot_id",
+      "domain": "persistence"
+    },
+    "ERR_EMPTY_WORLD_ID": {
+      "severity": "error",
+      "message_key": "errors/empty_world_id",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_ENGLISH_NAME_COLLISION": {
+      "severity": "error",
+      "message_key": "errors/english_name_collision",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_ENGLISH_NAME_INVALID": {
+      "severity": "error",
+      "message_key": "errors/english_name_invalid",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_ENGLISH_NAME_MISSING": {
+      "severity": "error",
+      "message_key": "errors/english_name_missing",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_ENTER_GATEWAY": {
+      "severity": "error",
+      "message_key": "errors/enter_gateway",
+      "domain": "world_gateway"
+    },
+    "ERR_ENTER_WORLD": {
+      "severity": "error",
+      "message_key": "errors/enter_world",
+      "domain": "world_gateway"
+    },
+    "ERR_EXIT_GATEWAY_FAILED": {
+      "severity": "error",
+      "message_key": "errors/exit_gateway_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_FILE_CANT_WRITE": {
+      "severity": "error",
+      "message_key": "errors/file_cant_write",
+      "domain": "account"
+    },
+    "ERR_FILE_EOF": {
+      "severity": "error",
+      "message_key": "errors/file_eof",
+      "domain": "infrastructure"
+    },
+    "ERR_FILE_NOT_FOUND": {
+      "severity": "error",
+      "message_key": "errors/file_not_found",
+      "domain": "persistence"
+    },
+    "ERR_FILE_UNRECOGNIZED": {
+      "severity": "error",
+      "message_key": "errors/file_unrecognized",
+      "domain": "infrastructure"
+    },
+    "ERR_FORCE_SHUTDOWN": {
+      "severity": "error",
+      "message_key": "errors/force_shutdown",
+      "domain": "lifecycle"
+    },
+    "ERR_FORCE_SHUTDOWN_FAILED": {
+      "severity": "error",
+      "message_key": "errors/force_shutdown_failed",
+      "domain": "lifecycle"
+    },
+    "ERR_GUEST_LOGIN_FAILED": {
+      "severity": "error",
+      "message_key": "errors/guest_login_failed",
+      "domain": "account"
+    },
+    "ERR_GUILD_PERMISSION_DENIED": {
+      "severity": "error",
+      "message_key": "errors/guild_permission_denied",
+      "domain": "world_state"
+    },
+    "ERR_HOT_RELOAD_DIR_MISSING": {
+      "severity": "error",
+      "message_key": "errors/hot_reload_dir_missing",
+      "domain": "infrastructure"
+    },
+    "ERR_HOT_RELOAD_INVALID_DIR": {
+      "severity": "error",
+      "message_key": "errors/hot_reload_invalid_dir",
+      "domain": "infrastructure"
+    },
+    "ERR_HOT_RELOAD_NOT_BOUND": {
+      "severity": "error",
+      "message_key": "errors/hot_reload_not_bound",
+      "domain": "infrastructure"
+    },
+    "ERR_ID_COLLISION": {
+      "severity": "error",
+      "message_key": "errors/id_collision",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_ILLEGAL_PATH_TRAVERSAL": {
+      "severity": "error",
+      "message_key": "errors/illegal_path_traversal",
+      "domain": "world_state"
+    },
+    "ERR_INCOMPLETE_SAVE_BLOCKED": {
+      "severity": "error",
+      "message_key": "errors/incomplete_save_blocked",
+      "domain": "world_state"
+    },
+    "ERR_INSUFFICIENT_AP": {
+      "severity": "error",
+      "message_key": "errors/insufficient_ap",
+      "domain": "world_state"
+    },
+    "ERR_INSUFFICIENT_CURRENCY": {
+      "severity": "error",
+      "message_key": "errors/insufficient_currency",
+      "domain": "world_state"
+    },
+    "ERR_INSUFFICIENT_GOLD": {
+      "severity": "error",
+      "message_key": "errors/insufficient_gold",
+      "domain": "world_state"
+    },
+    "ERR_INVALID_ACTOR_POLICY": {
+      "severity": "error",
+      "message_key": "errors/invalid_actor_policy",
+      "domain": "contracts"
+    },
+    "ERR_INVALID_AUTH_POLICY": {
+      "severity": "error",
+      "message_key": "errors/invalid_auth_policy",
+      "domain": "contracts"
+    },
+    "ERR_INVALID_ID_FORMAT": {
+      "severity": "error",
+      "message_key": "errors/invalid_id_format",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_INVALID_KMOD_MANIFEST": {
+      "severity": "error",
+      "message_key": "errors/invalid_kmod_manifest",
+      "domain": "world_gateway"
+    },
+    "ERR_INVALID_MOD_DIRECTORY": {
+      "severity": "error",
+      "message_key": "errors/invalid_mod_directory",
+      "domain": "world_gateway"
+    },
+    "ERR_INVALID_MOD_MANIFEST": {
+      "severity": "error",
+      "message_key": "errors/invalid_mod_manifest",
+      "domain": "world_gateway"
+    },
+    "ERR_INVALID_PACK_ID": {
+      "severity": "error",
+      "message_key": "errors/invalid_pack_id",
+      "domain": "world_gateway"
+    },
+    "ERR_INVALID_PARAMETER": {
+      "severity": "error",
+      "message_key": "errors/invalid_parameter",
+      "domain": "infrastructure"
+    },
+    "ERR_INVALID_PAUSE_TRANSITION": {
+      "severity": "error",
+      "message_key": "errors/invalid_pause_transition",
+      "domain": "lifecycle"
+    },
+    "ERR_INVALID_STAT_PARAMS": {
+      "severity": "error",
+      "message_key": "errors/invalid_stat_params",
+      "domain": "world_state"
+    },
+    "ERR_INVALID_UI_POLICY": {
+      "severity": "error",
+      "message_key": "errors/invalid_ui_policy",
+      "domain": "contracts"
+    },
+    "ERR_INVALID_USERNAME_LENGTH": {
+      "severity": "error",
+      "message_key": "errors/invalid_username_length",
+      "domain": "account"
+    },
+    "ERR_IO_FAIL": {
+      "severity": "error",
+      "message_key": "errors/io_fail",
+      "domain": "persistence"
+    },
+    "ERR_IO_FAILURE": {
+      "severity": "error",
+      "message_key": "errors/io_failure",
+      "domain": "persistence"
+    },
+    "ERR_IPC_INVALID_JSON": {
+      "severity": "error",
+      "message_key": "errors/ipc_invalid_json",
+      "domain": "infrastructure"
+    },
+    "ERR_IPC_INVALID_PORT": {
+      "severity": "error",
+      "message_key": "errors/ipc_invalid_port",
+      "domain": "infrastructure"
+    },
+    "ERR_IPC_LINE_TOO_LONG": {
+      "severity": "error",
+      "message_key": "errors/ipc_line_too_long",
+      "domain": "infrastructure"
+    },
+    "ERR_IPC_LISTEN_FAILED": {
+      "severity": "error",
+      "message_key": "errors/ipc_listen_failed",
+      "domain": "infrastructure"
+    },
+    "ERR_IPC_UNAUTHORIZED": {
+      "severity": "error",
+      "message_key": "errors/ipc_unauthorized",
+      "domain": "infrastructure"
+    },
+    "ERR_IPC_UNKNOWN_METHOD": {
+      "severity": "error",
+      "message_key": "errors/ipc_unknown_method",
+      "domain": "infrastructure"
+    },
+    "ERR_KDAT_ENCODE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/kdat_encode_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_KMOD_INSTALL_WRITE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/kmod_install_write_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_KMOD_NOT_FOUND": {
+      "severity": "error",
+      "message_key": "errors/kmod_not_found",
+      "domain": "world_gateway"
+    },
+    "ERR_KMOD_OPEN_FAILED": {
+      "severity": "error",
+      "message_key": "errors/kmod_open_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_LOCK_FILE_CORRUPTED": {
+      "severity": "error",
+      "message_key": "errors/lock_file_corrupted",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_LOCK_FILE_OPEN_FAILED": {
+      "severity": "error",
+      "message_key": "errors/lock_file_open_failed",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_LOCK_INITIALIZE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/lock_initialize_failed",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_LOGOUT_FAILED": {
+      "severity": "error",
+      "message_key": "errors/logout_failed",
+      "domain": "account"
+    },
+    "ERR_LOGOUT_TO_MENU_FAILED": {
+      "severity": "error",
+      "message_key": "errors/logout_to_menu_failed",
+      "domain": "lifecycle"
+    },
+    "ERR_MEDIA_DECODE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/media_decode_failed",
+      "domain": "infrastructure"
+    },
+    "ERR_MEDIA_MISSING": {
+      "severity": "error",
+      "message_key": "errors/media_missing",
+      "domain": "infrastructure"
+    },
+    "ERR_MISSING_DEPENDENCY": {
+      "severity": "error",
+      "message_key": "errors/missing_dependency",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_MOD_COMPLIANCE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_compliance_failed",
+      "domain": "character_creation"
+    },
+    "ERR_MOD_DAG_WRITE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_dag_write_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_DELETE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_delete_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_DIR_CREATE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_dir_create_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_DUPLICATE_ID_CONFLICT": {
+      "severity": "error",
+      "message_key": "errors/mod_duplicate_id_conflict",
+      "domain": "character_creation"
+    },
+    "ERR_MOD_EMPTY_JSON": {
+      "severity": "error",
+      "message_key": "errors/mod_empty_json",
+      "domain": "infrastructure"
+    },
+    "ERR_MOD_FILE_REMOVED": {
+      "severity": "error",
+      "message_key": "errors/mod_file_removed",
+      "domain": "infrastructure"
+    },
+    "ERR_MOD_HOT_RELOAD_VALIDATION_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_hot_reload_validation_failed",
+      "domain": "infrastructure"
+    },
+    "ERR_MOD_INCOMPATIBLE_CONFLICT": {
+      "severity": "error",
+      "message_key": "errors/mod_incompatible_conflict",
+      "domain": "character_creation"
+    },
+    "ERR_MOD_INSTALL_COPY_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_install_copy_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_INVALID_TARGET_ROOT": {
+      "severity": "error",
+      "message_key": "errors/mod_invalid_target_root",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_JSON_SYNTAX": {
+      "severity": "error",
+      "message_key": "errors/mod_json_syntax",
+      "domain": "infrastructure"
+    },
+    "ERR_MOD_MANIFEST_WRITE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_manifest_write_failed",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_NOT_FOUND": {
+      "severity": "error",
+      "message_key": "errors/mod_not_found",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_PRECHECK_FAILED": {
+      "severity": "error",
+      "message_key": "errors/mod_precheck_failed",
+      "domain": "character_creation"
+    },
+    "ERR_MOD_SOURCE_EMPTY": {
+      "severity": "error",
+      "message_key": "errors/mod_source_empty",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_SOURCE_NOT_FOUND": {
+      "severity": "error",
+      "message_key": "errors/mod_source_not_found",
+      "domain": "world_gateway"
+    },
+    "ERR_MOD_UI_POLICY_CONFLICT": {
+      "severity": "error",
+      "message_key": "errors/mod_ui_policy_conflict",
+      "domain": "character_creation"
+    },
+    "ERR_MOD_WORKBENCH_OP": {
+      "severity": "error",
+      "message_key": "errors/mod_workbench_op",
+      "domain": "world_gateway"
+    },
+    "ERR_MULTIPLAYER_STUB_RESERVED": {
+      "severity": "error",
+      "message_key": "errors/multiplayer_stub_reserved",
+      "domain": "world_gateway"
+    },
+    "ERR_NAME_KEY_COLLISION": {
+      "severity": "error",
+      "message_key": "errors/name_key_collision",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_NAME_UNAVAILABLE": {
+      "severity": "error",
+      "message_key": "errors/name_unavailable",
+      "domain": "world_state"
+    },
+    "ERR_NONE": {
+      "severity": "error",
+      "message_key": "errors/none",
+      "domain": "persistence"
+    },
+    "ERR_NOT_FOUND": {
+      "severity": "error",
+      "message_key": "errors/not_found",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_NO_DECODER": {
+      "severity": "error",
+      "message_key": "errors/no_decoder",
+      "domain": "persistence"
+    },
+    "ERR_NO_POTENTIAL_POINTS": {
+      "severity": "error",
+      "message_key": "errors/no_potential_points",
+      "domain": "world_state"
+    },
+    "ERR_NO_PROLOGUE_CONTEXT": {
+      "severity": "error",
+      "message_key": "errors/no_prologue_context",
+      "domain": "character_creation"
+    },
+    "ERR_NO_UNREAD_MAIL": {
+      "severity": "error",
+      "message_key": "errors/no_unread_mail",
+      "domain": "world_state"
+    },
+    "ERR_NULL_ACTION_PACKET": {
+      "severity": "error",
+      "message_key": "errors/null_action_packet",
+      "domain": "world_state"
+    },
+    "ERR_NULL_PERTURBATION": {
+      "severity": "error",
+      "message_key": "errors/null_perturbation",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_NUMERIC_COLLISION": {
+      "severity": "error",
+      "message_key": "errors/numeric_collision",
+      "domain": "item_namespace_registry"
+    },
+    "ERR_OFFLINE_STORAGE_ESCAPE": {
+      "severity": "error",
+      "message_key": "errors/offline_storage_escape",
+      "domain": "world_state"
+    },
+    "ERR_ONLINE_AUTHORITY_DISABLED": {
+      "severity": "error",
+      "message_key": "errors/online_authority_disabled",
+      "domain": "world_gateway"
+    },
+    "ERR_ONLINE_CACHE_ESCAPE": {
+      "severity": "error",
+      "message_key": "errors/online_cache_escape",
+      "domain": "world_state"
+    },
+    "ERR_PARSE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/parse_failed",
+      "domain": "persistence"
+    },
+    "ERR_PAUSE_TRANSITION": {
+      "severity": "error",
+      "message_key": "errors/pause_transition",
+      "domain": "lifecycle"
+    },
+    "ERR_PRECHECK_MODS": {
+      "severity": "error",
+      "message_key": "errors/precheck_mods",
+      "domain": "world_gateway"
+    },
+    "ERR_PREEMPTED_BY_HUMAN": {
+      "severity": "warn",
+      "message_key": "errors/preempted_by_human",
+      "domain": "world_state"
+    },
+    "ERR_PROLOGUE_ADVANCE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/prologue_advance_failed",
+      "domain": "character_creation"
+    },
+    "ERR_PROLOGUE_COMPLETE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/prologue_complete_failed",
+      "domain": "character_creation"
+    },
+    "ERR_PROLOGUE_HANDOFF_FAILED": {
+      "severity": "error",
+      "message_key": "errors/prologue_handoff_failed",
+      "domain": "character_creation"
+    },
+    "ERR_PROLOGUE_INVALID_CHOICE": {
+      "severity": "error",
+      "message_key": "errors/prologue_invalid_choice",
+      "domain": "character_creation"
+    },
+    "ERR_PROLOGUE_NO_ACTIVE_NODE": {
+      "severity": "error",
+      "message_key": "errors/prologue_no_active_node",
+      "domain": "character_creation"
+    },
+    "ERR_PROTECTED_BASE_MOD": {
+      "severity": "error",
+      "message_key": "errors/protected_base_mod",
+      "domain": "world_gateway"
+    },
+    "ERR_QUEST_NOT_READY": {
+      "severity": "error",
+      "message_key": "errors/quest_not_ready",
+      "domain": "world_state"
+    },
+    "ERR_REGISTER_FAILED": {
+      "severity": "error",
+      "message_key": "errors/register_failed",
+      "domain": "account"
+    },
+    "ERR_REGISTRATION_FAILED": {
+      "severity": "error",
+      "message_key": "errors/registration_failed",
+      "domain": "account"
+    },
+    "ERR_REINCARNATION_FAILED": {
+      "severity": "error",
+      "message_key": "errors/reincarnation_failed",
+      "domain": "character_creation"
+    },
+    "ERR_RENAME_FAILED": {
+      "severity": "error",
+      "message_key": "errors/rename_failed",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_REQUIRED_MISSING_BOUNDARY": {
+      "severity": "error",
+      "message_key": "errors/required_missing_boundary",
+      "domain": "contracts"
+    },
+    "ERR_ROLL_FAILED": {
+      "severity": "error",
+      "message_key": "errors/roll_failed",
+      "domain": "character_creation"
+    },
+    "ERR_SAVE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/save_failed",
+      "domain": "world_state"
+    },
+    "ERR_SAVE_FLUSH_FAILED": {
+      "severity": "error",
+      "message_key": "errors/save_flush_failed",
+      "domain": "world_state"
+    },
+    "ERR_SAVE_GUARD_BLOCKED": {
+      "severity": "error",
+      "message_key": "errors/save_guard_blocked",
+      "domain": "persistence"
+    },
+    "ERR_SELECT_MODE": {
+      "severity": "error",
+      "message_key": "errors/select_mode",
+      "domain": "world_gateway"
+    },
+    "ERR_SERVER_MAINTENANCE": {
+      "severity": "error",
+      "message_key": "errors/server_maintenance",
+      "domain": "bulletin_board_maintenance"
+    },
+    "ERR_SESSION_NOT_BOUND": {
+      "severity": "error",
+      "message_key": "errors/session_not_bound",
+      "domain": "infrastructure"
+    },
+    "ERR_SESSION_REVOKED": {
+      "severity": "error",
+      "message_key": "errors/session_revoked",
+      "domain": "account"
+    },
+    "ERR_SET_MOD_SELECTION": {
+      "severity": "error",
+      "message_key": "errors/set_mod_selection",
+      "domain": "world_gateway"
+    },
+    "ERR_SHUTDOWN_FAILED": {
+      "severity": "error",
+      "message_key": "errors/shutdown_failed",
+      "domain": "lifecycle"
+    },
+    "ERR_SLOT_MISSING": {
+      "severity": "error",
+      "message_key": "errors/slot_missing",
+      "domain": "world_gateway"
+    },
+    "ERR_STEP_MISMATCH": {
+      "severity": "error",
+      "message_key": "errors/step_mismatch",
+      "domain": "character_creation"
+    },
+    "ERR_STORAGE_SAVE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/storage_save_failed",
+      "domain": "account"
+    },
+    "ERR_STORAGE_UNSAFE": {
+      "severity": "error",
+      "message_key": "errors/storage_unsafe",
+      "domain": "world_state"
+    },
+    "ERR_SWITCH_GATEWAY": {
+      "severity": "error",
+      "message_key": "errors/switch_gateway",
+      "domain": "world_gateway"
+    },
+    "ERR_TASK_CANCELLED": {
+      "severity": "error",
+      "message_key": "errors/task_cancelled",
+      "domain": "persistence"
+    },
+    "ERR_THREAD_LOAD_FAILED": {
+      "severity": "error",
+      "message_key": "errors/thread_load_failed",
+      "domain": "infrastructure"
+    },
+    "ERR_TIMEOUT": {
+      "severity": "error",
+      "message_key": "errors/timeout",
+      "domain": "persistence"
+    },
+    "ERR_TMP_FILE_CREATE_FAILED": {
+      "severity": "error",
+      "message_key": "errors/tmp_file_create_failed",
+      "domain": "narrative_orchestration"
+    },
+    "ERR_UNAUTHORIZED": {
+      "severity": "error",
+      "message_key": "errors/unauthorized",
+      "domain": "account"
+    },
+    "ERR_UNHANDLED_ACTION": {
+      "severity": "error",
+      "message_key": "errors/unhandled_action",
+      "domain": "contracts"
+    },
+    "ERR_UNHANDLED_DIRECTIVE": {
+      "severity": "error",
+      "message_key": "errors/unhandled_directive",
+      "domain": "world_state"
+    },
+    "ERR_UNKNOWN_DOMAIN": {
+      "severity": "error",
+      "message_key": "errors/unknown_domain",
+      "domain": "world_state"
+    },
+    "ERR_UNKNOWN_GAME_MODE_STORAGE": {
+      "severity": "error",
+      "message_key": "errors/unknown_game_mode_storage",
+      "domain": "world_state"
+    },
+    "ERR_UNKNOWN_GM_COMMAND": {
+      "severity": "error",
+      "message_key": "errors/unknown_gm_command",
+      "domain": "world_state"
+    },
+    "ERR_UNKNOWN_OR_UNEXPOSED_DIRECTIVE": {
+      "severity": "error",
+      "message_key": "errors/unknown_or_unexposed_directive",
+      "domain": "world_state"
+    },
+    "ERR_UNSUPPORTED_GAME_MODE": {
+      "severity": "error",
+      "message_key": "errors/unsupported_game_mode",
+      "domain": "world_gateway"
+    },
+    "ERR_UNSUPPORTED_MEDIA_FORMAT": {
+      "severity": "error",
+      "message_key": "errors/unsupported_media_format",
+      "domain": "infrastructure"
+    },
+    "ERR_WORLD_QUARANTINED": {
+      "severity": "error",
+      "message_key": "errors/world_quarantined",
+      "domain": "world_state"
+    },
+    "MOD_ERR_INVALID_DAG": {
+      "severity": "error",
+      "message_key": "errors/mod_err_invalid_dag",
       "domain": "character_creation"
     }
   }

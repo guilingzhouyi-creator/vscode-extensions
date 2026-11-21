@@ -7,10 +7,9 @@
 
 ```
 config/  # 统一小写目录（已归一，历史大写 Configs/ 已移除，GameConfig 仅扫描 res://config/）
-├── infrastructure/          # 基础设施层   -> 表名 infrastructure.<name>（13 张）
+├── infrastructure/          # 基础设施层   -> 表名 infrastructure.<name>（17 张）
 │   ├── admin.json               # GM 权限盐/口令与沙盒默认/审计阈值
 │   ├── clock.json               # 三级世界时钟历法常数
-│   ├── contract_completeness_baseline.json  # 契约完整性审查基线
 │   ├── contracts.json           # 前后端契约注册表（契约完整性门禁依据）
 │   ├── domains.json             # 领域清单唯一事实来源（架构护栏依据，见第七节）
 │   ├── errors_catalog.json      # 全域错误码目录（含 message_key 映射）
@@ -31,14 +30,16 @@ config/  # 统一小写目录（已归一，历史大写 Configs/ 已移除，Ga
 │   │   item_namespace_registry/localization_i18n/mail_system/matter_disposal/narrative_orchestration/
 │   │   notification_red_dot/organization_guild/spatial_merchant/spatial_movement/telemetry_account_lifecycle/
 │   │   world_gateway/world_state
-├── frontend/                # 表现层（UI 文案/演示数据/17系统视图配置） -> 表名 frontend.<name>（2 张）
+├── frontend/                # 表现层（UI 文案/演示数据/系统视图与事件桥接配置） -> 表名 frontend.<name>（3 张）
 │   ├── ui.json
-│   └── views.json
+│   ├── views.json
+│   └── views/hud_event_bridge.json
+├── copywriting/             # 运营公告文案层（公告模板真源） -> 表名 copywriting.<name>（1 张）
+│   └── bulletin.json
 ├── items/                   # 物品定义层（物品原型模板，装配入口自动发现） -> 表名 items.<name>
 │   └── core.json                # 全量物品原型（canonical_id/统一英文名 english_name/i18n loc 键/基础属性），数字 ID 缺省自动递增
-└── narratives/              # 文案层（49 张，含基础设施与领域各域） -> 表名 narratives.<name>
+└── narratives/              # 文案层（48 张，含基础设施与领域各域） -> 表名 narratives.<name>
     ├── infrastructure 对应：admin/clock/persistence/errors/events
-    ├── frontend 对应：frontend
     ├── 领域 42 张全量映射：account/bulletin_board_maintenance/cdkey_voucher/character_creation/chat_command/
     │   combat/commission_quest/currency/deterministic/elite/equipment/event_driven_audio/feature_toggle_canary/
     │   gacha/game_settings/ground_loot/hardware_input/identity_disguise/inventory/item_namespace_registry/
@@ -55,7 +56,7 @@ config/  # 统一小写目录（已归一，历史大写 Configs/ 已移除，Ga
 **表名规则**：`<层目录>.<子目录>.<文件名>`，例如 `config/domains/combat/mechanics.json` → 表名
 `domains.combat.mechanics`；`config/domains/inventory/core.json` → 表名 `domains.inventory.core`；
 `config/frontend/ui.json` → 表名 `frontend.ui`。
-`GameConfig` 递归扫描目录自动生成表名，并通过 `ConfigRouterEngine` 智能路由兼容旧格式表名。
+`GameConfig` 递归扫描目录自动生成表名，并通过 `ConfigRouterEngine` 将领域主表名分派至多子表命名空间。
 
 ## 二、键路径规范
 
@@ -129,6 +130,6 @@ GameConfig.msg("matter_disposal", "slag_ash_name")                          # �
 基础设施层领域（如 `admin_sandbox` / `persistence_protocol`）复用 `infrastructure.*` 表
 属合法设计，需标注 `"config_exempt": true` 与 `"exempt_reason"`。
 
-`tests/unit/test_architecture_guard.gd` 依据本清单执行 6 项断言（TC-ARCH-01 ~ 06），
+`tests/guards/test_architecture_guard.gd` 依据本清单执行 6 项断言（TC-ARCH-01 ~ 06），
 覆盖目录双向差集、配置表齐备、测试注册完整、零全局随机调用、文档计数同步、键级漂移防删键。
 新增领域若漏建表、漏注册测试或未同步本文档的领域总数，该套件会立即变红。

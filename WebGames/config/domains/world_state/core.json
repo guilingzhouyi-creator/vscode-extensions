@@ -139,6 +139,8 @@
       "ESC_SAVE_GAME",
       "ESC_EXIT_TO_GATEWAY",
       "ESC_QUIT_GAME",
+      "ESC_PAUSE_GAME",
+      "ESC_RESUME_GAME",
       "ESC_APPLY_SETTINGS"
     ],
     "errors": {
