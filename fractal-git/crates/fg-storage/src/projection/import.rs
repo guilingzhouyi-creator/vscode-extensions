@@ -15,7 +15,7 @@ use std::fs;
 use std::path::Path;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{raw_object, Oid};
+use fg_core::models::Oid;
 use fg_native::sections::head::HeadState;
 use fg_native::sections::indx::IndxSection;
 use fg_native::sections::meta::{LayoutMode, MetaSection};
@@ -28,7 +28,7 @@ use super::refs::{import_git_refs, safe_join_ref, validate_projection_ref_name};
 use super::{format_head_state, ImportReport};
 use crate::backends::odb_router::OdbRouter;
 use crate::cas_backend::CasBackend;
-use crate::loose::LooseOdb;
+use crate::loose::{LooseOdb, LooseWriteScratch, LooseWriteSyncMode};
 
 /// Prepares native repository directory layout and guard file.
 pub(super) fn setup_native_scaffold(native_dir: &Path, force: bool) -> FractalResult<()> {
@@ -84,12 +84,16 @@ pub fn import_git_to_native(
         FractalError::CorruptStore(format!("failed to save native container: {err}"))
     })?;
 
+    let mut ref_line = String::with_capacity(66);
     for record in doc.refs.records() {
         let dest = safe_join_ref(native_dir, &record.name)?;
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&dest, format!("{}\n", record.oid.to_hex()))?;
+        ref_line.clear();
+        ref_line.push_str(&record.oid.to_hex());
+        ref_line.push('\n');
+        fs::write(&dest, ref_line.as_bytes())?;
     }
     let head_str = match &doc.head {
         HeadState::Symbolic { target } => format!("ref: {target}\n"),
@@ -111,20 +115,29 @@ pub fn import_git_to_native(
     })
 }
 
-/// Ingests all objects from a Git ODB router into native CAS and loose ODB backends.
+/// Ingests all objects from a Git ODB router into native CAS and loose ODB backends,
+/// reusing compression state across the batch (`FGT-PRF-001`).
 fn import_git_objects_to_cas(
     native_dir: &Path,
     router: &OdbRouter,
     cas: &CasBackend,
 ) -> FractalResult<usize> {
     let oids = router.all_oids()?;
+    let mut scratch = LooseWriteScratch::new();
     for oid in &oids {
         if let Some(packed) = router.read(oid)? {
             cas.put_block(packed.kind, &packed.payload)?;
-            let framed = raw_object(packed.kind, &packed.payload);
-            LooseOdb::write_loose_object_raw(native_dir, oid, &framed)?;
+            LooseOdb::write_loose_object_framed(
+                native_dir,
+                oid,
+                packed.kind,
+                &packed.payload,
+                &mut scratch,
+                LooseWriteSyncMode::BatchNoSync,
+            )?;
         }
     }
+    LooseOdb::sync_objects_dir(native_dir);
     Ok(oids.len())
 }
 

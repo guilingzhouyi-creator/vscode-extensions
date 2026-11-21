@@ -202,8 +202,19 @@ fn write_commit_objects_inner(
             )));
         }
         let commit_ref = GitCommitRef::parse(parent_payload)?;
-        let parent_entries = read_full_tree_entries(odb, commit_ref.tree_oid())?;
-        index_tree = index_tree.graft_onto_parent(&parent_entries);
+        let root_tree_oid = commit_ref.tree_oid();
+        if *root_tree_oid != Oid::ZERO {
+            let mut flat = BTreeMap::new();
+            flatten_tree_with(
+                root_tree_oid,
+                "",
+                &|oid| read_tree_payload(odb, oid),
+                &mut flat,
+            )?;
+            for (path, entry) in flat {
+                index_tree.stage_owned_oid(path, entry.mode, entry.oid)?;
+            }
+        }
     }
 
     let mut blob_oids = Vec::with_capacity(request.files.len());
@@ -240,6 +251,25 @@ fn write_commit_objects_inner(
     })
 }
 
+/// Reads a Git tree object payload from `odb`, stripping the loose header in-place without cloning.
+fn read_tree_payload(odb: &(impl OdbStore + ?Sized), oid: &Oid) -> FractalResult<Vec<u8>> {
+    let mut raw_bytes = odb.read_object(oid)?;
+    let payload_len = {
+        let (kind, payload) = parse_loose_header(&raw_bytes)?;
+        if kind != ObjectKind::Tree {
+            return Err(FractalError::ObjectCodec(format!(
+                "tree walk expected 'tree' for {}, found '{}'",
+                oid.to_hex(),
+                kind.as_str()
+            )));
+        }
+        payload.len()
+    };
+    let header_len = raw_bytes.len() - payload_len;
+    raw_bytes.drain(..header_len);
+    Ok(raw_bytes)
+}
+
 /// Recursively reads all entries from a Git tree hierarchy into a flat `path -> (FileMode, Oid)` map.
 pub fn read_full_tree_entries(
     odb: &(impl OdbStore + ?Sized),
@@ -252,18 +282,7 @@ pub fn read_full_tree_entries(
     flatten_tree_with(
         root_tree_oid,
         "",
-        &|oid| {
-            let raw_bytes = odb.read_object(oid)?;
-            let (kind, payload) = parse_loose_header(&raw_bytes)?;
-            if kind != ObjectKind::Tree {
-                return Err(FractalError::ObjectCodec(format!(
-                    "tree walk expected 'tree' for {}, found '{}'",
-                    oid.to_hex(),
-                    kind.as_str()
-                )));
-            }
-            Ok(payload.to_vec())
-        },
+        &|oid| read_tree_payload(odb, oid),
         &mut flat,
     )?;
 

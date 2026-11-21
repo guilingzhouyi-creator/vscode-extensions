@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{raw_object, Oid};
+use fg_core::models::Oid;
 use fg_native::sections::head::HeadState;
 use fg_native::RepoDocument;
 
@@ -25,7 +25,7 @@ use super::refs::write_git_refs;
 use super::{format_head_state, validate_destination, ExportReport};
 use crate::backends::odb_router::OdbRouter;
 use crate::cas_backend::CasBackend;
-use crate::loose::LooseOdb;
+use crate::loose::{LooseOdb, LooseWriteScratch, LooseWriteSyncMode};
 
 /// Projects a native Taxis repository (`.taxis/`) into a Git-compatible repository (`.git/`).
 ///
@@ -90,9 +90,11 @@ fn initialize_git_scaffold(git_dir: &Path) -> FractalResult<()> {
     Ok(())
 }
 
-/// Exports all objects from native CAS and ODB stores to loose Git objects.
+/// Exports all objects from native CAS and ODB stores to loose Git objects,
+/// reusing compression state across the batch (`FGT-PRF-001`).
 fn export_cas_objects_to_git(native_dir: &Path, git_dir: &Path) -> FractalResult<usize> {
     let mut exported_oids = BTreeSet::new();
+    let mut scratch = LooseWriteScratch::new();
 
     // 1. Check CAS blocks under native_dir and native_dir/objects
     for cas_root in [native_dir.to_path_buf(), native_dir.join("objects")] {
@@ -105,8 +107,14 @@ fn export_cas_objects_to_git(native_dir: &Path, git_dir: &Path) -> FractalResult
                 continue;
             }
             if let Ok((kind, payload)) = cas.get_block_with_kind(&oid) {
-                let framed = raw_object(kind, &payload);
-                LooseOdb::write_loose_object_raw(git_dir, &oid, &framed)?;
+                LooseOdb::write_loose_object_framed(
+                    git_dir,
+                    &oid,
+                    kind,
+                    &payload,
+                    &mut scratch,
+                    LooseWriteSyncMode::BatchNoSync,
+                )?;
             }
         }
     }
@@ -114,9 +122,10 @@ fn export_cas_objects_to_git(native_dir: &Path, git_dir: &Path) -> FractalResult
     // 2. Check ODB router under native_dir/objects (loose objects & packs)
     let odb_path = native_dir.join("objects");
     if odb_path.is_dir() {
-        export_odb_router_objects(&odb_path, git_dir, &mut exported_oids)?;
+        export_odb_router_objects(&odb_path, git_dir, &mut exported_oids, &mut scratch)?;
     }
 
+    LooseOdb::sync_objects_dir(git_dir);
     Ok(exported_oids.len())
 }
 
@@ -124,6 +133,7 @@ fn export_odb_router_objects(
     odb_path: &Path,
     git_dir: &Path,
     exported_oids: &mut BTreeSet<Oid>,
+    scratch: &mut LooseWriteScratch,
 ) -> FractalResult<()> {
     let Ok(router) = OdbRouter::open(odb_path) else {
         return Ok(());
@@ -136,8 +146,14 @@ fn export_odb_router_objects(
             continue;
         }
         if let Ok(Some(obj)) = router.read(&oid) {
-            let framed = raw_object(obj.kind, &obj.payload);
-            LooseOdb::write_loose_object_raw(git_dir, &oid, &framed)?;
+            LooseOdb::write_loose_object_framed(
+                git_dir,
+                &oid,
+                obj.kind,
+                &obj.payload,
+                scratch,
+                LooseWriteSyncMode::BatchNoSync,
+            )?;
         }
     }
     Ok(())
