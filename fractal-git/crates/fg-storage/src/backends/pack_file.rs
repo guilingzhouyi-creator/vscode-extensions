@@ -23,20 +23,24 @@
 //!
 //! Domain Governance Rules: FGT-STO-001 (pack reader and delta chain recursion guard), FGT-COR-001, FGT-PRF-001.
 
-use std::collections::HashMap;
+use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flate2::read::ZlibDecoder;
+use flate2::Crc;
 
 use fg_core::decode_git_offset_varint;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, ObjectKind, Oid};
+use fg_pools::ByteLruCache;
 
-use crate::backends::pack_window::{PackWindowReader, PackWindowStream, DEFAULT_PACK_WINDOW_SIZE};
-use crate::backends::pack_writer::{crc32_ieee, PackEntryMeta};
+use crate::backends::pack_inflate_cache::{
+    corrupt_pack, inflate_pack_stream, new_delta_cache, with_pack_scratch, CachedDeltaEntry,
+    InflateScratch, INDEX_CACHE_BUDGET_BYTES, MAX_CACHED_DELTA_BASE_BYTES,
+};
+use crate::backends::pack_window::{PackWindowReader, DEFAULT_PACK_WINDOW_SIZE};
+use crate::backends::pack_writer::PackEntryMeta;
 use crate::delta_git::apply_git_delta;
 
 /// Magic at the head of a packfile, ASCII `PACK`.
@@ -76,6 +80,69 @@ impl PackBuffer {
     /// Returns `true` when the pack buffer contains zero bytes.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Reads up to `dst.len()` bytes starting at `offset` directly into `dst` without heap allocation.
+    pub fn read_into_at(&self, offset: usize, dst: &mut [u8]) -> FractalResult<usize> {
+        match self {
+            Self::Memory(bytes) => {
+                let count = bytes.get(offset..).map_or(0, |tail| {
+                    let len = dst.len().min(tail.len());
+                    dst[..len].copy_from_slice(&tail[..len]);
+                    len
+                });
+                Ok(count)
+            }
+            Self::Windowed(reader) => reader.read_into_at(offset as u64, dst),
+        }
+    }
+
+    /// Reads exactly `dst.len()` bytes starting at `offset` directly into `dst` without heap allocation.
+    pub fn read_exact_into(&self, offset: usize, dst: &mut [u8]) -> FractalResult<()> {
+        let end = offset
+            .checked_add(dst.len())
+            .ok_or_else(|| FractalError::CorruptStore("Slice offset overflow".to_string()))?;
+        if end > self.len() || self.read_into_at(offset, dst)? != dst.len() {
+            return Err(FractalError::CorruptStore(format!(
+                "Slice out of bounds: {offset}..{end}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Streams CRC32 directly over `start..start + len` without allocating a temporary `Vec<u8>`.
+    pub fn crc32_range(&self, start: usize, len: usize, scratch: &mut [u8]) -> FractalResult<u32> {
+        let mut crc = Crc::new();
+        match self {
+            Self::Memory(bytes) => {
+                let end = start.checked_add(len).ok_or_else(|| {
+                    FractalError::CorruptStore("Slice offset overflow".to_string())
+                })?;
+                let slice = bytes.get(start..end).ok_or_else(|| {
+                    FractalError::CorruptStore(format!("Slice out of bounds: {start}..{end}"))
+                })?;
+                crc.update(slice);
+            }
+            Self::Windowed(reader) => {
+                let mut cursor = start as u64;
+                let mut remaining = len;
+                while remaining > 0 {
+                    let want = remaining.min(scratch.len());
+                    let read = reader.read_into_at(cursor, &mut scratch[..want])?;
+                    if read == 0 {
+                        return Err(corrupt_pack(
+                            reader.path(),
+                            cursor,
+                            "truncated during CRC32",
+                        ));
+                    }
+                    crc.update(&scratch[..read]);
+                    cursor += read as u64;
+                    remaining -= read;
+                }
+            }
+        }
+        Ok(crc.sum())
     }
 
     /// Reads `len` bytes starting at byte `offset` from memory or sliding window storage.
@@ -143,9 +210,6 @@ const SIZE_FIRST_CONTINUATION_SHIFT: u32 = 4;
 /// Payload bits carried by one continuation byte.
 const SIZE_CONTINUATION_MASK: u8 = 0x7f;
 
-/// Ceiling on initial `Vec::with_capacity` preallocation from untrusted pack headers.
-const MAX_PREALLOC_BYTES: usize = 64 * 1024;
-
 /// Ceiling on initial entry-table capacity preallocation from untrusted pack headers.
 const MAX_INDEX_PREALLOC_ENTRIES: usize = 65_536;
 
@@ -182,11 +246,21 @@ pub struct PackedObject {
 }
 
 /// A packfile held in memory or windowed on-demand together with its header facts.
-#[derive(Debug)]
 pub struct PackFile {
     path: PathBuf,
     buffer: PackBuffer,
     object_count: u32,
+    delta_cache: ByteLruCache<u64, CachedDeltaEntry>,
+}
+
+impl fmt::Debug for PackFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PackFile")
+            .field("path", &self.path)
+            .field("buffer", &self.buffer)
+            .field("object_count", &self.object_count)
+            .finish()
+    }
 }
 
 impl PackFile {
@@ -218,7 +292,14 @@ impl PackFile {
                 reader.total_len()
             )));
         }
-        let header = reader.read_exact_at(0, PACK_HEADER_LEN)?;
+        let mut header = [0u8; PACK_HEADER_LEN];
+        let read = reader.read_into_at(0, &mut header)?;
+        if read < PACK_HEADER_LEN {
+            return Err(FractalError::CorruptStore(format!(
+                "packfile '{}' header is truncated",
+                path.display()
+            )));
+        }
         if header[..4] != PACK_MAGIC {
             return Err(FractalError::CorruptStore(format!(
                 "packfile '{}' has magic {:02x?}, expected PACK",
@@ -238,6 +319,7 @@ impl PackFile {
             path,
             buffer: PackBuffer::Windowed(reader),
             object_count,
+            delta_cache: new_delta_cache(),
         })
     }
 
@@ -269,6 +351,7 @@ impl PackFile {
             path,
             buffer: PackBuffer::Memory(bytes),
             object_count,
+            delta_cache: new_delta_cache(),
         })
     }
 
@@ -314,41 +397,44 @@ impl PackFile {
         remaining_depth: usize,
     ) -> FractalResult<PackedObject> {
         let mut budget = remaining_depth;
-        self.read_at_depth(offset, resolver, &mut budget)
+        self.read_at_depth(offset, resolver, &mut budget, false)
     }
 
     /// Scans and indexes every object in the packfile, returning the pack SHA-1 trailer and entry metadata.
     ///
-    /// Inflates each object stream once (capturing `total_in` simultaneously) and caches resolved
-    /// entries by byte offset and `Oid` so `OFS_DELTA` and intra-pack `REF_DELTA` chains resolve in
-    /// $O(1)$ without re-inflating base streams.
+    /// Inflates each object stream once with a reused `flate2::Decompress` and scratch buffers,
+    /// streams CRC32 without copying, and caches resolved bases in bounded `ByteLruCache` instances.
     pub fn index_objects(
         &self,
         resolver: &dyn DeltaBaseSource,
     ) -> FractalResult<(Oid, Vec<PackEntryMeta>)> {
         let trailer_start = self.buffer.len().saturating_sub(PACK_TRAILER_LEN);
-        let trailer_slice = self.buffer.read_slice(trailer_start, PACK_TRAILER_LEN)?;
         let mut pack_sha_bytes = [0u8; 20];
-        pack_sha_bytes.copy_from_slice(&trailer_slice);
+        self.buffer
+            .read_exact_into(trailer_start, &mut pack_sha_bytes)?;
         let pack_oid = Oid::from_bytes(pack_sha_bytes);
 
         let pack_cap = (self.buffer.len() / 2).min(MAX_INDEX_PREALLOC_ENTRIES);
         let capacity = (self.object_count as usize).min(pack_cap);
         let mut entries = Vec::with_capacity(capacity);
-        let mut by_offset: HashMap<u64, (ObjectKind, Arc<[u8]>)> = HashMap::with_capacity(capacity);
-        let mut by_oid: HashMap<Oid, (ObjectKind, Arc<[u8]>)> = HashMap::with_capacity(capacity);
+        let by_offset = ByteLruCache::new(INDEX_CACHE_BUDGET_BYTES);
+        let by_oid = ByteLruCache::new(INDEX_CACHE_BUDGET_BYTES);
+        let mut scratch = InflateScratch::new();
+        let mut crc_scratch = vec![0u8; 64 * 1024];
         let mut cursor = PACK_HEADER_LEN;
 
         for _ in 0..self.object_count {
             let start_offset = cursor as u64;
             let (kind, payload, end_offset) =
-                self.decode_indexed_entry(cursor, resolver, &by_offset, &by_oid)?;
+                self.decode_indexed_entry(cursor, resolver, &by_offset, &by_oid, &mut scratch)?;
             let oid = compute_object_oid(kind, payload.as_ref());
-            let entry_slice = self.buffer.read_slice(cursor, end_offset - cursor)?;
-            let crc = crc32_ieee(&entry_slice);
+            let crc = self
+                .buffer
+                .crc32_range(cursor, end_offset - cursor, &mut crc_scratch)?;
 
-            by_offset.insert(start_offset, (kind, Arc::clone(&payload)));
-            by_oid.insert(oid, (kind, payload));
+            let footprint = payload.len().max(1);
+            by_offset.insert(start_offset, (kind, Arc::clone(&payload)), footprint);
+            by_oid.insert(oid, (kind, payload), footprint);
             entries.push(PackEntryMeta {
                 oid,
                 offset: start_offset,
@@ -365,89 +451,74 @@ impl PackFile {
         &self,
         cursor: usize,
         resolver: &dyn DeltaBaseSource,
-        by_offset: &HashMap<u64, (ObjectKind, Arc<[u8]>)>,
-        by_oid: &HashMap<Oid, (ObjectKind, Arc<[u8]>)>,
+        by_offset: &ByteLruCache<u64, (ObjectKind, Arc<[u8]>)>,
+        by_oid: &ByteLruCache<Oid, (ObjectKind, Arc<[u8]>)>,
+        scratch: &mut InflateScratch,
     ) -> FractalResult<(ObjectKind, Arc<[u8]>, usize)> {
         let start_offset = cursor as u64;
         self.check_offset(start_offset)?;
         let (type_code, declared_size, post_header) = self.decode_header(cursor)?;
 
-        match type_code {
+        let (slice_start, cached_base, base_fallback) = match type_code {
             TYPE_OFS_DELTA => {
-                let (base_offset, slice_start) =
-                    self.decode_ofs_offset(post_header, start_offset)?;
-                let (delta, consumed) =
-                    self.inflate_with_consumed(slice_start, declared_size, start_offset)?;
-                let (kind, reconstructed) = if let Some((base_kind, base_bytes)) =
-                    by_offset.get(&base_offset)
-                {
-                    let applied = apply_git_delta(base_bytes.as_ref(), &delta).map_err(|err| {
-                        FractalError::CorruptStore(format!(
-                            "delta at offset {start_offset} could not be applied: {err}"
-                        ))
-                    })?;
-                    (*base_kind, applied)
-                } else {
-                    let base = self.read_at_with_depth(
+                let (base_offset, next) = self.decode_ofs_offset(post_header, start_offset)?;
+                let hit = by_offset.get(&base_offset);
+                let fb = if hit.is_none() {
+                    Some(self.read_at_with_depth(
                         base_offset,
                         resolver,
                         MAX_CHAIN_DEPTH.saturating_sub(1),
-                    )?;
-                    let resolved = reconstruct(base, &delta, start_offset)?;
-                    (resolved.kind, resolved.payload)
+                    )?)
+                } else {
+                    None
                 };
-                let end_offset = slice_start.checked_add(consumed).ok_or_else(|| {
-                    FractalError::CorruptStore("pack entry end offset overflow".to_string())
-                })?;
-                Ok((kind, Arc::from(reconstructed), end_offset))
+                (next, hit, fb)
             }
             TYPE_REF_DELTA => {
                 let base_oid = self.read_base_oid(post_header, start_offset)?;
-                let slice_start = post_header + base_oid.as_bytes().len();
-                let (delta, consumed) =
-                    self.inflate_with_consumed(slice_start, declared_size, start_offset)?;
-                let (kind, reconstructed) = if let Some((base_kind, base_bytes)) =
-                    by_oid.get(&base_oid)
-                {
-                    let applied = apply_git_delta(base_bytes.as_ref(), &delta).map_err(|err| {
-                        FractalError::CorruptStore(format!(
-                            "delta at offset {start_offset} could not be applied: {err}"
-                        ))
-                    })?;
-                    (*base_kind, applied)
-                } else {
-                    let (base_kind, base_payload) = resolver
+                let hit = by_oid.get(&base_oid);
+                let fb = if hit.is_none() {
+                    let (kind, payload) = resolver
                         .read_base_with_depth(&base_oid, MAX_CHAIN_DEPTH.saturating_sub(1))?;
-                    let resolved = reconstruct(
-                        PackedObject {
-                            kind: base_kind,
-                            payload: base_payload,
-                        },
-                        &delta,
-                        start_offset,
-                    )?;
-                    (resolved.kind, resolved.payload)
+                    Some(PackedObject { kind, payload })
+                } else {
+                    None
                 };
-                let end_offset = slice_start.checked_add(consumed).ok_or_else(|| {
-                    FractalError::CorruptStore("pack entry end offset overflow".to_string())
-                })?;
-                Ok((kind, Arc::from(reconstructed), end_offset))
+                (post_header + base_oid.as_bytes().len(), hit, fb)
             }
             other => {
                 let kind = type_from_code(other).ok_or_else(|| {
-                    FractalError::CorruptStore(format!(
-                        "packfile '{}' object at offset {start_offset} declares unknown type {other}",
-                        self.path.display()
-                    ))
+                    corrupt_pack(&self.path, start_offset, format!("unknown type {other}"))
                 })?;
-                let (payload, consumed) =
-                    self.inflate_with_consumed(post_header, declared_size, start_offset)?;
-                let end_offset = post_header.checked_add(consumed).ok_or_else(|| {
-                    FractalError::CorruptStore("pack entry end offset overflow".to_string())
-                })?;
-                Ok((kind, Arc::from(payload), end_offset))
+                let consumed = self.inflate_into_with_consumed(
+                    post_header,
+                    declared_size,
+                    start_offset,
+                    scratch,
+                )?;
+                let end_offset = post_header
+                    .checked_add(consumed)
+                    .ok_or_else(|| corrupt_pack(&self.path, start_offset, "offset overflow"))?;
+                return Ok((kind, Arc::from(scratch.out_buf.as_slice()), end_offset));
             }
-        }
+        };
+
+        let consumed =
+            self.inflate_into_with_consumed(slice_start, declared_size, start_offset, scratch)?;
+        let (kind, reconstructed) = if let Some((base_kind, base_bytes)) = cached_base {
+            let applied = apply_git_delta(base_bytes.as_ref(), &scratch.out_buf)
+                .map_err(|err| corrupt_pack(&self.path, start_offset, err))?;
+            (base_kind, applied)
+        } else if let Some(base) = base_fallback {
+            let resolved = reconstruct(base, &scratch.out_buf, start_offset)?;
+            (resolved.kind, resolved.payload)
+        } else {
+            return Err(corrupt_pack(&self.path, start_offset, "missing delta base"));
+        };
+        let end_offset = slice_start
+            .checked_add(consumed)
+            .ok_or_else(|| corrupt_pack(&self.path, start_offset, "offset overflow"))?;
+        Ok((kind, Arc::from(reconstructed), end_offset))
     }
 
     /// Reads one object, decrementing the shared chain budget for every delta followed.
@@ -456,17 +527,30 @@ impl PackFile {
         offset: u64,
         resolver: &dyn DeltaBaseSource,
         budget: &mut usize,
+        cache_result: bool,
     ) -> FractalResult<PackedObject> {
+        if let Some(cached) = self.delta_cache.get(&offset) {
+            if cached.depth_used > *budget {
+                return Err(corrupt_pack(&self.path, offset, "exceeds chain depth"));
+            }
+            *budget -= cached.depth_used;
+            return Ok(PackedObject {
+                kind: cached.kind,
+                payload: cached.payload.as_ref().to_vec(),
+            });
+        }
+
+        let budget_before = *budget;
         let start = self.check_offset(offset)?;
         let (type_code, declared_size, mut cursor) = self.decode_header(start)?;
-        match type_code {
+        let resolved = match type_code {
             TYPE_OFS_DELTA => {
                 self.consume_budget(budget, offset)?;
                 let (base_offset, after_offset) = self.decode_ofs_offset(cursor, offset)?;
                 cursor = after_offset;
                 let delta = self.inflate(cursor, declared_size, offset)?;
-                let base = self.read_at_depth(base_offset, resolver, budget)?;
-                reconstruct(base, &delta, offset)
+                let base = self.read_at_depth(base_offset, resolver, budget, true)?;
+                reconstruct(base, &delta, offset)?
             }
             TYPE_REF_DELTA => {
                 self.consume_budget(budget, offset)?;
@@ -474,19 +558,31 @@ impl PackFile {
                 cursor += base_oid.as_bytes().len();
                 let delta = self.inflate(cursor, declared_size, offset)?;
                 let (kind, payload) = resolver.read_base_with_depth(&base_oid, *budget)?;
-                reconstruct(PackedObject { kind, payload }, &delta, offset)
+                reconstruct(PackedObject { kind, payload }, &delta, offset)?
             }
             other => {
                 let kind = type_from_code(other).ok_or_else(|| {
-                    FractalError::CorruptStore(format!(
-                        "packfile '{}' object at offset {offset} declares unknown type {other}",
-                        self.path.display()
-                    ))
+                    corrupt_pack(&self.path, offset, format!("unknown type {other}"))
                 })?;
                 let payload = self.inflate(cursor, declared_size, offset)?;
-                Ok(PackedObject { kind, payload })
+                PackedObject { kind, payload }
             }
+        };
+
+        if cache_result && resolved.payload.len() <= MAX_CACHED_DELTA_BASE_BYTES {
+            let depth_used = budget_before - *budget;
+            let footprint = resolved.payload.len().max(1);
+            self.delta_cache.insert(
+                offset,
+                CachedDeltaEntry {
+                    kind: resolved.kind,
+                    payload: Arc::from(resolved.payload.as_slice()),
+                    depth_used,
+                },
+                footprint,
+            );
         }
+        Ok(resolved)
     }
 
     /// Decodes the backward offset of an `OFS_DELTA` from either memory or window reader.
@@ -494,17 +590,12 @@ impl PackFile {
         match &self.buffer {
             PackBuffer::Memory(bytes) => decode_ofs_offset(bytes, start, offset),
             PackBuffer::Windowed(reader) => {
-                let avail = (reader.total_len() as usize).saturating_sub(start).min(32);
-                let slice = reader.read_exact_at(start as u64, avail)?;
-                let (distance, consumed) = decode_git_offset_varint(&slice).ok_or_else(|| {
-                    FractalError::CorruptStore(format!(
-                        "OFS_DELTA at offset {offset} has a truncated or overflowing base offset"
-                    ))
-                })?;
+                let mut stack_buf = [0u8; 16];
+                let avail = reader.read_into_at(start as u64, &mut stack_buf)?;
+                let (distance, consumed) = decode_git_offset_varint(&stack_buf[..avail])
+                    .ok_or_else(|| corrupt_pack(&self.path, offset, "bad OFS_DELTA offset"))?;
                 let base = offset.checked_sub(distance).ok_or_else(|| {
-                    FractalError::CorruptStore(format!(
-                        "OFS_DELTA at offset {offset} points {distance} bytes back, past the pack start"
-                    ))
+                    corrupt_pack(&self.path, offset, "OFS_DELTA points past pack start")
                 })?;
                 Ok((base, start + consumed))
             }
@@ -541,92 +632,75 @@ impl PackFile {
         Ok(())
     }
 
-    /// Decodes a type/size header, returning the type code, size, and post-header cursor.
+    /// Decodes a type/size header from a stack-allocated 16-byte window (`FGT-PRF-001`).
     fn decode_header(&self, start: usize) -> FractalResult<(u8, usize, usize)> {
-        let first = self.buffer.get_byte(start)?;
+        let mut buf = [0u8; 16];
+        let avail = self.buffer.read_into_at(start, &mut buf)?;
+        if avail == 0 {
+            return Err(corrupt_pack(&self.path, start as u64, "truncated header"));
+        }
+        let first = buf[0];
         let type_code = (first & TYPE_MASK) >> TYPE_SHIFT;
         let mut size = usize::from(first & SIZE_LOW_MASK);
         let mut shift = SIZE_FIRST_CONTINUATION_SHIFT;
-        let mut cursor = start.checked_add(1).ok_or_else(|| {
-            FractalError::CorruptStore("packfile header cursor overflow".to_string())
-        })?;
+        let mut idx = 1usize;
         let mut byte = first;
         while byte & SIZE_CONTINUE != 0 {
             if shift >= usize::BITS {
-                return Err(FractalError::CorruptStore(format!(
-                    "packfile '{}' object header at offset {start} exceeds varint bit width",
-                    self.path.display()
-                )));
+                return Err(corrupt_pack(&self.path, start as u64, "varint too wide"));
             }
-            byte = self.buffer.get_byte(cursor)?;
+            if idx >= avail {
+                return Err(corrupt_pack(&self.path, start as u64, "truncated header"));
+            }
+            byte = buf[idx];
             size |= usize::from(byte & SIZE_CONTINUATION_MASK) << shift;
             shift += SIZE_CONTINUATION_BITS;
-            cursor = cursor.checked_add(1).ok_or_else(|| {
-                FractalError::CorruptStore("packfile header cursor overflow".to_string())
-            })?;
+            idx += 1;
         }
+        let cursor = start
+            .checked_add(idx)
+            .ok_or_else(|| corrupt_pack(&self.path, start as u64, "cursor overflow"))?;
         Ok((type_code, size, cursor))
     }
 
-    /// Reads the 20-byte base id of a `REF_DELTA`.
+    /// Reads the 20-byte base id of a `REF_DELTA` directly into a stack array.
     fn read_base_oid(&self, cursor: usize, _offset: u64) -> FractalResult<Oid> {
-        let slice = self.buffer.read_slice(cursor, 20)?;
         let mut raw = [0u8; 20];
-        raw.copy_from_slice(&slice);
+        self.buffer.read_exact_into(cursor, &mut raw)?;
         Ok(Oid::from_bytes(raw))
     }
 
     /// Inflates a zlib stream that must decode to exactly `declared_size` bytes.
     fn inflate(&self, start: usize, declared_size: usize, offset: u64) -> FractalResult<Vec<u8>> {
-        self.inflate_with_consumed(start, declared_size, offset)
-            .map(|(out, _)| out)
+        with_pack_scratch(|scratch| {
+            inflate_pack_stream(
+                &self.buffer,
+                &self.path,
+                start,
+                declared_size,
+                offset,
+                scratch,
+            )?;
+            Ok(scratch.out_buf.clone())
+        })
     }
 
-    /// Inflates a single zlib stream at `start`, returning `(decompressed_bytes, compressed_bytes_consumed)`.
-    fn inflate_with_consumed(
+    /// Inflates a single zlib stream at `start` into `scratch.out_buf`, reusing `scratch`.
+    fn inflate_into_with_consumed(
         &self,
         start: usize,
         declared_size: usize,
         offset: u64,
-    ) -> FractalResult<(Vec<u8>, usize)> {
-        let mut out = Vec::with_capacity(declared_size.min(MAX_PREALLOC_BYTES));
-        let consumed = match &self.buffer {
-            PackBuffer::Memory(bytes) => {
-                let slice = bytes.get(start..).ok_or_else(|| {
-                    FractalError::CorruptStore(format!(
-                        "packfile '{}' object at offset {offset} has no payload region",
-                        self.path.display()
-                    ))
-                })?;
-                let mut decoder = ZlibDecoder::new(slice);
-                decoder.read_to_end(&mut out).map_err(|io_err| {
-                    FractalError::CorruptStore(format!(
-                        "packfile '{}' object at offset {offset} failed to inflate: {io_err}",
-                        self.path.display()
-                    ))
-                })?;
-                decoder.total_in() as usize
-            }
-            PackBuffer::Windowed(reader) => {
-                let stream = PackWindowStream::new(reader, start as u64, reader.total_len());
-                let mut decoder = ZlibDecoder::new(stream);
-                decoder.read_to_end(&mut out).map_err(|io_err| {
-                    FractalError::CorruptStore(format!(
-                        "packfile '{}' object at offset {offset} failed to inflate: {io_err}",
-                        self.path.display()
-                    ))
-                })?;
-                decoder.total_in() as usize
-            }
-        };
-        if out.len() != declared_size {
-            return Err(FractalError::CorruptStore(format!(
-                "packfile '{}' object at offset {offset} inflated to {} bytes but declared {declared_size}",
-                self.path.display(),
-                out.len()
-            )));
-        }
-        Ok((out, consumed))
+        scratch: &mut InflateScratch,
+    ) -> FractalResult<usize> {
+        inflate_pack_stream(
+            &self.buffer,
+            &self.path,
+            start,
+            declared_size,
+            offset,
+            scratch,
+        )
     }
 }
 
