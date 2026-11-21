@@ -5,8 +5,45 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::eloc_5d_lang::classify_trimmed_for_syntax;
 use super::engine::DiffEngine;
 use super::patch::split_lines;
+
+/// Language comment syntax family inferred from a file extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LanguageSyntax {
+    Generic,
+    CStyle,
+    PowerShell,
+    HashDocstring,
+    GdScript,
+    HashOnly,
+    SqlLua,
+    Ini,
+}
+
+const EXT_SYNTAX_TABLE: &[(&[&str], LanguageSyntax)] = &[
+    (&["ps1", "psm1", "psd1"], LanguageSyntax::PowerShell),
+    (&["gd"], LanguageSyntax::GdScript),
+    (&["py", "sh", "bash"], LanguageSyntax::HashDocstring),
+    (&["yml", "yaml", "toml", "rb"], LanguageSyntax::HashOnly),
+    (&["sql", "lua"], LanguageSyntax::SqlLua),
+    (&["ini", "cfg", "conf"], LanguageSyntax::Ini),
+];
+
+/// Resolves the language comment syntax family from a repository path without allocating.
+pub(super) fn language_syntax_for_path(path: &str) -> LanguageSyntax {
+    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let Some((_, ext)) = file_name.rsplit_once('.') else {
+        return LanguageSyntax::Generic;
+    };
+    for &(exts, syntax) in EXT_SYNTAX_TABLE {
+        if exts.iter().any(|cand| ext.eq_ignore_ascii_case(cand)) {
+            return syntax;
+        }
+    }
+    LanguageSyntax::CStyle
+}
 
 /// Unified turnover weight applied to deleted 5D ELOC in net batch turnover.
 pub const DELETION_TURNOVER_WEIGHT: f64 = 0.8;
@@ -26,13 +63,27 @@ pub enum LineSemanticKind {
     Substantive,
 }
 
+/// Active triple-quote docstring delimiter kind for Python and GDScript files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TripleQuoteKind {
+    /// Not currently inside a triple-quoted docstring.
+    #[default]
+    None,
+    /// Inside a `""" ... """` docstring block.
+    Double,
+    /// Inside a `''' ... '''` docstring block.
+    Single,
+}
+
 /// Tracks multi-line block comment state across consecutive source lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CommentBlockState {
-    /// Whether scanning is currently inside an unclosed `/* ... */` block comment.
+    /// Whether scanning is currently inside an unclosed block comment.
     pub in_block_comment: bool,
-    /// Whether the active block comment started with a doc prefix (`/**`).
+    /// Whether the active block comment started with a doc prefix (`/**`, `"""`, `'''`).
     pub in_doc_comment: bool,
+    /// Active triple-quote delimiter when scanning Python/GDScript docstrings.
+    pub quote_kind: TripleQuoteKind,
 }
 
 impl LineSemanticKind {
@@ -52,97 +103,31 @@ impl LineSemanticKind {
     }
 }
 
-/// Returns whether a trimmed single line is a single-line comment prefix across supported syntaxes.
+/// Returns whether a trimmed line is a mechanical trampoline or empty stub.
 #[inline]
-fn is_single_line_comment(trimmed: &str) -> bool {
-    trimmed.starts_with("//")
-        || trimmed.starts_with('#')
-        || trimmed.starts_with("--")
-        || trimmed.starts_with(';')
+pub(super) fn is_mechanical_trampoline(trimmed_line: &str) -> bool {
+    let is_fwd = (trimmed_line.starts_with("return ")
+        || trimmed_line.starts_with("self.")
+        || trimmed_line.starts_with("this."))
+        && trimmed_line.ends_with(';')
+        && trimmed_line.contains('(')
+        && trimmed_line.len() <= 45;
+    is_fwd || trimmed_line == "{}" || trimmed_line == "};"
 }
 
-/// Updates multi-line block comment state for an unclosed `/*` opening after code on a line.
-fn scan_trailing_block_comment(code_slice: &str, state: &mut CommentBlockState) {
-    let bytes = code_slice.as_bytes();
-    let mut index = 0usize;
-    let mut in_double_quote = false;
-
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if in_double_quote {
-            if byte == b'\\' && index + 1 < bytes.len() {
-                index += 2;
-                continue;
-            }
-            if byte == b'"' {
-                in_double_quote = false;
-            }
-            index += 1;
-            continue;
-        }
-        if byte == b'"' {
-            in_double_quote = true;
-            index += 1;
-            continue;
-        }
-        if bytes[index..].starts_with(b"//") {
-            break;
-        }
-        if bytes[index..].starts_with(b"/*") {
-            let is_doc = bytes[index..].starts_with(b"/**") && !bytes[index..].starts_with(b"/**/");
-            if let Some(close_rel) = code_slice[index + 2..].find("*/") {
-                index += 2 + close_rel + 2;
-                continue;
-            }
-            state.in_block_comment = true;
-            state.in_doc_comment = is_doc;
-            break;
-        }
-        index += 1;
+/// Classifies one line using language-specific comment syntax inferred from `path`.
+#[inline]
+pub fn classify_line_for_path(
+    path: &str,
+    line_slice: &str,
+    state: &mut CommentBlockState,
+) -> LineSemanticKind {
+    let trimmed_line = line_slice.trim();
+    if trimmed_line.is_empty() {
+        return LineSemanticKind::Blank;
     }
-}
-
-/// Classifies code starting outside any active block comment, updating `state` cleanly.
-fn classify_uncommented_segment(trimmed: &str, state: &mut CommentBlockState) -> LineSemanticKind {
-    let mut current = trimmed;
-    loop {
-        if current.is_empty() {
-            return LineSemanticKind::Blank;
-        }
-        if current.starts_with("///") || current.starts_with("//!") {
-            return LineSemanticKind::DocComment;
-        }
-        if is_single_line_comment(current) {
-            return LineSemanticKind::Comment;
-        }
-        if let Some(after_open) = current.strip_prefix("/*") {
-            let is_doc = current.starts_with("/**") && !current.starts_with("/**/");
-            let Some(close_pos) = after_open.find("*/") else {
-                state.in_block_comment = true;
-                state.in_doc_comment = is_doc;
-                return if is_doc {
-                    LineSemanticKind::DocComment
-                } else {
-                    LineSemanticKind::Comment
-                };
-            };
-            let after_close = after_open[close_pos + 2..].trim();
-            if after_close.is_empty() || is_single_line_comment(after_close) {
-                return if is_doc {
-                    LineSemanticKind::DocComment
-                } else {
-                    LineSemanticKind::Comment
-                };
-            }
-            current = after_close;
-            continue;
-        }
-        scan_trailing_block_comment(current, state);
-        if is_mechanical_trampoline(current) {
-            return LineSemanticKind::Trampoline;
-        }
-        return LineSemanticKind::Substantive;
-    }
+    let syntax = language_syntax_for_path(path);
+    classify_trimmed_for_syntax(trimmed_line, state, syntax)
 }
 
 /// Classifies one line using and mutating multi-line block comment `state` without heap allocations.
@@ -155,28 +140,7 @@ pub fn classify_line_with_state(
     if trimmed_line.is_empty() {
         return LineSemanticKind::Blank;
     }
-    if state.in_block_comment {
-        let was_doc = state.in_doc_comment;
-        let Some(close_pos) = trimmed_line.find("*/") else {
-            return if was_doc {
-                LineSemanticKind::DocComment
-            } else {
-                LineSemanticKind::Comment
-            };
-        };
-        state.in_block_comment = false;
-        state.in_doc_comment = false;
-        let remainder = trimmed_line[close_pos + 2..].trim();
-        if remainder.is_empty() || is_single_line_comment(remainder) {
-            return if was_doc {
-                LineSemanticKind::DocComment
-            } else {
-                LineSemanticKind::Comment
-            };
-        }
-        return classify_uncommented_segment(remainder, state);
-    }
-    classify_uncommented_segment(trimmed_line, state)
+    classify_trimmed_for_syntax(trimmed_line, state, LanguageSyntax::Generic)
 }
 
 /// Classifies a single isolated line slice with zero heap allocations.
@@ -184,17 +148,6 @@ pub fn classify_line_with_state(
 pub fn classify_line(line_slice: &str) -> LineSemanticKind {
     let mut initial_state = CommentBlockState::default();
     classify_line_with_state(line_slice, &mut initial_state)
-}
-
-#[inline]
-fn is_mechanical_trampoline(trimmed_line: &str) -> bool {
-    let is_short_forwarding_call = (trimmed_line.starts_with("return ")
-        || trimmed_line.starts_with("self.")
-        || trimmed_line.starts_with("this."))
-        && trimmed_line.ends_with(';')
-        && trimmed_line.contains('(')
-        && trimmed_line.len() <= 45;
-    is_short_forwarding_call || trimmed_line == "{}" || trimmed_line == "};"
 }
 
 /// 5D ELOC and density metrics evaluated over a single file.
@@ -216,8 +169,21 @@ pub struct File5dElocMetrics {
     pub substance_preservation_ratio: f64,
 }
 
+/// Evaluates 5D ELOC metrics over a source code string using language syntax inferred from `path`.
+pub fn evaluate_file_5d_eloc_for_path(path: &str, source_content: &str) -> File5dElocMetrics {
+    evaluate_file_5d_eloc_with_syntax(source_content, language_syntax_for_path(path))
+}
+
 /// Evaluates 5D ELOC metrics over a source code string with stateful block comment tracking.
 pub fn evaluate_file_5d_eloc(source_content: &str) -> File5dElocMetrics {
+    evaluate_file_5d_eloc_with_syntax(source_content, LanguageSyntax::Generic)
+}
+
+/// Evaluates 5D ELOC metrics over a source code string for a specific `LanguageSyntax`.
+fn evaluate_file_5d_eloc_with_syntax(
+    source_content: &str,
+    syntax: LanguageSyntax,
+) -> File5dElocMetrics {
     let mut physical_lines = 0usize;
     let mut blank_lines = 0usize;
     let mut comment_lines = 0usize;
@@ -227,7 +193,12 @@ pub fn evaluate_file_5d_eloc(source_content: &str) -> File5dElocMetrics {
 
     for source_line in source_content.lines() {
         physical_lines += 1;
-        let semantic_kind = classify_line_with_state(source_line, &mut comment_state);
+        let trimmed = source_line.trim();
+        let semantic_kind = if trimmed.is_empty() {
+            LineSemanticKind::Blank
+        } else {
+            classify_trimmed_for_syntax(trimmed, &mut comment_state, syntax)
+        };
         match semantic_kind {
             LineSemanticKind::Blank => blank_lines += 1,
             LineSemanticKind::Comment | LineSemanticKind::DocComment => comment_lines += 1,
@@ -277,6 +248,29 @@ pub struct Diff5dElocDelta {
     pub preservation_ratio_added: f64,
     /// Ratio of non-comment, non-blank additions to physical lines added.
     pub substantive_ratio_added: f64,
+    /// Added blank lines.
+    pub blank_lines_added: usize,
+    /// Added comment and doc-comment lines.
+    pub comment_lines_added: usize,
+    /// Added structured documentation comment lines.
+    pub doc_comment_lines_added: usize,
+    /// Added non-comment, non-blank lines (substantive + trampoline).
+    pub non_comment_non_blank_added: usize,
+    /// Deleted executable or trampoline lines.
+    pub executable_lines_deleted: usize,
+}
+
+/// Raw accumulated counters before normalizing a `Diff5dElocDelta`.
+#[derive(Debug, Clone, Copy, Default)]
+struct DiffDeltaCounters {
+    physical_lines_added: usize,
+    blank_lines_added: usize,
+    comment_lines_added: usize,
+    doc_comment_lines_added: usize,
+    effective_lines_added: f64,
+    physical_lines_deleted: usize,
+    effective_lines_deleted: f64,
+    executable_lines_deleted: usize,
 }
 
 /// Extension trait providing deterministic decimal rounding.
@@ -295,49 +289,67 @@ impl FloatPrecisionExt for f64 {
 
 /// Builds normalized `Diff5dElocDelta` metrics from accumulated counters.
 #[inline]
-fn assemble_diff_delta(
-    physical_lines_added: usize,
-    blank_lines_added: usize,
-    comment_lines_added: usize,
-    effective_lines_added: f64,
-    physical_lines_deleted: usize,
-    effective_lines_deleted: f64,
-) -> Diff5dElocDelta {
-    let non_comment_non_blank_added =
-        physical_lines_added.saturating_sub(blank_lines_added + comment_lines_added);
-    let substantive_ratio_added = if physical_lines_added > 0 {
-        non_comment_non_blank_added as f64 / physical_lines_added as f64
+fn assemble_diff_delta(counters: DiffDeltaCounters) -> Diff5dElocDelta {
+    let non_comment_non_blank_added = counters
+        .physical_lines_added
+        .saturating_sub(counters.blank_lines_added + counters.comment_lines_added);
+    let substantive_ratio_added = if counters.physical_lines_added > 0 {
+        non_comment_non_blank_added as f64 / counters.physical_lines_added as f64
     } else {
         1.0
     };
-    let preservation_ratio_added = if physical_lines_added == 0 {
+    let preservation_ratio_added = if counters.physical_lines_added == 0 {
         1.0
     } else if non_comment_non_blank_added > 0 {
-        effective_lines_added / non_comment_non_blank_added as f64
+        counters.effective_lines_added / non_comment_non_blank_added as f64
     } else {
         0.0
     };
-    let net_turnover_weighted = (effective_lines_added
-        + effective_lines_deleted * DELETION_TURNOVER_WEIGHT)
+    let net_turnover_weighted = (counters.effective_lines_added
+        + counters.effective_lines_deleted * DELETION_TURNOVER_WEIGHT)
         .round_to_precision(2);
 
     Diff5dElocDelta {
-        physical_lines_added,
-        physical_lines_deleted,
-        effective_lines_added,
-        effective_lines_deleted,
+        physical_lines_added: counters.physical_lines_added,
+        physical_lines_deleted: counters.physical_lines_deleted,
+        effective_lines_added: counters.effective_lines_added,
+        effective_lines_deleted: counters.effective_lines_deleted,
         net_turnover_weighted,
         preservation_ratio_added,
         substantive_ratio_added,
+        blank_lines_added: counters.blank_lines_added,
+        comment_lines_added: counters.comment_lines_added,
+        doc_comment_lines_added: counters.doc_comment_lines_added,
+        non_comment_non_blank_added,
+        executable_lines_deleted: counters.executable_lines_deleted,
     }
 }
 
 /// Classifies every slice in `lines` in full file context into pre-allocated `out_kinds`.
-fn classify_file_lines_into(lines: &[&str], out_kinds: &mut Vec<LineSemanticKind>) {
+fn classify_file_lines_into(
+    lines: &[&str],
+    syntax: LanguageSyntax,
+    out_kinds: &mut Vec<LineSemanticKind>,
+) {
     let mut comment_state = CommentBlockState::default();
     for line_slice in lines {
-        out_kinds.push(classify_line_with_state(line_slice, &mut comment_state));
+        let trimmed = line_slice.trim();
+        let kind = if trimmed.is_empty() {
+            LineSemanticKind::Blank
+        } else {
+            classify_trimmed_for_syntax(trimmed, &mut comment_state, syntax)
+        };
+        out_kinds.push(kind);
     }
+}
+
+/// Evaluates file-level 5D ELOC differential delta for a known repository `path`.
+pub fn evaluate_file_diff_5d_eloc_for_path(
+    path: &str,
+    old_content: &str,
+    new_content: &str,
+) -> Diff5dElocDelta {
+    evaluate_file_diff_5d_eloc_with_syntax(old_content, new_content, language_syntax_for_path(path))
 }
 
 /// Evaluates file-level 5D ELOC differential delta between full `old_content` and `new_content`.
@@ -345,15 +357,24 @@ fn classify_file_lines_into(lines: &[&str], out_kinds: &mut Vec<LineSemanticKind
 /// Tracks multi-line block comment state across full file context before diffing lines so edited
 /// interior lines inside `/* ... */` are classified accurately rather than treated as substantive.
 pub fn evaluate_file_diff_5d_eloc(old_content: &str, new_content: &str) -> Diff5dElocDelta {
+    evaluate_file_diff_5d_eloc_with_syntax(old_content, new_content, LanguageSyntax::Generic)
+}
+
+/// Evaluates file-level 5D ELOC differential delta using a resolved `LanguageSyntax`.
+fn evaluate_file_diff_5d_eloc_with_syntax(
+    old_content: &str,
+    new_content: &str,
+    syntax: LanguageSyntax,
+) -> Diff5dElocDelta {
     if old_content == new_content {
-        return assemble_diff_delta(0, 0, 0, 0.0, 0, 0.0);
+        return assemble_diff_delta(DiffDeltaCounters::default());
     }
     let old_lines = split_lines(old_content);
     let new_lines = split_lines(new_content);
     let mut old_kinds = Vec::with_capacity(old_lines.len());
     let mut new_kinds = Vec::with_capacity(new_lines.len());
-    classify_file_lines_into(&old_lines, &mut old_kinds);
-    classify_file_lines_into(&new_lines, &mut new_kinds);
+    classify_file_lines_into(&old_lines, syntax, &mut old_kinds);
+    classify_file_lines_into(&new_lines, syntax, &mut new_kinds);
 
     let (old_changed, new_changed) = DiffEngine::new().compute_change_flags_with_lines(
         old_content,
@@ -362,44 +383,41 @@ pub fn evaluate_file_diff_5d_eloc(old_content: &str, new_content: &str) -> Diff5
         &new_lines,
     );
 
-    let mut physical_lines_added = 0usize;
-    let mut blank_lines_added = 0usize;
-    let mut comment_lines_added = 0usize;
-    let mut effective_lines_added = 0.0f64;
+    let mut counters = DiffDeltaCounters::default();
 
     for (changed, kind) in new_changed.iter().zip(new_kinds.iter()) {
         if !*changed {
             continue;
         }
-        physical_lines_added += 1;
+        counters.physical_lines_added += 1;
         match kind {
-            LineSemanticKind::Blank => blank_lines_added += 1,
-            LineSemanticKind::Comment | LineSemanticKind::DocComment => comment_lines_added += 1,
+            LineSemanticKind::Blank => counters.blank_lines_added += 1,
+            LineSemanticKind::Comment => counters.comment_lines_added += 1,
+            LineSemanticKind::DocComment => {
+                counters.comment_lines_added += 1;
+                counters.doc_comment_lines_added += 1;
+            }
             LineSemanticKind::Trampoline => {}
-            LineSemanticKind::Substantive => effective_lines_added += 1.0,
+            LineSemanticKind::Substantive => counters.effective_lines_added += 1.0,
         }
     }
 
-    let mut physical_lines_deleted = 0usize;
-    let mut effective_lines_deleted = 0.0f64;
     for (changed, kind) in old_changed.iter().zip(old_kinds.iter()) {
         if !*changed {
             continue;
         }
-        physical_lines_deleted += 1;
-        if kind.is_substantive() {
-            effective_lines_deleted += 1.0;
+        counters.physical_lines_deleted += 1;
+        match kind {
+            LineSemanticKind::Substantive => {
+                counters.effective_lines_deleted += 1.0;
+                counters.executable_lines_deleted += 1;
+            }
+            LineSemanticKind::Trampoline => counters.executable_lines_deleted += 1,
+            LineSemanticKind::Blank | LineSemanticKind::Comment | LineSemanticKind::DocComment => {}
         }
     }
 
-    assemble_diff_delta(
-        physical_lines_added,
-        blank_lines_added,
-        comment_lines_added,
-        effective_lines_added,
-        physical_lines_deleted,
-        effective_lines_deleted,
-    )
+    assemble_diff_delta(counters)
 }
 
 /// Evaluates 5D ELOC delta over slices of added and deleted lines.
@@ -407,42 +425,39 @@ pub fn evaluate_diff_5d_eloc<'a>(
     added_lines: impl IntoIterator<Item = &'a str>,
     deleted_lines: impl IntoIterator<Item = &'a str>,
 ) -> Diff5dElocDelta {
-    let mut physical_lines_added = 0usize;
-    let mut blank_lines_added = 0usize;
-    let mut comment_lines_added = 0usize;
-    let mut effective_lines_added = 0.0f64;
+    let mut counters = DiffDeltaCounters::default();
     let mut add_state = CommentBlockState::default();
 
     for line in added_lines {
-        physical_lines_added += 1;
+        counters.physical_lines_added += 1;
         let semantic_kind = classify_line_with_state(line, &mut add_state);
         match semantic_kind {
-            LineSemanticKind::Blank => blank_lines_added += 1,
-            LineSemanticKind::Comment | LineSemanticKind::DocComment => comment_lines_added += 1,
+            LineSemanticKind::Blank => counters.blank_lines_added += 1,
+            LineSemanticKind::Comment => counters.comment_lines_added += 1,
+            LineSemanticKind::DocComment => {
+                counters.comment_lines_added += 1;
+                counters.doc_comment_lines_added += 1;
+            }
             LineSemanticKind::Trampoline => {}
-            LineSemanticKind::Substantive => effective_lines_added += 1.0,
+            LineSemanticKind::Substantive => counters.effective_lines_added += 1.0,
         }
     }
 
-    let mut physical_lines_deleted = 0usize;
-    let mut effective_lines_deleted = 0.0f64;
     let mut del_state = CommentBlockState::default();
     for line in deleted_lines {
-        physical_lines_deleted += 1;
+        counters.physical_lines_deleted += 1;
         let semantic_kind = classify_line_with_state(line, &mut del_state);
-        if semantic_kind.is_substantive() {
-            effective_lines_deleted += 1.0;
+        match semantic_kind {
+            LineSemanticKind::Substantive => {
+                counters.effective_lines_deleted += 1.0;
+                counters.executable_lines_deleted += 1;
+            }
+            LineSemanticKind::Trampoline => counters.executable_lines_deleted += 1,
+            LineSemanticKind::Blank | LineSemanticKind::Comment | LineSemanticKind::DocComment => {}
         }
     }
 
-    assemble_diff_delta(
-        physical_lines_added,
-        blank_lines_added,
-        comment_lines_added,
-        effective_lines_added,
-        physical_lines_deleted,
-        effective_lines_deleted,
-    )
+    assemble_diff_delta(counters)
 }
 
 #[cfg(test)]

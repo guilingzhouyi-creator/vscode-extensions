@@ -12,6 +12,7 @@
 pub mod bit_parallel;
 pub mod compact;
 pub mod eloc_5d;
+mod eloc_5d_lang;
 pub mod engine;
 pub mod patch;
 pub mod rename;
