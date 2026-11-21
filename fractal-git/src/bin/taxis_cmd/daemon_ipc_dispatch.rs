@@ -8,50 +8,110 @@
 //! Exit Semantics & Design Rationale: Structured `IpcDaemonReceipt` errors protect session locks.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
+use fg_core::models::authority::ct_eq_bytes;
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage};
+use fractal_git::IpcCodec;
 
 use super::daemon_runtime::DaemonHotSession;
 use super::daemon_scheduler::{
     is_self_owned_audit_or_telemetry_ref, query_latest_audit_report, AsyncAuditScheduler,
 };
-use super::daemon_transport::{read_authenticated_request, PlatformListener};
+use super::daemon_transport::PlatformListener;
 
 pub(super) struct PersistentStreamContext<'a> {
     pub(super) git_dir: &'a Path,
     pub(super) token_hex: &'a str,
-    pub(super) session: &'a Arc<Mutex<DaemonHotSession>>,
+    pub(super) session: &'a Arc<RwLock<DaemonHotSession>>,
     pub(super) scheduler: &'a AsyncAuditScheduler,
+    pub(super) handled_requests: &'a AtomicUsize,
+    pub(super) max_requests: Option<usize>,
+    pub(super) stop_flag: &'a AtomicBool,
 }
 
 pub(super) fn handle_persistent_stream<S: std::io::Read + std::io::Write>(
     stream: &mut S,
     require_hello_auth: bool,
     ctx: &PersistentStreamContext<'_>,
-) {
-    let request = match read_authenticated_request(stream, ctx.token_hex, require_hello_auth) {
-        Ok(Some(msg)) => msg,
-        Ok(None) => return,
-        Err(err) => {
-            let err_receipt = build_daemon_error_receipt("auth", &err.to_string());
-            let _ = PlatformListener::write_response(
-                stream,
-                &IpcMessage::DaemonReceipt {
-                    receipt: err_receipt,
-                },
-            );
-            return;
+) -> bool {
+    let mut read_buf = Vec::with_capacity(512);
+    let mut auth_verified = !require_hello_auth;
+    loop {
+        if ctx.stop_flag.load(Ordering::Acquire) {
+            return false;
         }
-    };
-    let response = dispatch_persistent_ipc(ctx.git_dir, &request, ctx.session, ctx.scheduler);
-    let _ = PlatformListener::write_response(stream, &response);
+        let frame = match IpcCodec::read_bounded_frame(stream, &mut read_buf) {
+            Ok(Some(msg)) => msg,
+            Ok(None) => return false,
+            Err(err) => {
+                write_auth_error_receipt(stream, &err);
+                return false;
+            }
+        };
+        if let IpcMessage::HelloAuth { token } = frame {
+            if !ct_eq_bytes(token.as_bytes(), ctx.token_hex.as_bytes()) {
+                write_invalid_token_receipt(stream);
+                return false;
+            }
+            auth_verified = true;
+            continue;
+        }
+        if !auth_verified {
+            write_unauth_receipt(stream);
+            return false;
+        }
+        let response = dispatch_persistent_ipc(ctx.git_dir, &frame, ctx.session, ctx.scheduler);
+        if PlatformListener::write_response(stream, &response).is_err() {
+            return false;
+        }
+        let done_count = ctx.handled_requests.fetch_add(1, Ordering::AcqRel) + 1;
+        if ctx.max_requests.is_some_and(|limit| done_count >= limit) {
+            ctx.stop_flag.store(true, Ordering::Release);
+            return true;
+        }
+    }
+}
+
+fn write_auth_error_receipt<S: std::io::Write>(stream: &mut S, err: &fg_core::error::FractalError) {
+    let err_receipt = build_daemon_error_receipt("auth", &err.to_string());
+    let _ = PlatformListener::write_response(
+        stream,
+        &IpcMessage::DaemonReceipt {
+            receipt: err_receipt,
+        },
+    );
+}
+
+fn write_invalid_token_receipt<S: std::io::Write>(stream: &mut S) {
+    let err_receipt =
+        build_daemon_error_receipt("auth", "invalid loopback daemon authentication token");
+    let _ = PlatformListener::write_response(
+        stream,
+        &IpcMessage::DaemonReceipt {
+            receipt: err_receipt,
+        },
+    );
+}
+
+fn write_unauth_receipt<S: std::io::Write>(stream: &mut S) {
+    let err_receipt = build_daemon_error_receipt(
+        "auth",
+        "unauthenticated IPC command rejected prior to HelloAuth",
+    );
+    let _ = PlatformListener::write_response(
+        stream,
+        &IpcMessage::DaemonReceipt {
+            receipt: err_receipt,
+        },
+    );
 }
 
 fn dispatch_persistent_ipc(
     git_dir: &Path,
     request: &IpcMessage,
-    session: &Arc<Mutex<DaemonHotSession>>,
+    session: &Arc<RwLock<DaemonHotSession>>,
     scheduler: &AsyncAuditScheduler,
 ) -> IpcMessage {
     match request {
@@ -78,8 +138,8 @@ fn dispatch_persistent_ipc(
                 }
                 _ => None,
             };
-            let receipt = match session.lock() {
-                Ok(mut guard) => guard.execute(other),
+            let receipt = match session.read() {
+                Ok(guard) => guard.execute_concurrent(other),
                 Err(_) => build_daemon_error_receipt("session", "daemon session lock poisoned"),
             };
             if receipt.ok {

@@ -16,7 +16,10 @@ mod tests {
 
     #[test]
     fn token_auth_rejects_mismatched_and_missing_hello() {
-        let valid_token = generate_session_token_hex();
+        let valid_token = generate_session_token_hex().expect("csprng token");
+        let other_token = generate_session_token_hex().expect("second csprng token");
+        assert_eq!(valid_token.len(), 64);
+        assert_ne!(valid_token, other_token);
         let req_frame = IpcCodec::encode(&IpcMessage::QueryAuditStatus).expect("encode");
 
         let mut cursor_unauth = std::io::Cursor::new(req_frame.clone());
@@ -60,7 +63,7 @@ mod tests {
             pid: 999_999,
             transport: String::from("tcp"),
             endpoint: dead_addr,
-            token_hex: generate_session_token_hex(),
+            token_hex: generate_session_token_hex().expect("token"),
             manages_async_audit: true,
             started_at_ms: 1,
         };

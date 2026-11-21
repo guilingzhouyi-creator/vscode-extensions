@@ -3,32 +3,29 @@
 //! Architecture Role: Generates per-session loopback tokens and validates `HelloAuth` handshakes
 //!   in constant time before dispatching length-prefixed IPC frames.
 //! Dependencies & Triggers: Used by `listener.rs`, `daemon_ipc_dispatch`, and transport tests.
-//! Responsibilities: Reject unauthenticated or tampered IPC frames and oversized (>8 MiB) payloads.
+//! Responsibilities: Reject unauthenticated or tampered IPC frames and oversized (>16 MiB) payloads.
 //! Exit Semantics & Design Rationale: Constant-time equality blocks timing side channels.
 
 use std::io::Read;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use fg_core::crypto::sm3_hash;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::authority::ct_eq_bytes;
+use fractal_git::server::MAX_IPC_FRAME_PAYLOAD_BYTES;
 use fractal_git::{IpcCodec, IpcMessage};
 
-pub(super) fn generate_session_token_hex() -> String {
-    let now_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|dur| dur.as_nanos())
-        .unwrap_or(0);
-    let stack_probe: u64 = 0x9E37_79B9_7F4A_7C15;
-    let addr = (&stack_probe as *const u64) as usize;
-    let seed = format!("taxis:{}:{now_nanos}:{addr}", std::process::id());
-    let digest = sm3_hash(seed.as_bytes());
+pub(super) fn generate_session_token_hex() -> FractalResult<String> {
+    let mut entropy = [0u8; 32];
+    fg_native::fill_random_bytes(&mut entropy).map_err(|random_err| {
+        FractalError::ObjectCodec(format!(
+            "OS CSPRNG unavailable for daemon session token: {random_err}"
+        ))
+    })?;
     let mut out = String::with_capacity(64);
-    for &byte in &digest {
+    for byte in entropy {
         out.push(hex_nibble(byte >> 4));
         out.push(hex_nibble(byte & 0x0f));
     }
-    out
+    Ok(out)
 }
 
 const fn hex_nibble(nibble: u8) -> char {
@@ -39,7 +36,7 @@ const fn hex_nibble(nibble: u8) -> char {
     }
 }
 
-/// Reads length-prefixed IPC frames from a connected stream (expecting `HelloAuth` first on TCP).
+/// Reads length-prefixed IPC frames from a connected stream (expecting `HelloAuth` first).
 ///
 /// # Errors
 ///
@@ -50,66 +47,47 @@ pub fn read_authenticated_request<S: Read>(
     require_hello_auth: bool,
 ) -> FractalResult<Option<IpcMessage>> {
     let mut buffer = Vec::with_capacity(512);
-    let mut chunk = [0u8; 4096];
     let mut auth_verified = !require_hello_auth;
 
     loop {
-        if let Ok((frames, consumed)) = IpcCodec::decode_stream(&buffer) {
-            if !frames.is_empty() {
-                if let Some(found) =
-                    process_decoded_auth_frames(&frames, expected_token_hex, &mut auth_verified)?
-                {
-                    return Ok(Some(found));
-                }
-                buffer.drain(..consumed);
-            }
-        }
-        let read_count = match stream.read(&mut chunk) {
-            Ok(0) => return Ok(None),
-            Ok(count) => count,
-            Err(io_err)
-                if matches!(
-                    io_err.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                return Ok(None)
-            }
-            Err(io_err) => return Err(FractalError::Io(io_err)),
+        let Some(frame) = IpcCodec::read_bounded_frame(stream, &mut buffer)? else {
+            return Ok(None);
         };
-        buffer.extend_from_slice(&chunk[..read_count]);
-        if buffer.len() > 8 * 1024 * 1024 {
-            return Err(err_ipc_frame_limit());
+        if let Some(accepted) =
+            process_decoded_auth_frame(frame, expected_token_hex, &mut auth_verified)?
+        {
+            return Ok(Some(accepted));
         }
     }
 }
 
-fn process_decoded_auth_frames(
-    frames: &[IpcMessage],
+fn process_decoded_auth_frame(
+    frame: IpcMessage,
     expected_token_hex: &str,
     auth_verified: &mut bool,
 ) -> FractalResult<Option<IpcMessage>> {
-    for frame in frames {
-        match frame {
-            IpcMessage::HelloAuth { token } => {
-                if !ct_eq_bytes(token.as_bytes(), expected_token_hex.as_bytes()) {
-                    return Err(err_invalid_daemon_token());
-                }
-                *auth_verified = true;
+    match frame {
+        IpcMessage::HelloAuth { token } => {
+            if !ct_eq_bytes(token.as_bytes(), expected_token_hex.as_bytes()) {
+                return Err(err_invalid_daemon_token());
             }
-            other => {
-                if !*auth_verified {
-                    return Err(err_unauthenticated_ipc());
-                }
-                return Ok(Some(other.clone()));
+            *auth_verified = true;
+            Ok(None)
+        }
+        other => {
+            if !*auth_verified {
+                return Err(err_unauthenticated_ipc());
             }
+            Ok(Some(other))
         }
     }
-    Ok(None)
 }
 
+#[allow(dead_code)]
 fn err_ipc_frame_limit() -> FractalError {
-    FractalError::ObjectCodec(String::from("IPC request exceeded 8 MiB frame limit"))
+    FractalError::ObjectCodec(format!(
+        "IPC request exceeded {MAX_IPC_FRAME_PAYLOAD_BYTES} byte frame limit"
+    ))
 }
 
 fn err_invalid_daemon_token() -> FractalError {

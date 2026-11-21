@@ -15,9 +15,12 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::time::Duration;
 
 use fractal_git::constants::cli::CliTag;
-use fractal_git::server::{IpcDaemonReceipt, IpcStageEntry};
+use fractal_git::server::{
+    IpcDaemonReceipt, IpcStageEntry, MAX_IPC_FRAME_PAYLOAD_BYTES, MAX_IPC_FRAME_WIRE_BYTES,
+};
 use fractal_git::{IpcCodec, IpcMessage, PacketLine};
 
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
@@ -128,8 +131,18 @@ fn handle_daemon_request(ctx: &CliContext, raw_request: &str) {
 
 fn handle_daemon_once(ctx: &CliContext) {
     let mut input_bytes = Vec::new();
-    if let Err(err) = std::io::stdin().read_to_end(&mut input_bytes) {
+    let max_wire = MAX_IPC_FRAME_WIRE_BYTES as u64;
+    if let Err(err) = std::io::stdin()
+        .take(max_wire + 1)
+        .read_to_end(&mut input_bytes)
+    {
         fail_io("read daemon stdin frame", err);
+    }
+    if input_bytes.len() as u64 > max_wire {
+        reject(
+            CliTag::ERROR,
+            format!("IPC stdin exceeded {MAX_IPC_FRAME_PAYLOAD_BYTES} byte frame limit"),
+        );
     }
     let mut session = DaemonHotSession::open(&ctx.git_dir);
     let (decoded_list, _) = match IpcCodec::decode_stream(&input_bytes) {
@@ -172,9 +185,10 @@ fn handle_daemon_serve(ctx: &CliContext) {
 
 fn serve_one_connection(listener: &TcpListener, session: &mut DaemonHotSession) {
     if let Ok((mut stream, _)) = listener.accept() {
-        let mut buf = Vec::new();
-        let _ = stream.read_to_end(&mut buf);
-        if let Ok(Some((msg, _))) = IpcCodec::decode(&buf) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+        if let Ok(Some(msg)) = daemon_transport::read_authenticated_request(&mut stream, "", false)
+        {
             let receipt = session.execute(&msg);
             emit_receipt(&mut stream, &receipt, false);
         }

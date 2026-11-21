@@ -46,7 +46,7 @@ pub fn send_daemon_ipc_request_with_timeout(
     };
     #[cfg(unix)]
     if meta.transport == "unix" {
-        return send_unix_request(&meta.endpoint, request, timeout);
+        return send_unix_request(&meta.endpoint, &meta.token_hex, request, timeout);
     }
     send_tcp_request(&meta.endpoint, &meta.token_hex, request, timeout)
 }
@@ -83,16 +83,14 @@ pub fn notify_daemon_async_audit(git_dir: &Path, target_ref: Option<&str>) {
 #[cfg(unix)]
 fn send_unix_request(
     sock_path: &str,
+    token_hex: &str,
     request: &IpcMessage,
     timeout: Duration,
 ) -> FractalResult<IpcMessage> {
     let mut stream = std::os::unix::net::UnixStream::connect(sock_path)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let frame = IpcCodec::encode(request)?;
-    stream.write_all(&frame)?;
-    stream.flush()?;
-    read_single_response_frame(&mut stream)
+    send_authenticated_frame(&mut stream, token_hex, request)
 }
 
 fn send_tcp_request(
@@ -108,6 +106,14 @@ fn send_tcp_request(
     };
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
+    send_authenticated_frame(&mut stream, token_hex, request)
+}
+
+fn send_authenticated_frame<S: Read + Write>(
+    stream: &mut S,
+    token_hex: &str,
+    request: &IpcMessage,
+) -> FractalResult<IpcMessage> {
     let hello_frame = IpcCodec::encode(&IpcMessage::HelloAuth {
         token: token_hex.to_owned(),
     })?;
@@ -115,21 +121,14 @@ fn send_tcp_request(
     stream.write_all(&hello_frame)?;
     stream.write_all(&req_frame)?;
     stream.flush()?;
-    read_single_response_frame(&mut stream)
+    read_single_response_frame(stream)
 }
 
 fn read_single_response_frame<S: Read>(stream: &mut S) -> FractalResult<IpcMessage> {
     let mut buffer = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 4096];
-    loop {
-        if let Ok(Some((msg, _))) = IpcCodec::decode(&buffer) {
-            return Ok(msg);
-        }
-        let read_count = stream.read(&mut chunk)?;
-        if read_count == 0 {
-            return Err(err_closed_before_response());
-        }
-        buffer.extend_from_slice(&chunk[..read_count]);
+    match IpcCodec::read_bounded_frame(stream, &mut buffer)? {
+        Some(msg) => Ok(msg),
+        None => Err(err_closed_before_response()),
     }
 }
 
