@@ -727,7 +727,15 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
         "verify-receipt.json must be written to .taxis/"
     );
 
-    // 3. Promotion using verified receipt succeeds
+    let mut receipt_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    assert_eq!(receipt_json["all_gates_passed"], true);
+    assert_eq!(receipt_json["mutation_trials"]["status"], "unmeasured");
+    assert!(receipt_json["composite_score"].is_null());
+    assert!(receipt_json["cai_index"].is_null());
+    assert!(receipt_json["credible_interval_lower"].is_null());
+
+    // 3. A signed static receipt cannot authorize a measured promotion.
     let verified_promo = std::process::Command::new(taxis_bin)
         .args([
             "promotion",
@@ -742,14 +750,13 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
         .output()
         .expect("run verified promotion");
     assert!(
-        verified_promo.status.success(),
-        "promotion backed by valid verify-receipt.json must succeed: {}",
-        String::from_utf8_lossy(&verified_promo.stderr)
+        !verified_promo.status.success(),
+        "promotion must require measured evidence"
     );
+    assert!(String::from_utf8_lossy(&verified_promo.stderr)
+        .contains("verification receipt lacks measured mutation evidence"));
 
-    // 4. Tampering with receipt_digest causes promotion to fail closed
-    let mut receipt_json: serde_json::Value =
-        serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    // 4. Tampering fails on the digest before the measurement policy is consulted.
     receipt_json["receipt_digest"] = serde_json::Value::String("0000bad0digest".into());
     let tampered_path = git_dir.join("tampered-receipt.json");
     fs::write(&tampered_path, serde_json::to_vec(&receipt_json).unwrap()).unwrap();
@@ -771,6 +778,8 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
         !tampered_promo.status.success(),
         "tampered receipt must be rejected by promotion gate"
     );
+    assert!(String::from_utf8_lossy(&tampered_promo.stderr)
+        .contains("verification receipt digest mismatch"));
 
     let _ = fs::remove_dir_all(&root);
 }

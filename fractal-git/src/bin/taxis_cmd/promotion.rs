@@ -252,6 +252,12 @@ fn verify_receipt_bytes(ctx: &CliContext, raw_bytes: &[u8]) -> VerifiedReceiptEv
             "verification receipt HMAC signature check failed",
         );
     }
+    if record.ikce.mut_kill.is_none() {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            "verification receipt lacks measured mutation evidence",
+        );
+    }
     let composite_score = parsed["composite_score"]
         .as_f64()
         .unwrap_or(record.score.cred as f64);

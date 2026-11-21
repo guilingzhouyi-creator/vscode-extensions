@@ -501,9 +501,10 @@ fn test_auto_audit_hook_receipt_and_canary_probe_closure() {
         .expect("clean slice with real assertions must produce an AutoAuditReceipt");
     assert!(receipt.verify_digest());
     assert!(receipt.record.verify_signature(&secret));
-    assert_eq!(receipt.canary_report.killed_mutants, Some(1));
-    assert_eq!(receipt.canary_report.kill_rate, Some(1.0));
-    assert!(receipt.credit.posterior_mean > 0.80);
+    assert_eq!(receipt.canary_report.killed_mutants, None);
+    assert_eq!(receipt.canary_report.kill_rate, None);
+    assert_eq!(receipt.record.ikce.mut_kill, None);
+    assert_eq!(receipt.credit.total_trials, 0);
 
     let strict_hook = fractal_git::AutoAuditHook::new(fractal_git::HookTier::SubToCard)
         .with_require_external_runner(true);

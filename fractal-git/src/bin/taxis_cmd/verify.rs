@@ -226,14 +226,18 @@ fn audit_single_workspace_file(
 
 /// Persists the signed verification receipt to `.taxis/verify-receipt.json` and any `--receipt` path.
 fn persist_verify_receipt(ctx: &CliContext, receipt: &AutoAuditReceipt, all_gates_passed: bool) {
-    let composite_score = (receipt.credit.posterior_mean * 100.0).clamp(0.0, 100.0);
+    let has_trials = receipt.credit.total_trials > 0;
+    let composite_score = has_trials.then_some(receipt.credit.posterior_mean * 100.0);
+    let credible_interval_lower =
+        has_trials.then_some(receipt.credit.credible_interval_lower * 100.0);
     let payload = serde_json::json!({
         "schema": "taxis-verify-receipt-v1",
         "all_gates_passed": all_gates_passed,
         "anti_gaming_passed": !receipt.credit.gaming_detected,
         "composite_score": composite_score,
         "cai_index": composite_score,
-        "credible_interval_lower": receipt.credit.credible_interval_lower * 100.0,
+        "credible_interval_lower": credible_interval_lower,
+        "mutation_trials": receipt.canary_report.mutation_trials,
         "receipt_digest": receipt.receipt_digest,
         "signature": receipt.record.sig,
         "audit_record": receipt.record,
