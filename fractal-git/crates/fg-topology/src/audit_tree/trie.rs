@@ -16,6 +16,7 @@ use fg_core::traits::OdbStore;
 const OBJ_TREE: &str = "tree";
 const MODE_FILE_STR: &str = "100644";
 const MODE_DIR_STR: &str = "40000";
+const MAX_TRIE_DEPTH: usize = 128;
 
 pub(crate) enum TreeNode {
     Blob(Oid),
@@ -40,36 +41,36 @@ pub(crate) fn insert_trie_entry(
     blob_oid: Oid,
 ) -> FractalResult<()> {
     let mut parts = rel_path.split('/').peekable();
-    insert_segments(node, &mut parts, rel_path, blob_oid)
-}
+    let mut current = node;
+    let mut depth = 0usize;
 
-fn insert_segments(
-    current: &mut BTreeMap<String, TreeNode>,
-    parts: &mut std::iter::Peekable<std::str::Split<'_, char>>,
-    rel_path: &str,
-    blob_oid: Oid,
-) -> FractalResult<()> {
-    let Some(segment) = parts.next() else {
-        return Ok(());
-    };
-    if segment.is_empty() {
-        return Err(FractalError::PolicyViolation(format!(
-            "empty segment in audit path '{rel_path}'"
-        )));
+    while let Some(segment) = parts.next() {
+        depth += 1;
+        if depth > MAX_TRIE_DEPTH {
+            return Err(FractalError::PolicyViolation(format!(
+                "audit path '{rel_path}' exceeds maximum trie depth ({MAX_TRIE_DEPTH})"
+            )));
+        }
+        if segment.is_empty() {
+            return Err(FractalError::PolicyViolation(format!(
+                "empty segment in audit path '{rel_path}'"
+            )));
+        }
+        if parts.peek().is_none() {
+            current.insert(segment.to_owned(), TreeNode::Blob(blob_oid));
+            return Ok(());
+        }
+        if !current.contains_key(segment) {
+            current.insert(segment.to_owned(), TreeNode::Dir(BTreeMap::new()));
+        }
+        let Some(TreeNode::Dir(child_map)) = current.get_mut(segment) else {
+            return Err(FractalError::PolicyViolation(format!(
+                "audit tree file/dir collision on '{rel_path}'"
+            )));
+        };
+        current = child_map;
     }
-    if parts.peek().is_none() {
-        current.insert(segment.to_owned(), TreeNode::Blob(blob_oid));
-        return Ok(());
-    }
-    if !current.contains_key(segment) {
-        current.insert(segment.to_owned(), TreeNode::Dir(BTreeMap::new()));
-    }
-    let Some(TreeNode::Dir(child_map)) = current.get_mut(segment) else {
-        return Err(FractalError::PolicyViolation(format!(
-            "audit tree file/dir collision on '{rel_path}'"
-        )));
-    };
-    insert_segments(child_map, parts, rel_path, blob_oid)
+    Ok(())
 }
 
 pub(crate) fn cmp_git_tree_key(
@@ -109,12 +110,25 @@ pub(crate) fn write_tree_node(
     odb: &impl OdbStore,
     entries: &BTreeMap<String, TreeNode>,
 ) -> FractalResult<Oid> {
+    write_tree_node_depth(odb, entries, 0)
+}
+
+fn write_tree_node_depth(
+    odb: &impl OdbStore,
+    entries: &BTreeMap<String, TreeNode>,
+    depth: usize,
+) -> FractalResult<Oid> {
+    if depth >= MAX_TRIE_DEPTH {
+        return Err(FractalError::PolicyViolation(format!(
+            "audit tree serialization exceeds maximum depth ({MAX_TRIE_DEPTH})"
+        )));
+    }
     let mut resolved: Vec<(&str, bool, Oid)> = Vec::with_capacity(entries.len());
     for (name, child) in entries {
         match child {
             TreeNode::Blob(oid) => resolved.push((name.as_str(), false, *oid)),
             TreeNode::Dir(sub_map) => {
-                let sub_oid = write_tree_node(odb, sub_map)?;
+                let sub_oid = write_tree_node_depth(odb, sub_map, depth + 1)?;
                 resolved.push((name.as_str(), true, sub_oid));
             }
         }
@@ -164,4 +178,18 @@ pub(crate) fn format_audit_commit_payload(
         payload.push_str(&format!("\nAudit-Source-Commit: {}\n", source_oid.to_hex()));
     }
     payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_deeply_nested_trie_path() {
+        let mut root = BTreeMap::new();
+        let deep_path = vec!["d"; MAX_TRIE_DEPTH + 5].join("/");
+        let err = insert_trie_entry(&mut root, &deep_path, Oid::ZERO)
+            .expect_err("deeply nested audit path must be rejected");
+        assert!(matches!(err, FractalError::PolicyViolation(_)));
+    }
 }

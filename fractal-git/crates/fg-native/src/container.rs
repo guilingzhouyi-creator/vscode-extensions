@@ -241,10 +241,27 @@ impl<'a> ContainerView<'a> {
     /// The declared total is header plus section table plus body plus trailer; omitting the trailer
     /// here would reject every container whose body ends exactly at a section boundary.
     fn check_body_length(bytes: &[u8], header: &ContainerHeader) -> NativeResult<()> {
-        let table_end =
-            HEADER_LEN as u64 + u64::from(header.section_count) * SECTION_ENTRY_LEN as u64;
-        let declared_total = table_end + header.body_len + TRAILER_LEN as u64;
         let actual_total = bytes.len() as u64;
+        let table_len = u64::from(header.section_count)
+            .checked_mul(SECTION_ENTRY_LEN as u64)
+            .ok_or(NativeError::BodyLengthMismatch {
+                declared: u64::MAX,
+                actual: actual_total,
+            })?;
+        let table_end =
+            (HEADER_LEN as u64)
+                .checked_add(table_len)
+                .ok_or(NativeError::BodyLengthMismatch {
+                    declared: u64::MAX,
+                    actual: actual_total,
+                })?;
+        let declared_total = table_end
+            .checked_add(header.body_len)
+            .and_then(|total| total.checked_add(TRAILER_LEN as u64))
+            .ok_or(NativeError::BodyLengthMismatch {
+                declared: u64::MAX,
+                actual: actual_total,
+            })?;
 
         if declared_total != actual_total {
             return Err(NativeError::BodyLengthMismatch {
@@ -257,19 +274,47 @@ impl<'a> ContainerView<'a> {
 
     /// Step 5: the CRC recorded in the trailer must match header plus section table.
     fn check_table_crc(bytes: &[u8], header: &ContainerHeader) -> NativeResult<()> {
-        let table_end = HEADER_LEN + header.section_count as usize * SECTION_ENTRY_LEN;
-        let trailer_offset = bytes.len() - TRAILER_LEN;
+        let table_len = (header.section_count as usize)
+            .checked_mul(SECTION_ENTRY_LEN)
+            .ok_or(NativeError::FileTooShort {
+                actual: bytes.len(),
+                minimum: usize::MAX,
+            })?;
+        let table_end = HEADER_LEN
+            .checked_add(table_len)
+            .ok_or(NativeError::FileTooShort {
+                actual: bytes.len(),
+                minimum: usize::MAX,
+            })?;
+        let trailer_offset =
+            bytes
+                .len()
+                .checked_sub(TRAILER_LEN)
+                .ok_or(NativeError::FileTooShort {
+                    actual: bytes.len(),
+                    minimum: MIN_CONTAINER_LEN,
+                })?;
 
+        let table_slice = bytes.get(..table_end).ok_or(NativeError::FileTooShort {
+            actual: bytes.len(),
+            minimum: table_end,
+        })?;
         let expected = read_u32_le(bytes, trailer_offset)?;
-        let computed = crc32c(&bytes[..table_end]);
+        let computed = crc32c(table_slice);
         if expected != computed {
             return Err(NativeError::TableCrcMismatch { expected, computed });
         }
 
-        let trailing_magic = read_u32_le(bytes, trailer_offset + 4)?;
+        let magic_offset = trailer_offset
+            .checked_add(4)
+            .ok_or(NativeError::FileTooShort {
+                actual: bytes.len(),
+                minimum: usize::MAX,
+            })?;
+        let trailing_magic = read_u32_le(bytes, magic_offset)?;
         if trailing_magic != TAXC_MAGIC_WORD {
             return Err(NativeError::BadTrailingMagic {
-                offset: trailer_offset + 4,
+                offset: magic_offset,
                 found: trailing_magic,
             });
         }
@@ -285,7 +330,13 @@ impl<'a> ContainerView<'a> {
         let mut previous_tag: Option<SectionTag> = None;
 
         for index in 0..header.section_count as usize {
-            let entry_offset = HEADER_LEN + index * SECTION_ENTRY_LEN;
+            let entry_offset = index
+                .checked_mul(SECTION_ENTRY_LEN)
+                .and_then(|span| HEADER_LEN.checked_add(span))
+                .ok_or(NativeError::FileTooShort {
+                    actual: bytes.len(),
+                    minimum: usize::MAX,
+                })?;
             let entry = Self::decode_entry(bytes, entry_offset)?;
 
             if let Some(previous) = previous_tag {
@@ -298,7 +349,7 @@ impl<'a> ContainerView<'a> {
             }
             previous_tag = Some(entry.tag);
 
-            Self::check_entry_bounds(bytes, &entry)?;
+            Self::check_entry_bounds(bytes, header, &entry)?;
             entries.insert(entry.tag, entry);
         }
 
@@ -307,24 +358,68 @@ impl<'a> ContainerView<'a> {
 
     /// Decodes one 24-byte section-table entry.
     fn decode_entry(bytes: &[u8], offset: usize) -> NativeResult<SectionEntry> {
+        let tag_end = offset.checked_add(4).ok_or(NativeError::FileTooShort {
+            actual: bytes.len(),
+            minimum: usize::MAX,
+        })?;
+        let tag_slice = bytes
+            .get(offset..tag_end)
+            .ok_or(NativeError::FileTooShort {
+                actual: bytes.len(),
+                minimum: tag_end,
+            })?;
         let mut raw_tag = [0u8; 4];
-        raw_tag.copy_from_slice(&bytes[offset..offset + 4]);
+        raw_tag.copy_from_slice(tag_slice);
         let tag = SectionTag::from_bytes(raw_tag)?;
+
+        let offset_pos = offset.checked_add(4).ok_or(NativeError::FileTooShort {
+            actual: bytes.len(),
+            minimum: usize::MAX,
+        })?;
+        let length_pos = offset.checked_add(12).ok_or(NativeError::FileTooShort {
+            actual: bytes.len(),
+            minimum: usize::MAX,
+        })?;
+        let crc_pos = offset.checked_add(20).ok_or(NativeError::FileTooShort {
+            actual: bytes.len(),
+            minimum: usize::MAX,
+        })?;
+        let flags_pos = offset.checked_add(24).ok_or(NativeError::FileTooShort {
+            actual: bytes.len(),
+            minimum: usize::MAX,
+        })?;
 
         Ok(SectionEntry {
             tag,
-            offset: read_u64_le(bytes, offset + 4)?,
-            length: read_u64_le(bytes, offset + 12)?,
-            crc32c: read_u32_le(bytes, offset + 20)?,
-            flags: read_u32_le(bytes, offset + 24)?,
+            offset: read_u64_le(bytes, offset_pos)?,
+            length: read_u64_le(bytes, length_pos)?,
+            crc32c: read_u32_le(bytes, crc_pos)?,
+            flags: read_u32_le(bytes, flags_pos)?,
         })
     }
 
     /// Enforces per-section bounds, alignment, and non-zero padding.
-    fn check_entry_bounds(bytes: &[u8], entry: &SectionEntry) -> NativeResult<()> {
-        let body_end = bytes.len() as u64 - TRAILER_LEN as u64;
+    fn check_entry_bounds(
+        bytes: &[u8],
+        header: &ContainerHeader,
+        entry: &SectionEntry,
+    ) -> NativeResult<()> {
+        let body_end = (bytes.len() as u64).saturating_sub(TRAILER_LEN as u64);
+        let table_end = (HEADER_LEN as u64)
+            .saturating_add(u64::from(header.section_count) * SECTION_ENTRY_LEN as u64);
 
-        if entry.offset + entry.length > body_end {
+        let entry_end =
+            entry
+                .offset
+                .checked_add(entry.length)
+                .ok_or(NativeError::SectionOutOfBounds {
+                    tag: entry.tag.as_str(),
+                    offset: entry.offset,
+                    length: entry.length,
+                    body_len: body_end,
+                })?;
+
+        if entry.offset < table_end || entry_end > body_end {
             return Err(NativeError::SectionOutOfBounds {
                 tag: entry.tag.as_str(),
                 offset: entry.offset,
@@ -355,16 +450,27 @@ impl<'a> ContainerView<'a> {
 
     /// Borrows a section payload slice, assuming bounds were validated at parse time.
     fn slice_entry(bytes: &'a [u8], entry: &SectionEntry) -> NativeResult<&'a [u8]> {
-        let start = entry.offset as usize;
-        let end =
-            start
-                .checked_add(entry.length as usize)
-                .ok_or(NativeError::SectionOutOfBounds {
-                    tag: entry.tag.as_str(),
-                    offset: entry.offset,
-                    length: entry.length,
-                    body_len: bytes.len() as u64,
-                })?;
+        let start = usize::try_from(entry.offset).map_err(|_| NativeError::SectionOutOfBounds {
+            tag: entry.tag.as_str(),
+            offset: entry.offset,
+            length: entry.length,
+            body_len: bytes.len() as u64,
+        })?;
+        let length =
+            usize::try_from(entry.length).map_err(|_| NativeError::SectionOutOfBounds {
+                tag: entry.tag.as_str(),
+                offset: entry.offset,
+                length: entry.length,
+                body_len: bytes.len() as u64,
+            })?;
+        let end = start
+            .checked_add(length)
+            .ok_or(NativeError::SectionOutOfBounds {
+                tag: entry.tag.as_str(),
+                offset: entry.offset,
+                length: entry.length,
+                body_len: bytes.len() as u64,
+            })?;
         bytes
             .get(start..end)
             .ok_or(NativeError::SectionOutOfBounds {
@@ -753,34 +859,40 @@ const fn align_up(value: u64) -> u64 {
 
 /// Reads a little-endian `u16` at `offset`, bounds-checked.
 fn read_u16_le(bytes: &[u8], offset: usize) -> NativeResult<u16> {
-    let slice = bytes
-        .get(offset..offset + 2)
-        .ok_or(NativeError::FileTooShort {
-            actual: bytes.len(),
-            minimum: offset + 2,
-        })?;
+    let end = offset.checked_add(2).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: usize::MAX,
+    })?;
+    let slice = bytes.get(offset..end).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: end,
+    })?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 /// Reads a little-endian `u32` at `offset`, bounds-checked.
 fn read_u32_le(bytes: &[u8], offset: usize) -> NativeResult<u32> {
-    let slice = bytes
-        .get(offset..offset + 4)
-        .ok_or(NativeError::FileTooShort {
-            actual: bytes.len(),
-            minimum: offset + 4,
-        })?;
+    let end = offset.checked_add(4).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: usize::MAX,
+    })?;
+    let slice = bytes.get(offset..end).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: end,
+    })?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 /// Reads a little-endian `u64` at `offset`, bounds-checked.
 fn read_u64_le(bytes: &[u8], offset: usize) -> NativeResult<u64> {
-    let slice = bytes
-        .get(offset..offset + 8)
-        .ok_or(NativeError::FileTooShort {
-            actual: bytes.len(),
-            minimum: offset + 8,
-        })?;
+    let end = offset.checked_add(8).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: usize::MAX,
+    })?;
+    let slice = bytes.get(offset..end).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: end,
+    })?;
     let mut word = [0u8; 8];
     word.copy_from_slice(slice);
     Ok(u64::from_le_bytes(word))
@@ -988,5 +1100,40 @@ mod tests {
         let bytes = builder.build();
         let view = ContainerView::parse(&bytes).expect("parse");
         assert_eq!(view.payload(SectionTag::Indx).expect("verify").len(), 0);
+    }
+
+    #[test]
+    fn rejects_body_length_u64_wrap_overflow() {
+        let mut bytes = vec![0u8; crate::constants::MIN_CONTAINER_LEN];
+        bytes[0..4].copy_from_slice(&crate::constants::TAXC_MAGIC);
+        bytes[4..6].copy_from_slice(&crate::constants::TAXC_FORMAT_VERSION.to_le_bytes());
+        // Declare 10 sections (<= MAX_SECTION_COUNT) in a 32-byte file so table_end (304) > bytes.len().
+        let section_count = 10u32;
+        bytes[8..12].copy_from_slice(&section_count.to_le_bytes());
+        let table_end = crate::constants::HEADER_LEN as u64 + u64::from(section_count) * 28;
+        // Forge body_len so unchecked `table_end + body_len + TRAILER_LEN` wraps around u64 to bytes.len().
+        let wrapped_body_len = (bytes.len() as u64)
+            .wrapping_sub(table_end)
+            .wrapping_sub(crate::constants::TRAILER_LEN as u64);
+        assert!(wrapped_body_len > (1u64 << 60));
+        bytes[12..20].copy_from_slice(&wrapped_body_len.to_le_bytes());
+        let error = ContainerView::parse(&bytes).expect_err("wrapped body_len must fail");
+        assert!(matches!(error, NativeError::BodyLengthMismatch { .. }));
+    }
+
+    #[test]
+    fn rejects_section_entry_offset_length_overflow() {
+        let mut bytes = sample_builder().build();
+        // Overwrite first section entry's offset + length to wrap u64, then refresh table CRC.
+        let first_entry = crate::constants::HEADER_LEN;
+        bytes[first_entry + 4..first_entry + 12].copy_from_slice(&(u64::MAX - 7).to_le_bytes());
+        bytes[first_entry + 12..first_entry + 20].copy_from_slice(&16u64.to_le_bytes());
+        let table_end = crate::constants::HEADER_LEN + SectionTag::ALL.len() * 28;
+        let table_crc = crate::checksum::crc32c(&bytes[..table_end]);
+        let trailer_off = bytes.len() - crate::constants::TRAILER_LEN;
+        bytes[trailer_off..trailer_off + 4].copy_from_slice(&table_crc.to_le_bytes());
+
+        let error = ContainerView::parse(&bytes).expect_err("overflowing entry extent must fail");
+        assert!(matches!(error, NativeError::SectionOutOfBounds { .. }));
     }
 }

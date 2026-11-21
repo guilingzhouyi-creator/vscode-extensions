@@ -16,14 +16,42 @@ pub const PKT_FLUSH: &[u8] = b"0000";
 /// Canonical Git wire protocol delimiter packet (`0001`).
 pub const PKT_DELIM: &[u8] = b"0001";
 
+/// Maximum pkt-line payload length (`LARGE_PACKET_DATA_MAX` = 65520 - 4 header bytes).
+pub const MAX_PKT_DATA_LEN: usize = 65_516;
+
 /// Packet-line encoder and decoder for standard Git wire protocol.
 pub struct PacketLine;
 
 impl PacketLine {
+    /// Encodes a text line into a 4-hex-prefixed pkt-line byte buffer, rejecting payloads > [`MAX_PKT_DATA_LEN`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] when `payload.len() > 65516`.
+    pub fn try_encode_line(payload: &str) -> FractalResult<Vec<u8>> {
+        if payload.len() > MAX_PKT_DATA_LEN {
+            return Err(FractalError::ObjectCodec(format!(
+                "pkt-line payload length {} exceeds maximum {MAX_PKT_DATA_LEN}",
+                payload.len()
+            )));
+        }
+        let total_len = payload.len() + 4;
+        Ok(format!("{:04x}{}", total_len, payload).into_bytes())
+    }
+
     /// Encodes a text line into a 4-hex-prefixed pkt-line byte buffer.
     pub fn encode_line(payload: &str) -> Vec<u8> {
-        let total_len = payload.len() + 4;
-        format!("{:04x}{}", total_len, payload).into_bytes()
+        let bounded = if payload.len() > MAX_PKT_DATA_LEN {
+            let mut end = MAX_PKT_DATA_LEN;
+            while !payload.is_char_boundary(end) {
+                end -= 1;
+            }
+            &payload[..end]
+        } else {
+            payload
+        };
+        let total_len = bounded.len() + 4;
+        format!("{:04x}{}", total_len, bounded).into_bytes()
     }
 
     /// Encodes a binary flush packet (`0000`).
@@ -36,20 +64,60 @@ impl PacketLine {
         PKT_DELIM.to_vec()
     }
 
-    /// Encodes a raw binary payload into a pkt-line frame.
-    pub fn encode_binary(payload: &[u8]) -> Vec<u8> {
+    /// Encodes a raw binary payload into a pkt-line frame, rejecting payloads > [`MAX_PKT_DATA_LEN`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] when `payload.len() > 65516`.
+    pub fn try_encode_binary(payload: &[u8]) -> FractalResult<Vec<u8>> {
+        if payload.len() > MAX_PKT_DATA_LEN {
+            return Err(FractalError::ObjectCodec(format!(
+                "pkt-line binary payload length {} exceeds maximum {MAX_PKT_DATA_LEN}",
+                payload.len()
+            )));
+        }
         let total_len = payload.len() + 4;
         let mut out = format!("{:04x}", total_len).into_bytes();
         out.extend_from_slice(payload);
+        Ok(out)
+    }
+
+    /// Encodes a raw binary payload into a pkt-line frame.
+    pub fn encode_binary(payload: &[u8]) -> Vec<u8> {
+        let bounded = &payload[..payload.len().min(MAX_PKT_DATA_LEN)];
+        let total_len = bounded.len() + 4;
+        let mut out = format!("{:04x}", total_len).into_bytes();
+        out.extend_from_slice(bounded);
         out
     }
 
-    /// Encodes a sideband binary payload (channel 1=data, 2=progress, 3=error).
-    pub fn encode_sideband(channel: u8, payload: &[u8]) -> Vec<u8> {
+    /// Encodes a sideband binary payload, rejecting payloads whose frame exceeds 65520 bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] when `payload.len() + 1 > 65516`.
+    pub fn try_encode_sideband(channel: u8, payload: &[u8]) -> FractalResult<Vec<u8>> {
+        if payload.len() > MAX_PKT_DATA_LEN - 1 {
+            return Err(FractalError::ObjectCodec(format!(
+                "pkt-line sideband payload length {} exceeds maximum {}",
+                payload.len(),
+                MAX_PKT_DATA_LEN - 1
+            )));
+        }
         let total_len = payload.len() + 5;
         let mut out = format!("{:04x}", total_len).into_bytes();
         out.push(channel);
         out.extend_from_slice(payload);
+        Ok(out)
+    }
+
+    /// Encodes a sideband binary payload (channel 1=data, 2=progress, 3=error).
+    pub fn encode_sideband(channel: u8, payload: &[u8]) -> Vec<u8> {
+        let bounded = &payload[..payload.len().min(MAX_PKT_DATA_LEN - 1)];
+        let total_len = bounded.len() + 5;
+        let mut out = format!("{:04x}", total_len).into_bytes();
+        out.push(channel);
+        out.extend_from_slice(bounded);
         out
     }
 
@@ -196,5 +264,20 @@ mod tests {
 
         // Truncated length
         assert!(PacketLine::decode(b"000a12").is_err());
+    }
+
+    #[test]
+    fn test_packetline_rejects_oversized_payload() {
+        let oversized_text = "a".repeat(MAX_PKT_DATA_LEN + 1);
+        assert!(PacketLine::try_encode_line(&oversized_text).is_err());
+
+        let oversized_bin = vec![0x5au8; MAX_PKT_DATA_LEN + 1];
+        assert!(PacketLine::try_encode_binary(&oversized_bin).is_err());
+        assert!(PacketLine::try_encode_sideband(1, &oversized_bin).is_err());
+
+        // Infallible methods clamp rather than emitting 5-digit hex corruption.
+        let clamped = PacketLine::encode_binary(&oversized_bin);
+        assert_eq!(&clamped[..4], b"fff0");
+        assert_eq!(clamped.len(), 65_520);
     }
 }

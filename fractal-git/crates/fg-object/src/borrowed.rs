@@ -73,12 +73,12 @@ impl SmallParentList {
 
     /// Appends a parent commit OID to the list.
     pub fn push(&mut self, parent_oid: Oid) {
-        if self.count < 2 {
-            self.inline_parents[self.count as usize] = parent_oid;
-            self.count += 1;
-        } else if let Some(ref mut extra) = self.extra_parents {
+        if let Some(ref mut extra) = self.extra_parents {
             extra.push(parent_oid);
             self.count = self.count.saturating_add(1);
+        } else if self.count < 2 {
+            self.inline_parents[self.count as usize] = parent_oid;
+            self.count += 1;
         } else {
             let mut extra = Vec::with_capacity(4);
             extra.push(self.inline_parents[0]);
@@ -92,13 +92,17 @@ impl SmallParentList {
     /// Returns the number of parent commits.
     #[inline(always)]
     pub fn len(&self) -> usize {
-        self.count as usize
+        if let Some(ref extra) = self.extra_parents {
+            extra.len()
+        } else {
+            self.count as usize
+        }
     }
 
     /// Returns true if the commit has zero parents (root commit).
     #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.len() == 0
     }
 
     /// Returns the parent OIDs as a contiguous slice.
@@ -333,13 +337,12 @@ impl<'a> Iterator for GitTreeIter<'a> {
         if self.remaining_bytes.is_empty() {
             return None;
         }
+        let remaining = self.remaining_bytes;
+        // Clear immediately so any malformed entry terminates iteration instead of looping.
+        self.remaining_bytes = &[];
 
         // Find space separator after file mode: "<mode> <name>\0<20-byte-oid>"
-        let space_idx = match self
-            .remaining_bytes
-            .iter()
-            .position(|&byte_val| byte_val == b' ')
-        {
+        let space_idx = match remaining.iter().position(|&byte_val| byte_val == b' ') {
             Some(idx) => idx,
             None => {
                 return Some(Err(FractalError::ObjectCodec(
@@ -348,13 +351,13 @@ impl<'a> Iterator for GitTreeIter<'a> {
             }
         };
 
-        let mode_bytes = &self.remaining_bytes[..space_idx];
+        let mode_bytes = &remaining[..space_idx];
         let mode = match FileMode::from_octal_bytes(mode_bytes) {
             Ok(parsed_mode) => parsed_mode,
             Err(mode_err) => return Some(Err(mode_err)),
         };
 
-        let after_space = &self.remaining_bytes[space_idx + 1..];
+        let after_space = &remaining[space_idx + 1..];
         let null_idx = match after_space.iter().position(|&byte_val| byte_val == 0) {
             Some(idx) => idx,
             None => {
@@ -536,5 +539,28 @@ mod tests {
             .expect("README.md found");
         assert_eq!(found.name, "README.md");
         assert_eq!(tree_ref.find_entry("nonexistent.txt").unwrap(), None);
+    }
+
+    #[test]
+    fn test_git_tree_iter_terminates_after_malformed_entry() {
+        // Missing space and null terminator -> malformed entry must yield exactly 1 Err then None.
+        let malformed = b"100644_no_space_or_null";
+        let tree_ref = GitTreeRef::from_bytes(malformed);
+        let items: Vec<_> = tree_ref.iter().take(10).collect();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].is_err());
+    }
+
+    #[test]
+    fn test_small_parent_list_exceeding_255_parents() {
+        let mut list = SmallParentList::new();
+        for idx in 0..260u16 {
+            let mut raw = [0u8; 20];
+            raw[0..2].copy_from_slice(&idx.to_be_bytes());
+            list.push(Oid::from_bytes(raw));
+        }
+        assert_eq!(list.len(), 260);
+        assert_eq!(list.as_slice().len(), 260);
+        assert_eq!(list.into_iter().count(), 260);
     }
 }
