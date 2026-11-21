@@ -19,6 +19,7 @@ static func validate_mode_entry_guards(
     active_mods: Array,
     last_probe_reports: Dictionary
 ) -> Dictionary:
+    # 提取目标模式探针报告并校验状态机阶段与模式单向冻结
     var mode_report: Variant = null
     if target_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER:
         mode_report = last_probe_reports.get("single_player", null)
@@ -48,6 +49,7 @@ static func validate_mode_entry_guards(
             "params": {"current_phase": context.current_phase}
         }
 
+    # 校验模组界域纪律与探针就绪/联机资质
     var mod_discipline_result: Dictionary = AntiBridgeGuard.validate_mod_realm_discipline(target_mode, active_mods)
     if not bool(mod_discipline_result.get("allowed", false)):
         return {
@@ -136,6 +138,7 @@ static func assimilate_perturbations(effective_world_id: String) -> void:
     archive_repository.save_world(world_instance)
 
 
+## 向世界档案追加单条已同化的外部虚空扰动历史片段
 static func _append_single_perturbation_fragment(
     world_instance: WorldInstance,
     perturbation: CrossWorldPerturbationDTO

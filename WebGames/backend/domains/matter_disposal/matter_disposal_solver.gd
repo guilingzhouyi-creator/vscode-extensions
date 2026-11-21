@@ -77,5 +77,6 @@ static func execute_disposal(
 # 配置读取
 # ==============================================================================
 
+## 读取物质销毁领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("matter_disposal", key)

@@ -81,6 +81,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativeDAGNode:
 	node.node_type = parse_node_type(str(raw_type)) if raw_type is String else int(raw_type)
 	node.narrative_key = str(serialized_payload.get("narrative_key", ""))
 
+	# 解析内联文本（兼容多语言字典与纯字符串格式）
 	var raw_inline: Variant = serialized_payload.get("inline_text", "")
 	if raw_inline is Dictionary:
 		var localized_text_map: Dictionary = raw_inline
@@ -90,6 +91,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativeDAGNode:
 	else:
 		node.inline_text = str(raw_inline)
 
+	# 深拷贝分支选项、前置依赖与完结变更列表
 	node.choices.clear()
 	for choice_entry in (serialized_payload.get("choices", []) as Array):
 		if choice_entry is Dictionary:
@@ -107,5 +109,6 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativeDAGNode:
 	node.is_optional = bool(serialized_payload.get("is_optional", false))
 	return node
 
+## 深拷贝单个分支选项字典并追加到节点选项列表
 static func _append_choice_clone(node: NarrativeDAGNode, choice: Dictionary) -> void:
 	node.choices.append(choice.duplicate(true))

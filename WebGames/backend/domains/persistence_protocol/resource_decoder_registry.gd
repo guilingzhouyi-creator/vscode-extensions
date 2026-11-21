@@ -85,6 +85,6 @@ func decode(raw_bytes: PackedByteArray, text: String, entry: ResourceIndexEntryD
 		return {"data": null, "error_code": ERR_NO_DECODER}
 	return decoder.decode_payload(raw_bytes, text, entry)
 
-## 测试重置
+## 清空解码器注册表单例，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_instance = null

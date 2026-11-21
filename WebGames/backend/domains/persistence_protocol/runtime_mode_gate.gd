@@ -53,7 +53,7 @@ static func get_active_data_source() -> Variant:
 static func is_hot_reload_enabled() -> bool:
 	return _mode == Mode.SINGLE_PLAYER
 
-## 测试重置
+## 将运行模式复位为单机并清空联机存储数据源，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_mode = Mode.SINGLE_PLAYER
 	_online_storage_source = null

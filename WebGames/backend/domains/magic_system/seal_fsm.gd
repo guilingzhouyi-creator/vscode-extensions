@@ -3,7 +3,7 @@
 # 文件路径: res://backend/domains/magic_system/seal_fsm.gd
 # 架构定位: Domain FSM / State Advancer (角色归位：apply_/cleanup_ 状态推进，允许实例与注入状态)
 # 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/magic_rules.json | 信号: EventBus 领域广播
-# 职责说明: 魔法封印（打出封印行动卡 → 魔法进入封印状态）与魔法解放（释放封印 魔法）。封印行动卡 → 解放行动卡的语义常驻建模为 MagicRuleState 持续 状态（禁复制新卡）。持有对象/时长/可封印数量/重复封印/解放清理/异常 回退/与升格叠加关系均由配置与状态实体承载。 六角色归位（）：本文件对调用方注入的 seals 状态执行 apply_ / cleanup_ 推进，属 fsm 语义（《后端逻辑处理标准 v1》存量渐进归位），不再声明为纯求解器。
+# 职责说明: 魔法封印（打出封印行动卡 → 魔法进入封印状态）与魔法解放（释放已封印魔法）。将封印至解放的语义常驻建模为 MagicRuleState 持续状态（禁止复制新卡），持有对象、时长、可封印数量、重复封印、解放清理、异常回退及升格叠加规则均由配置与状态实体承载，并对外部注入的 seals 状态容器执行 apply_ / cleanup_ 状态推进。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -100,6 +100,7 @@ static func cleanup_expired(seals: Dictionary, holder_id: String) -> int:
 		seals.erase(holder_id)
 	return cleaned
 
+## 统计指定持有者当前处于激活状态的封印数量
 static func _active_seal_count(seals: Dictionary, holder_id: String) -> int:
 	var holder_map: Dictionary = seals.get(holder_id, {})
 	var count := 0

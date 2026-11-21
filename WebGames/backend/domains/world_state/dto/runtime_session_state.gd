@@ -67,6 +67,7 @@ var last_hud_sync_ms: int = 0
 
 ## 重置当前世界实例与运行时 HUD 关联字段
 func reset_world_fields() -> void:
+	# 1. 清空世界与角色基础标识及模式状态
 	world_id = ""
 	slot_id = ""
 	character_id = ""
@@ -77,6 +78,7 @@ func reset_world_fields() -> void:
 	active_mods.clear()
 	adapted_mod_manifest.clear()
 	narrative_dag_session = null
+	# 2. 复位生理池、经济账本、属性、历法与运行标志
 	level = 1
 	hp_current = 100.0
 	hp_max = 100.0
@@ -126,6 +128,7 @@ func reset_all() -> void:
 
 ## 导出用于多域存盘的会话状态快照
 func to_save_snapshot() -> Dictionary:
+	# 组装账号、世界、角色、属性与历法持久化快照字典
 	return {
 		"account_id": account_id,
 		"world_id": world_id,

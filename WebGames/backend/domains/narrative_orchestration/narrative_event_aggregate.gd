@@ -29,8 +29,9 @@ var priority_weight: int = GameConfig.get_int("domains.narrative_orchestration",
 # ]}
 var trigger_conditions_ast: Dictionary = {}
 
-# 触发后产生的因果突变动作
-# [{"action": "SPAWN_BOSS", "boss_id": "VOID_SPECTER"}, {"action": "MODIFY_MARKET_TAX", "delta": 0.15}]
+# 触发后产生的因果突变动作（示例：生成首领或调整市场税率）
+# [{"action": "SPAWN_BOSS", "boss_id": "VOID_SPECTER"},
+#  {"action": "MODIFY_MARKET_TAX", "delta": 0.15}]
 var payload_actions: Array[Dictionary] = []
 
 var is_repeatable: bool = false

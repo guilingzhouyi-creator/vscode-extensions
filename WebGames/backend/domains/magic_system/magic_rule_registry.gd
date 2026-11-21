@@ -78,12 +78,14 @@ func _validate_sections_non_empty() -> bool:
 		return false
 	return true
 
+## 校验属性大类的成员属性均已在属性表中登记
 func _school_members_valid(school: Dictionary) -> bool:
 	for member in school.get("members", []):
 		if not _attributes.has(String(member)):
 			return false
 	return true
 
+## 校验变体引用的源属性大类均已登记
 func _variant_sources_valid(variant: Dictionary) -> bool:
 	for source_school in variant.get("source_schools", []):
 		if not _schools.has(String(source_school)):

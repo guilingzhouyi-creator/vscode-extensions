@@ -12,6 +12,8 @@ class_name AgentHudContextSliceDTO
 extends PoolableDtoBase
 
 const DEFAULT_STAT_POOL: float = 100.0
+const DEFAULT_ACTION_POOL: float = 10.0
+const DEFAULT_FULL_RATIO: float = 1.0
 
 # 一、基础身份切片
 var account_id: String = ""
@@ -23,15 +25,15 @@ var level: int = 1
 # 二、生理体能切片 (数值与归一化安全比率 0.0 ~ 1.0)
 var hp_current: float = DEFAULT_STAT_POOL
 var hp_max: float = DEFAULT_STAT_POOL
-var hp_ratio: float = 1.0
+var hp_ratio: float = DEFAULT_FULL_RATIO
 
 var mp_current: float = DEFAULT_STAT_POOL
 var mp_max: float = DEFAULT_STAT_POOL
-var mp_ratio: float = 1.0
+var mp_ratio: float = DEFAULT_FULL_RATIO
 
-var ap_current: float = 10.0
-var ap_max: float = 10.0
-var ap_ratio: float = 1.0
+var ap_current: float = DEFAULT_ACTION_POOL
+var ap_max: float = DEFAULT_ACTION_POOL
+var ap_ratio: float = DEFAULT_FULL_RATIO
 
 # 三、资产与潜能切片
 var wallet_gold: int = 0
@@ -65,6 +67,7 @@ var ui_notices: Array[HudUiNoticeDTO] = []
 
 ## 重置内部数据状态，供对象池无堆分配复用
 func reset_state() -> void:
+	# 1. 重置身份与生理池基础字段
 	super.reset_state()
 	account_id = ""
 	character_id = ""
@@ -74,14 +77,15 @@ func reset_state() -> void:
 
 	hp_current = DEFAULT_STAT_POOL
 	hp_max = DEFAULT_STAT_POOL
-	hp_ratio = 1.0
+	hp_ratio = DEFAULT_FULL_RATIO
 	mp_current = DEFAULT_STAT_POOL
 	mp_max = DEFAULT_STAT_POOL
-	mp_ratio = 1.0
-	ap_current = 10.0
-	ap_max = 10.0
-	ap_ratio = 1.0
+	mp_ratio = DEFAULT_FULL_RATIO
+	ap_current = DEFAULT_ACTION_POOL
+	ap_max = DEFAULT_ACTION_POOL
+	ap_ratio = DEFAULT_FULL_RATIO
 
+	# 2. 重置经济账本、属性、历法、任务与模式字段
 	wallet_gold = 0
 	wallet_mana_monocrystals = 0
 	ledger_nonce = 0
@@ -109,11 +113,13 @@ func reset_state() -> void:
 
 ## 序列化当前对象为通用字典传输结构
 func to_dto() -> Dictionary:
+	# 1. 序列化 UI 引导与模态通知列表
 	var notice_entries: Array[Dictionary] = []
 	for notice_entry in ui_notices:
 		if notice_entry != null:
 			notice_entries.append(notice_entry.to_dto())
 
+	# 2. 导出扁平化 HUD 观测切片字典
 	return {
 		"account_id": account_id,
 		"character_id": character_id,
@@ -153,6 +159,7 @@ func to_dto() -> Dictionary:
 
 ## 从输入字典反序列化还原传输对象
 static func from_dto(serialized_payload: Dictionary) -> AgentHudContextSliceDTO:
+	# 1. 还原身份与生理池归一化比例字段
 	var slice := AgentHudContextSliceDTO.new()
 	slice.account_id = str(serialized_payload.get("account_id", ""))
 	slice.character_id = str(serialized_payload.get("character_id", ""))
@@ -170,6 +177,7 @@ static func from_dto(serialized_payload: Dictionary) -> AgentHudContextSliceDTO:
 	slice.ap_max = float(serialized_payload.get("ap_max", 10.0))
 	slice.ap_ratio = float(serialized_payload.get("ap_ratio", 1.0))
 
+	# 2. 还原经济、属性、历法、任务与模态通知数组
 	slice.wallet_gold = int(serialized_payload.get("wallet_gold", 0))
 	slice.wallet_mana_monocrystals = int(serialized_payload.get("wallet_mana_monocrystals", 0))
 	slice.ledger_nonce = int(serialized_payload.get("ledger_nonce", 0))

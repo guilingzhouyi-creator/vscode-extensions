@@ -15,10 +15,6 @@ const MODE_MERGE: String = Tier3ContentRecordParser.MODE_MERGE
 const MODE_REPLACE_ENTRY: String = Tier3ContentRecordParser.MODE_REPLACE_ENTRY
 const MODE_TOTAL_PURGE: String = Tier3ContentRecordParser.MODE_TOTAL_PURGE
 
-## 将模板与契约中的覆盖模式别名统一映射为规范三态策略
-static func normalize_override_mode(raw_mode: String) -> String:
-	return Tier3ContentRecordParser.normalize_override_mode(raw_mode)
-
 ## 应用已启用模组集合中的全品类差分覆盖（保留按包有序叠层并同步刷新下游运行时注册表）
 static func apply_enabled_packages(ordered_packages: Array, item_catalog: Variant = null) -> Dictionary:
 	var accumulator: Dictionary = {
@@ -220,7 +216,7 @@ static func _apply_package_records(
 		if not (payload_variant is Dictionary):
 			continue
 		var payload_map: Dictionary = payload_variant
-		var override_mode := normalize_override_mode(String(payload_map.get("override_mode", MODE_MERGE)))
+		var override_mode := Tier3ContentRecordParser.normalize_override_mode(String(payload_map.get("override_mode", MODE_MERGE)))
 		var did_apply := _dispatch_category_override(
 			category_name, payload_map, override_mode, working_tables, touched_tables, purged_prefixes
 		)

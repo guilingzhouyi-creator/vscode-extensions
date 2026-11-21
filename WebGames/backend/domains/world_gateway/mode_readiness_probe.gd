@@ -21,6 +21,7 @@ static func probe_single_player_environment() -> ModeReadinessReportDTO:
 	report.mode = WorldGatewayModel.GameMode.SINGLE_PLAYER
 	var has_base_content := _has_installed_base_content_mod()
 
+	# 若配置跳过磁盘检测则直接返回就绪状态与基础内容能力
 	var should_check_disk: bool = GameConfig.get_bool(DOMAIN_WORLD_GATEWAY_CONFIG, "probe_policy/sp_disk_check", true)
 	if not should_check_disk:
 		report.is_ready = true
@@ -30,6 +31,7 @@ static func probe_single_player_environment() -> ModeReadinessReportDTO:
 		report.capabilities = ["local_storage", "offline_continuity", "base_content_mod_ready" if has_base_content else "base_content_mod_missing"]
 		return report
 
+	# 确保单机存档根目录存在并通过临时文件验证写权限
 	var root_directory: String = GameConfig.get_string(DOMAIN_WORLD_GATEWAY_CONFIG, "local_archive/root_dir", DEFAULT_SP_ROOT_DIR)
 	if not root_directory.ends_with("/"):
 		root_directory += "/"
@@ -66,6 +68,7 @@ static func probe_single_player_environment() -> ModeReadinessReportDTO:
 	return report
 
 
+## 检查当前是否已安装官方基础包或全量转换内容模组
 static func _has_installed_base_content_mod() -> bool:
 	var scan_result := ModPackageDiscoverySolver.scan_installed_packs_with_diagnostics()
 	var packages: Variant = scan_result.get("packages", [])
@@ -84,6 +87,7 @@ static func probe_multiplayer_environment(account_id: String) -> ModeReadinessRe
 	var ping_milliseconds: int = GameConfig.get_int(DOMAIN_WORLD_GATEWAY_CONFIG, "probe_policy/mp_simulated_ping_ms", DEFAULT_SIMULATED_PING_MS)
 	report.latency_ms = ping_milliseconds
 
+	# 校验联机维护开关与当前账号认证状态
 	var is_maintenance: bool = GameConfig.get_bool(DOMAIN_WORLD_GATEWAY_CONFIG, "probe_policy/maintenance_mode", false)
 	if is_maintenance:
 		report.is_ready = false
@@ -99,6 +103,7 @@ static func probe_multiplayer_environment(account_id: String) -> ModeReadinessRe
 		report.capabilities = []
 		return report
 
+	# 校验当前账号是否命中联机网关灰度放行策略
 	var flags: Dictionary = GameModeRoutingSolver.load_default_canary_flags()
 	var multiplayer_feature: Variant = flags.get("FEATURE_MULTIPLAYER_GATEWAY", null)
 	var is_enabled: bool = false

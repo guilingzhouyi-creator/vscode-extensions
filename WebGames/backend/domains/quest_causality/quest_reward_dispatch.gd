@@ -12,6 +12,7 @@ class_name QuestRewardDispatch extends RefCounted
 
 static var _completed_transactions: Dictionary = {}
 
+## 按数量逐件实例化并发放任务奖励物品，背包满时返回 -1
 static func _grant_entry_instances(
 	item_prototype: Variant,
 	canonical_id: String,
@@ -32,6 +33,7 @@ static func _grant_entry_instances(
 			})
 	return count
 
+## 校验并执行单条任务奖励物品条目的注册表查找与发放
 static func _process_single_reward_entry(
 	entry: Dictionary,
 	effective_transaction_id: String,

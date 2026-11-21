@@ -59,6 +59,7 @@ static func validate_domains(working_payload: Dictionary) -> Dictionary:
 static func coerce_value(source_value: Variant, expected_type: int) -> Variant:
 	if typeof(source_value) == expected_type:
 		return source_value
+	# 按目标 Variant 类型执行安全容错转换
 	match expected_type:
 		TYPE_INT:
 			if source_value is float:
@@ -81,6 +82,7 @@ static func coerce_value(source_value: Variant, expected_type: int) -> Variant:
 				return source_value == "true" or source_value == "1"
 	return null
 
+## 按缺省策略与类型策略校验单个已知领域存档段并记录问题明细
 static func _validate_known_domain_section(
 	sanitized: Dictionary,
 	domain_id: Variant,
@@ -88,6 +90,7 @@ static func _validate_known_domain_section(
 	type_policy: String,
 	issues: Array
 ) -> void:
+	# 1. 缺失节时按缺失策略决定是否补充空字典并记入问题清单
 	if not sanitized.has(domain_id):
 		if missing_policy == "use_default":
 			sanitized[domain_id] = {}
@@ -98,6 +101,7 @@ static func _validate_known_domain_section(
 			})
 		return
 
+	# 2. 存在但类型非字典时，按策略降级丢弃或标记为致命类型冲突
 	var domain_section: Variant = sanitized[domain_id]
 	if not domain_section is Dictionary:
 		if type_policy == "coerce_or_drop":
@@ -116,7 +120,7 @@ static func _validate_known_domain_section(
 			})
 
 ## 获取所有已知数据域集合（来自 domains.json，仅登记实际持久化域 save.enabled，
-## 避免为非持久化域注入空节污染存档 / 误判未知域，评审收敛 L3）
+## 避免为非持久化域注入空节污染存档或误判未知域）
 static func _get_known_domains() -> Dictionary:
 	var map: Dictionary = {}
 	var all_entries: Array = GameConfig.get_array("infrastructure.domains", "domains", [])

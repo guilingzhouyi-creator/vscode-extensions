@@ -16,7 +16,7 @@ static func apply_boss_damage(
 	attacker_id: String,
 	damage: float
 ) -> Dictionary:
-	# L9-b（）：击败终态锁存——已击败首领不再受理伤害/结算（一次性语义 Inv-ON-1）
+	# 击败终态锁存：已击败首领不再受理伤害或结算（一次性语义 Inv-ON-1）
 	if boss.is_defeated:
 		return {
 			"actual_damage": 0.0,
@@ -59,8 +59,7 @@ static func apply_boss_damage(
 			EventBusCore.get_instance().emit_narrative_by_key(
 				"world_boss/phase_transition", "eco_swarm", [boss.boss_title, boss.current_phase_index]
 			)
-			# 补发（）：纯结构化通道——narratives 无 world_boss.phase_transition
-			# 文案键（既有斜杠叙事键保留），EventBus 解析不出即只广播 domain_event
+			# 同步广播纯结构化领域事件（narratives 无 world_boss.phase_transition 文案键，仅推送事件载荷）
 			EventBusCore.get_instance().emit_domain_event("world_boss.phase_transition", {
 				"args": [boss.boss_title, boss.current_phase_index],
 				"summary": {

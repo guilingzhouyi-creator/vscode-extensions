@@ -67,6 +67,7 @@ func ensure_catalog_loaded() -> void:
 		return
 	_loaded = true
 
+	# 开发期读取磁盘 JSON；发行包缺失文件时回退至打包快照表
 	var catalog_root := _read_json_dict(PATH_RESOURCE_CATALOG)
 	var domains_root := _read_json_dict(PATH_DOMAINS_JSON)
 	if catalog_root.is_empty() or domains_root.is_empty():
@@ -76,6 +77,7 @@ func ensure_catalog_loaded() -> void:
 		if domains_root.is_empty() and bundle_tables.get(TABLE_DOMAINS, null) is Dictionary:
 			domains_root = (bundle_tables[TABLE_DOMAINS] as Dictionary).duplicate(true)
 
+	# 登记启动关键表、自定义资源条目及各领域推断配置表
 	for table_name in catalog_root.get("critical_boot_tables", []):
 		_critical_tables[String(table_name)] = true
 	var empty_entry: Dictionary = {}
@@ -125,6 +127,7 @@ func register_entry(entry: ResourceIndexEntryDTO) -> void:
 	if entry == null or entry.resource_id.is_empty():
 		return
 	_entries[entry.resource_id] = entry
+	# 解析关联配置表名并建立主表名与 .core 别名双向映射
 	var table_name: String = String(entry.metadata.get("table_name", ""))
 	if table_name.is_empty() and entry.resource_id.begins_with(PREFIX_CONFIG_KEY):
 		table_name = entry.resource_id.substr(PREFIX_CONFIG_KEY.length())
@@ -137,6 +140,7 @@ func register_entry(entry: ResourceIndexEntryDTO) -> void:
 		elif not _table_to_entry.has(table_name + ".core"):
 			_table_to_entry[table_name + ".core"] = entry
 
+	# 按资源类别与加载优先级归档索引列表
 	if not _entries_by_category.has(entry.category):
 		_entries_by_category[entry.category] = []
 	_entries_by_category[entry.category].append(entry)
@@ -176,7 +180,7 @@ func get_entries_by_priority(priority: int) -> Array:
 	ensure_catalog_loaded()
 	return _entries_by_priority.get(priority, []).duplicate()
 
-## 获取 L0 极速启动核心表清单
+## 获取 L0 启动阶段必需的核心基础配置表清单
 func get_critical_boot_entries() -> Array:
 	ensure_catalog_loaded()
 	var critical_entries: Array = []
@@ -196,7 +200,7 @@ func build_manifest_for_state(_state: Variant) -> BatchLoadRequestDTO:
 			batch.add_entry(typed_entry)
 	return batch
 
-## 测试重置
+## 清空已加载的资源索引与分类查找表，释放单例以便测试重新初始化
 static func reset_for_tests() -> void:
 	if _instance != null:
 		_instance._entries.clear()

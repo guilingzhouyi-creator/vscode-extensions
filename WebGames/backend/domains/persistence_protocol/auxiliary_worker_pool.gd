@@ -145,6 +145,7 @@ func enqueue_batch(batch_request: Variant) -> String:
 			batch.on_batch_completed.call(batch.batch_id, 0, 0)
 		return ""
 
+	# 分配批次标识并登记活动批次追踪表
 	_task_counter += 1
 	if batch.batch_id.is_empty():
 		batch.batch_id = BATCH_ID_PREFIX + str(_task_counter)
@@ -152,6 +153,7 @@ func enqueue_batch(batch_request: Variant) -> String:
 	var batch_id := batch.batch_id
 	_active_batches[batch_id] = batch
 
+	# 逐项提交异步加载并在全部完成时触发批次回调
 	for entry in batch.entries:
 		var token: Variant = batch.cancellation_token
 		var priority_level: int = entry.priority
@@ -169,6 +171,7 @@ func enqueue_batch(batch_request: Variant) -> String:
 
 	return batch.batch_id
 
+## 标记任务为已取消并在需要时触发回调通知
 func _cancel_task_instance(task: AsyncLoadTask, should_notify_callback: bool) -> void:
 	task.status = STATUS_CANCELLED
 	task.error_code = StorageContractInterfaces.ERR_TASK_CANCELLED
@@ -177,6 +180,7 @@ func _cancel_task_instance(task: AsyncLoadTask, should_notify_callback: bool) ->
 
 ## 取消加载任务（支持传入任务 ID 或 CancellationToken）
 func cancel_task(target: Variant) -> bool:
+	# 传入取消令牌时逆序清扫所有匹配的待调度队列任务
 	if target is CancellationToken:
 		var has_cancelled_any := false
 		var queue_index := _pending_queue.size() - 1
@@ -189,6 +193,7 @@ func cancel_task(target: Variant) -> bool:
 			queue_index -= 1
 		return has_cancelled_any
 
+	# 按任务 ID 依次检索待调度队列与运行中任务表
 	var target_task_id := int(target)
 	for queue_index in range(_pending_queue.size()):
 		if _pending_queue[queue_index].task_id == target_task_id:
@@ -201,6 +206,7 @@ func cancel_task(target: Variant) -> bool:
 		return true
 	return false
 
+## 执行单个加载任务的 I/O 解析、耗时统计与缓存写入
 func _run_task_execution(task: AsyncLoadTask) -> void:
 	var load_result := _load_resource_payload(task.resource_path)
 	task.duration_ms = float(Time.get_ticks_usec() - task.start_time_usec) / USEC_TO_MS
@@ -252,6 +258,7 @@ func _cache_result(resource_path: String, resource_payload: Variant) -> void:
 
 ## 底层纯 IO 与反序列化算子（可在非主线程安全执行）
 static func _load_resource_payload(resource_path: String) -> Dictionary:
+	# 优先处理二进制 .kdat 配置载荷
 	if resource_path.ends_with(".kdat"):
 		if not FileAccess.file_exists(resource_path):
 			return {"error_code": StorageContractInterfaces.ERR_NOT_FOUND}
@@ -264,6 +271,7 @@ static func _load_resource_payload(resource_path: String) -> Dictionary:
 			file_handle.close()
 		return {"data": binary_config_payload, "byte_count": binary_byte_length}
 
+	# 常规文本文件读取与 JSON 解析分支
 	if not FileAccess.file_exists(resource_path):
 		return {"error_code": StorageContractInterfaces.ERR_NOT_FOUND}
 
@@ -342,7 +350,7 @@ func get_queue_size() -> int:
 	_state_mutex.unlock()
 	return total_size
 
-## 测试重置
+## 清空任务队列与结果缓存，恢复测试初始状态
 static func reset_for_tests() -> void:
 	if _instance != null:
 		_instance._state_mutex.lock()

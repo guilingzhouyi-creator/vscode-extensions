@@ -84,7 +84,7 @@ static func update_mod_manifest(request_payload: Dictionary) -> Dictionary:
 	if not WorldModPackageOpsHelper.write_json_file(manifest_path, manifest_payload):
 		return {"success": false, "error_code": "ERR_MOD_MANIFEST_WRITE_FAILED", "message": "Failed writing updated pack.json"}
 
-	var precheck_outcome := ModPrecheckAndAdaptationSolver.precheck_single_mod(manifest_payload)
+	var precheck_outcome := ModManifestValidator.precheck_single_mod(manifest_payload)
 	return {
 		"success": true,
 		"pack_id": pack_id,

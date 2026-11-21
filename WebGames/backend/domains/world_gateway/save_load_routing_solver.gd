@@ -40,6 +40,7 @@ static func _execute_prologue_replay_branch(
 	adapted_mod_manifest: Dictionary = {}
 ) -> Dictionary:
 	slot.prologue_completed = false
+	# 提取适配清单并构造缺失的开场事件流上下文
 	var manifest: Dictionary = adapted_mod_manifest
 	if manifest.is_empty() and context.get("adapted_mod_manifest") is Dictionary:
 		manifest = (context.get("adapted_mod_manifest") as Dictionary)
@@ -53,6 +54,7 @@ static func _execute_prologue_replay_branch(
 		opening_stream.opening_quest_line_id = str(context.get("opening_quest_line_id", ""))
 		opening_stream.race_id = str(context.get("race_id", _infer_first_manifest_race(manifest)))
 
+	# 调用序章内核启动序章并返回重放载体
 	var boot_result := PrologueExecutionKernel.boot_character_prologue(opening_stream, opening_stream.race_id, manifest)
 	if not bool(boot_result.get("success", false)):
 		return boot_result
@@ -69,6 +71,7 @@ static func _execute_prologue_replay_branch(
 	}
 
 
+## 从适配清单的种族或出身目录推断首个可用种族 ID
 static func _infer_first_manifest_race(manifest: Dictionary) -> String:
 	var races: Variant = manifest.get("races_catalog", {})
 	if races is Dictionary and not (races as Dictionary).is_empty():
@@ -109,24 +112,26 @@ static func _restore_world_mod_context(world_id: String, context: Dictionary) ->
 	var has_lock_file := bool(diagnostic.get("has_lock_file", false))
 	var context_manifest: Variant = context.get("adapted_mod_manifest")
 
+	# 存在世界锁文件时先核验摘要漂移与缺失包
 	if has_lock_file:
 		var digest_drifts: Array = diagnostic.get("digest_drifts", [])
 		if not digest_drifts.is_empty():
 			return {
 				"success": false,
-				"error_code": "MOD_ERR_REALM_DIGEST_MISMATCH",
+				"error_code": BackendErrorCodes.MOD_ERR_REALM_DIGEST_MISMATCH,
 				"digest_drifts": digest_drifts,
-				"message": "World MOD content digest mismatch detected during secondary world load."
+				"message": GameConfig.resolve_i18n_text("protocol.gateway.realm_digest_mismatch")
 			}
 		var missing_packs: Array = diagnostic.get("missing_packs", [])
 		if not missing_packs.is_empty():
-			return {"success": false, "error_code": "ERR_MISSING_CRITICAL_MOD", "missing_packs": missing_packs}
+			return {"success": false, "error_code": BackendErrorCodes.ERR_MISSING_CRITICAL_MOD, "missing_packs": missing_packs}
 
 	if context_manifest is Dictionary and not (context_manifest as Dictionary).is_empty():
 		return {"success": true, "adapted_manifest": context_manifest}
 
+	# 无预置清单时按锁清单或全量包执行预检与 Tier 3 挂载
 	if installed_packages.is_empty():
-		return {"success": false, "error_code": "ERR_NO_BASE_CONTENT_MOD", "message": "No content MODs installed for secondary world load."}
+		return {"success": false, "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD, "message": GameConfig.resolve_i18n_text("protocol.gateway.no_base_mod")}
 
 	var target_pack_ids: Array = ["*"]
 	if has_lock_file:
@@ -146,23 +151,25 @@ static func _restore_world_mod_context(world_id: String, context: Dictionary) ->
 	return adapted_result
 
 
+## 逐包校验已启用 MOD 的内容 SHA-256 完整性，命中失配即返回错误
 static func _find_enabled_package_integrity_failure(enabled_packages: Array) -> Dictionary:
 	for package_entry in enabled_packages:
 		var integrity_outcome := ModPackageDiscoverySolver.verify_package_content_integrity(package_entry)
 		if not bool(integrity_outcome.get("valid", true)):
 			return {
 				"success": false,
-				"error_code": "MOD_ERR_REALM_DIGEST_MISMATCH",
+				"error_code": BackendErrorCodes.MOD_ERR_REALM_DIGEST_MISMATCH,
 				"digest_drifts": [{
 					"pack_id": String(integrity_outcome.get("pack_id", "")),
 					"locked": String(integrity_outcome.get("declared_content_sha256", "")),
 					"installed": String(integrity_outcome.get("computed_content_sha256", ""))
 				}],
-				"message": "Enabled MOD package failed content digest integrity check."
+				"message": GameConfig.resolve_i18n_text("protocol.gateway.realm_digest_mismatch")
 			}
 	return {}
 
 
+## 按 enabled_ids 白名单从已安装包列表筛选出启用包字典
 static func _filter_enabled_packages(installed_packages: Array, enabled_ids: Array) -> Array:
 	var enabled_packages: Array = []
 	for pkg in installed_packages:
@@ -177,16 +184,18 @@ static func execute_secondary_load(context: Dictionary) -> Dictionary:
 	var slot: SaveSlotDTO = context.get("slot", null)
 	var target_world_id: String = String(context.get("target_world_id", ""))
 
+	# 校验账号、槽位与世界槽位合法性
 	if account == null:
-		return {"success": false, "error_code": "ERR_ACCOUNT_MISSING", "message": "Account aggregate root missing"}
+		return {"success": false, "error_code": BackendErrorCodes.ERR_ACCOUNT_MISSING, "message": GameConfig.resolve_i18n_text("protocol.gateway.account_missing")}
 	if slot == null:
-		return {"success": false, "error_code": "ERR_SLOT_MISSING", "message": "Target save slot summary missing"}
+		return {"success": false, "error_code": BackendErrorCodes.ERR_SLOT_MISSING, "message": GameConfig.resolve_i18n_text("protocol.gateway.slot_missing")}
 
 	var world_validation := validate_world_slot(account, target_world_id)
 	if not bool(world_validation.get("success", false)):
 		return world_validation
 	var effective_world_id: String = world_validation["world_id"]
 
+	# 还原世界 MOD 上下文并按入口路径分派序章重放或成熟直载
 	var mod_restore_result := _restore_world_mod_context(effective_world_id, context)
 	if not bool(mod_restore_result.get("success", false)):
 		return mod_restore_result
@@ -229,10 +238,10 @@ static func synchronize_hud_entry(
 ## ESC 呼出菜单项配置获取
 static func get_esc_menu_options() -> Array[Dictionary]:
 	return [
-		{"action": "RESUME", "label_key": "esc.action.resume", "default_text": "Resume Adventure"},
-		{"action": "SETTINGS", "label_key": "esc.action.settings", "default_text": "Game Settings"},
-		{"action": "SAVE", "label_key": "esc.action.save", "default_text": "Save Current Progress"},
-		{"action": "EXIT", "label_key": "esc.action.exit", "default_text": "Save and Exit Game"}
+		{"action": "RESUME", "label_key": "esc.action.resume", "default_text": GameConfig.resolve_i18n_text("protocol.esc.action.resume")},
+		{"action": "SETTINGS", "label_key": "esc.action.settings", "default_text": GameConfig.resolve_i18n_text("protocol.esc.action.settings")},
+		{"action": "SAVE", "label_key": "esc.action.save", "default_text": GameConfig.resolve_i18n_text("protocol.esc.action.save")},
+		{"action": "EXIT", "label_key": "esc.action.exit", "default_text": GameConfig.resolve_i18n_text("protocol.esc.action.exit")}
 	]
 
 ## ESC 菜单确认退出触发优雅停机管线

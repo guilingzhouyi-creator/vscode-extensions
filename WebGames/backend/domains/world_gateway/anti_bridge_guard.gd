@@ -119,7 +119,7 @@ static func validate_slot_mode_affinity(slot_mode: int, target_mode: int, slot_m
 
 	if target_mode == WorldGatewayModel.GameMode.MULTIPLAYER and not slot_mods.is_empty():
 		for mod_entry in slot_mods:
-			if not _is_vanilla_pack(mod_entry):
+			if not is_vanilla_pack(mod_entry):
 				return {
 					"allowed": false,
 					"error_code": SECURITY_ERR_SLOT_MODE_POISONING,
@@ -134,10 +134,6 @@ static func validate_slot_mode_affinity(slot_mode: int, target_mode: int, slot_m
 
 ## 判断指定模组项是否具有受信任官方基础包声明（废除裸 vanilla_/official_ 字符串前缀欺骗）
 static func is_vanilla_pack(mod_entry: Variant) -> bool:
-	return _is_vanilla_pack(mod_entry)
-
-## 受信任官方包声明底层解算（严格核验 is_official / pack_profile / trust_tier，拒绝伪造前缀字符串）
-static func _is_vanilla_pack(mod_entry: Variant) -> bool:
 	if mod_entry is String:
 		var clean_identifier := (mod_entry as String).strip_edges().to_lower()
 		if clean_identifier.is_empty():
@@ -273,7 +269,7 @@ static func validate_mod_realm_discipline(target_mode: int, active_mods: Array) 
 
 	if target_mode == WorldGatewayModel.GameMode.MULTIPLAYER:
 		for mod_entry in active_mods:
-			if not _is_vanilla_pack(mod_entry):
+			if not is_vanilla_pack(mod_entry):
 				return {
 					"allowed": false,
 					"error_code": SECURITY_ERR_MULTIPLAYER_MOD_POISONING,

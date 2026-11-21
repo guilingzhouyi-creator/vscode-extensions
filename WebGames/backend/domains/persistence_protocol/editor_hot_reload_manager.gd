@@ -98,7 +98,7 @@ static func apply_hot_reload(changed_tables: Dictionary) -> Dictionary:
 			}
 			continue
 
-		# 3. 确定性红线与运行时重建约束（战斗/经济等状态不可热更）
+		# 3. 确定性约束与运行时重建约束（战斗/经济等状态不可热更）
 		if should_rebuild:
 			results[domain_id if not domain_id.is_empty() else table_name] = {
 				"status": "skipped",
@@ -133,7 +133,7 @@ static func set_domain_scope(domain_id: String, is_allowed: bool, should_rebuild
 	if not table_name.is_empty():
 		_table_to_domain_map[table_name] = domain_id
 
-## 测试重置
+## 清空文件哈希基线与白名单映射，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_last_hashes.clear()
 	_hot_reload_scope.clear()

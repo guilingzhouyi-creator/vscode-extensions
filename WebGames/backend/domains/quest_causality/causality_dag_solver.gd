@@ -39,6 +39,7 @@ static func evaluate_quest_completion(
 		"code": ""
 	}
 
+## 根据当前世界状态事实表刷新各目标节点的完成状态
 static func _evaluate_objective_nodes(objective_nodes: Dictionary, world_state_facts: Dictionary) -> void:
 	for node_id in objective_nodes:
 		var node: QuestObjectiveNode = objective_nodes[node_id]
@@ -47,6 +48,7 @@ static func _evaluate_objective_nodes(objective_nodes: Dictionary, world_state_f
 			if current_value == node.required_value:
 				node.is_completed = true
 
+## 校验单条解谜路径上的所有目标节点是否全部完成并返回末端解法类型
 static func _evaluate_solution_path(path: Array, objective_nodes: Dictionary) -> Dictionary:
 	var last_type := ""
 	for node_id in path:
@@ -63,6 +65,7 @@ static func _validate_graph(quest: QuestCausalityAggregate) -> String:
 			return "QUEST_GRAPH_INVALID"
 	return ""
 
+## 校验单条任务路径非空、无重复且全部引用已登记目标节点
 static func _validate_single_path(path: Array, objective_nodes: Dictionary) -> bool:
 	if path.is_empty():
 		return false # 空路径不得视为成功

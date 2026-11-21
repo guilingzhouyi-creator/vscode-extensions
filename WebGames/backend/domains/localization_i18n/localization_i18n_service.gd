@@ -37,6 +37,7 @@ func get_catalog() -> LocalizationRegistryCatalog:
         _catalog = LocalizationRegistryCatalog.get_shared()
     return _catalog
 
+# facade: CT-LOCA-SETT-11 i18n 应用层统一对外门面（屏蔽共享目录加载细节）
 ## 获取当前多语言系统只读状态快照 (CT-LOCA-SETT-11 核心方法)
 func get_state() -> LocalizationI18nDTO:
     return get_catalog().export_state_dto()
@@ -57,6 +58,7 @@ func has_translation(localization_key: String, locale_override: String = "") -> 
 func switch_language(new_locale: String) -> Dictionary:
     return I18nHotReloadPipeline.switch_language(get_catalog(), new_locale)
 
+# facade: CT-LOCA-SETT-11 i18n 应用层统一对外门面（屏蔽共享目录加载细节）
 ## 注入 MOD 多语言词条
 func merge_mod_translations(
     mod_id: String,
@@ -66,6 +68,7 @@ func merge_mod_translations(
 ) -> Dictionary:
     return get_catalog().merge_mod_translations(mod_id, locale, translations, can_allow_override)
 
+# facade: CT-LOCA-SETT-11 i18n 应用层统一对外门面（屏蔽共享目录加载细节）
 ## 卸载 MOD 多语言词条
 func unload_mod_translations(mod_id: String) -> int:
     return get_catalog().unload_mod_translations(mod_id)

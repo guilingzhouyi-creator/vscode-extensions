@@ -4,7 +4,8 @@
 # 架构定位: Domain Event Bus / Observer Infrastructure
 # 依赖与触发: 上游: AgentPlaythroughSession, AuthoritativeHudSyncService | 下游: CompanionBlackboxRecorder, ModWorkbenchView | 配置: 无 | 信号: 无
 # 职责说明: 非侵入式伴侣观察事件总线；维护真定长环形回溯队列（MAX_CAPACITY = 32）与观察者清单，
-#           实现推演步进、回滚、完结事件的 O(1) 取模滚动覆盖、非阻塞只读分发与尾部事件保序溯源，彻底消除 pop_front() 移位。
+#           实现推演步进、回滚、完结事件的 O(1) 取模滚动覆盖、非阻塞只读分发与尾部事件保序溯源，
+#           避免 pop_front() 数组移位开销。
 # 退出语义与设计依据: 伴侣观察总线定长环形缓冲与只读事件分发规范 (Inv-RING-BUFFER-BOUNDED-2, Inv-OBSERVER-BUS-FORWARD-1)
 # ==============================================================================
 
@@ -72,6 +73,7 @@ func broadcast_event(event_type: String, payload: Dictionary) -> void:
 func broadcast_owned_event(event_type: String, owned_payload: Dictionary) -> void:
 	_broadcast_internal(event_type, owned_payload, false)
 
+## 内部广播实现：O(1) 覆写环形槽位并按需向观察者分发只读副本
 func _broadcast_internal(event_type: String, payload: Dictionary, should_clone_for_slot: bool) -> void:
 	var slot_entry: Dictionary = _slots[_head]
 	slot_entry["event_type"] = event_type

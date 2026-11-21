@@ -36,5 +36,6 @@ static func is_peddler_active(peddler: MerchantShopAggregate, current_time_utc: 
 # 配置读取
 # ==============================================================================
 
+## 读取空间商贩领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("spatial_merchant", key)

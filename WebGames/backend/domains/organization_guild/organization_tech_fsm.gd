@@ -21,6 +21,7 @@ static func upgrade_facility(
 	operator_account_id: String,
 	facility_key: String
 ) -> Dictionary:
+	# 1. 校验操作者的科技升级权限
 	if not OrganizationGovernanceSolver.can_perform_action(organization, operator_account_id, "UPGRADE_TECH"):
 		return {
 			"success": false,
@@ -28,6 +29,7 @@ static func upgrade_facility(
 			"error_message": _msg("tech_permission_denied")
 		}
 
+	# 2. 计算当前等级对应的金币与魔晶升级费用并校验金库余额
 	var current_level: int = organization.tech_levels.get(facility_key, 1)
 	var gold_per_level: int = GameConfig.get_int("domains.organization_guild", "tech/upgrade_cost_gold_per_level", 500)
 	var crystals_per_level: int = GameConfig.get_int("domains.organization_guild", "tech/upgrade_cost_crystals_per_level", 10)
@@ -38,9 +40,13 @@ static func upgrade_facility(
 		return {
 			"success": false,
 			"error_code": "INSUFFICIENT_FUNDS",
-			"error_message": _msg("tech_funds_insufficient") % [required_gold, required_crystals]
+			"error_message": GameConfig.msg_fmt("organization_guild", "tech_funds_insufficient", {
+				"gold": required_gold,
+				"crystals": required_crystals
+			})
 		}
 
+	# 3. 扣减金库资源并递增设施科技等级
 	organization.treasury_gold_coins -= required_gold
 	organization.treasury_mana_crystals -= required_crystals
 	organization.tech_levels[facility_key] = current_level + 1
@@ -71,5 +77,6 @@ static func calculate_guild_buff_modifiers(organization: OrganizationAggregate) 
 # 配置读取
 # ==============================================================================
 
+## 读取组织公会领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("organization_guild", key)

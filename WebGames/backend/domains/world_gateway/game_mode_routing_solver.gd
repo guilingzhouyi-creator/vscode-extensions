@@ -41,6 +41,7 @@ static func _create_flag_entry(feature_key: String, feature_config: Dictionary) 
 	)
 
 
+## 将配置策略名称字符串映射为灰度发布策略枚举值
 static func _strategy_from_name(name: String) -> int:
 	match name:
 		"GLOBAL_ENABLED":
@@ -90,6 +91,7 @@ static func resolve_mode_entry(
 	return routing_result
 
 
+## 校验目标存档槽位在进入联机模式时是否满足模式亲和性
 static func _check_slot_affinity_for_multiplayer(account_slots: Array, target_slot_id: String, target_mode: int) -> Dictionary:
 	for slot_entry in account_slots:
 		if slot_entry is SaveSlotStateDTO and slot_entry.slot_id == target_slot_id:
@@ -101,6 +103,7 @@ static func _check_slot_affinity_for_multiplayer(account_slots: Array, target_sl
 	return {"allowed": true, "error_code": "", "message": ""}
 
 
+## 解析联机模式灰度放行状态与待决入口提示
 static func _resolve_multiplayer_entry(account_id: String, canary_flags: Dictionary, routing_result: RoutingResultDTO) -> RoutingResultDTO:
 	var multiplayer_feature: Variant = canary_flags.get("FEATURE_MULTIPLAYER_GATEWAY", null)
 	var is_enabled := false
@@ -118,6 +121,7 @@ static func _resolve_multiplayer_entry(account_id: String, canary_flags: Diction
 	return routing_result
 
 
+## 解析单机模式目标世界实例与有效存档槽位（拒绝未绑定哨兵）
 static func _resolve_single_player_entry(
 	account_id: String,
 	all_worlds: Dictionary,
@@ -195,6 +199,7 @@ static func _resolve_world_from_repository(world_id: String) -> WorldInstanceDTO
 	return world_instance
 
 
+## 按多槽位灰度策略与目标槽位 ID 解析可用存档槽位列表
 static func _resolve_effective_slots(
 	account_id: String,
 	world_id: String,
@@ -203,6 +208,7 @@ static func _resolve_effective_slots(
 	target_slot_id: String,
 	routing_result: RoutingResultDTO
 ) -> Array:
+	# 账号无既有槽位时按配置生成默认初始单机槽位
 	if account_slots.is_empty():
 		var slot_id := target_slot_id if not target_slot_id.is_empty() else GameConfig.get_string("domains.world_gateway", "single_player/default_slot_id", "SLOT_SP_01")
 		var default_slot := SaveSlotStateDTO.new()
@@ -215,6 +221,7 @@ static func _resolve_effective_slots(
 		default_slot.created_timestamp_utc = int(Time.get_unix_time_from_system())
 		return [default_slot]
 
+	# 存在既有槽位时按指定槽位 ID 或多槽位灰度开关裁剪返回
 	var multislot_feature: Variant = canary_flags.get("FEATURE_MULTI_SLOT", null)
 	var can_multislot := false
 	if multislot_feature != null and CanaryRolloutSolver != null:

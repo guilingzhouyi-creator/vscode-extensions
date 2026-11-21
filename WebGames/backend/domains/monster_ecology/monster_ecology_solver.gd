@@ -16,6 +16,7 @@ static func apply_part_damage(
 	part_id: String,
 	damage: float
 ) -> Dictionary:
+	# 1. 校验部位存在性与已断肢态（已破坏部位不重复扣除耐久与 AP）
 	if not monster.body_parts.has(part_id):
 		return { "success": false, "broken": false, "ap_penalty": 0 }
 
@@ -23,6 +24,7 @@ static func apply_part_damage(
 	if part.is_severed:
 		return { "success": true, "broken": true, "already_broken": true, "ap_penalty": 0 }
 
+	# 2. 扣减耐久并在归零时置位断肢状态，若为核心器官则清零核心完整度
 	part.durability_current = max(0.0, part.durability_current - damage)
 	var is_broken := false
 	var penalty := 0

@@ -29,10 +29,6 @@ var _completed_set: Dictionary = {}
 func set_hook_interceptor(interceptor: Callable) -> void:
 	_hook_interceptor = interceptor
 
-## 获取当前注册的剧情节点拦截器
-func get_hook_interceptor() -> Callable:
-	return _hook_interceptor
-
 ## 以图结构初始化运行时会话：DAG 合法性校验（环检测/可达性）通过后激活入口节点并广播激活事件
 func initialize_with_graph(target_graph: NarrativeDAGGraphDTO, initial_context: Dictionary = {}) -> Dictionary:
 	if target_graph == null:
@@ -92,7 +88,7 @@ func _verify_node_executable(node_id: String) -> Dictionary:
 				"success": false,
 				"error_code": "PREREQUISITES_NOT_MET",
 				"missing_pre": prerequisite_id,
-				"message": "汇聚前置节点 %s 尚未完成" % prerequisite_id
+				"message": GameConfig.resolve_i18n_text("protocol.dag.prerequisites_not_met", {"prerequisite_id": prerequisite_id})
 			}
 	return { "success": true }
 
@@ -186,7 +182,7 @@ func execute_node_action(node_id: String, action_payload: Dictionary = {}) -> Di
 			"success": false,
 			"error_code": "HANGING_NO_EXIT",
 			"completed_node": node_id,
-			"message": "节点 %s 完成后无可用出边路径且未达终态（悬挂死路）" % node_id
+			"message": GameConfig.resolve_i18n_text("protocol.dag.hanging_no_exit", {"node_id": node_id})
 		}
 
 	return {

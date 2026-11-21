@@ -3,7 +3,7 @@
 # 文件路径: res://backend/domains/telemetry_account_lifecycle/telemetry_sidecar_engine.gd
 # 架构定位: Domain Logic Component
 # 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/telemetry_account_lifecycle.json | 信号: EventBus 领域广播
-# 职责说明: 异步无感记录埋点事件、环形缓冲区 (Ring Buffer) 溢出保护与批量刷盘提取
+# 职责说明: 异步低开销记录埋点事件、环形缓冲区 (Ring Buffer) 溢出保护与批量刷盘提取
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -27,10 +27,12 @@ func record_event(
 	current_utc: int = 0,
 	session_duration: float = 0.0
 ) -> TelemetryEventDTO:
+	# 1. 派生确定性事件 ID 并构造埋点 DTO
 	var salt := int(abs(("%s:%d:%s" % [account_id, current_utc, event_name]).hash())) % _salt_modulus()
 	var event_id := "%s_%d_%d" % [account_id, current_utc, salt]
 	var telemetry_event := TelemetryEventDTO.new(event_id, event_name, account_id, current_utc, session_duration, payload)
 
+	# 2. 若容量收缩先按顺序裁剪旧事件，再通过 O(1) 环形指针入队或覆盖最旧槽位
 	var buffer_capacity: int = maxi(0, max_buffer_capacity)
 	if buffer_capacity == 0:
 		_event_ring_buffer.clear()
@@ -79,6 +81,7 @@ func get_buffer_count() -> int:
 # 配置读取
 # ==============================================================================
 
+## 按配置热重载版本读取并缓存事件 ID 盐值取模常数
 static func _salt_modulus() -> int:
 	var config_version: int = GameConfig.config_reload_version()
 	if _salt_config_version != config_version:

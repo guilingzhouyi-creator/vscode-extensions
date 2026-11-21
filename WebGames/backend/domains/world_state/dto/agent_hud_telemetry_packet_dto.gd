@@ -57,6 +57,7 @@ func reset_state() -> void:
 
 ## 序列化当前遥测数据信封为字典结构
 func to_dto() -> Dictionary:
+	# 1. 序列化因果差分与行动空间条目数组
 	var delta_entries: Array[Dictionary] = []
 	for delta_entry in causal_deltas:
 		if delta_entry != null:
@@ -67,6 +68,7 @@ func to_dto() -> Dictionary:
 		if action_entry != null:
 			action_entries.append(action_entry.to_dto())
 
+	# 2. 组装信封头、控制租约与观测体字典
 	return {
 		"envelope": {
 			"protocol_version": protocol_version,
@@ -90,6 +92,7 @@ func to_dto() -> Dictionary:
 
 ## 从输入字典反序列化解析还原遥测数据信封传输对象
 static func from_dto(serialized_payload: Dictionary) -> AgentHudTelemetryPacketDTO:
+	# 1. 解析信封元数据与控制权租约状态
 	var packet := AgentHudTelemetryPacketDTO.new()
 	var envelope_payload: Dictionary = serialized_payload.get("envelope", {})
 	packet.protocol_version = str(envelope_payload.get("protocol_version", "1.0.0"))
@@ -106,6 +109,7 @@ static func from_dto(serialized_payload: Dictionary) -> AgentHudTelemetryPacketD
 	packet.is_writable = bool(lease.get("is_writable", true))
 	packet.preempted_by_human = bool(lease.get("preempted_by_human", false))
 
+	# 2. 反序列化观测切片、因果差分与可执行行动空间
 	var observation_payload: Dictionary = serialized_payload.get("observation", {})
 	if not observation_payload.is_empty():
 		packet.observation = AgentHudContextSliceDTO.from_dto(observation_payload)

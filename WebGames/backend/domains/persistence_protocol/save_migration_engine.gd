@@ -29,11 +29,13 @@ static func get_domain_migration(migration_key: String) -> Dictionary:
 
 ## 域级独立迁移算法：单域版本演进，不触碰整档 Save Version（Inv-SV-4）
 static func migrate_domain(domain_id: String, domain_payload: Dictionary, from_version: int) -> Dictionary:
+	# 查询目标域版本并深拷贝入参载荷作为工作副本
 	var contract: Variant = SaveDataAccessLayer.get_contract(domain_id)
 	var target_version: int = int(contract.domain_version) if contract != null else from_version
 	var working := domain_payload.duplicate(true)
 	var current_version: int = from_version
 
+	# 按版本号逐步检索并执行注册的域级迁移步进函数
 	while current_version < target_version:
 		var migration_key := "%s:%d" % [domain_id, current_version]
 		if not has_domain_migration(migration_key):

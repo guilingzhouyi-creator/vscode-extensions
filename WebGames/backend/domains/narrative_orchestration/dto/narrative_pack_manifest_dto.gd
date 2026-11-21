@@ -56,6 +56,7 @@ func reset_state() -> void:
 
 ## 序列化为传输字典
 func to_dto() -> Dictionary:
+    # 复制数组字段以避免外部修改内部状态
     var dependencies_copy: Array[String] = []
     dependencies_copy.assign(dependencies.duplicate())
 
@@ -68,6 +69,7 @@ func to_dto() -> Dictionary:
     var domains_copy: Array[String] = []
     domains_copy.assign(provided_domains.duplicate())
 
+    # 组装传输字典快照
     return {
         "pack_id": pack_id,
         "pack_name": pack_name,
@@ -96,6 +98,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativePackManifestDTO
     if serialized_payload == null or serialized_payload.is_empty():
         return manifest
 
+    # 提取基础标量属性并归一化 profile 与信任层级
     manifest.pack_id = String(serialized_payload.get("pack_id", ""))
     manifest.pack_name = String(serialized_payload.get("pack_name", ""))
     manifest.version = String(serialized_payload.get("version", ""))
@@ -113,6 +116,7 @@ static func from_dto(serialized_payload: Dictionary) -> NarrativePackManifestDTO
     manifest.root_path = String(serialized_payload.get("root_path", ""))
     manifest.is_active = bool(serialized_payload.get("is_active", true))
 
+    # 逐项解析字符串数组字段
     var raw_domains: Variant = serialized_payload.get("provided_domains", [])
     if raw_domains is Array:
         for domain_id in raw_domains:

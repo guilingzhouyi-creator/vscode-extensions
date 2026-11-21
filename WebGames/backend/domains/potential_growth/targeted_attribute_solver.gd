@@ -23,7 +23,7 @@ const DEFAULT_STAT_LIST: Array[String] = [STAT_STR, STAT_CON, STAT_INT, STAT_AGI
 ## 默认 1 + floor((L-1)/2)：1~2 级 1 点 / 3~4 级 2 点 / 5~6 级 3 点
 static func calculate_point_cost_for_next_stat(current_level: int) -> int:
 	var base := GameConfig.get_int("domains.potential", "point_cost/base", 1)
-	# L1（）：分母下限守卫（Inv-VD-1）——tier_size=0 配置会 int/int 除零（对齐 respec maxf(1,…) 惯例）
+	# 分母下限守卫（Inv-VD-1）：保证 tier_size >= 1，避免整数除零
 	var tier_size := maxi(1, GameConfig.get_int("domains.potential", "point_cost/tier_size", 2))
 	return base + int(floor(max(0, current_level - base) / tier_size))
 
@@ -35,17 +35,23 @@ static func allocate_targeted_point(
 ) -> Dictionary:
 	var allowed: Array = GameConfig.get_array("domains.potential", "growth/stat_list", DEFAULT_STAT_LIST)
 	if not stat_name in allowed:
-		var invalid_stat_reason := GameConfig.get_string("narratives.potential", "invalid_stat", "Invalid stat name: %s") % stat_name
+		var invalid_stat_reason := GameConfig.msg_fmt("potential", "invalid_stat", {"stat_name": stat_name})
 		return { "success": false, "reason": invalid_stat_reason }
 
 	var current_level: int = sheet.get_level(stat_name)
 	if current_level >= AttributeConversionEngine.max_level():
-		var max_level_reason := GameConfig.get_string("narratives.potential", "max_level_reached", "Attribute %s already at max level %d") % [stat_name, AttributeConversionEngine.max_level()]
+		var max_level_reason := GameConfig.msg_fmt("potential", "max_level_reached", {
+			"stat_name": stat_name,
+			"max_level": AttributeConversionEngine.max_level()
+		})
 		return { "success": false, "reason": max_level_reason }
 
 	var cost := calculate_point_cost_for_next_stat(current_level)
 	if engine.unassigned_potential_points < cost:
-		var insufficient_points_reason := GameConfig.get_string("narratives.potential", "not_enough_points", "Not enough potential points. Need %d, have %d") % [cost, engine.unassigned_potential_points]
+		var insufficient_points_reason := GameConfig.msg_fmt("potential", "not_enough_points", {
+			"required": cost,
+			"available": engine.unassigned_potential_points
+		})
 		return { "success": false, "reason": insufficient_points_reason }
 
 	engine.unassigned_potential_points -= cost
@@ -55,7 +61,10 @@ static func allocate_targeted_point(
 	if not sheet.set_level(stat_name, current_level + 1):
 		engine.unassigned_potential_points += cost
 		engine.allocated_points_history[stat_name] = engine.allocated_points_history.get(stat_name, 0) - cost
-		var rollback_reason := GameConfig.get_string("narratives.potential", "max_level_reached", "Attribute %s already at max level %d") % [stat_name, AttributeConversionEngine.max_level()]
+		var rollback_reason := GameConfig.msg_fmt("potential", "max_level_reached", {
+			"stat_name": stat_name,
+			"max_level": AttributeConversionEngine.max_level()
+		})
 		return { "success": false, "reason": rollback_reason }
 
 	LifecycleAndPhysiologySolver.calculate_somatic_function(sheet)

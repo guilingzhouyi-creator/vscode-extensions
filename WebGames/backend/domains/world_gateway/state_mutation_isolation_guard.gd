@@ -19,14 +19,17 @@ static func validate_mutation_permission(
 	target_slot_id: String
 ) -> Dictionary:
 	if context == null:
-		return { "allowed": false, "error_code": "GUARD_ERR_NULL_CONTEXT", "message": "网关上下文为空" }
+		return { "allowed": false, "error_code": "GUARD_ERR_NULL_CONTEXT", "message": GameConfig.resolve_i18n_text("protocol.gateway.guard_null_context") }
 
 	# 1. 运行模式匹配性检查（严禁单机向联机写，反之亦然）
 	if context.selected_mode != target_mode:
 		return {
 			"allowed": false,
 			"error_code": "GUARD_ERR_CROSS_MODE_MUTATION",
-			"message": "跨模式状态写入被拦截: 会话模式 %d, 目标模式 %d" % [context.selected_mode, target_mode]
+			"message": GameConfig.resolve_i18n_text("protocol.gateway.guard_cross_mode", {
+				"session_mode": context.selected_mode,
+				"target_mode": target_mode
+			})
 		}
 
 	# 2. 世界 ID 绑定校验
@@ -34,7 +37,7 @@ static func validate_mutation_permission(
 		return {
 			"allowed": false,
 			"error_code": "GUARD_ERR_WORLD_MISMATCH",
-			"message": "写入世界目标与当前会话世界不一致"
+			"message": GameConfig.resolve_i18n_text("protocol.gateway.guard_world_mismatch")
 		}
 
 	# 3. 档位 ID 绑定校验
@@ -42,7 +45,7 @@ static func validate_mutation_permission(
 		return {
 			"allowed": false,
 			"error_code": "GUARD_ERR_SLOT_MISMATCH",
-			"message": "写入档位目标与当前会话档位不一致"
+			"message": GameConfig.resolve_i18n_text("protocol.gateway.guard_slot_mismatch")
 		}
 
-	return { "allowed": true, "error_code": "", "message": "校验通过" }
+	return { "allowed": true, "error_code": "", "message": GameConfig.resolve_i18n_text("protocol.gateway.guard_passed") }

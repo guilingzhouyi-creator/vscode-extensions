@@ -55,6 +55,7 @@ static func apply_rules_override(
 	touched_tables: Dictionary
 ) -> bool:
 	var any_changed := false
+	# 应用战斗常量、机制与角色创角规则覆写
 	if payload_map.get("combat_constants") is Dictionary:
 		var formulas_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_COMBAT_FORMULAS)
 		var combat_constants: Dictionary = payload_map["combat_constants"]
@@ -70,6 +71,7 @@ static func apply_rules_override(
 	if _apply_character_rule_sections(payload_map, override_mode, working_tables, touched_tables):
 		any_changed = true
 
+	# 应用属性公式、经济/背包上限、世界模拟与扩展规则表
 	if payload_map.get("formulas") is Dictionary:
 		var attribute_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_ATTRIBUTE_CORE)
 		if Tier3ContentRecordParser.apply_dictionary_sections({"formulas": payload_map["formulas"]}, ["formulas"], attribute_table, override_mode):
@@ -96,6 +98,7 @@ static func apply_rules_override(
 
 	return any_changed
 
+## 将显式声明的 tables 字典按表名写入工作配置表
 static func _apply_explicit_tables_map(
 	raw_tables: Dictionary,
 	override_mode: String,
@@ -113,6 +116,7 @@ static func _apply_explicit_tables_map(
 			any_changed = true
 	return any_changed
 
+## 按固定键映射表应用负载、魔法、品质与管理沙盒等扩展规则
 static func _apply_extended_rule_tables(
 	payload_map: Dictionary,
 	override_mode: String,
@@ -130,6 +134,7 @@ static func _apply_extended_rule_tables(
 		["admin_sandbox_defaults", TABLE_ADMIN_CORE, ["sandbox"]]
 	]
 	var any_changed := false
+	# 遍历预置键名到目标配置表的映射并写入节段
 	for binding in table_bindings:
 		var source_key := String(binding[0])
 		if not (payload_map.get(source_key) is Dictionary):
@@ -144,6 +149,7 @@ static func _apply_extended_rule_tables(
 				any_changed = true
 		elif Tier3ContentRecordParser.apply_dictionary_sections(section_patch, section_patch.keys(), target_table, override_mode):
 			any_changed = true
+	# 处理显式指定的 tables 自定义工作表覆写
 	if payload_map.get("tables") is Dictionary:
 		if _apply_explicit_tables_map(payload_map["tables"] as Dictionary, override_mode, working_tables, touched_tables):
 			any_changed = true
@@ -156,6 +162,7 @@ static func apply_world_override(
 	working_tables: Dictionary,
 	touched_tables: Dictionary
 ) -> bool:
+	# 写入世界核心地形、拓扑与地标覆写
 	var world_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_WORLD_CORE)
 	var changed := Tier3ContentRecordParser.apply_dictionary_sections(payload_map, WORLD_CORE_SECTION_KEYS, world_table, override_mode)
 
@@ -172,6 +179,7 @@ static func apply_world_override(
 	if not changed:
 		touched_tables.erase(TABLE_WORLD_CORE)
 
+	# 若包含世界目录或出身地区列表则同步写入对应领域表
 	var raw_worlds: Variant = payload_map.get("worlds_catalog", null)
 	if raw_worlds is Array or raw_worlds is Dictionary:
 		var gateway_table := Tier3ContentRecordParser.ensure_working_table(working_tables, touched_tables, TABLE_WORLD_GATEWAY_CORE)
@@ -185,6 +193,7 @@ static func apply_world_override(
 
 	return changed
 
+## 应用角色创角规则与上限配置到创角工作表
 static func _apply_character_rule_sections(
 	payload_map: Dictionary,
 	override_mode: String,

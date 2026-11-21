@@ -3,7 +3,7 @@
 # 文件路径: res://backend/domains/physics_thermodynamics/physical_verb_registry.gd
 # 架构定位: Domain Registry / Specification Catalog
 # 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 八大物理动词侵彻常数、四大魔法形态枚举与动作卡牌实体。 动词常数与卡牌默认值由 config/domains/combat.json 驱动，代码零硬编码。
+# 职责说明: 八大物理动词侵彻常数、四大魔法形态枚举与动作卡牌实体。 动词常数与卡牌默认值由 config/domains/combat.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -73,7 +73,7 @@ class CombatActionCardEntity extends RefCounted:
 	var ap_cost: int = -2
 	var base_potency: float = 20.0
 	var required_weapon_category: String = "WEAPON_BLADE"
-	# ---- 收编扩展（可选字段，非魔法卡保持默认，配置段默认回退） ----
+	# ---- 魔法卡扩展字段（可选字段，非魔法卡保持配置段默认值） ----
 	var card_category: String = "ATTACK"
 	var magic_ref: String = ""
 	var effects: Array = []

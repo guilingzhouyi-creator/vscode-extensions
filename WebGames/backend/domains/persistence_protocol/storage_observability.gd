@@ -107,7 +107,7 @@ func get_metrics_snapshot() -> StorageMetricsDTO:
 
 	return metrics_snapshot
 
-## 测试重置
+## 重置存储可观测性指标快照与单例，恢复测试初始状态
 static func reset_for_tests() -> void:
 	if _instance != null:
 		_instance.reset_state()

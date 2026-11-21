@@ -11,6 +11,10 @@
 class_name AuthoritativeHudSnapshotDTO
 extends RefCounted
 
+const DEFAULT_ZERO_FLOAT: float = 0.0
+const DEFAULT_RESOURCE_POOL: float = 100.0
+const DEFAULT_ACTION_POOL: float = 10.0
+
 # 一、基础身份
 var account_id: String = ""
 var character_id: String = ""
@@ -20,12 +24,12 @@ var current_location_id: String = ""
 var level: int = 1
 
 # 二、生理状态（下限守卫 maxf(1.0, ...) 防止除以零）
-var hp_current: float = 0.0
-var hp_max: float = 100.0
-var mp_current: float = 0.0
-var mp_max: float = 100.0
-var ap_current: float = 0.0
-var ap_max: float = 10.0
+var hp_current: float = DEFAULT_ZERO_FLOAT
+var hp_max: float = DEFAULT_RESOURCE_POOL
+var mp_current: float = DEFAULT_ZERO_FLOAT
+var mp_max: float = DEFAULT_RESOURCE_POOL
+var ap_current: float = DEFAULT_ZERO_FLOAT
+var ap_max: float = DEFAULT_ACTION_POOL
 
 # 三、Asset域钱包与成长
 var wallet_gold: int = 0
@@ -50,6 +54,7 @@ var mode_features: ModeFeatureManifestDTO = null
 
 ## 序列化当前对象为通用字典传输结构
 func to_dto() -> Dictionary:
+	# 组装权威 HUD 快照全字段与嵌套子 DTO 导出映射
 	return {
 		"account_id": account_id,
 		"character_id": character_id,
@@ -89,6 +94,7 @@ static func from_dto(serialized_payload: Dictionary) -> AuthoritativeHudSnapshot
 	_populate_social_and_features(serialized_payload, snapshot)
 	return snapshot
 
+## 从快照字典填充身份与等级基础字段
 static func _populate_identity(serialized_payload: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.account_id = String(serialized_payload.get("account_id", ""))
 	snapshot.character_id = String(serialized_payload.get("character_id", ""))
@@ -97,6 +103,7 @@ static func _populate_identity(serialized_payload: Dictionary, snapshot: Authori
 	snapshot.current_location_id = String(serialized_payload.get("current_location_id", ""))
 	snapshot.level = maxi(1, int(serialized_payload.get("level", 1)))
 
+## 从快照字典填充生理池、钱包账本与角色属性字段
 static func _populate_physiology_and_wallet(serialized_payload: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	# 生理上限守卫强保证 >= 1.0
 	snapshot.hp_current = maxf(0.0, float(serialized_payload.get("hp_current", 0.0)))
@@ -120,6 +127,7 @@ static func _populate_physiology_and_wallet(serialized_payload: Dictionary, snap
 	snapshot.unallocated_potential_points = maxi(0, int(serialized_payload.get("unallocated_potential_points", 0)))
 	snapshot.title_rank_key = String(serialized_payload.get("title_rank_key", ""))
 
+## 从快照字典填充历法环境、运营公告与抽卡保底字段
 static func _populate_calendar_and_ops(serialized_payload: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	var raw_calendar_environment: Variant = serialized_payload.get("calendar_env", null)
 	if raw_calendar_environment is Dictionary and not raw_calendar_environment.is_empty():
@@ -132,6 +140,7 @@ static func _populate_calendar_and_ops(serialized_payload: Dictionary, snapshot:
 	snapshot.unread_mail_count = maxi(0, int(serialized_payload.get("unread_mail_count", 0)))
 	snapshot.gacha_pity_counter = maxi(0, int(serialized_payload.get("gacha_pity_counter", 0)))
 
+## 从快照字典填充公会、红点路径、任务追踪与模式特性清单
 static func _populate_social_and_features(serialized_payload: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.guild_faction_id = String(serialized_payload.get("guild_faction_id", ""))
 

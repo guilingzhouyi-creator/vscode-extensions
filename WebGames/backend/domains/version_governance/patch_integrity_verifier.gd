@@ -13,6 +13,7 @@ extends RefCounted
 
 const CHUNK_SIZE_BYTES: int = 65536 # 64 KB 硬件对齐缓冲区
 
+## 分块流式读取文件并计算小写十六进制 SHA-256 摘要
 static func _hash_file_sha256(file_path: String) -> Dictionary:
 	if not FileAccess.file_exists(file_path):
 		return {"ok": false, "sha256": "", "error_code": "FILE_NOT_FOUND"}

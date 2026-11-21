@@ -11,7 +11,7 @@
 class_name NarrativeCausalityOrchestrator
 extends RefCounted
 
-## AST 复合条件求值：AND/OR/NOT 递归 + 叶子 kind 分派（TOWN_EQUALS/MIN_LEVEL/HOUR_BETWEEN/REPUTATION_GREATER），空节点恒真
+## AST 复合条件求值：AND/OR/NOT 递归与叶子 kind 分派（空节点恒真）
 static func evaluate_ast_condition(ast_node: Dictionary, world_context: Dictionary) -> bool:
 	if ast_node.is_empty():
 		return true

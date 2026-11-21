@@ -36,11 +36,11 @@ func serialize() -> Dictionary:
 		"allocated_points_history": allocated_points_history
 	}
 
-## 从字典重建：M9 收敛——lifetime 非负先行，unassigned 夹紧于 [0, lifetime]（Inv-TX-3 序关系）
+## 从字典重建：先收敛 lifetime 非负，再将 unassigned 夹紧于 [0, lifetime]（Inv-TX-3 序关系）
 static func deserialize(serialized_state: Dictionary) -> PotentialGrowthEngine:
 	var engine := PotentialGrowthEngine.new()
-	# M9 收敛：先收敛 lifetime 非负，再夹紧 unassigned ∈ [0, lifetime]（Inv-TX-3 序关系），
-	# 损坏/篡改存档不得让「未分配 > 终生获得」进入洗点成本计算（负成本=反向增发）
+	# 先将 lifetime 钳为非负，再将 unassigned 夹紧至 [0, lifetime]（Inv-TX-3），
+	# 防止损坏存档出现 unassigned > lifetime 导致洗点成本为负
 	engine.lifetime_potential_earned = maxi(0, int(serialized_state.get("lifetime_potential_earned", 0)))
 	engine.unassigned_potential_points = clampi(int(serialized_state.get("unassigned_potential_points", 0)), 0, engine.lifetime_potential_earned)
 	engine.allocated_points_history = serialized_state.get("allocated_points_history", {})

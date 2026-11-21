@@ -47,16 +47,18 @@ static func attempt_enhancement(
 	rng: DeterministicRNG = null,
 	transaction_id: String = ""
 ) -> Dictionary:
+	# 1. 上下文与幂等交易流水去重校验
 	if equipment_item == null or wallet == null:
 		return {"success": false, "error_code": "MISSING_CONTEXT"}
 	var resolved_transaction_id := transaction_id if not transaction_id.is_empty() else "ENHANCE_%s_%s" % [equipment_item.item_uid, str(Time.get_ticks_usec())]
 	if _completed_transactions.has(resolved_transaction_id):
 		return _completed_transactions[resolved_transaction_id]
+	# 2. 检查强化上限并预校验金币与魔晶余额
 	var enhance_rng := DeterministicRNG.resolve(rng)
 	var current_level: int = int(equipment_item.combat_metrics.get("enhance_level", 0))
 	var max_level := _max_level()
 	if current_level >= max_level:
-		var max_level_message := GameConfig.get_string("narratives.workshop", "enhance_max_level", "Item reached max enhance level (+%d)" % max_level)
+		var max_level_message := GameConfig.msg_fmt("workshop", "enhance_max_level", {"max_level": max_level})
 		return {"success": false, "reason": max_level_message}
 
 	var target_level: int = current_level + 1
@@ -68,6 +70,7 @@ static func attempt_enhancement(
 		var insufficient_resources_message := GameConfig.get_string("narratives.workshop", "insufficient_resources", "Insufficient resources for enhancement.")
 		return {"success": false, "reason": insufficient_resources_message}
 
+	# 3. 保存钱包快照并原子扣减铜币与魔晶（失败全额回滚）
 	var wallet_snapshot := wallet.to_dictionary()
 	if not CurrencySinksAndFaucetsFSM.apply_rigid_sink_transaction(wallet, needed_copper, "FORGE_ENHANCE"):
 		return {"success": false, "error_code": "INSUFFICIENT_RESOURCES"}
@@ -76,6 +79,7 @@ static func attempt_enhancement(
 		wallet.from_dictionary(wallet_snapshot)
 		return {"success": false, "error_code": crystal_result.get("error_code", "TRANSACTION_FAILED")}
 
+	# 4. 掷骰判定强化成败：成功则提升等级与属性并广播，失败按惩罚阈值降级
 	var rates := _success_rates()
 	var rate: float = float(rates.get(str(target_level), _fallback_rate()))
 	var roll := enhance_rng.randf()

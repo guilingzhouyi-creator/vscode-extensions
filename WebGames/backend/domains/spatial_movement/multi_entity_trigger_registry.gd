@@ -67,5 +67,6 @@ func clear() -> int:
 func get_total_tracked_count() -> int:
 	return maxi(0, _total_count)
 
+## 生成触发器 ID 与实体 ID 的唯一组合键
 static func _make_key(trigger_id: String, entity_id: String) -> String:
 	return "%s::%s" % [trigger_id, entity_id]

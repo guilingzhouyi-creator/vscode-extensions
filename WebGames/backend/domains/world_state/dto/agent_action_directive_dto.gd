@@ -32,6 +32,7 @@ func reset_state() -> void:
 	is_executable = true
 	blocked_reason = ""
 
+## 原位清空可写字典（遇到只读共享空字典时返回新的可写空字典）
 static func _reset_dict(target_dictionary: Dictionary) -> Dictionary:
 	if target_dictionary.is_read_only():
 		return {}

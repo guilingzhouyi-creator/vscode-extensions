@@ -39,7 +39,8 @@ static func get_discovery_roots(custom_roots: Array = []) -> Array[String]:
     var discovery_config: Dictionary = GameConfig.get_dict("domains.narrative_orchestration", "mod_discovery", {})
     var resolved_roots: Array[String] = []
 
-    if GameBootstrap.is_engineering_build():
+    # 工程版扫描 res://mods 开发目录，发行版限定可执行同级目录
+    if AssetPathResolver.is_engineering_build():
         var dev_root := String(discovery_config.get("packages_root", TIER0_MODS_DEV_PATH)).strip_edges()
         if not dev_root.is_empty():
             _append_unique_root(resolved_roots, dev_root)

@@ -3,7 +3,7 @@
 # 文件路径: res://backend/domains/physics_thermodynamics/combat_round_coordinator.gd
 # 架构定位: Domain Logic Component
 # 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 协调玩家操作轴、小回合轴与第三时间轴的三轴联动，判定小回合终点， 支持回合开局预排期离散事件与 0 手牌持续推演保活，防止时间轴中断。 配置由 config/domains/combat.json round_lifecycle 驱动，代码零硬编码。
+# 职责说明: 协调玩家操作轴、小回合轴与第三时间轴的三轴联动，判定小回合终点， 支持回合开局预排期离散事件与 0 手牌持续推演保活，防止时间轴中断。 配置由 config/domains/combat.json round_lifecycle 驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
@@ -88,6 +88,7 @@ func set_round_schedule(schedule: TimelineEventScheduleDTO) -> void:
 	is_round_concluded_state = false
 	last_round_end_reason = ""
 
+## 执行一次常规抽卡推入待发栏并记录脱敏发牌事件
 func _record_normal_draw(processed_events: Array[Dictionary], event_id: String, extra_fields: Dictionary) -> void:
 	var drawn_card := _draw_random_card_from_pool()
 	var queue_result: Dictionary = player_staging.enqueue_card(drawn_card) if player_staging else {}
@@ -101,9 +102,10 @@ func _record_normal_draw(processed_events: Array[Dictionary], event_id: String, 
 	resolved_client_events.append({
 		"kind": "NORMAL_DRAW",
 		"drawn": 1,
-		"public_message": "战场节拍触发：补充了行动手牌"
+		"public_message": GameConfig.resolve_i18n_text("protocol.gameplay.round_normal_draw")
 	})
 
+## 记录回内紧张脉冲事件并判定是否触发强制回合推进
 func _record_tension_pulse(processed_events: Array[Dictionary], event_id: String, payload: Dictionary, extra_fields: Dictionary) -> bool:
 	var tension_type: String = payload.get("tension_type", "PRESSURE_SURGE")
 	var entry := {
@@ -116,7 +118,7 @@ func _record_tension_pulse(processed_events: Array[Dictionary], event_id: String
 	resolved_client_events.append({
 		"kind": "TENSION_PULSE",
 		"tension_type": tension_type,
-		"public_message": "战场紧张度突变"
+		"public_message": GameConfig.resolve_i18n_text("protocol.gameplay.round_tension_pulse")
 	})
 	return tension_type == "FORCE_ROUND_ADVANCE"
 
@@ -166,7 +168,7 @@ func step_coordinator(
 						"kind": "ADD_DRAW",
 						"bonus_count": bonus_cards,
 						"drawn": bonus_cards,
-						"public_message": "战场增益触发：额外补充加发牌"
+						"public_message": GameConfig.resolve_i18n_text("protocol.gameplay.round_add_draw")
 					})
 				elif scheduled_point.event_kind == TimelineEventScheduleDTO.EventKind.TENSION_PULSE:
 					if _record_tension_pulse(processed_events, scheduled_point.point_id, scheduled_point.payload, empty_pulse_context):
@@ -228,8 +230,8 @@ func _transition_to_next_round(_reason: String) -> void:
 func _draw_random_card_from_pool() -> PhysicalVerbRegistry.CombatActionCardEntity:
 	var card := PhysicalVerbRegistry.CombatActionCardEntity.new()
 	_card_id_sequence += 1
-	card.card_id = "CARD_AUTO_%d" % _card_id_sequence
-	card.card_name = "动态发放行动卡"
+	card.card_id = "CARD_AUTO_" + str(_card_id_sequence)
+	card.card_name = GameConfig.resolve_i18n_text("protocol.gameplay.card_auto_name")
 	card.verb_type = "SLASH"
 	card.ap_cost = -2
 	card.base_potency = 20.0

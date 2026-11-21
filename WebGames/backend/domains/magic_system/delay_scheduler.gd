@@ -94,6 +94,7 @@ func release_fail_policy_name(trigger: MagicRuleTrigger) -> String:
 			return "CANCEL_AND_REFUND"
 	return "CANCEL"
 
+## 检查指定持有者是否存在待释放的同名魔法触发器
 func _has_pending_magic(holder_id: String, magic_reference: String) -> bool:
 	for trigger in _pending:
 		if trigger is MagicRuleTrigger \

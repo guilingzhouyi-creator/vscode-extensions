@@ -92,7 +92,7 @@ func trigger_reload(changed_node: String, reload_resolver: Callable = Callable()
 		"rollback_performed": false
 	}
 
-## 测试重置
+## 清空依赖 DAG 与缓存存储，重置单例以便测试重新装配
 static func reset_for_tests() -> void:
 	if _instance != null:
 		_instance._dependency_dag.clear()

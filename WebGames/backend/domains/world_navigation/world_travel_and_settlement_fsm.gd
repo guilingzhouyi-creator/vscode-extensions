@@ -24,7 +24,7 @@ static func execute_marching_step(
 	destination_node: WorldMapGraphNode,
 	distance_kilometers: float
 ) -> Dictionary:
-	# 0. 输入校验（）：失败返回确定错误码，不修改队伍状态（前四步任一失败都不扣口粮/移动）
+	# 0. 输入校验：任一项非法则返回确定错误码，不修改队伍状态（前四步失败均不扣口粮与移动状态）
 	if party == null or party.party_id.is_empty() or party.party_size <= 0:
 		return {"success": false, "code": "EMPTY_PARTY"}
 	if destination_node == null or destination_node.node_id.is_empty():

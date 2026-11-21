@@ -42,8 +42,7 @@ static func withdraw_from_treasury(
 			"error_message": _msg("treasury_permission_denied")
 		}
 
-	# L3（）：取款符号守卫（Inv-VD-2）——负金额此前恒通过余额比较，
-	# `-=` 负值等价凭空入账（绕过 DEPOSIT 权限/出纳审计语义），一律 INVALID_AMOUNT 拦截
+	# 取款符号守卫（Inv-VD-2）：负数取款等价于绕过 DEPOSIT 权限凭空入账，一律以 INVALID_AMOUNT 拦截
 	if amount_gold < 0 or amount_crystals < 0:
 		return {
 			"success": false,
@@ -91,5 +90,6 @@ static func set_diplomatic_stance(
 # 配置读取
 # ==============================================================================
 
+## 读取组织公会领域本地化提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("organization_guild", key)

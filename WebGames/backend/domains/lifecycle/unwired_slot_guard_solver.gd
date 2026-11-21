@@ -14,6 +14,7 @@ extends RefCounted
 const SENTINEL_CONFIG_TABLE: String = "infrastructure.lifecycle"
 const SENTINEL_CONFIG_PATH: String = "shutdown_hooks/unwired_slot_sentinel"
 
+## 从 lifecycle 配置读取未接线槽位哨兵字符串
 static func _get_unbound_sentinel() -> String:
 	return GameConfig.get_string(SENTINEL_CONFIG_TABLE, SENTINEL_CONFIG_PATH, "")
 

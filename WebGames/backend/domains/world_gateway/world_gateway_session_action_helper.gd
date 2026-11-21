@@ -48,6 +48,7 @@ static func handle_select_or_create_world(
     var target_mode: int = int(request_payload.get("target_mode", WorldGatewayModel.GameMode.SINGLE_PLAYER))
     var target_world_id := str(request_payload.get("world_id", ""))
     var target_slot_id := str(request_payload.get("slot_id", ""))
+    # 按需创建缺失单机世界档案并加载账号仓储
     if not target_world_id.is_empty() and bool(request_payload.get("create_if_missing", true)):
         var world_repository := WorldArchiveRepository.get_instance()
         if world_repository != null and not world_repository.has_world(target_world_id):
@@ -56,6 +57,7 @@ static func handle_select_or_create_world(
     if account_repository != null and not account_repository.is_loaded():
         account_repository.load_all()
     var account := account_repository.find_by_id(active_gateway.context.account_id) if account_repository != null else null
+    # 按账号已有槽位或默认新建槽位执行模式与世界选择
     var selection_result: Dictionary
     var custom_mods: Array = request_payload.get("custom_mods", []) if request_payload.get("custom_mods") is Array else []
     if account != null:
@@ -130,6 +132,9 @@ static func handle_exit_world_to_gateway(
     var scrub_result := active_gateway.exit_to_gateway()
     var is_scrub_succeeded := bool(scrub_result.get("success", false))
     if is_scrub_succeeded:
+        var lifecycle_fsm: Variant = GameLifecycleManager.get_instance()
+        if lifecycle_fsm != null and int(lifecycle_fsm.get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED:
+            GameLifecycleService.set_paused_state(false, "EXIT_WORLD_TO_GATEWAY")
         HumanControlLeaseManager.release_lease()
     return UnifiedProtocolFactory.create_response(
         request.request_id, is_scrub_succeeded, scrub_result,
@@ -145,6 +150,7 @@ static func handle_switch_gateway_mode(
     active_gateway: WorldGatewayFSM
 ) -> UnifiedResponseEnvelopeDTO:
     var new_mode: int = int(request_payload.get("target_mode", WorldGatewayModel.GameMode.SINGLE_PLAYER))
+    # 加载当前账号并组装目标模式的槽位状态列表
     var switch_account_repository := AccountRepository.get_instance()
     if switch_account_repository != null and not switch_account_repository.is_loaded():
         switch_account_repository.load_all()
@@ -155,6 +161,7 @@ static func handle_switch_gateway_mode(
         slots_argument = [{"slot_id": target_slot, "is_first_creation": true}]
     else:
         slots_argument = AccountSlotBindingSolver.to_gateway_slot_states(switch_account, str(request_payload.get("world_id", "")))
+    # 委托状态机执行模式切换并附加角色选择元数据
     var switch_mods: Array = request_payload.get("custom_mods", []) if request_payload.get("custom_mods") is Array else []
     var switch_result := active_gateway.switch_gateway_mode(
         new_mode, request_payload.get("canary_flags", {}), slots_argument,
@@ -168,6 +175,7 @@ static func handle_switch_gateway_mode(
     )
 
 
+## 向选档或切换模式响应附加角色创建需求与状态元数据
 static func _attach_character_selection_metadata(response_payload: Dictionary, active_gateway: WorldGatewayFSM) -> void:
     if not bool(response_payload.get("success", false)) or active_gateway == null or active_gateway.context == null:
         return

@@ -56,6 +56,7 @@ static func apply_save_data(domains_payload: Dictionary, consumers: Dictionary) 
 	var restored: Dictionary = {}
 	var missing: Array[String] = []
 	var skipped: Array[String] = []
+	# 按清单顺序逐域校验消费者回调并执行反序列化还原
 	for entry in _manifest_entries():
 		var domain_id: String = String(entry.get("id", ""))
 		if not domains_payload.has(domain_id):
@@ -124,8 +125,8 @@ static func _manifest_entries() -> Array:
 	return GameConfig.get_array("infrastructure.domains", "domains", [])
 
 
-## UID 单轨迁移判定器：只读递归扫描存档 payload 中实例物品 item_uid 的
-## 旧档前缀（LGC_ 等自定义或历史判定，脱离配置真源）计数。
+## 存档旧前缀 UID 审计器：只读递归扫描 payload 中实例物品 item_uid 的
+## 非配置自定义前缀（如 LGC_）残留数量并返回迁移完成标记。
 static func audit_legacy_uid(save_payload: Dictionary, custom_prefixes: Array = ["LGC_"]) -> Dictionary:
 	var prefixes: Array = custom_prefixes
 	var report: Dictionary = {"total_instances": 0, "legacy_uid_count": 0, "legacy_prefixes": prefixes, "legacy_samples": []}
@@ -133,12 +134,14 @@ static func audit_legacy_uid(save_payload: Dictionary, custom_prefixes: Array = 
 	report["migration_complete"] = int(report["legacy_uid_count"]) == 0
 	return report
 
+## 判断物品 UID 是否命中任一待迁移自定义前缀
 static func _has_legacy_prefix(uid: String, prefixes: Array) -> bool:
 	for prefix in prefixes:
 		if uid.begins_with(String(prefix)):
 			return true
 	return false
 
+## 统计单个物品字典的 UID 实例数并记录前 5 条命中样本
 static func _inspect_item_uid_entry(item_payload: Dictionary, prefixes: Array, report: Dictionary) -> void:
 	if not item_payload.has("item_uid"):
 		return
@@ -151,7 +154,7 @@ static func _inspect_item_uid_entry(item_payload: Dictionary, prefixes: Array, r
 	if samples.size() < 5:
 		samples.append(uid)
 
-## 递归扫描：含 item_uid 键的字典计一实例；前缀命中计一 legacy（样本截前 5 条）
+## 递归扫描：含 item_uid 键的字典计一实例；前缀命中计一条旧前缀（样本截前 5 条）
 static func _scan_uid_node(node: Variant, prefixes: Array, report: Dictionary) -> void:
 	if node is Dictionary:
 		var node_payload: Dictionary = node

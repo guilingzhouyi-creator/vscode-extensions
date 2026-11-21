@@ -107,7 +107,7 @@ static func mark_dirty(domain_id: String) -> void:
 static func is_dirty(domain_id: String) -> bool:
 	return _dirty_domains.get(domain_id, false)
 
-## 清除脏标记
+## 清除指定域或全部域的脏数据标记
 static func clear_dirty(domain_id: String = "") -> void:
 	if domain_id.is_empty():
 		_dirty_domains.clear()
@@ -232,13 +232,13 @@ static func flush_dirty(slot_name: String = "quicksave_dirty") -> Dictionary:
 
 	var save_operation_result := save_game(slot_name, { "data": merged_domains_payload })
 	save_operation_result["written"] = dirty_ids.size()
-	# 写盘成功后才清除脏标记（评审收敛 L2）：失败时保留脏域，供下次 flush 重试，
-	# 避免介质错误/空壳判定等场景下增量更新静默丢失且不再重试
+	# 写盘成功后才清除脏标记：失败时保留脏域以便下次 flush 重试，
+	# 防止介质写入失败时增量更新丢失且不再重试
 	if bool(save_operation_result.get("success", false)):
 		clear_dirty()
 	return save_operation_result
 
-## 测试重置
+## 清空域契约注册表、脏域集合与基线缓存，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_domain_contracts.clear()
 	_dirty_domains.clear()

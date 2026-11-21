@@ -51,6 +51,7 @@ static func should_bypass_remote_authority(mode: int) -> bool:
 
 ## 评估指定模式的完整能力配置画像
 static func evaluate_mode_capabilities(mode: int) -> Dictionary:
+	# 单机模式启用本地权威与零延迟快道，联机模式标记为存根预留
 	if mode == MODE_SINGLE_PLAYER:
 		return {
 			"mode": mode,
@@ -76,6 +77,7 @@ static func evaluate_mode_capabilities(mode: int) -> Dictionary:
 			"stub_reserved": true,
 		}
 
+	# 未知模式关闭所有运行能力标记
 	return {
 		"mode": mode,
 		"mode_name": "UNKNOWN",
@@ -92,8 +94,9 @@ static func evaluate_mode_capabilities(mode: int) -> Dictionary:
 # 四、权威同步调度与快速失败阻断
 # ==============================================================================
 
-## 执行权威同步分发裁定：单机秒级放行，联机快速失败
+## 执行权威同步分发裁定：单机模式立即放行，联机模式快速失败
 static func dispatch_authority_sync(mode: int, payload: Dictionary) -> Dictionary:
+	# 单机模式立即放行，联机与未知模式按错误码快速失败
 	if mode == MODE_SINGLE_PLAYER:
 		return {
 			"success": true,
@@ -108,7 +111,7 @@ static func dispatch_authority_sync(mode: int, payload: Dictionary) -> Dictionar
 			"verified": false,
 			"mode": mode,
 			"error_code": ERR_MULTIPLAYER_STUB_RESERVED,
-			"message": "首个发行体验版联机功能仅占位，严禁占用网络热路径",
+			"message": GameConfig.resolve_i18n_text("protocol.gateway.multiplayer_reserved"),
 		}
 
 	return {
@@ -116,5 +119,5 @@ static func dispatch_authority_sync(mode: int, payload: Dictionary) -> Dictionar
 		"verified": false,
 		"mode": mode,
 		"error_code": ERR_UNSUPPORTED_GAME_MODE,
-		"message": "未知游戏模式: %d" % mode,
+		"message": GameConfig.resolve_i18n_text("protocol.gateway.unknown_mode", {"mode": mode}),
 	}

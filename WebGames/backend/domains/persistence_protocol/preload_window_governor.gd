@@ -70,6 +70,6 @@ func get_summary() -> Dictionary:
 		"radius": _window_radius
 	}
 
-## 测试重置
+## 重置预加载滑动窗口控制器单例，恢复测试初始状态
 static func reset_for_tests() -> void:
 	_instance = null

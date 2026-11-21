@@ -26,6 +26,7 @@ static func evaluate_save_readiness(
 	is_in_critical_narrative: bool,
 	is_world_quarantined: bool = false
 ) -> Dictionary:
+	# 1. 战斗中禁止保存与退回网关
 	if is_in_combat:
 		return {
 			"allowed": false,
@@ -36,6 +37,7 @@ static func evaluate_save_readiness(
 			"error_code": ERR_CANNOT_SAVE_IN_COMBAT,
 			"reason_narrative_key": "errors.save_blocked_combat"
 		}
+	# 2. 关键叙事/过场演进期间与角色阵亡隔离态阻断存档
 	if is_in_critical_narrative:
 		return {
 			"allowed": false,

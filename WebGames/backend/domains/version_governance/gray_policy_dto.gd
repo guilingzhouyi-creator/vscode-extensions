@@ -21,7 +21,7 @@ var target_regions: Array[String] = [] # 允许的地域标识 (如 ["CN_EAST", 
 var target_device_tiers: Array[String] = [] # 允许的设备等级 (如 ["LOW", "MID", "HIGH"])
 var explicit_user_whitelist: Array[String] = [] # 强行白名单用户 ID (100% 命中)
 var explicit_user_blacklist: Array[String] = [] # 强行黑名单用户 ID (100% 拒绝)
-var is_active: bool = true # 策略启用状态 (支持秒级关闭)
+var is_active: bool = true # 策略启用状态（支持即时停用）
 var rollback_version: String = "" # 熔断时的应急回退基线版本
 
 ## 检查是否命中强制白名单

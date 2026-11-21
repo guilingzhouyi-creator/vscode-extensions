@@ -31,7 +31,7 @@ enum State {
 var current_state: int = State.DISCOVERED
 var current_version: String = "1.0.0"
 
-## 状态跃迁控制 (非法跃迁直接告警阻断；经 ErrorReporter 统一通道，不依赖旧版 EventBus)
+## 状态跃迁控制：非法跃迁经 ErrorReporter 通道输出告警并阻断
 func transition_to(new_state: int) -> bool:
 	if _is_valid_transition(current_state, new_state):
 		current_state = new_state
@@ -40,9 +40,13 @@ func transition_to(new_state: int) -> bool:
 		"current_state": current_state,
 		"target_state": new_state,
 		"version": current_version
-	}, "【VersionStateMachine】非法状态跃迁：无法从 %d 跃迁至 %d" % [current_state, new_state])
+	}, GameConfig.resolve_i18n_text("protocol.governance.illegal_state_transition", {
+		"from_state": current_state,
+		"to_state": new_state
+	}))
 	return false
 
+## 校验版本补丁包状态跃迁是否符合正向前进与受控恢复规则
 func _is_valid_transition(from_state: int, to_state: int) -> bool:
 	# 异常状态允许从任何在途状态跃迁入
 	if to_state in [State.FAILED, State.REJECTED, State.REVOKED, State.ROLLED_BACK]:
