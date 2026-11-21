@@ -42,6 +42,63 @@ use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 
+fn extract_token_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        })
+}
+
+fn assert_cherry_pick_branch_allowed(
+    view: &RepoView,
+    effective_branch: Option<&str>,
+    op: &str,
+    args: &[String],
+) {
+    let floor = fg_gate::BranchGovernanceFloor::resolve(view.git_dir());
+    if let Err(err) = fg_gate::BranchGuard::assert_vault_healthy(&floor) {
+        reject(CliTag::AUTHORITY_BREACH, err.to_string());
+    }
+    let Some(branch_name) = effective_branch else {
+        return;
+    };
+    let full_ref = if branch_name.starts_with("refs/") {
+        branch_name.to_string()
+    } else {
+        format!("refs/heads/{branch_name}")
+    };
+    let human_authorized =
+        fg_gate::authority::verify_human_authority(view.git_dir(), extract_token_arg(args)).is_ok();
+    if let Err(err) =
+        fg_gate::BranchGuard::check_ref_mutation(&floor, &full_ref, false, human_authorized)
+    {
+        reject(CliTag::AUTHORITY_BREACH, err.to_string());
+    }
+    if floor.tier == fg_core::models::BranchEnforcementTier::Strict && !human_authorized {
+        let parsed =
+            match fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec, true) {
+                Ok(parsed) => parsed,
+                Err(err) => reject(CliTag::AUTHORITY_BREACH, err.to_string()),
+            };
+        let actor = fg_gate::ActorIdentity::agent(fg_gate::AgentPushContext {
+            agent_uid: format!("taxis-{op}"),
+            cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+            role: "worker".into(),
+            is_force_push: false,
+        });
+        if let Err(err) = fg_gate::PreReceiveGuard::assert_actor_authorized(
+            &parsed,
+            &actor,
+            &fractal_git::TaxisPolicy::rust_strict(),
+        ) {
+            reject(CliTag::AUTHORITY_BREACH, err.to_string());
+        }
+    }
+}
+
 /// Direction and reporting parameters for a single-commit delta transplant (`cherry-pick` or `revert`).
 pub(crate) struct DeltaTransplantSpec {
     pub operation: &'static str,
@@ -93,6 +150,7 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
         .ok()
         .flatten()
         .map(|(branch_name, _)| branch_name);
+    assert_cherry_pick_branch_allowed(&view, effective_branch.as_deref(), op, &ctx.args);
 
     let (base_commit, theirs_commit) = if spec.invert_delta {
         (target_oid, parent_oid)

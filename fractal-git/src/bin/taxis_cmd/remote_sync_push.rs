@@ -14,10 +14,15 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use fg_core::models::Oid;
+use fg_core::models::{BranchEnforcementTier, Oid};
 use fg_core::traits::RefStore;
+use fg_gate::authority::verify_human_authority;
+use fg_gate::{
+    ActorIdentity, AgentPushContext, BranchGovernanceFloor, BranchGuard, PreReceiveGuard,
+};
 use fg_topology::refs::{DiskRefStore, FractalRef};
 use fractal_git::constants::cli::CliTag;
+use fractal_git::TaxisPolicy;
 use serde_json::json;
 
 use super::commit_walk::parse_commit_record;
@@ -72,8 +77,13 @@ pub fn sync_local_repository_push(params: &LocalPushParams<'_>) {
         );
     }
 
-    let results =
-        apply_remote_ref_updates(&view, params.dest_git_dir, params.remote_target, &updates);
+    let results = apply_remote_ref_updates(
+        params.ctx,
+        &view,
+        params.dest_git_dir,
+        params.remote_target,
+        &updates,
+    );
     report_push_outcome(params, head_oid, &results);
 }
 
@@ -203,12 +213,88 @@ fn derive_cell_ref(effective_ref: &str, branch: &str) -> String {
     )
 }
 
+fn extract_token_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        })
+}
+
+fn check_remote_push_governance(
+    dest_floor: &BranchGovernanceFloor,
+    dst_ref: &str,
+    existing: Option<Oid>,
+    new_oid: Oid,
+    force: bool,
+    human_authorized: bool,
+) -> Result<(), String> {
+    BranchGuard::check_ref_mutation(dest_floor, dst_ref, false, human_authorized)
+        .map_err(|err| err.to_string())?;
+
+    let agent_actor = ActorIdentity::agent(AgentPushContext {
+        agent_uid: "taxis-push".into(),
+        cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+        role: "worker".into(),
+        is_force_push: false,
+    });
+
+    if force && existing.is_some_and(|old| old != new_oid) {
+        let force_ref = FractalRef::parse(dst_ref).or_else(|| {
+            dst_ref
+                .strip_prefix("refs/heads/")
+                .map(|branch| FractalRef::SystemTrunk {
+                    branch: branch.to_string(),
+                })
+        });
+        if let Some(ref fref) = force_ref {
+            let force_actor = if human_authorized {
+                ActorIdentity::human("human", "human@local", "verified")
+            } else {
+                ActorIdentity::agent(AgentPushContext {
+                    agent_uid: "taxis-push".into(),
+                    cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+                    role: "worker".into(),
+                    is_force_push: true,
+                })
+            };
+            PreReceiveGuard::assert_force_push_allowed(fref, &force_actor)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+
+    if dest_floor.tier == BranchEnforcementTier::Strict && !human_authorized {
+        let parsed = FractalRef::from_git_ref_checked(dst_ref, &dest_floor.spec, true)
+            .map_err(|err| err.to_string())?;
+        PreReceiveGuard::assert_actor_authorized(
+            &parsed,
+            &agent_actor,
+            &TaxisPolicy::rust_strict(),
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 fn apply_remote_ref_updates(
+    ctx: &CliContext,
     view: &RepoView,
     dest_git_dir: &Path,
     remote_target: &str,
     updates: &[(String, Oid, bool)],
 ) -> Vec<(String, Result<(), String>)> {
+    let dest_floor = BranchGovernanceFloor::resolve(dest_git_dir);
+    if let Err(vault_err) = BranchGuard::assert_vault_healthy(&dest_floor) {
+        return updates
+            .iter()
+            .map(|(dst_ref, _, _)| (dst_ref.clone(), Err(vault_err.to_string())))
+            .collect();
+    }
+    let token_arg = extract_token_arg(&ctx.args);
+    let human_authorized = verify_human_authority(dest_git_dir, token_arg).is_ok()
+        || verify_human_authority(view.git_dir(), token_arg).is_ok();
     let dest_store = DiskRefStore::new(dest_git_dir);
     let mut results = Vec::with_capacity(updates.len());
     for (dst_ref, new_oid, force) in updates {
@@ -219,6 +305,17 @@ fn apply_remote_ref_updates(
                 continue;
             }
         };
+        if let Err(gov_err) = check_remote_push_governance(
+            &dest_floor,
+            dst_ref,
+            existing,
+            *new_oid,
+            *force,
+            human_authorized,
+        ) {
+            results.push((dst_ref.clone(), Err(gov_err)));
+            continue;
+        }
         if let Some(fractal_ref) = FractalRef::parse(dst_ref) {
             if let Err(policy_err) =
                 fractal_ref.verify_telemetry_update_policy(existing, Some(*new_oid), *force)

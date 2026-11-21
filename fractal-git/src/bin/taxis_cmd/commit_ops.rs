@@ -34,16 +34,23 @@ use super::operation::{record_head_operation, HeadOperationSpec};
 /// Path handed to the tree builder when the caller supplies no `--file` flag.
 pub(crate) const DEFAULT_COMMIT_FILE: &str = "README.md";
 
-/// Opens the commit WAL journal and appends a `BeginTx` entry if available.
+/// Opens the commit WAL journal and appends a `BeginTx` entry, failing closed on I/O error.
 pub(crate) fn open_and_begin_commit_wal(git_dir: &Path, tx_id: &str) -> Option<WalJournal> {
-    let wal = WalJournal::open(git_dir.join("journal/commit.wal")).ok();
-    if let Some(ref w) = wal {
-        let _ = w.append(&WalRecord::BeginTx {
-            tx_id: tx_id.to_string(),
-            timestamp_ms: current_unix_seconds() as i64 * 1000,
-        });
+    let wal_path = git_dir.join("journal/commit.wal");
+    let wal = match WalJournal::open(&wal_path) {
+        Ok(journal) => journal,
+        Err(err) => reject(
+            CliTag::ERROR,
+            format!("open commit WAL '{}': {err}", wal_path.display()),
+        ),
+    };
+    if let Err(err) = wal.append(&WalRecord::BeginTx {
+        tx_id: tx_id.to_string(),
+        timestamp_ms: current_unix_seconds() as i64 * 1000,
+    }) {
+        reject(CliTag::ERROR, format!("append WAL BeginTx: {err}"));
     }
-    wal
+    Some(wal)
 }
 
 /// Synchronizes `.taxis/index`, native container `doc.indx`/`doc.refs`, and WAL records.
@@ -60,15 +67,29 @@ pub(crate) fn sync_committed_index_and_container(
     let used_direct_index = declared_files.is_empty() && index_file.is_file();
 
     let mut index_entry_map = std::collections::BTreeMap::new();
-    if let Ok(existing_index) = fg_index::GitIndex::load(&index_file) {
-        for entry in existing_index.entries() {
-            index_entry_map.insert(entry.path.clone(), entry.clone());
+    if index_file.is_file() {
+        match fg_index::GitIndex::load(&index_file) {
+            Ok(existing_index) => {
+                for entry in existing_index.entries() {
+                    index_entry_map.insert(entry.path.clone(), entry.clone());
+                }
+            }
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!("load index '{}': {err}", index_file.display()),
+            ),
         }
     }
 
     let container_path = fg_native::container_path(&ctx.git_dir);
     let native_doc = if container_path.is_file() {
-        RepoDocument::load(&container_path).ok()
+        match RepoDocument::load(&container_path) {
+            Ok(doc) => Some(doc),
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!("load container '{}': {err}", container_path.display()),
+            ),
+        }
     } else {
         None
     };
@@ -84,47 +105,67 @@ pub(crate) fn sync_committed_index_and_container(
             (&mut index_entry_map, &mut native_indx),
         );
         let final_index_entries: Vec<IndexEntry> = index_entry_map.into_values().collect();
-        let _ = write_dirc_v2(&index_file, &final_index_entries);
+        if let Err(err) = write_dirc_v2(&index_file, &final_index_entries) {
+            reject(
+                CliTag::ERROR,
+                format!("write index '{}': {err}", index_file.display()),
+            );
+        }
     }
 
     if let Some(w) = wal {
-        let _ = w.append(&WalRecord::UpdateRef {
+        if let Err(err) = w.append(&WalRecord::UpdateRef {
             tx_id: tx_id.to_string(),
             git_ref: target_ref.to_git_ref(),
             new_oid: commit_oid,
-        });
+        }) {
+            reject(CliTag::ERROR, format!("append WAL UpdateRef: {err}"));
+        }
     }
 
     if let Some(mut doc) = native_doc {
         let target_git_ref = target_ref.to_git_ref();
-        let _ = doc.refs.upsert(RefRecord {
+        if let Err(err) = doc.refs.upsert(RefRecord {
             name: target_git_ref.clone(),
             oid: commit_oid,
             peeled: None,
-        });
+        }) {
+            reject(CliTag::ERROR, format!("upsert container target ref: {err}"));
+        }
         if find_arg_value(&ctx.args, &["--target"]).is_none() {
             if let Ok(fg_topology::HeadState::Symbolic { name, .. }) =
                 DiskRefStore::new(&ctx.git_dir).head()
             {
                 if name != target_git_ref && !super::commit::is_protected_trunk(&name) {
-                    let _ = doc.refs.upsert(RefRecord {
+                    if let Err(err) = doc.refs.upsert(RefRecord {
                         name,
                         oid: commit_oid,
                         peeled: None,
-                    });
+                    }) {
+                        reject(CliTag::ERROR, format!("upsert container branch ref: {err}"));
+                    }
                 }
             }
         }
         doc.indx = native_indx;
-        let _ = doc.save_atomic(&container_path);
+        if let Err(err) = doc.save_atomic(&container_path) {
+            reject(
+                CliTag::ERROR,
+                format!("save container '{}': {err}", container_path.display()),
+            );
+        }
     }
 
     if let Some(w) = wal {
-        let _ = w.append(&WalRecord::CommitTx {
+        if let Err(err) = w.append(&WalRecord::CommitTx {
             tx_id: tx_id.to_string(),
             commit_oid,
-        });
-        let _ = w.checkpoint();
+        }) {
+            reject(CliTag::ERROR, format!("append WAL CommitTx: {err}"));
+        }
+        if let Err(err) = w.checkpoint() {
+            reject(CliTag::ERROR, format!("checkpoint commit WAL: {err}"));
+        }
     }
 }
 
@@ -148,11 +189,13 @@ pub(crate) fn upsert_staged_entries_after_commit(
         let mode = modes.get(i).copied().unwrap_or(FileMode::RegularFile);
 
         if let Some(w) = wal {
-            let _ = w.append(&WalRecord::StageFile {
+            if let Err(err) = w.append(&WalRecord::StageFile {
                 tx_id: tx_id.to_string(),
                 path: path.clone(),
                 oid: blob_oid,
-            });
+            }) {
+                reject(CliTag::ERROR, format!("append WAL StageFile: {err}"));
+            }
         }
 
         index_entry_map.insert(
@@ -170,7 +213,7 @@ pub(crate) fn upsert_staged_entries_after_commit(
                 intent_to_add: false,
             },
         );
-        let _ = native_indx.upsert(NativeIndexEntry {
+        if let Err(err) = native_indx.upsert(NativeIndexEntry {
             path: path.clone(),
             mode,
             oid: blob_oid,
@@ -187,7 +230,12 @@ pub(crate) fn upsert_staged_entries_after_commit(
                 gid: 0,
             },
             flags: 0,
-        });
+        }) {
+            reject(
+                CliTag::ERROR,
+                format!("upsert native index entry '{path}': {err}"),
+            );
+        }
     }
 }
 
@@ -196,12 +244,17 @@ pub(crate) fn advance_head_after_commit(git_dir: &Path, target_ref: &FractalRef,
     let ref_store = DiskRefStore::new(git_dir);
     match ref_store.head() {
         Ok(fg_topology::HeadState::Absent) => {
-            let _ = ref_store.update_head_symbolic(&target_ref.to_git_ref());
+            if let Err(err) = ref_store.update_head_symbolic(&target_ref.to_git_ref()) {
+                reject(CliTag::ERROR, format!("initialize symbolic HEAD: {err}"));
+            }
         }
         Ok(fg_topology::HeadState::Detached(_)) => {
-            let _ = ref_store.update_head_detached(commit_oid);
+            if let Err(err) = ref_store.update_head_detached(commit_oid) {
+                reject(CliTag::ERROR, format!("advance detached HEAD: {err}"));
+            }
         }
-        _ => {}
+        Err(err) => reject(CliTag::ERROR, format!("read HEAD state: {err}")),
+        Ok(fg_topology::HeadState::Symbolic { .. }) => {}
     }
 }
 
@@ -357,7 +410,10 @@ pub(crate) fn verify_project_lease_authorization(git_dir: &Path, staged_files: &
 
     let cache = match store.load_or_discover(Some(work_root), now_secs) {
         Ok(loaded_cache) => loaded_cache,
-        Err(_) => return,
+        Err(err) => reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("project lease store unavailable or corrupted: {err}"),
+        ),
     };
 
     let files_to_check: Vec<&str> = if staged_files.is_empty() {
@@ -390,7 +446,10 @@ pub(crate) fn touch_affected_project_leases(git_dir: &Path, staged_files: &[Stri
 
     let cache = match store.load_or_discover(Some(work_root), now_secs) {
         Ok(loaded_cache) => loaded_cache,
-        Err(_) => return,
+        Err(err) => reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("project lease store unavailable or corrupted: {err}"),
+        ),
     };
 
     let files_to_check: Vec<&str> = if staged_files.is_empty() {

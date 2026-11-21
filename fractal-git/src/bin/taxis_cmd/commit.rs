@@ -16,8 +16,11 @@
 use std::fs;
 use std::path::Path;
 
-use fg_core::models::{current_unix_seconds, AuthoritySecret, FileMode, IndexStage, Oid};
-use fg_gate::authority::resolve_authority_secret;
+use fg_core::models::{
+    current_unix_seconds, AuthoritySecret, BranchEnforcementTier, FileMode, IndexStage, Oid,
+};
+use fg_core::OdbStore;
+use fg_gate::authority::verify_human_authority;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::RepoDocument;
 use fg_object::borrowed::GitCommitRef;
@@ -68,7 +71,7 @@ pub fn handle_commit(ctx: &CliContext) {
     let actor = authorize_commit_actor(
         ctx,
         (git_native_default, cell_id, agent_id),
-        (&target_ref, &mut policy),
+        (&target_ref, &mut policy, &branch_floor),
     );
     let amend_state = if flags.amend {
         Some(load_amend_state(ctx, &target_ref))
@@ -113,26 +116,45 @@ pub fn handle_commit(ctx: &CliContext) {
     let source_ref =
         resolve_active_head_ref(&ctx.git_dir).unwrap_or_else(|| target_ref.to_git_ref());
 
-    // Order matters. The built-in `fgt-hook-commit-governance` pipeline hook parses and verifies
-    // the message itself, so it must receive a message that is about to be accepted — not the raw
-    // input before the gate ran. Validating first also means a rejected message never reaches the
-    // external hook chain, which is what an author expects: nothing runs for a commit that cannot
-    // exist.
-    let initial_witness = verify_commit_governance(&message, &policy, &staged_files, &work_root);
-    fg_core::diag_debug!(
-        "commit",
-        "pre-hook witness type={} scope={:?}",
-        initial_witness.commit_type,
-        initial_witness.scope
-    );
-    super::git_hooks::assert_pipeline_approved(
-        &source_ref,
-        &target_ref.to_git_ref(),
-        &actor,
-        &policy,
-        &staged_files,
-        &message,
-    );
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    let strict_vault = branch_floor.tier == BranchEnforcementTier::Strict;
+    if flags.no_verify && strict_vault && verify_human_authority(&ctx.git_dir, token_arg).is_err() {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            "--no-verify is forbidden under Strict policy vault without verified human authority",
+        );
+    }
+
+    // Order matters: check an explicit `--bypass-message-guard` grant BEFORE running commit
+    // message validation so deliberate audited bypasses skip message rejection cleanly while
+    // still running the remaining pipeline checks and recording a durable telemetry audit ref.
+    let pre_bypass = resolve_bypass_grant(&ctx.args, git_native_default, &message);
+    let initial_witness = if pre_bypass.is_none() {
+        let initial = verify_commit_governance(&message, &policy, &staged_files, &work_root);
+        fg_core::diag_debug!(
+            "commit",
+            "pre-hook witness type={} scope={:?}",
+            initial.commit_type,
+            initial.scope
+        );
+        Some(initial)
+    } else {
+        None
+    };
+    let pipeline_ctx = fg_gate::HookContext {
+        tier: fg_gate::HookTier::SubToCard,
+        source_ref: &source_ref,
+        target_ref: &target_ref.to_git_ref(),
+        actor: &actor,
+        policy: &policy,
+        staged_files: &staged_files,
+        commit_message: if pre_bypass.is_some() {
+            None
+        } else {
+            Some(&message)
+        },
+    };
+    super::git_hooks::assert_pipeline_context_approved(&pipeline_ctx);
 
     // The witness must describe the message that is actually written, not only the one that entered
     // the hook chain: `prepare-commit-msg` and `commit-msg` may rewrite the text, so a witness
@@ -153,7 +175,9 @@ pub fn handle_commit(ctx: &CliContext) {
             record_bypass_audit(grant, &policy, &final_message);
             unvalidated_witness(&final_message, &policy)
         }
-        None if final_message == message => initial_witness,
+        None if final_message == message => initial_witness.unwrap_or_else(|| {
+            verify_commit_governance(&final_message, &policy, &staged_files, &work_root)
+        }),
         None => verify_commit_governance(&final_message, &policy, &staged_files, &work_root),
     };
     fg_core::diag_debug!(
@@ -175,6 +199,15 @@ pub fn handle_commit(ctx: &CliContext) {
         (agent_id, cell_id, flags.reset_author),
         (&target_ref, amend_state.as_ref()),
     );
+    if let Some(ref grant) = bypass {
+        persist_commit_bypass_audit_ref(
+            &ctx.git_dir,
+            materialized.commit_oid,
+            grant,
+            &policy,
+            &final_message,
+        );
+    }
 
     let sync_ctx = strip_message_file_flags(ctx);
     sync_committed_index_and_container(
@@ -192,7 +225,9 @@ pub fn handle_commit(ctx: &CliContext) {
         .is_some_and(|state| state.detached_head)
     {
         let ref_store = DiskRefStore::new(&ctx.git_dir);
-        let _ = ref_store.update_head_detached(&materialized.commit_oid);
+        if let Err(err) = ref_store.update_head_detached(&materialized.commit_oid) {
+            fail_io("advance detached HEAD", err);
+        }
     } else {
         advance_head_after_commit(&ctx.git_dir, &target_ref, &materialized.commit_oid);
     }
@@ -237,7 +272,8 @@ fn resolve_commit_coordinates(
         Ok(coords) => coords,
         Err(coord_err) => {
             // Allow verified human authority seed commits on Tier 0/1 trunks without a cell branch.
-            let is_authorized_human = resolve_authority_secret(&ctx.git_dir).is_ok();
+            let token_arg = find_arg_value(&ctx.args, &["--token"]);
+            let is_authorized_human = verify_human_authority(&ctx.git_dir, token_arg).is_ok();
             let head_branch = super::fractal_context::resolve_head_short_branch(&ctx.git_dir);
             let on_trunk = matches!(
                 head_branch.as_deref().and_then(FractalRef::parse),
@@ -308,6 +344,16 @@ fn resolve_commit_target_and_policy(
     let target_ref = match FractalRef::parse(&target_ref_str) {
         Some(fref) => fref,
         None => {
+            if branch_floor.tier == BranchEnforcementTier::Strict
+                && verify_human_authority(&ctx.git_dir, find_arg_value(&ctx.args, &["--token"]))
+                    .is_err()
+            {
+                if let Err(err) =
+                    FractalRef::from_git_ref_checked(&target_ref_str, &branch_floor.spec, true)
+                {
+                    reject(CliTag::VERIFY_FAIL, format!("{err}"));
+                }
+            }
             if let Some(branch) = target_ref_str.strip_prefix("refs/heads/") {
                 FractalRef::SystemTrunk {
                     branch: branch.to_string(),
@@ -319,6 +365,18 @@ fn resolve_commit_target_and_policy(
             }
         }
     };
+    if explicit_target.is_some() {
+        let human_authorized =
+            verify_human_authority(&ctx.git_dir, find_arg_value(&ctx.args, &["--token"])).is_ok();
+        if let Err(err) = fg_gate::BranchGuard::check_ref_mutation(
+            branch_floor,
+            &target_ref_str,
+            false,
+            human_authorized,
+        ) {
+            reject(CliTag::AUTHORITY_BREACH, format!("{err}"));
+        }
+    }
 
     (git_native_default, target_ref, policy)
 }
@@ -327,15 +385,19 @@ fn resolve_commit_target_and_policy(
 fn authorize_commit_actor(
     ctx: &CliContext,
     actor_meta: (bool, &str, &str),
-    target_and_policy: (&FractalRef, &mut TaxisPolicy),
+    target_and_policy: (
+        &FractalRef,
+        &mut TaxisPolicy,
+        &fg_gate::BranchGovernanceFloor,
+    ),
 ) -> ActorIdentity {
     let (git_native_default, cell_id, agent_id) = actor_meta;
-    let (target_ref, policy) = target_and_policy;
+    let (target_ref, policy, branch_floor) = target_and_policy;
     let human_author = find_arg_value(&ctx.args, &["--human"]).map(String::from);
     let auth_token = find_arg_value(&ctx.args, &["--token"]).map(String::from);
 
     let authority_secret = human_author.as_deref().map(|_| {
-        resolve_authority_secret(&ctx.git_dir)
+        verify_human_authority(&ctx.git_dir, auth_token.as_deref())
             .unwrap_or_else(|secret_err| reject(CliTag::AUTHORITY_BREACH, format!("{secret_err}")))
     });
     if let Some(secret) = authority_secret.as_ref() {
@@ -354,7 +416,22 @@ fn authorize_commit_actor(
         )
     };
 
-    if let Err(auth_err) = PreReceiveGuard::assert_actor_authorized(target_ref, &actor, policy) {
+    // Under `init --dev` (`Native` branch floor), non-trunk `refs/heads/<feature>` branches remain
+    // editable without a Strict 5-tier rename while still verifying cell-level policy against CellMain.
+    let dev_feature_cell_ref;
+    let guard_ref = if branch_floor.tier != BranchEnforcementTier::Strict
+        && matches!(target_ref, FractalRef::SystemTrunk { .. })
+        && !is_protected_trunk(&target_ref.to_git_ref())
+    {
+        dev_feature_cell_ref = FractalRef::CellMain {
+            cell_id: cell_id.into(),
+        };
+        &dev_feature_cell_ref
+    } else {
+        target_ref
+    };
+
+    if let Err(auth_err) = PreReceiveGuard::assert_actor_authorized(guard_ref, &actor, policy) {
         reject(
             CliTag::AUTHORITY_BREACH,
             format!(
@@ -538,6 +615,43 @@ fn resolve_bypass_grant(
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>(),
     })
+}
+
+/// Writes a durable blob receipt and telemetry ref `refs/fractal/telemetry/commit-bypass/<oid>`.
+fn persist_commit_bypass_audit_ref(
+    git_dir: &Path,
+    commit_oid: Oid,
+    grant: &BypassGrant,
+    policy: &TaxisPolicy,
+    message: &str,
+) {
+    let payload = serde_json::json!({
+        "rule": fg_core::constants::rules::RULE_FGT_MSG_011,
+        "commit": commit_oid.to_hex(),
+        "policy": policy.name,
+        "tier": policy.enforcement_tier(),
+        "reason": grant.reason,
+        "message_digest": grant.message_digest,
+        "message_chars": message.chars().count(),
+        "recorded_at": current_unix_seconds(),
+    });
+    let serialized = match serde_json::to_vec_pretty(&payload) {
+        Ok(bytes) => bytes,
+        Err(err) => reject(
+            CliTag::ERROR,
+            format!("serialize commit bypass audit receipt: {err}"),
+        ),
+    };
+    let odb = LooseOdb::new(git_dir);
+    let receipt_oid = match odb.write_object("blob", &serialized) {
+        Ok(oid) => oid,
+        Err(err) => fail_io("write commit bypass audit blob", err),
+    };
+    let audit_ref = FractalRef::CommitBypassAudit { commit_oid }.to_git_ref();
+    let ref_store = DiskRefStore::new(git_dir);
+    if let Err(err) = ref_store.update_ref(&audit_ref, &receipt_oid, Some(&Oid::ZERO)) {
+        fail_io("write commit bypass audit ref", err);
+    }
 }
 
 /// Appends the bypass decision to the telemetry audit ledger.
@@ -836,7 +950,9 @@ fn materialize_staged_files(
     {
         if let Some(ref head_ref) = active_head {
             if let Ok(Some(trunk_oid)) = ref_store.get_ref(head_ref) {
-                let _ = ref_store.update_ref(&target_ref_name, &trunk_oid, None);
+                if let Err(seed_err) = ref_store.update_ref(&target_ref_name, &trunk_oid, None) {
+                    fail_io("seed cell ref from active HEAD", seed_err);
+                }
             }
         }
     }
@@ -946,7 +1062,11 @@ fn materialize_staged_files(
     if find_arg_value(&ctx.args, &["--target"]).is_none() {
         if let Some(ref head_ref) = active_head {
             if head_ref != &target_ref_name && !is_protected_trunk(head_ref) {
-                let _ = ref_store.update_ref(head_ref, &materialized.commit_oid, None);
+                if let Err(update_err) =
+                    ref_store.update_ref(head_ref, &materialized.commit_oid, None)
+                {
+                    fail_io("sync active branch reference", update_err);
+                }
             }
         }
     }

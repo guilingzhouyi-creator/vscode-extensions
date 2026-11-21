@@ -78,10 +78,12 @@ pub fn handle_reset(ctx: &CliContext) {
         .flatten()
         .map(|(branch_name, _)| branch_name);
 
+    let token_arg = extract_token_arg(&ctx.args);
     assert_reset_trunk_allowed(
         &view,
         effective_branch.as_deref(),
         (target_commit, opts.force),
+        token_arg,
     );
 
     // Git records the position it is leaving in ORIG_HEAD before it moves HEAD.
@@ -176,32 +178,66 @@ fn prepare_reset_trees(
     (target_files, current_files)
 }
 
-/// Protects trunk branches from non-forced history rewrites in Taxis-governed repositories.
+fn extract_token_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        })
+}
+
+fn is_protected_trunk_for_reset(branch: &str) -> bool {
+    let short = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    if matches!(short, "main" | "master" | "trunk" | "integration") {
+        return true;
+    }
+    if branch == fg_core::constants::refs::REF_FRACTAL_TRUNK || branch == "fractal/trunk" {
+        return true;
+    }
+    let cell_rest = branch
+        .strip_prefix("refs/fractal/cell/")
+        .or_else(|| branch.strip_prefix("cell/"));
+    matches!(
+        cell_rest.and_then(|rest| rest.rsplit_once('/')),
+        Some((_, "main"))
+    )
+}
+
+/// Protects trunk branches from history rewrites in Taxis-governed repositories unless human-authorized.
 fn assert_reset_trunk_allowed(
     view: &RepoView,
     effective_branch: Option<&str>,
     target_and_force: (Oid, bool),
+    token_arg: Option<&str>,
 ) {
-    if !fg_native::container_path(view.git_dir()).is_file() {
+    let floor = fg_gate::BranchGovernanceFloor::resolve(view.git_dir());
+    if let Err(err) = fg_gate::BranchGuard::assert_vault_healthy(&floor) {
+        reject(CliTag::AUTHORITY_BREACH, err.to_string());
+    }
+    if !fg_native::container_path(view.git_dir()).is_file()
+        && floor.tier != fg_core::models::BranchEnforcementTier::Strict
+    {
         return;
     }
     let Some(br) = effective_branch else {
         return;
     };
-    let is_trunk =
-        br == "main" || br == "trunk" || br == "refs/heads/main" || br == "refs/heads/trunk";
-    if !is_trunk {
+    if !is_protected_trunk_for_reset(br) {
         return;
     }
-    let (target_commit, force) = target_and_force;
+    let (target_commit, _force) = target_and_force;
     let Some(current_head) = view.head_commit().ok().flatten() else {
         return;
     };
-    if current_head != target_commit && !force {
+    let human_authorized =
+        fg_gate::authority::verify_human_authority(view.git_dir(), token_arg).is_ok();
+    if current_head != target_commit && !human_authorized {
         reject(
             CliTag::AUTHORITY_BREACH,
             format!(
-                "Resetting protected trunk branch '{br}' backwards to {target_commit} is forbidden. \
+                "Resetting protected trunk branch '{br}' backwards to {target_commit} is forbidden without verified human authority. \
                  Trunk history is append-only; use 'taxis revert' instead."
             ),
         );
@@ -479,9 +515,19 @@ fn handle_path_reset(view: &RepoView, commit_rev: &str, paths: &[String]) {
 
     let container_path = fg_native::container_path(view.git_dir());
     if container_path.is_file() {
-        if let Ok(mut doc) = fg_native::RepoDocument::load(&container_path) {
-            doc.indx = build_native_index_section(&final_entries);
-            let _ = doc.save_atomic(&container_path);
+        let mut doc = match fg_native::RepoDocument::load(&container_path) {
+            Ok(doc) => doc,
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!("load container '{}': {err}", container_path.display()),
+            ),
+        };
+        doc.indx = build_native_index_section(&final_entries);
+        if let Err(err) = doc.save_atomic(&container_path) {
+            reject(
+                CliTag::ERROR,
+                format!("save container '{}': {err}", container_path.display()),
+            );
         }
     }
 

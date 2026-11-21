@@ -209,9 +209,13 @@ pub fn assert_pipeline_approved(
         staged_files,
         commit_message: Some(message),
     };
+    assert_pipeline_context_approved(&context);
+}
 
+/// Evaluates the Fractal hook pipeline for an already-constructed hook context.
+pub fn assert_pipeline_context_approved(context: &HookContext<'_>) {
     if let Err(pipeline_error) =
-        HookPipeline::with_defaults().assert_tier_approved(HookTier::SubToCard, &context)
+        HookPipeline::with_defaults().assert_tier_approved(context.tier, context)
     {
         fg_core::diag_debug!(
             "governance",
