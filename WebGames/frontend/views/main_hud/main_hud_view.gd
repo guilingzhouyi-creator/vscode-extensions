@@ -216,26 +216,11 @@ func apply_stat_delta_direct(stat_name: String, new_value: float) -> void:
 	var matched_currency: bool = false
 	var matched_bar: bool = false
 	match stat_name:
-		"hp", "hp_current":
-			stat_hp_current = new_value
-			snapshot["hp_current"] = new_value
-			matched_bar = true
-		"mp", "mp_current":
-			stat_mp_current = new_value
-			snapshot["mp_current"] = new_value
-			matched_bar = true
-		"ap", "ap_current":
-			stat_ap_current = new_value
-			snapshot["ap_current"] = new_value
-			matched_bar = true
-		"gold", "wallet_gold":
-			wallet_gold = int(new_value)
-			snapshot["gold"] = wallet_gold
-			matched_currency = true
-		"mana_monocrystals", "wallet_mana_monocrystals":
-			wallet_mana_crystals = int(new_value)
-			snapshot["mana_monocrystals"] = wallet_mana_crystals
-			matched_currency = true
+		"hp", "hp_current": stat_hp_current = new_value; snapshot["hp_current"] = new_value; matched_bar = true
+		"mp", "mp_current": stat_mp_current = new_value; snapshot["mp_current"] = new_value; matched_bar = true
+		"ap", "ap_current": stat_ap_current = new_value; snapshot["ap_current"] = new_value; matched_bar = true
+		"gold", "wallet_gold": wallet_gold = int(new_value); snapshot["gold"] = wallet_gold; matched_currency = true
+		"mana_monocrystals", "wallet_mana_monocrystals": wallet_mana_crystals = int(new_value); snapshot["mana_monocrystals"] = wallet_mana_crystals; matched_currency = true
 	if matched_bar:
 		_get_subpanels().refresh_status_bars(stat_hp_current, stat_hp_max, stat_mp_current, stat_mp_max, stat_ap_current, stat_ap_max)
 	if matched_currency:
@@ -378,10 +363,7 @@ func set_chat_input(text: String) -> void: chat_input_text = text; _chat_session
 
 func _on_chat_input_text_changed(new_text: String) -> void:
 	chat_input_text = new_text; _chat_session().reset_cursor()
-	if completion_visible:
-		var query_result := _chat_session().query(_command_prefix(chat_input_text))
-		var subpanels := _get_subpanels()
-		subpanels.apply_completion_page(query_result); subpanels.refresh_completion_panel()
+	if completion_visible: _refresh_completion_with_query(_chat_session().query(_command_prefix(chat_input_text)))
 
 func _on_chat_input_submitted(_new_text: String) -> void:
 	var text := chat_input_text.strip_edges()
@@ -392,51 +374,43 @@ func _on_chat_input_submitted(_new_text: String) -> void:
 		_chat_session().record_usage(_command_prefix(text))
 		var command_reply := ServiceLocator.get_instance().chat_command().execute_command(text)
 		var command_note := str(command_reply.get("message", command_reply.get("token", "")))
-		if not command_note.is_empty():
-			append_terminal_log("SYSTEM", command_note)
+		if not command_note.is_empty(): append_terminal_log("SYSTEM", command_note)
 	_chat_input.clear(); chat_input_text = ""; completion_visible = false; _completion_panel.visible = false
 
 func _on_chat_input_focus_entered() -> void: focus_chat_input()
 func _on_chat_input_focus_exited() -> void: blur_chat_input()
 
-## 硬件键盘事件入口：Tab 单击/双击判定 + 补全联动
-## - 连续两次快速按下 Tab（双击）→ 打开补全面板（最近 20 条，无最近则回退默认目录）；
-## - 面板可见时再次 Tab（单击）→ 最近适配补全（最近使用中首个前缀匹配命令）。
-## 返回字典同时携带动作结果与组合分类字段（is_tab / is_single_tap / is_double_tap）。
+## 硬件键盘事件入口：Tab 单击/双击判定 + 补全联动（双击打开面板，单击应用近期匹配）。
 func feed_chat_key_press(key_code: String, timestamp_msec: int) -> Dictionary:
 	var gesture_result := _chat_session().feed_gesture(key_code, timestamp_msec)
-	if not gesture_result.is_tab:
-		return gesture_result
-	var completion_action: Dictionary
-	if gesture_result.is_double_tap:
-		completion_action = open_completion_panel()
-	else:
-		completion_action = apply_chat_completion()
+	if not gesture_result.is_tab: return gesture_result
+	var completion_action := open_completion_panel() if gesture_result.is_double_tap else apply_chat_completion()
 	completion_action.merge(gesture_result, true)
 	return completion_action
+
+## 统一将命令补全查询结果同步到子面板并刷新展示。
+func _refresh_completion_with_query(query_result: Dictionary) -> void:
+	var subpanels := _get_subpanels()
+	subpanels.apply_completion_page(query_result)
+	subpanels.refresh_completion_panel()
 
 ## 打开命令补全面板并加载匹配的首屏候选条目。
 func open_completion_panel() -> Dictionary:
 	completion_visible = true; _chat_session().reset_cursor()
 	var query_result := _chat_session().query(_command_prefix(chat_input_text))
-	var subpanels := _get_subpanels()
-	subpanels.apply_completion_page(query_result); subpanels.refresh_completion_panel()
+	_refresh_completion_with_query(query_result)
 	return {"success": true, "visible": true, "total": query_result.total, "page_index": completion_page_index, "total_pages": completion_total_pages, "entries": completion_entries.duplicate()}
 
 ## 翻至命令补全面板下一页并刷新显示。
 func next_completion_page() -> Dictionary:
 	if not completion_visible: return {"success": false, "reason": "COMPLETION_NOT_VISIBLE"}
-	var query_result := _chat_session().next_page(_command_prefix(chat_input_text))
-	var subpanels := _get_subpanels()
-	subpanels.apply_completion_page(query_result); subpanels.refresh_completion_panel()
+	_refresh_completion_with_query(_chat_session().next_page(_command_prefix(chat_input_text)))
 	return {"success": true, "page_index": completion_page_index, "total_pages": completion_total_pages}
 
 ## 翻至命令补全面板上一页并刷新显示。
 func prev_completion_page() -> Dictionary:
 	if not completion_visible: return {"success": false, "reason": "COMPLETION_NOT_VISIBLE"}
-	var query_result := _chat_session().prev_page(_command_prefix(chat_input_text))
-	var subpanels := _get_subpanels()
-	subpanels.apply_completion_page(query_result); subpanels.refresh_completion_panel()
+	_refresh_completion_with_query(_chat_session().prev_page(_command_prefix(chat_input_text)))
 	return {"success": true, "page_index": completion_page_index, "total_pages": completion_total_pages}
 
 ## 将最近匹配的补全命令填入聊天输入框并同步光标位置。
