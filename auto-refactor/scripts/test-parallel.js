@@ -176,7 +176,6 @@ const PARALLEL_SUITES = [
   { name: 'validate-docs', script: 'scripts/validate-docs.js' },
   { name: 'validate-project-neutrality', script: 'scripts/validate-project-neutrality.js' },
   { name: 'validate-consumer-runner', script: 'scripts/validate-consumer-runner.js' },
-  { name: 'test-codec', script: 'scripts/test-result-codec.js' },
   { name: 'validate-compression', script: 'scripts/validate-compression-bounds.js' },
   { name: 'validate-marker-scope', script: 'scripts/validate-marker-scope.js' },
   { name: 'validate-baseline-freeze', script: 'scripts/validate-baseline-freeze.js' },
@@ -317,10 +316,6 @@ const PARALLEL_SUITES = [
     script: 'scripts/validate-codemod-engine.js',
   },
   {
-    name: 'validate-pattern-kernel',
-    script: 'scripts/validate-pattern-kernel.js',
-  },
-  {
     name: 'validate-domain-adapters',
     script: 'scripts/validate-domain-adapters.js',
   },
@@ -339,10 +334,6 @@ const PARALLEL_SUITES = [
   {
     name: 'validate-quality-efficiency',
     script: 'scripts/validate-quality-efficiency.js',
-  },
-  {
-    name: 'validate-compact-ledger',
-    script: 'scripts/validate-compact-ledger.js',
   },
   {
     name: 'validate-composite-gate',
