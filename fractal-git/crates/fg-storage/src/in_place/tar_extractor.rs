@@ -29,6 +29,12 @@ use crate::in_place::zip_extractor::{sanitize_relative_path, InPlaceExtractionRe
 /// Size of a fixed-layout UStar header block, in bytes.
 const TAR_BLOCK_SIZE: usize = 512;
 
+/// Maximum untrusted tar member payload size permitted for in-memory extraction (256 MiB).
+const MAX_TAR_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Ceiling on initial `Vec::with_capacity` preallocation before streaming tar payloads.
+const MAX_TAR_PREALLOC_BYTES: usize = 64 * 1024;
+
 /// Gzip stream magic bytes (0x1f, 0x8b) used for suffix-independent format detection.
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
@@ -119,8 +125,24 @@ pub fn index_tar_archive(file: &mut File) -> FractalResult<Vec<TarMember>> {
         }
 
         let fields = parse_tar_header_block(&header);
-        let padded_size = fields.size.div_ceil(TAR_BLOCK_SIZE as u64) * TAR_BLOCK_SIZE as u64;
-        let total_span = TAR_BLOCK_SIZE as u64 + padded_size;
+        let data_start = current_offset
+            .checked_add(TAR_BLOCK_SIZE as u64)
+            .ok_or_else(|| FractalError::CorruptStore("tar member offset overflow".into()))?;
+        let remaining_bytes = file_len.saturating_sub(data_start);
+        if fields.size > remaining_bytes {
+            return Err(FractalError::CorruptStore(format!(
+                "tar member '{}' declares {} bytes, exceeding {} remaining archive bytes",
+                fields.name, fields.size, remaining_bytes
+            )));
+        }
+        let padded_size = fields
+            .size
+            .div_ceil(TAR_BLOCK_SIZE as u64)
+            .checked_mul(TAR_BLOCK_SIZE as u64)
+            .ok_or_else(|| FractalError::CorruptStore("tar member padded size overflow".into()))?;
+        let total_span = (TAR_BLOCK_SIZE as u64)
+            .checked_add(padded_size)
+            .ok_or_else(|| FractalError::CorruptStore("tar member span overflow".into()))?;
 
         if !fields.name.is_empty() {
             members.push(TarMember {
@@ -134,7 +156,9 @@ pub fn index_tar_archive(file: &mut File) -> FractalResult<Vec<TarMember>> {
             });
         }
 
-        current_offset += total_span;
+        current_offset = current_offset
+            .checked_add(total_span)
+            .ok_or_else(|| FractalError::CorruptStore("tar archive offset overflow".into()))?;
     }
 
     Ok(members)
@@ -193,17 +217,42 @@ fn extract_single_tar_member_in_place(
             .unwrap_or(member.size));
     }
 
-    truncator
-        .file_mut()
-        .seek(SeekFrom::Start(
-            member.header_offset + TAR_BLOCK_SIZE as u64,
+    let data_offset = member
+        .header_offset
+        .checked_add(TAR_BLOCK_SIZE as u64)
+        .ok_or_else(|| FractalError::CorruptStore("tar member data offset overflow".into()))?;
+    let remaining = truncator.current_len().saturating_sub(data_offset);
+    if member.size > remaining || member.size > MAX_TAR_MEMBER_BYTES {
+        return Err(FractalError::CorruptStore(format!(
+            "tar member '{}' declares unsafe payload size {} (remaining {}, cap {})",
+            member.name, member.size, remaining, MAX_TAR_MEMBER_BYTES
+        )));
+    }
+    let payload_len = usize::try_from(member.size).map_err(|_| {
+        FractalError::CorruptStore(format!(
+            "tar member '{}' size {} exceeds platform address space",
+            member.name, member.size
         ))
-        .map_err(FractalError::Io)?;
-    let mut payload = vec![0u8; member.size as usize];
+    })?;
+
     truncator
         .file_mut()
-        .read_exact(&mut payload)
+        .seek(SeekFrom::Start(data_offset))
         .map_err(FractalError::Io)?;
+    let mut payload = Vec::with_capacity(payload_len.min(MAX_TAR_PREALLOC_BYTES));
+    truncator
+        .file_mut()
+        .take(member.size)
+        .read_to_end(&mut payload)
+        .map_err(FractalError::Io)?;
+    if payload.len() != payload_len {
+        return Err(FractalError::CorruptStore(format!(
+            "tar member '{}' truncated: expected {} bytes, read {}",
+            member.name,
+            payload_len,
+            payload.len()
+        )));
+    }
 
     write_tar_member(&target_path, &payload, member.mode)?;
 
@@ -342,6 +391,7 @@ fn is_gzip_tar(archive_path: &Path, magic: &[u8]) -> bool {
 
 /// Extracts an uncompressed tar archive in archived order, streaming payloads from disk.
 fn extract_plain_tar_standard(file: &mut File, dest: &Path) -> FractalResult<(usize, u64)> {
+    let file_len = file.metadata().map_err(FractalError::Io)?.len();
     let members = index_tar_archive(file)?;
     let mut files_extracted = 0usize;
     let mut total_extracted_bytes: u64 = 0;
@@ -355,18 +405,38 @@ fn extract_plain_tar_standard(file: &mut File, dest: &Path) -> FractalResult<(us
             continue;
         }
 
-        file.seek(SeekFrom::Start(
-            member.header_offset + TAR_BLOCK_SIZE as u64,
-        ))
-        .map_err(FractalError::Io)?;
+        let data_offset = member
+            .header_offset
+            .checked_add(TAR_BLOCK_SIZE as u64)
+            .ok_or_else(|| FractalError::CorruptStore("tar member data offset overflow".into()))?;
+        let remaining = file_len.saturating_sub(data_offset);
+        if member.size > remaining || member.size > MAX_TAR_MEMBER_BYTES {
+            return Err(FractalError::CorruptStore(format!(
+                "extract tar: member '{}' declares unsafe size {} (remaining {}, cap {})",
+                member.name, member.size, remaining, MAX_TAR_MEMBER_BYTES
+            )));
+        }
+
+        file.seek(SeekFrom::Start(data_offset))
+            .map_err(FractalError::Io)?;
         let payload_len = usize::try_from(member.size).map_err(|_| {
             FractalError::CorruptStore(format!(
                 "extract tar: member '{}' declares a payload larger than the address space",
                 member.name
             ))
         })?;
-        let mut payload = vec![0u8; payload_len];
-        file.read_exact(&mut payload).map_err(FractalError::Io)?;
+        let mut payload = Vec::with_capacity(payload_len.min(MAX_TAR_PREALLOC_BYTES));
+        file.take(member.size)
+            .read_to_end(&mut payload)
+            .map_err(FractalError::Io)?;
+        if payload.len() != payload_len {
+            return Err(FractalError::CorruptStore(format!(
+                "extract tar: member '{}' payload truncated ({} < {})",
+                member.name,
+                payload.len(),
+                payload_len
+            )));
+        }
 
         write_tar_member(&target_path, &payload, member.mode)?;
         files_extracted += 1;
@@ -639,7 +709,22 @@ fn extract_next_targz_member<R: Read>(
     }
 
     let fields = parse_tar_header_block(header_buf);
-    let padded_size = fields.size.div_ceil(512) * 512;
+    if fields.size > MAX_TAR_MEMBER_BYTES {
+        return Err(FractalError::CorruptStore(format!(
+            "extract tar.gz: member '{}' declares payload size {} exceeding cap {}",
+            fields.name, fields.size, MAX_TAR_MEMBER_BYTES
+        )));
+    }
+    let payload_len = usize::try_from(fields.size).map_err(|_| {
+        FractalError::CorruptStore(format!(
+            "extract tar.gz: member '{}' payload size exceeds address space",
+            fields.name
+        ))
+    })?;
+    let padded_size =
+        fields.size.div_ceil(512).checked_mul(512).ok_or_else(|| {
+            FractalError::CorruptStore("extract tar.gz: padded size overflow".into())
+        })?;
     let rel_path = sanitize_relative_path(&fields.name)?;
 
     if fields.is_dir {
@@ -647,8 +732,18 @@ fn extract_next_targz_member<R: Read>(
         return Ok(Some(None));
     }
 
-    let mut payload = vec![0u8; fields.size as usize];
-    gz.read_exact(&mut payload).map_err(FractalError::Io)?;
+    let mut payload = Vec::with_capacity(payload_len.min(MAX_TAR_PREALLOC_BYTES));
+    gz.take(fields.size)
+        .read_to_end(&mut payload)
+        .map_err(FractalError::Io)?;
+    if payload.len() != payload_len {
+        return Err(FractalError::CorruptStore(format!(
+            "extract tar.gz: member '{}' payload truncated ({} < {})",
+            fields.name,
+            payload.len(),
+            payload_len
+        )));
+    }
 
     let padding_bytes = (padded_size - fields.size) as usize;
     if padding_bytes > 0 {
@@ -875,5 +970,34 @@ mod tests {
         assert_eq!(projected.files_extracted, 1);
         assert_eq!(projected.total_truncated_bytes, 0);
         assert_eq!(projected.final_archive_len, original_len);
+    }
+
+    #[test]
+    fn rejects_forged_oversized_tar_member_without_oom() {
+        let dir = test_temp_dir("tar_forged_size_");
+        let tar_path = dir.path().join("forged.tar");
+        let dest_dir = dir.path().join("dest");
+
+        let mut header = [0u8; 512];
+        header[..8].copy_from_slice(b"evil.bin");
+        header[100..108].copy_from_slice(b"0000644\0");
+        // Declare 7 GiB payload in a 512-byte archive.
+        header[124..136].copy_from_slice(b"77777777777 ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum::<u32>() + 8 * u32::from(b' ');
+        let chk = format!("{:06o}\0 ", sum);
+        header[148..156].copy_from_slice(chk.as_bytes());
+        fs::write(&tar_path, header).expect("write forged tar");
+
+        assert!(extract_tar_standard(&tar_path, &dest_dir).is_err());
+
+        // Also verify .tar.gz rejects oversized member before allocating huge Vec.
+        let gz_path = dir.path().join("forged.tar.gz");
+        let gz_file = File::create(&gz_path).expect("create gz");
+        let mut gz_enc = GzEncoder::new(gz_file, Compression::default());
+        gz_enc.write_all(&header).expect("write gz header");
+        gz_enc.finish().expect("finish gz");
+        assert!(extract_tar_standard(&gz_path, &dest_dir).is_err());
     }
 }

@@ -245,14 +245,29 @@ impl CommitGraphReader {
 
         let mut cursor = 8usize;
         for _ in 0..chunk_count {
-            if cursor + 12 > raw_bytes.len() {
-                break;
+            let next_cursor = cursor.checked_add(12).ok_or_else(|| {
+                FractalError::ObjectCodec(
+                    "Commit-graph chunk directory offset overflow".to_string(),
+                )
+            })?;
+            if next_cursor > payload_len {
+                return Err(FractalError::ObjectCodec(
+                    "Commit-graph chunk directory exceeds file bounds".to_string(),
+                ));
             }
             let chunk_id = &raw_bytes[cursor..cursor + 4];
-            let offset_bytes: [u8; 8] = raw_bytes[cursor + 4..cursor + 12]
+            let offset_bytes: [u8; 8] = raw_bytes[cursor + 4..next_cursor]
                 .try_into()
                 .map_err(|_| FractalError::ObjectCodec("Slice conversion error".to_string()))?;
-            let chunk_offset = u64::from_be_bytes(offset_bytes) as usize;
+            let raw_chunk_offset = u64::from_be_bytes(offset_bytes);
+            let chunk_offset = usize::try_from(raw_chunk_offset).map_err(|_| {
+                FractalError::ObjectCodec("Commit-graph chunk offset overflows usize".to_string())
+            })?;
+            if chunk_offset >= payload_len {
+                return Err(FractalError::ObjectCodec(
+                    "Commit-graph chunk offset lies outside payload bounds".to_string(),
+                ));
+            }
 
             if chunk_id == CHUNK_ID_OIDF {
                 oidf_offset = Some(chunk_offset);
@@ -261,7 +276,7 @@ impl CommitGraphReader {
             } else if chunk_id == CHUNK_ID_CDAT {
                 cdat_offset = Some(chunk_offset);
             }
-            cursor += 12;
+            cursor = next_cursor;
         }
 
         let oidf_off = oidf_offset.ok_or_else(|| {
@@ -275,11 +290,45 @@ impl CommitGraphReader {
         })?;
 
         // Number of commits is fanout[255]
-        let fanout_end = oidf_off + 256 * 4;
-        let last_fanout_bytes: [u8; 4] = raw_bytes[fanout_end - 4..fanout_end]
+        let fanout_end = oidf_off.checked_add(256 * 4).ok_or_else(|| {
+            FractalError::ObjectCodec("Commit-graph OIDF chunk offset overflow".to_string())
+        })?;
+        if fanout_end > payload_len {
+            return Err(FractalError::ObjectCodec(
+                "Commit-graph OIDF chunk exceeds file bounds".to_string(),
+            ));
+        }
+        let fanout_last_slice = raw_bytes.get(fanout_end - 4..fanout_end).ok_or_else(|| {
+            FractalError::ObjectCodec("Commit-graph OIDF slice out of bounds".to_string())
+        })?;
+        let last_fanout_bytes: [u8; 4] = fanout_last_slice
             .try_into()
             .map_err(|_| FractalError::ObjectCodec("Slice error".to_string()))?;
         let num_commits = u32::from_be_bytes(last_fanout_bytes) as usize;
+
+        let oidl_span = num_commits.checked_mul(20).ok_or_else(|| {
+            FractalError::ObjectCodec("Commit-graph OIDL span overflow".to_string())
+        })?;
+        let oidl_end = oidl_off.checked_add(oidl_span).ok_or_else(|| {
+            FractalError::ObjectCodec("Commit-graph OIDL end offset overflow".to_string())
+        })?;
+        if oidl_end > payload_len {
+            return Err(FractalError::ObjectCodec(
+                "Commit-graph OIDL chunk exceeds file bounds".to_string(),
+            ));
+        }
+
+        let cdat_span = num_commits.checked_mul(36).ok_or_else(|| {
+            FractalError::ObjectCodec("Commit-graph CDAT span overflow".to_string())
+        })?;
+        let cdat_end = cdat_off.checked_add(cdat_span).ok_or_else(|| {
+            FractalError::ObjectCodec("Commit-graph CDAT end offset overflow".to_string())
+        })?;
+        if cdat_end > payload_len {
+            return Err(FractalError::ObjectCodec(
+                "Commit-graph CDAT chunk exceeds file bounds".to_string(),
+            ));
+        }
 
         Ok(Self {
             binary_buffer: raw_bytes,
@@ -350,39 +399,34 @@ impl CommitGraphReader {
         }
 
         // 1. Commit OID from OIDL
-        let oidl_off = self.oidl_offset + position * 20;
-        let commit_bytes: [u8; 20] = self.binary_buffer[oidl_off..oidl_off + 20]
+        let oidl_off = self.oidl_offset.checked_add(position.checked_mul(20)?)?;
+        let oidl_end = oidl_off.checked_add(20)?;
+        let commit_bytes: [u8; 20] = self
+            .binary_buffer
+            .get(oidl_off..oidl_end)?
             .try_into()
             .ok()?;
         let commit_oid = Oid::from_bytes(commit_bytes);
 
         // 2. CDAT Record (36 bytes)
-        let cdat_off = self.cdat_offset + position * 36;
-        let tree_bytes: [u8; 20] = self.binary_buffer[cdat_off..cdat_off + 20]
-            .try_into()
-            .ok()?;
+        let cdat_off = self.cdat_offset.checked_add(position.checked_mul(36)?)?;
+        let cdat_end = cdat_off.checked_add(36)?;
+        let cdat_record = self.binary_buffer.get(cdat_off..cdat_end)?;
+        let tree_bytes: [u8; 20] = cdat_record[0..20].try_into().ok()?;
         let tree_oid = Oid::from_bytes(tree_bytes);
 
-        let parent_1_bytes: [u8; 4] = self.binary_buffer[cdat_off + 20..cdat_off + 24]
-            .try_into()
-            .ok()?;
+        let parent_1_bytes: [u8; 4] = cdat_record[20..24].try_into().ok()?;
         let parent_1_pos = u32::from_be_bytes(parent_1_bytes);
 
-        let parent_2_bytes: [u8; 4] = self.binary_buffer[cdat_off + 24..cdat_off + 28]
-            .try_into()
-            .ok()?;
+        let parent_2_bytes: [u8; 4] = cdat_record[24..28].try_into().ok()?;
         let parent_2_pos = u32::from_be_bytes(parent_2_bytes);
 
         // Git records generation and commit time as two separate 32-bit words, not one packed
         // 64-bit value: generation occupies bytes 28..32 and commit time occupies bytes 32..36.
-        let generation_bytes: [u8; 4] = self.binary_buffer[cdat_off + 28..cdat_off + 32]
-            .try_into()
-            .ok()?;
+        let generation_bytes: [u8; 4] = cdat_record[28..32].try_into().ok()?;
         let generation = u32::from_be_bytes(generation_bytes) & 0x3fff_ffff;
 
-        let time_bytes: [u8; 4] = self.binary_buffer[cdat_off + 32..cdat_off + 36]
-            .try_into()
-            .ok()?;
+        let time_bytes: [u8; 4] = cdat_record[32..36].try_into().ok()?;
         let timestamp_sec = u32::from_be_bytes(time_bytes) as u64;
 
         let mut parent_oids = Vec::new();
@@ -432,5 +476,34 @@ impl CommitGraphReader {
             .collect();
         generations.sort_unstable();
         fg_algorithms::EliasFano::from_slice(&generations)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_out_of_bounds_chunk_and_commit_count() {
+        let mut writer = CommitGraphWriter::new();
+        writer.add_commit(CommitGraphEntry {
+            commit_oid: Oid::from_bytes([0x11; 20]),
+            tree_oid: Oid::from_bytes([0x22; 20]),
+            parent_oids: Vec::new(),
+            generation: 1,
+            timestamp_sec: 1_700_000_000,
+        });
+        let mut bytes = writer.build_bytes().expect("build valid commit-graph");
+        // Forge CDAT chunk offset beyond payload_len and recompute trailer SHA-1.
+        let cdat_entry_offset = 8 + 2 * 12 + 4;
+        let forged_offset = (bytes.len() as u64).to_be_bytes();
+        bytes[cdat_entry_offset..cdat_entry_offset + 8].copy_from_slice(&forged_offset);
+        let payload_len = bytes.len() - 20;
+        let mut hasher = Sha1::new();
+        hasher.update(&bytes[..payload_len]);
+        let checksum: [u8; 20] = hasher.finalize().into();
+        bytes[payload_len..].copy_from_slice(&checksum);
+
+        assert!(CommitGraphReader::from_bytes(bytes).is_err());
     }
 }

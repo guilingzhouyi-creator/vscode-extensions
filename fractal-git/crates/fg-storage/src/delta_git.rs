@@ -133,7 +133,9 @@ pub fn decode_git_delta(delta: &[u8]) -> FractalResult<GitDelta> {
         }
         if opcode & OPCODE_COPY == 0 {
             let len = usize::from(opcode);
-            let end = cursor + len;
+            let end = cursor.checked_add(len).ok_or_else(|| {
+                FractalError::ObjectCodec("git delta insert range overflows usize".to_string())
+            })?;
             if end > delta.len() {
                 return Err(FractalError::ObjectCodec(format!(
                     "git delta insert of {len} bytes at byte {cursor} runs past the stream"
@@ -224,7 +226,24 @@ pub fn apply_git_delta(base: &[u8], delta: &[u8]) -> FractalResult<Vec<u8>> {
         )));
     }
 
-    let mut out = Vec::with_capacity(decoded.target_size);
+    const MAX_DELTA_PREALLOC_BYTES: usize = 64 * 1024;
+    let mut total_emitted: usize = 0;
+    for op in &decoded.ops {
+        let op_len = match *op {
+            GitDeltaOp::Copy { len, .. } | GitDeltaOp::Insert { len, .. } => len,
+        };
+        total_emitted = total_emitted.checked_add(op_len).ok_or_else(|| {
+            FractalError::ObjectCodec("git delta reconstructed size overflows usize".to_string())
+        })?;
+    }
+    if total_emitted != decoded.target_size {
+        return Err(FractalError::ObjectCodec(format!(
+            "git delta ops emit {} bytes but declared {}",
+            total_emitted, decoded.target_size
+        )));
+    }
+
+    let mut out = Vec::with_capacity(decoded.target_size.min(MAX_DELTA_PREALLOC_BYTES));
     for op in &decoded.ops {
         match *op {
             GitDeltaOp::Copy { offset, len } => {
@@ -349,5 +368,14 @@ mod tests {
         let delta = fg_algorithms::pack::encode_fossil_git_delta(base, target).expect("encode");
         let reconstructed = apply_git_delta(base, &delta).expect("apply delta");
         assert_eq!(&reconstructed[..], &target[..]);
+    }
+
+    #[test]
+    fn rejects_forged_target_size_without_oom() {
+        // base 4, forged target_size = 2^63, copy 2 bytes.
+        let delta = [
+            0x04, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x91, 0x00, 0x02,
+        ];
+        assert!(apply_git_delta(b"abcd", &delta).is_err());
     }
 }

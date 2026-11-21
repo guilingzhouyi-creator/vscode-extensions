@@ -17,7 +17,7 @@ use std::io::Write;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::Compression;
 
-use fg_core::error::FractalResult;
+use fg_core::error::{FractalError, FractalResult};
 
 use crate::backends::pack_writer::crc32_ieee;
 
@@ -88,12 +88,25 @@ impl<W: Write> TarWriter<W> {
         header[108..116].copy_from_slice(b"0000000\0");
         header[116..124].copy_from_slice(b"0000000\0");
 
-        // Size: 12 bytes octal (e.g. "00000000123 ")
-        let octal_size = format!("{:011o} ", payload.len());
+        // Size: 12 bytes octal (e.g. "00000000123 "), capped below 2^33 (11 octal digits).
+        const MAX_USTAR_OCTAL_11: u64 = 0o777_7777_7777;
+        let payload_len = payload.len() as u64;
+        if payload_len > MAX_USTAR_OCTAL_11 {
+            return Err(FractalError::ObjectCodec(format!(
+                "tar entry '{name}' payload length {payload_len} exceeds UStar 8 GiB limit"
+            )));
+        }
+        let octal_size = format!("{:011o} ", payload_len);
         header[124..136].copy_from_slice(octal_size.as_bytes());
 
-        // Mtime: 12 bytes octal
-        let octal_time = format!("{:011o} ", mtime.max(0));
+        // Mtime: 12 bytes octal, capped at 11 octal digits.
+        let normalized_mtime = mtime.max(0) as u64;
+        if normalized_mtime > MAX_USTAR_OCTAL_11 {
+            return Err(FractalError::ObjectCodec(format!(
+                "tar entry '{name}' mtime {mtime} exceeds UStar 11-octal-digit limit"
+            )));
+        }
+        let octal_time = format!("{:011o} ", normalized_mtime);
         header[136..148].copy_from_slice(octal_time.as_bytes());
 
         // Checksum field reservation (8 spaces per POSIX tar specification)
@@ -354,5 +367,24 @@ impl ArchiveGenerator {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tar_writer_rejects_mtime_exceeding_11_octal_digits() {
+        let mut writer = TarWriter::new(Vec::new());
+        let err = writer
+            .append_file(
+                "big_time.txt",
+                0o644,
+                (0o777_7777_7777u64 + 1) as i64,
+                b"ok",
+            )
+            .expect_err("oversized mtime must return typed error instead of panicking");
+        assert!(matches!(err, FractalError::ObjectCodec(_)));
     }
 }

@@ -32,6 +32,9 @@ use std::sync::Arc;
 /// Default in-memory block cache capacity for CasBackend (64 MiB).
 pub const DEFAULT_CAS_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Maximum permitted prefix-delta chain depth when reconstructing a CAS block.
+pub const MAX_DELTA_DEPTH: usize = 64;
+
 /// Leading tag byte identifying a prefix-delta block file.
 const PFX_TAG: u8 = 0x03;
 
@@ -220,12 +223,23 @@ impl CasBackend {
     /// Returns [`FractalError::ObjectCodec`] when the block is absent, its header is truncated or
     /// carries an unknown kind, or the recovered bytes do not hash to the requested id.
     pub fn get_block(&self, oid: &Oid) -> FractalResult<Vec<u8>> {
+        let mut visited = Vec::with_capacity(8);
+        self.get_block_guarded(oid, MAX_DELTA_DEPTH, &mut visited)
+    }
+
+    fn get_block_guarded(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+        visited: &mut Vec<Oid>,
+    ) -> FractalResult<Vec<u8>> {
         if let Some(ref cache) = self.cache {
             if let Some(cached) = cache.get(oid) {
                 return Ok(cached.as_ref().to_vec());
             }
         }
-        self.get_block_with_kind(oid).map(|(_, payload)| payload)
+        self.get_block_with_kind_guarded(oid, remaining_depth, visited)
+            .map(|(_, payload)| payload)
     }
 
     /// Reads a block from CAS, returning its recorded object kind and payload.
@@ -235,26 +249,52 @@ impl CasBackend {
     /// Returns [`FractalError::ObjectCodec`] when the block is absent, its header is truncated or
     /// carries an unknown kind, or the recovered bytes do not hash to the requested id.
     pub fn get_block_with_kind(&self, oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        let mut visited = Vec::with_capacity(8);
+        self.get_block_with_kind_guarded(oid, MAX_DELTA_DEPTH, &mut visited)
+    }
+
+    fn get_block_with_kind_guarded(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+        visited: &mut Vec<Oid>,
+    ) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        if visited.contains(oid) {
+            return Err(FractalError::ObjectCodec(format!(
+                "CAS prefix-delta cycle detected at {}",
+                oid.to_hex()
+            )));
+        }
+        if remaining_depth == 0 {
+            return Err(FractalError::ObjectCodec(format!(
+                "CAS prefix-delta chain exceeds maximum depth ({MAX_DELTA_DEPTH}) at {}",
+                oid.to_hex()
+            )));
+        }
+        visited.push(*oid);
+
         let path = self.block_path(oid);
         let pfx_path = self.pfx_block_path(oid);
 
-        let (kind, block_bytes) = match fs::read(&path) {
+        let read_outcome = match fs::read(&path) {
             Ok(stored) => {
-                let (recorded_kind, payload) = split_full_block(oid, &stored)?;
-                (recorded_kind, payload.to_vec())
+                split_full_block(oid, &stored).map(|(kind, payload)| (kind, payload.to_vec()))
             }
             Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
                 if pfx_path.exists() {
-                    self.read_delta_block(oid, &pfx_path)?
+                    self.read_delta_block_guarded(oid, &pfx_path, remaining_depth, visited)
                 } else {
-                    return Err(FractalError::ObjectCodec(format!(
+                    Err(FractalError::ObjectCodec(format!(
                         "CAS block not found: {}",
                         oid.to_hex()
-                    )));
+                    )))
                 }
             }
-            Err(io_err) => return Err(FractalError::Io(io_err)),
+            Err(io_err) => Err(FractalError::Io(io_err)),
         };
+
+        visited.pop();
+        let (kind, block_bytes) = read_outcome?;
 
         let computed = compute_object_oid(kind, &block_bytes);
         if &computed != oid {
@@ -277,7 +317,13 @@ impl CasBackend {
     }
 
     /// Reconstructs a delta-compressed block and returns the kind it was stored as.
-    fn read_delta_block(&self, oid: &Oid, pfx_path: &Path) -> FractalResult<(ObjectKind, Vec<u8>)> {
+    fn read_delta_block_guarded(
+        &self,
+        oid: &Oid,
+        pfx_path: &Path,
+        remaining_depth: usize,
+        visited: &mut Vec<Oid>,
+    ) -> FractalResult<(ObjectKind, Vec<u8>)> {
         let pfx_bytes = fs::read(pfx_path)?;
         if pfx_bytes.len() < PFX_HEADER_LEN || pfx_bytes[0] != PFX_TAG {
             return Err(FractalError::ObjectCodec(format!(
@@ -298,6 +344,25 @@ impl CasBackend {
         base_hash.copy_from_slice(&pfx_bytes[2..22]);
         let base_oid = Oid::from_bytes(base_hash);
         let depth = pfx_bytes[22] as usize;
+        if depth > MAX_DELTA_DEPTH {
+            return Err(FractalError::ObjectCodec(format!(
+                "Prefix block {} declares depth {depth} exceeding maximum ({MAX_DELTA_DEPTH})",
+                oid.to_hex()
+            )));
+        }
+        if base_oid == *oid || visited.contains(&base_oid) {
+            return Err(FractalError::ObjectCodec(format!(
+                "CAS prefix-delta cycle detected: {} -> {}",
+                oid.to_hex(),
+                base_oid.to_hex()
+            )));
+        }
+        let next_depth = remaining_depth.checked_sub(1).ok_or_else(|| {
+            FractalError::ObjectCodec(format!(
+                "CAS prefix-delta chain exceeds maximum depth ({MAX_DELTA_DEPTH}) at {}",
+                oid.to_hex()
+            ))
+        })?;
         let delta_payload = pfx_bytes[PFX_HEADER_LEN..].to_vec();
 
         let encoded = EncodedBlock::PrefixDelta {
@@ -305,8 +370,10 @@ impl CasBackend {
             depth,
             delta_payload,
         };
+        let visited_cell = std::cell::RefCell::new(visited);
         let block_bytes = decode_block_payload(&encoded, |required_base_oid| {
-            self.get_block(required_base_oid)
+            let mut visited_guard = visited_cell.borrow_mut();
+            self.get_block_guarded(required_base_oid, next_depth, &mut visited_guard)
         })?;
 
         Ok((kind, block_bytes))
@@ -375,5 +442,36 @@ impl CasBackend {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_cyclic_pfx_delta_blocks() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let cas = CasBackend::without_cache(temp_dir.path());
+        let oid_a = Oid::from_bytes([0x1a; 20]);
+        let oid_b = Oid::from_bytes([0x2b; 20]);
+
+        for (oid, base_oid) in [(oid_a, oid_b), (oid_b, oid_a)] {
+            let pfx_path = cas.pfx_block_path(&oid);
+            if let Some(parent) = pfx_path.parent() {
+                fs::create_dir_all(parent).expect("create fanout dir");
+            }
+            let mut buf = Vec::new();
+            buf.push(PFX_TAG);
+            buf.push(ObjectKind::Blob.as_u8());
+            buf.extend_from_slice(base_oid.as_bytes());
+            buf.push(1);
+            fs::write(&pfx_path, &buf).expect("write cyclic pfx");
+        }
+
+        let err = cas
+            .get_block(&oid_a)
+            .expect_err("cyclic .pfx chain must fail cleanly");
+        assert!(matches!(err, FractalError::ObjectCodec(_)));
     }
 }
