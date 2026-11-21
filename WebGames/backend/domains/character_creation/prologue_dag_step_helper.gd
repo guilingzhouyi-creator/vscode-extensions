@@ -115,7 +115,7 @@ static func is_dag_choice_valid(active_node: NarrativeDAGNode, choice_id: String
     return false
 
 
-## 构造步进后事件包，兼容常规节点延续与终态文本回退
+## 构造步进后事件包，支持常规节点延续与终态文本回退
 static func build_post_step_packet(
     prologue_context: CharacterPrologueContext,
     dag_session: NarrativeDagExecutionEngine,

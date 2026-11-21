@@ -11,8 +11,7 @@
 class_name CompositeEventExtractor
 extends RefCounted
 
-## L10: 组合键长度前缀编码（Inv-EC-1）——对任意字段内容无歧义。
-## 旧实现以 KEY_SEP("|") 直接拼接：字段含 "|" 时跨账号分组碰撞（account="a|b" vs "a"+"b|c" 同键）。
+## 组合键长度前缀编码（Inv-EC-1）：对任意字段内容无歧义，防止分隔符拼接引发跨账号键碰撞。
 static func _encode_composite_key(parts: Array) -> String:
 	var key := ""
 	for part in parts:
@@ -94,6 +93,7 @@ static func extract(
 # 步骤1 分组
 # ==============================================================================
 
+## 创建单组事件聚合容器字典
 static func _new_group_entry(rule_id: String, account_id: String, transaction_id: String, projection: String) -> Dictionary:
 	return {
 		"rule_id": rule_id,
@@ -122,6 +122,7 @@ static func group_primitive_events(batch: Array, grouping_rules: Array) -> Dicti
 # 步骤2 组合
 # ==============================================================================
 
+## 将单条原始事件的物品流、货币增量与首条元数据并入组合事件 DTO
 static func _merge_primitive_into_dto(composite_event: CompositeEventDTO, primitive_event: Dictionary) -> void:
 	composite_event.add_item_flow(str(primitive_event["canonical_id"]), str(primitive_event["event_type"]), int(primitive_event["quantity"]))
 	var currency_delta_map: Dictionary = primitive_event.get("currency_delta", {})
@@ -173,6 +174,7 @@ static func materialize(composite_event: CompositeEventDTO, library: AccountItem
 # 步骤4 投影
 # ==============================================================================
 
+## 确保投影结果中存在指定 canonical_id 的子统计桶
 static func _ensure_item_projection_subdict(items: Dictionary, canonical_id: String) -> Dictionary:
 	if not items.has(canonical_id):
 		items[canonical_id] = {}
@@ -267,6 +269,7 @@ static func _resolve_rule(primitive_event: Dictionary, grouping_rules: Array) ->
 		return {"rule_id": "raw", "composite_event": "transaction.raw", "projection": ""}
 	return _match_rule(str(primitive_event["event_type"]), grouping_rules)
 
+## 按 source_event 匹配首条分组规则，未命中时回退 raw 默认规则
 static func _match_rule(event_type: String, grouping_rules: Array) -> Dictionary:
 	for raw_rule in grouping_rules:
 		var rule: Dictionary = raw_rule as Dictionary
@@ -276,6 +279,7 @@ static func _match_rule(event_type: String, grouping_rules: Array) -> Dictionary
 			return rule
 	return {"rule_id": "raw", "composite_event": "transaction.raw", "projection": ""}
 
+## 按 rule_id 精确查找分组规则，未命中时构造回退规则字典
 static func _rule_by_id(rule_id: String, grouping_rules: Array) -> Dictionary:
 	for raw_rule in grouping_rules:
 		var rule: Dictionary = raw_rule as Dictionary
@@ -286,9 +290,9 @@ static func _rule_by_id(rule_id: String, grouping_rules: Array) -> Dictionary:
 	return {"rule_id": rule_id, "composite_event": "transaction.%s" % rule_id, "projection": ""}
 
 # ==============================================================================
-# 配置读取（零硬编码：规则全部来自 event_extractor.json）
 # ==============================================================================
 
+## 从 domains.event_extractor 配置读取分组规则与投影视图定义
 static func _load_rules() -> Dictionary:
 	return {
 		"grouping_rules": GameConfig.get_array("domains.event_extractor", "grouping_rules", []),

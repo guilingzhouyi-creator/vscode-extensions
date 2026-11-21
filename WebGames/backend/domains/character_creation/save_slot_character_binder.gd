@@ -2,9 +2,13 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/save_slot_character_binder.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 完成「后端派生属性 → 构造角色档案 → 绑定目标档位 → 生成开局事件包」 的原子落档。档位状态以 Dictionary 数据契约传入/回写，键集与 `SaveSlotStateDTO.to_dto()` 对齐（slot_id/account_id/bound_world_id/ bound_character_id/is_occupied/is_first_creation/last_played_timestamp_utc）， 规避对 world_gateway 域（在途未 import）的跨文件类引用。 关联细则: 阶段2 §2.3（档位绑定与开局事件触发器）
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 完成「后端派生属性 → 构造角色档案 → 绑定目标档位 → 生成开局事件包」的原子落档。
+#   档位状态以 Dictionary 数据契约传入/回写，键集与 SaveSlotStateDTO.to_dto() 对齐
+#   （slot_id/account_id/bound_world_id/bound_character_id/is_occupied/is_first_creation/
+#   last_played_timestamp_utc），隔离对 world_gateway 域的跨文件类引用。
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## SaveSlotCharacterBinder：Domain Logic Component
@@ -91,6 +95,7 @@ static func commit_creation_and_bind_slot(
 	return binding_result
 
 
+## 依据种族与 L1 属性等级装配生理表并计算躯体机能
 static func _build_physiology_sheet(race_id: String, attribute_levels: Dictionary) -> CharacterPhysiologySheet:
 	var sheet := CharacterPhysiologySheet.new()
 	sheet.race_id = race_id

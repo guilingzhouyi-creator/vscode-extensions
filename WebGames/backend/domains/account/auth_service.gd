@@ -20,7 +20,7 @@ const DEFAULT_GUEST_NAME_RANGE_MAX: int = 9999
 
 static var _sessions: Dictionary = {}
 
-## 口令加盐读取（config/domains/account.json auth/salt；空盐历史档经 login-time 重铸迁移链自动升级）
+## 口令加盐读取（config/domains/account.json auth/salt；空盐存量存档经登录期重铸流程自动升级）
 static func _salt() -> String:
 	return GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "auth/salt", "")
 
@@ -144,6 +144,7 @@ static func reset_for_tests() -> void:
 	_sessions.clear()
 	clear_hooks()
 
+## 触发指定鉴权阶段的已注册外部回调钩子
 static func _dispatch_auth_hooks(stage_key: String, payload: Dictionary) -> void:
 	var hooks_list: Array = _auth_hooks.get(stage_key, [])
 	for hook_callback in hooks_list:
@@ -181,7 +182,6 @@ static func authenticate_local(username: String, password_plain: String, account
 	if not device_fingerprint.is_empty() and not account.local_device_fingerprint.is_empty() and device_fingerprint != account.local_device_fingerprint:
 		var fingerprint_mismatch_code := GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "auth/errors/device_mismatch", "ERR_DEVICE_MISMATCH")
 		return {"success": false, "code": fingerprint_mismatch_code, "token": ""}
-	# 口令校验：强制单轨加盐哈希（严格拒收 salt_version < 1 的无盐旧凭据）
 	if not account.is_guest_mode and account.salt_version < 1:
 		var legacy_rejected_code := GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "auth/errors/invalid_credentials", "ERR_INVALID_CREDENTIALS")
 		return {"success": false, "code": legacy_rejected_code, "token": ""}
@@ -236,6 +236,7 @@ static func authenticate_local(username: String, password_plain: String, account
 	var invalid_credentials_code := GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "auth/errors/invalid_credentials", "ERR_INVALID_CREDENTIALS")
 	return {"success": false, "code": invalid_credentials_code, "token": ""}
 
+## 按用户名从内存注入表或账号仓储检索目标账号档案
 static func _find_target_account_for_auth(username: String, account_store: Dictionary) -> AccountProfile:
 	if not account_store.is_empty():
 		for account_key in account_store.keys():
@@ -248,6 +249,7 @@ static func _find_target_account_for_auth(username: String, account_store: Dicti
 		repository.load_all()
 	return repository.find_by_username(username)
 
+## 按账号 ID 从注入映射或账号仓储检索账号档案
 static func _find_account_by_id(account_id: String, account_store: Dictionary) -> AccountProfile:
 	if account_id.is_empty():
 		return null
@@ -255,6 +257,7 @@ static func _find_account_by_id(account_id: String, account_store: Dictionary) -
 		return account_store[account_id]
 	return AccountRepository.get_instance().find_by_id(account_id)
 
+## 在复合鉴权自动注册分支中执行注册并回查新建账号档案
 static func _register_composite_target_account(request: AccountCompositeAuthDTO.Request, account_store: Dictionary) -> Dictionary:
 	var register_response := register_account(request, account_store)
 	if not register_response.success:
@@ -317,6 +320,7 @@ static var _session_policy_version: int = -1
 static var _cached_bind_device: bool = true
 static var _last_prune_epoch_second: int = -1
 
+## 按配置重载版本号同步会话设备绑定策略缓存
 static func _sync_session_policy_cache() -> void:
 	var current_version := GameConfig.config_reload_version()
 	if _session_policy_version == current_version:

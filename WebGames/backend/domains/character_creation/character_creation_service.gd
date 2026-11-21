@@ -96,10 +96,9 @@ static func _apply_single_trait_modifiers(
 			sheet.heart_core_integrity = clamp(sheet.heart_core_integrity + float(modifiers[stat_key]), heart_clamp_min, heart_clamp_max)
 
 # ==============================================================================
-# 二、配置驱动创角主入口（升级增量）
 # ==============================================================================
 
-## 升级增量：配置驱动创角主入口（直接内化于 CharacterCreationService，杜绝 V2 割裂）
+## 配置驱动创角主入口：统一编排守卫校验、状态机流转、原子落档与双事件广播。
 ## 整合防篡改属性守卫、种族 Canary 灰度校验、顺序状态机流转、原子落档与全域双事件广播。
 ## 契约：输入为空返回 INVALID_INPUT；种族未配置返回 RACE_NOT_FOUND；灰度未开放返回
 ##       RACE_CANARY_RESTRICTED；状态机任一环节失败即短路返回；成功后依次广播
@@ -126,7 +125,6 @@ static func process_character_creation(
 			"dropped_keys": forged_dropped
 		})
 
-	# 1. 种族可用性与灰度校验（races_catalog 配置驱动，不写死种族清单）
 	var races_map: Dictionary = GameConfig.get_dict("domains.character_creation", "races_catalog", {})
 	var race_entry: Dictionary = races_map.get(request.selected_race_id, {})
 	if race_entry.is_empty():

@@ -103,6 +103,7 @@ static func build_headless_transcript(
 	}
 
 
+## 推进单个无头试玩节点并记录步进快照与已应用突变
 static func _step_headless_node(
 	engine: NarrativeDagExecutionEngine,
 	current_node_id: String,
@@ -146,6 +147,7 @@ static func _step_headless_node(
 	}
 
 
+## 汇总全量步进轨迹中已应用的状态突变条目
 static func _collect_applied_mutations(transcript_steps: Array[Dictionary]) -> Array:
 	var all_mutations: Array = []
 	for step_entry in transcript_steps:

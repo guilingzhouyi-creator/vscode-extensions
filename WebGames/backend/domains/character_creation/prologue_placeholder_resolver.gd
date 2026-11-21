@@ -24,7 +24,7 @@ extends RefCounted
 
 ## 从角色序章上下文动态收集运行时占位符字典。
 ## 契约：prologue_context 为空返回空字典；起始地点/初始装备/NPC 名经 narratives.prologue_i18n
-##       表解析，键缺失回退各自原始 ID（杜绝硬编码地理名/道具名）。
+##       表解析，键缺失回退各自原始 ID（严禁静态写入地理名或道具名）。
 static func extract_placeholders(
 	prologue_context: CharacterPrologueContext,
 	adapted_mod_manifest: Dictionary = {},
@@ -75,7 +75,6 @@ static func extract_placeholders(
 	else:
 		placeholders["INITIAL_EQUIPMENT"] = ""
 
-	# 序章接引人（由 MOD i18n 或已加载叙事表决定，严禁硬编码 Kalar NPC）
 	var npc_target: String = str(custom_i18n.get("npcs/default_guide", GameConfig.get_string("narratives.prologue_i18n", "npcs/default_guide", "")))
 	if not npc_target.is_empty():
 		placeholders["NPC_TARGET"] = str(custom_i18n.get("npcs/" + npc_target, GameConfig.get_string("narratives.prologue_i18n", "npcs/" + npc_target, npc_target)))
@@ -94,6 +93,7 @@ static func extract_placeholders(
 
 	return placeholders
 
+## 从上下文与清单填充身世、出生点、特质与金币等衍生占位符
 static func _populate_extended_placeholders(
 	prologue_context: CharacterPrologueContext,
 	manifest: Dictionary,
@@ -133,12 +133,11 @@ static func _populate_extended_placeholders(
 	placeholders["INITIAL_GOLD"] = str(gold_value)
 
 # ==============================================================================
-# 三、模板解析与安全降级替换
 # ==============================================================================
 
-## 将模板中的 {KEY} 替换为运行时实值；未匹配占位符注入安全降级标记并返回清单。
+## 将模板中的 {KEY} 替换为运行时实值；未匹配占位符注入 [UNKNOWN:KEY] 安全回退标记。
 ## 契约：空模板返回成功空文本；缺失占位符替换为 [UNKNOWN:KEY]（不抛异常），
-##       success 取 missing 是否为空；替换为单遍顺序执行（确定性）。
+##       success 取 missing 是否为空；委托 TemplateFormatter 预编译缓存单遍执行。
 static func resolve_template(template_text: String, placeholders: Dictionary) -> Dictionary:
 	return TemplateFormatter.format_strict(template_text, placeholders, "[UNKNOWN:", "]")
 

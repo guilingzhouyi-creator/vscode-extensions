@@ -69,6 +69,7 @@ func reload_configuration() -> void:
 		_build_rank_indexes()
 		_register_name_keys()
 
+## 收集指定阶位所属参考区间对应的有序能力分级候选列表
 func _collect_tier_candidates_for_rank(rank: int) -> Array:
 	var candidates: Array = []
 	for tier in _tiers:
@@ -81,6 +82,7 @@ func _collect_tier_candidates_for_rank(rank: int) -> Array:
 	candidates.sort()
 	return candidates
 
+## 查找指定阶位所属的阶位档次编号（未命中返回 0）
 func _find_band_for_rank(rank: int) -> int:
 	for band_key in _bands:
 		var band_entry: Dictionary = _bands[band_key]
@@ -124,9 +126,11 @@ func _validate_invariants() -> bool:
 		return false
 	return _validate_forms_loss()
 
+## 校验阶位/能力分级/实力称号/形态四个维度的条目数量固定契约
 func _validate_dimension_counts() -> bool:
 	return _ranks.size() == 11 and _tiers.size() == 5 and _profession_ranks.size() == 13 and _forms.size() == 4
 
+## 校验 11 阶位梯度等级从 1 到 11 严格连续递增
 func _validate_ranks_continuity() -> bool:
 	var rank_levels: Array[int] = []
 	for rank in _ranks:
@@ -137,6 +141,7 @@ func _validate_ranks_continuity() -> bool:
 			return false
 	return true
 
+## 校验能力分级参考区间均为 1..11 内的合法闭区间
 func _validate_tiers_intervals() -> bool:
 	for tier in _tiers:
 		var entry: Dictionary = _tiers[tier]
@@ -152,6 +157,7 @@ func _validate_tiers_intervals() -> bool:
 			return false
 	return true
 
+## 校验 4 个阶位档次区间连续覆盖 1..11 全阶位范围
 func _validate_bands_coverage() -> bool:
 	if _bands.size() != 4:
 		return false
@@ -177,6 +183,7 @@ func _validate_bands_coverage() -> bool:
 		cursor = max(cursor, int(band_range[1]) + 1)
 	return cursor == 12
 
+## 校验资质各档位反噬阈值严格递增
 func _validate_aptitudes_monotonicity() -> bool:
 	var thresholds: Array[int] = []
 	for aptitude_key in _aptitudes:
@@ -187,6 +194,7 @@ func _validate_aptitudes_monotonicity() -> bool:
 			return false
 	return true
 
+## 校验 13 级实力称号连续存在且 magic_domain 单调非递减
 func _validate_profession_ranks() -> bool:
 	var has_seen_magic_domain := false
 	for rank_index in range(1, 14):
@@ -202,6 +210,7 @@ func _validate_profession_ranks() -> bool:
 			return false
 	return true
 
+## 校验魔法形态相位损耗上下界有限且下界不高于上界
 func _validate_forms_loss() -> bool:
 	for form in _forms:
 		var form_entry: Dictionary = _forms[form]

@@ -78,6 +78,7 @@ static func build_adapted_manifest(
     }
 
 
+## 创建基于基础配置表深拷贝的合并累加器
 static func _create_base_merge_accumulator() -> Dictionary:
     var base_cc: Dictionary = GameConfig.get_base_table_copy("domains.character_creation")
     var base_loadout: Dictionary = GameConfig.get_base_table_copy("domains.starter_loadout")
@@ -114,6 +115,7 @@ static func _create_base_merge_accumulator() -> Dictionary:
     }
 
 
+## 将单个 MOD 清单中的种族、身世、特质、套件、DAG 与文本资产合并至累加器
 static func _merge_single_pack_assets(manifest_dto: DestinyModManifestDTO, accumulator: Dictionary) -> void:
     var races_catalog: Dictionary = accumulator["races_catalog"]
     var creation_rules: Dictionary = accumulator["creation_rules"]
@@ -156,6 +158,7 @@ static func _merge_single_pack_assets(manifest_dto: DestinyModManifestDTO, accum
         custom_i18n.merge(manifest_dto.custom_i18n, true)
 
 
+## 将单个自定义身世条目登记至身世池、目录与辅助索引映射
 static func _register_custom_origin(origin_entry: Dictionary, pack_id: String, accumulator: Dictionary) -> void:
     var origins_pool: Array[Dictionary] = accumulator["origins_pool"]
     var origins_catalog: Dictionary = accumulator["origins_catalog"]

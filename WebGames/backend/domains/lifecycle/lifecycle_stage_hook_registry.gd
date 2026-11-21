@@ -37,6 +37,7 @@ static func register_hook(stage_identifier: String, callable: Callable, hook_typ
 	else:
 		_register_to_table(_post_hooks, normalized_stage_id, callable)
 
+## 向指定 Hook 表追加阶段回调
 static func _register_to_table(hook_table: Dictionary, normalized_stage_id: String, callable: Callable) -> void:
 	if not hook_table.has(normalized_stage_id):
 		hook_table[normalized_stage_id] = []
@@ -91,11 +92,13 @@ static func execute_stage(stage_identifier: String, flow_context: SessionFlowCon
 		"context": flow_context.to_dto()
 	}
 
+## 顺序调用阶段注册的全部有效 Callable 钩子
 static func _invoke_hook_list(hooks: Array, flow_context: SessionFlowContextDTO, payload: Dictionary) -> void:
 	for hook in hooks:
 		if hook is Callable:
 			(hook as Callable).call(flow_context, payload)
 
+## 将载荷中的标准会话字段增量同步至流转上下文
 static func _apply_payload_to_context(flow_context: SessionFlowContextDTO, payload: Dictionary) -> void:
 	if payload.has("session_token"):
 		flow_context.session_token = str(payload.get("session_token", ""))
@@ -124,6 +127,7 @@ static func _apply_payload_to_context(flow_context: SessionFlowContextDTO, paylo
 	if payload.has("account_snapshot"):
 		flow_context.account_snapshot = Dictionary(payload.get("account_snapshot", {}))
 
+## 从阶段配置提取必选插槽键列表
 static func _extract_required_slots(stage_config: Dictionary) -> Array[String]:
 	var required_slots: Array[String] = []
 	var raw_slots: Variant = stage_config.get("required_slots", [])
@@ -133,6 +137,7 @@ static func _extract_required_slots(stage_config: Dictionary) -> Array[String]:
 		required_slots.append(String(slot_entry))
 	return required_slots
 
+## 校验阶段序号为正整数且在配置表中唯一
 static func _validate_stage_index(stage_config: Dictionary, stage_key: String, seen_indices: Dictionary) -> int:
 	var raw_stage_index: Variant = stage_config.get("stage_index", null)
 	var stage_index_type: int = typeof(raw_stage_index)
@@ -148,6 +153,7 @@ static func _validate_stage_index(stage_config: Dictionary, stage_key: String, s
 	seen_indices[stage_index] = true
 	return stage_index
 
+## 校验阶段配置的 required_slots 为非空无重复字符串数组
 static func _validate_required_slots(stage_config: Dictionary, stage_key: String) -> Array[String]:
 	var raw_slots: Variant = stage_config.get("required_slots", null)
 	if not raw_slots is Array or raw_slots.is_empty():
@@ -172,6 +178,7 @@ static func _validate_required_slots(stage_config: Dictionary, stage_key: String
 		required_slots.clear()
 	return required_slots
 
+## 校验阶段别名数组并规范化为大写唯一键
 static func _validate_stage_aliases(stage_config: Dictionary, stage_key: String) -> Array[String]:
 	var raw_aliases: Variant = stage_config.get("aliases", [])
 	if not raw_aliases is Array:
@@ -196,6 +203,7 @@ static func _validate_stage_aliases(stage_config: Dictionary, stage_key: String)
 		aliases.clear()
 	return aliases
 
+## 将单个阶段的别名映射写入全局别名索引表
 static func _register_stage_aliases(stage_key: String, aliases: Array[String], next_aliases: Dictionary) -> bool:
 	for alias in aliases:
 		if next_aliases.has(alias):
@@ -204,6 +212,7 @@ static func _register_stage_aliases(stage_key: String, aliases: Array[String], n
 		next_aliases[alias] = stage_key
 	return true
 
+## 遍历全部阶段配置并建立别名冲突校验索引
 static func _register_alias_mappings(next_configs: Dictionary, next_aliases: Dictionary) -> bool:
 	for stage_key in next_configs:
 		var stage_config: Dictionary = next_configs[stage_key]
@@ -211,6 +220,7 @@ static func _register_alias_mappings(next_configs: Dictionary, next_aliases: Dic
 			return false
 	return true
 
+## 依据配置版本号按需重建生命周期阶段与别名索引缓存
 static func _ensure_config_index() -> bool:
 	var current_version: int = GameConfig.config_reload_version()
 	if current_version == _config_version and not _stage_configs.is_empty():
@@ -263,6 +273,7 @@ static func _ensure_config_index() -> bool:
 	_config_error = ""
 	return true
 
+## 将外部阶段标识或别名规范化为标准大写阶段键
 static func _normalize_stage_key(stage_identifier: String) -> String:
 	var key := stage_identifier.strip_edges().to_upper()
 	if key.is_empty() or not _ensure_config_index():
