@@ -120,7 +120,7 @@ static func test_whitelist_denial_guard() -> Dictionary:
 		"reason": reason
 	}
 
-## TC-SV-20: requires_rebuild 运行时重建约束拒绝（确定性红线）
+## TC-SV-20: requires_rebuild 运行时重建约束拒绝（确定性不变量边界）
 static func test_requires_rebuild_denial_guard() -> Dictionary:
 	EditorHotReloadManager.reset_for_tests()
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)

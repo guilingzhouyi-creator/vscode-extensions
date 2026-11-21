@@ -3,11 +3,11 @@
 # 文件路径: res://tests/integration/pipelines/test_dual_domain_storage_pipeline.gd
 # 架构定位: End-to-End Integration Test Pipeline
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
-# 职责说明: 覆盖主要数据极速恢复、最小世界状态 DTO 往返、辅助资源工作池并发调度、 取消令牌控制、主线程切片预算流控、空间预加载滑动窗口、DAG 定向热重载 与九维观测度量看板端到端无头断言。 需求源: 路线图规划阶段双域储存架构与流式加载规范
+# 职责说明: 覆盖主要数据快速恢复、最小世界状态 DTO 往返、辅助资源工作池并发调度、 取消令牌控制、主线程切片预算流控、空间预加载滑动窗口、DAG 定向热重载 与九维观测度量看板端到端无头断言。 需求源: 路线图规划阶段双域储存架构与流式加载规范
 # 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：双域储存架构与异步流式加载端到端流水线
 # ==============================================================================
 
-## TestDualDomainStoragePipeline：覆盖主要数据极速恢复、最小世界状态 DTO 往返、辅助资源工作池并发调度、 取消令牌控制、主线程切片预算流控、空间预加载
+## TestDualDomainStoragePipeline：覆盖主要数据快速恢复、最小世界状态 DTO 往返、辅助资源工作池并发调度、 取消令牌控制、主线程切片预算流控、空间预加载
 class_name TestDualDomainStoragePipeline
 extends TestCase
 
@@ -30,7 +30,7 @@ static func _cleanup_test_save(slot_id: String) -> void:
 	DirAccess.remove_absolute(base_path + ".bak")
 	DirAccess.remove_absolute(base_path + ".tmp")
 
-# ---- TC-DDS-01: 主要数据极速恢复引擎与最小世界状态提取 ----
+# ---- TC-DDS-01: 主要数据快速恢复引擎与最小世界状态提取 ----
 static func test_primary_storage_fast_recovery() -> Dictionary:
 	var test_slot := "test_slot_dual_01"
 	_cleanup_test_save(test_slot)
@@ -49,7 +49,7 @@ static func test_primary_storage_fast_recovery() -> Dictionary:
 	ok = assert_true(bool(save_res.get("success", false)), "TC-DDS-01A: 主要世界数据原子保存应成功") and ok
 
 	var restore_res: Dictionary = engine.quick_restore_minimal_state(test_slot)
-	ok = assert_true(bool(restore_res.get("success", false)), "TC-DDS-01B: 最小世界状态极速恢复应成功") and ok
+	ok = assert_true(bool(restore_res.get("success", false)), "TC-DDS-01B: 最小世界状态快速恢复应成功") and ok
 
 	var state: MinimumWorldStateDTO = restore_res.get("state", null)
 	ok = assert_not_null(state, "TC-DDS-01C: 恢复的最小世界状态 DTO 不应为空") and ok
@@ -59,14 +59,14 @@ static func test_primary_storage_fast_recovery() -> Dictionary:
 		ok = assert_eq(state.level, 12, "TC-DDS-01F: 角色等级应一致") and ok
 		ok = assert_eq(int(state.current_hp), 85, "TC-DDS-01G: 当前生命值应一致") and ok
 		ok = assert_true(state.prologue_completed, "TC-DDS-01H: 序章完成标记应为 true") and ok
-	ok = assert_true(float(restore_res.get("duration_ms", 999.0)) < 50.0, "TC-DDS-01I: 极速恢复耗时应受预算约束") and ok
+	ok = assert_true(float(restore_res.get("duration_ms", 999.0)) < 50.0, "TC-DDS-01I: 快速恢复耗时应受预算约束") and ok
 
 	var is_valid: bool = engine.verify_integrity(test_slot)
 	ok = assert_true(is_valid, "TC-DDS-01J: 完整性签名校验应通过") and ok
 
 	_cleanup_test_save(test_slot)
 	PrimaryStorageEngine.reset_for_tests()
-	return make_result("TC-DDS-01: 主要数据极速恢复引擎与最小世界状态提取", ok)
+	return make_result("TC-DDS-01: 主要数据快速恢复引擎与最小世界状态提取", ok)
 
 # ---- TC-DDS-02: 辅助资源工作池并发调度、优先级与取消令牌 ----
 static func test_auxiliary_worker_pool_priority_and_cancellation() -> Dictionary:

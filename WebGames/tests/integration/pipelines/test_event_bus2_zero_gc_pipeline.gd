@@ -407,9 +407,9 @@ static func _test_dead_spatial_listener_auto_eviction() -> Dictionary:
 		return {"name": tname, "test": tname, "passed": false, "message": "有效监听器未正常触发"}
 	return {"name": tname, "test": tname, "passed": true, "message": "死亡空间监听器惰性清理剔除机制生效"}
 
-# ---- 17. 配置驱动全域信道动态解析与极速派发 ----
+# ---- 17. 配置驱动全域信道动态解析与快速派发 ----
 static func _test_config_driven_channel_resolution() -> Dictionary:
-	var tname := "TC-EB2-17: 配置驱动全域信道动态解析与极速派发"
+	var tname := "TC-EB2-17: 配置驱动全域信道动态解析与快速派发"
 	var bus := EventBusCore.new()
 	bus.initialize_from_config()
 	var ch_auth := bus.resolve_channel_id("account.registered")

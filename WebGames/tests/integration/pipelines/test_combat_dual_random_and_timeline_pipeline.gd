@@ -210,8 +210,8 @@ static func _test_tr_05_add_draw_bonus_cards_trigger() -> Dictionary:
 	var bonus_dispatched: bool = (p_bar.cards.size() == 2)
 	var pt_done: bool = pt.is_executed
 
-	# 修复回归：跨过回合时限后，结算态必须可被表现层快照观察
-	# （红证：修复前 get_client_snapshot 用已归零的 round_elapsed_ms 重算，is_round_concluded 恒 false）
+	# 回归校验：跨过回合时限后，结算态必须可被表现层快照观察
+	# （确保 get_client_snapshot 不使用已归零的 round_elapsed_ms 重算而导致 is_round_concluded 误判）
 	# 注意：协调器时限取自配置 round_lifecycle/max_round_duration_ms（默认 10000），非 schedule DTO 的 8000；
 	# step1 已累计 2500ms，step2 需 ≥7500ms 才能越过 10000ms 时限触发 ROUND_TIME_LIMIT_REACHED
 	var step2 := coordinator.step_coordinator(8000, p_part, e_part)

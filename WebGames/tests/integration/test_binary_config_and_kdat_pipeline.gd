@@ -98,7 +98,7 @@ static func _build_test_kdat_buffer(data: Dictionary, compress: bool = true, enc
 
 	if encrypt:
 		flags |= 0x0010 # FLAG_ENCRYPTED
-		final_payload = ClientSecretVault.mask_stream(final_payload)
+		final_payload = ClientSecretVault.xor_stream(final_payload)
 
 	var compressed_size := final_payload.size()
 	var crc_val := BinaryConfigReader.compute_crc32(final_payload)

@@ -188,7 +188,7 @@ static func _test_alias_inverted_index_search() -> Dictionary:
 				 (matches_none.is_empty())
 
 	return {
-		"test": "TC-ITEM-REG-03: 多语言通俗别名倒排索引极速模糊查找",
+		"test": "TC-ITEM-REG-03: 多语言通俗别名倒排索引模糊查找",
 		"passed": passed
 	}
 

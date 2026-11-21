@@ -55,7 +55,7 @@ static func test_event_intake_and_tree_update() -> Dictionary:
 		and (int(stats.stats["total_gained"]) == 2)
 
 	# 树形挂载：按注册表分类自动递归建路径 EQUIPMENT → WEAPON_BLADE
-	var subtree := ItemStatisticsSolver.query_account_subtree(lib, "EQUIPMENT", "WEAPON_BLADE")
+	var subtree := lib.query_subtree("EQUIPMENT", "WEAPON_BLADE")
 	var tree_ok: bool = (int(subtree["current_quantity"]) == 2) and (int(subtree["total_gained"]) == 2)
 
 	# 遥测落点：事件入环形缓冲（含 account_id 维度）
@@ -76,11 +76,11 @@ static func test_recursive_subtree_aggregation() -> Dictionary:
 	ItemStatisticsSolver.record_item_event(lib, ItemStatisticsSolver.EVENT_ITEM_GRANTED, "KALAR:CONSUM:ALCHEMY:POTION_MANA", 5, catalog)
 
 	# 递归聚合：EQUIPMENT 大类 = WEAPON_BLADE(3) + ARMOR(1) = 4
-	var equip := ItemStatisticsSolver.query_account_subtree(lib, "EQUIPMENT")
+	var equip := lib.query_subtree("EQUIPMENT")
 	var equip_ok: bool = (int(equip["current_quantity"]) == 4) and (int(equip["total_gained"]) == 4)
 
 	# 全树聚合 = 4 + 5 = 9；叶节点遍历 = 3 件
-	var all := ItemStatisticsSolver.query_account_subtree(lib)
+	var all := lib.query_subtree()
 	var all_ok: bool = (int(all["current_quantity"]) == 9) and (lib.query_all_items().size() == 3)
 
 	var passed: bool = equip_ok and all_ok

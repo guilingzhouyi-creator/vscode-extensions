@@ -45,8 +45,8 @@ static func test_sovereignty_founding_and_palace_coup() -> Dictionary:
 	return { "test": "TC-SOV-03: 荒原建国与宫廷政变全域蝴蝶效应震荡", "passed": passed, "coup": coup_res }
 
 static func test_stability_monotonic_no_rise() -> Dictionary:
-	# M7：政变稳定性单调不升（Inv-ON-3）——
-	# 红证：旧 max(floor, cur-drop) 使低于下限的稳定性被失败政变抬升（20 → 40）
+	# 政变稳定性单调不升（Inv-ON-3）：
+	# 防止原本低于 failure_floor 的稳定性因失败政变被抬升至下限（例如 20 -> 40）
 	var low := NationRealmAggregate.new()
 	low.stability_percent = 20.0 # 低于 failure_floor=40
 	NationSovereigntyAndCoupFSM.execute_palace_coup(low, "USURPER", 0.0) # 必失败
@@ -63,4 +63,4 @@ static func test_stability_monotonic_no_rise() -> Dictionary:
 	var suc_ok = is_equal_approx(suc.stability_percent, 65.0) # 100-35 正常下跌
 
 	var passed = low_ok and high_ok and suc_ok
-	return { "test": "TC-SOV-04: 政变稳定性单调不升（M7：低于下限不抬升、跌幅止于下限）", "passed": passed }
+	return { "test": "TC-SOV-04: 政变稳定性单调不升（低于下限不抬升、跌幅止于下限）", "passed": passed }

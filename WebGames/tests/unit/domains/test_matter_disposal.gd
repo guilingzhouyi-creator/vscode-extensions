@@ -179,8 +179,7 @@ static func _test_multi_yield_mass_conservation() -> Dictionary:
 	}
 
 ## 穿戴物品销毁产物回流失败——回滚必须对称：
-## inventory 重建式恢复后 loadout 槽按 item_uid 回挂同一实例（双簿记同源、无 DESTROYED 残留）
-## 红证：修复前仅 inventory.restore()，loadout 槽位空置且与 equipped_slots 引用脱节
+## inventory 重建式恢复后 loadout 槽按 item_uid 回挂同一实例（确保双簿记同源且无 DESTROYED 残留）
 static func _test_equipped_destroy_rollback_symmetry() -> Dictionary:
 	var inv := WearableInventoryAggregate.new() # 裸身零容量：产物必然无法回流 → 触发整体回滚
 	var loadout := EquipmentLoadoutAggregate.new()
@@ -214,13 +213,12 @@ static func _test_equipped_destroy_rollback_symmetry() -> Dictionary:
 			break
 	var passed = rollback_ok and no_product
 	return {
-		"test": "TC-DISPOSAL-05: 穿戴销毁失败对称回滚（M5：loadout 槽 uid 回挂、双簿记同源）",
+		"test": "TC-DISPOSAL-05: 穿戴销毁失败对称回滚（loadout 槽 uid 回挂与引用同源）",
 		"passed": passed
 	}
 
-## 修复回归（红证：修复前销毁装备直写 equipped_slots[slot]=null 绕过
-## unequip_item，增量负重缓存永久虚高 → 与地面真值偏离）：
-## 装备销毁成功后，calculate_total_weight() 必须与 refresh_cached_metrics() 一致。
+## 回归校验：装备销毁时必须同步维护增量负重缓存，
+## 确保计算结果与 refresh_cached_metrics() 地面真值一致。
 static func _test_equipped_destroy_weight_cache_consistency() -> Dictionary:
 	var inv := WearableInventoryAggregate.new()
 	var chest := ItemEntity.new()

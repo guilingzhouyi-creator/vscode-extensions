@@ -89,8 +89,8 @@ static func _test_four_track_bus_routing() -> Dictionary:
 		"passed": passed
 	}
 
-## L9-a：并发水位显式释放路径（Inv-ON-4）——
-## 释放后计数归零删键（永不 < 0）、同音效可再次派发（红证：修复前只增不减，达限后永久拒播）
+## 并发水位显式释放路径（Inv-ON-4）——
+## 释放后计数归零删键（永不 < 0）、同音效可再次派发（防止达限后永久拒播）
 static func _test_sound_count_release_bounded() -> Dictionary:
 	var active_counts := {}
 	var cmd := AudioDispatchCommandDTO.new("sfx_loop_wind", AudioDispatchCommandDTO.AudioBusTrack.SE, 1.0)
@@ -112,7 +112,7 @@ static func _test_sound_count_release_bounded() -> Dictionary:
 	var again = AudioBusPipeline.dispatch_sound_event(active_counts, cmd, Vector2.ZERO, bus_vols, 4)
 	var passed = noop_ok and mid_ok and released_ok and again.dispatched
 	return {
-		"test": "TC-AUDIO-04: 并发水位显式释放（L9-a：归零删键、释放后可再派发）",
+		"test": "TC-AUDIO-04: 并发水位显式释放（归零删键、释放后可再派发）",
 		"passed": passed
 	}
 

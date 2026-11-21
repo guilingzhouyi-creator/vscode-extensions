@@ -77,8 +77,8 @@ static func _test_unmask_exposure_causal_merge() -> Dictionary:
 		"passed": passed
 	}
 
-## M6：败露锁存 + 搬运归零 + 已败露记账路由——
-## 重复曝光幂等返回（0 搬运）、源字段清零、败露后 re-equip 的 record_deed 直记真身（红证：修复前二次曝光 double-count）
+## 败露锁存 + 搬运归零 + 已败露记账路由——
+## 重复曝光幂等返回（0 搬运）、源字段清零、败露后重新穿戴的 record_deed 直接记入真身（防止二次累计）
 static func _test_repeat_exposure_idempotent_and_routing() -> Dictionary:
 	var actor := CharacterIdentityAggregate.new("UUID_ACTOR_M6", "隐修士兰斯")
 	actor.add_alias_mask("ALIAS_SPY", "间谍黑鸦", 60.0)
@@ -102,6 +102,6 @@ static func _test_repeat_exposure_idempotent_and_routing() -> Dictionary:
 		and profile.is_compromised \
 		and profile.accumulated_infamy_bounty == 0 and profile.accumulated_reputation == 0
 	return {
-		"test": "TC-ID-04: 败露锁存幂等与归零路由（M6：重复曝光零搬运、已败露记账直记真身）",
+		"test": "TC-ID-04: 败露锁存幂等与归零路由（重复曝光不搬运、已败露记账直记真身）",
 		"passed": passed
 	}

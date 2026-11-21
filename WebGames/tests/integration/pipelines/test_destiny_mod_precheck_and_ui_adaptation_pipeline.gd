@@ -241,7 +241,7 @@ static func _make_compliant_mod_b() -> Dictionary:
 ## TC-DMP-01: 单机显性 MOD 合规预检拦截（合规包通过 vs 超标属性与失衡天赋阻断）
 static func test_single_mod_compliance_precheck_and_interception() -> Dictionary:
     var mod_ok: Dictionary = _make_compliant_mod_a()
-    var res_ok: Dictionary = ModPrecheckAndAdaptationSolver.precheck_single_mod(mod_ok)
+    var res_ok: Dictionary = ModManifestValidator.precheck_single_mod(mod_ok)
     var ok_valid: bool = bool(res_ok.get("valid", false)) and str(res_ok.get("error_code", "")) == ""
 
     var mod_over_stat: Dictionary = _make_compliant_mod_a()
@@ -254,7 +254,7 @@ static func test_single_mod_compliance_precheck_and_interception() -> Dictionary
             "initial_gold": 100
         }
     ]
-    var res_stat: Dictionary = ModPrecheckAndAdaptationSolver.precheck_single_mod(mod_over_stat)
+    var res_stat: Dictionary = ModManifestValidator.precheck_single_mod(mod_over_stat)
     var ok_stat_blocked: bool = (not bool(res_stat.get("valid", true))) \
         and str(res_stat.get("error_code", "")) == "ERR_DESTINY_STAT_BUDGET_EXCEEDED"
 
@@ -267,7 +267,7 @@ static func test_single_mod_compliance_precheck_and_interception() -> Dictionary
     mod_imbalance_trait["paired_presets"] = [
         {"positive": "CHEAT_BLESSING", "negative": "TINY_FLAW", "weight": 50}
     ]
-    var res_trait: Dictionary = ModPrecheckAndAdaptationSolver.precheck_single_mod(mod_imbalance_trait)
+    var res_trait: Dictionary = ModManifestValidator.precheck_single_mod(mod_imbalance_trait)
     var ok_trait_blocked: bool = (not bool(res_trait.get("valid", true))) \
         and str(res_trait.get("error_code", "")) == "ERR_DESTINY_CAUSALITY_IMBALANCE"
 

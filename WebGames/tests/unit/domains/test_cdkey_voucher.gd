@@ -157,8 +157,7 @@ static func _test_reward_dispatch_via_mail_equivalent() -> Dictionary:
 		"passed": passed
 	}
 
-## M3：默认 mail_id 走唯一 ID 生成器——同秒连发不得碰撞
-## （红证：修复前 "CDK_%d" % 秒级时间戳 同秒必同 id，receive_mail 同信箱拒绝）
+## 默认 mail_id 走唯一 ID 生成器——同秒连续发放不得碰撞
 static func _test_mail_id_unique_burst() -> Dictionary:
 	var mailbox := MailboxManager.new()
 	var payload := { "gold_coins": 1 }
@@ -172,12 +171,12 @@ static func _test_mail_id_unique_burst() -> Dictionary:
 		ids[str(r.get("mail_id", ""))] = true
 	var passed = all_ok and ids.size() == 10 and mailbox.stored_mails.size() == 10
 	return {
-		"test": "TC-CDKEY-04: 默认 mail_id 同秒连发唯一（M3 时间戳碰撞封堵）",
+		"test": "TC-CDKEY-04: 默认 mail_id 同秒连发唯一（防时间戳碰撞）",
 		"passed": passed
 	}
 
-## M4：投递失败进入 DISPATCH_PENDING 后，补偿通道超时重试、
-## 重试达上限回滚核销（码 RELEASED 可重新领取）——杜绝「码已烧、奖励永失」悬挂
+## 投递失败进入 DISPATCH_PENDING 后，补偿通道超时重试、
+## 重试达上限回滚核销（码 RELEASED 可重新领取）——防止「码已烧、奖励永失」悬挂
 static func _test_compensation_releases_stale_pending() -> Dictionary:
 	RedemptionFlowOrchestrator.reset_records()
 	var registry: Dictionary = {}
@@ -221,7 +220,7 @@ static func _test_compensation_releases_stale_pending() -> Dictionary:
 	var res2 = CDKeyRedemptionSolver.resolve_redemption("ACC_01", 1, "KALAR_COMP", 3000, registry, rate_limit, history, unique_redeemed)
 	var passed = pending_ok and rec_ok and release_ok and res2.success
 	return {
-		"test": "TC-CDKEY-05: 悬挂补偿通道（M4：超时重试达上限回滚核销、码可重新领取）",
+		"test": "TC-CDKEY-05: 悬挂补偿通道（超时重试达上限回滚核销、码可重新领取）",
 		"passed": passed
 	}
 

@@ -3,11 +3,11 @@
 # 文件路径: res://tests/integration/pipelines/test_resource_catalog_and_async_config_pipeline.gd
 # 架构定位: End-to-End Integration Test Pipeline
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
-# 职责说明: 覆盖资源索引注册中心解析、多态解码器分发、GameConfig L0 极速启动预算、 辅助资源工作池批量载入栅栏、JIT 按需实时回退加载、批任务取消令牌阻断、 DTO 序列化自洽性与测试单例隔离复位。
-# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：统一资源索引中心与配置系统异步流式加载端到端流水线
+# 职责说明: 覆盖资源索引注册中心解析、多态解码器分发、GameConfig L0 快速启动预算、 辅助资源工作池批量载入栅栏、JIT 按需实时回退加载、批任务取消令牌阻断、 DTO 序列化自洽性与测试单例隔离复位。
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 统一资源索引中心与配置系统异步流式加载断言规范
 # ==============================================================================
 
-## TestResourceCatalogAndAsyncConfigPipeline：覆盖资源索引注册中心解析、多态解码器分发、GameConfig L0 极速启动预算、 辅助资源工作池批量载入栅栏、JIT
+## TestResourceCatalogAndAsyncConfigPipeline：覆盖资源索引注册中心解析、多态解码器分发、GameConfig L0 快速启动预算、 辅助资源工作池批量载入栅栏、JIT
 class_name TestResourceCatalogAndAsyncConfigPipeline
 extends TestCase
 
@@ -26,7 +26,7 @@ static func run_all_tests() -> Dictionary:
 
 	return TestCase.pack_results("统一资源索引中心与配置系统异步流式加载流水线", results)
 
-# ---- TC-RIC-01: 资源索引中心全域表名索引与极速寻址 ----
+# ---- TC-RIC-01: 资源索引中心全域表名索引与快速寻址 ----
 static func test_catalog_resolution_and_indexing() -> Dictionary:
 	StorageResourceCatalog.reset_for_tests()
 	var catalog = StorageResourceCatalog.get_instance()
@@ -56,7 +56,7 @@ static func test_catalog_resolution_and_indexing() -> Dictionary:
 		ok = assert_gt(batch_manifest.total_count, 0, "TC-RIC-01I: 批量清单任务数应大于 0") and ok
 
 	StorageResourceCatalog.reset_for_tests()
-	return make_result("TC-RIC-01: 资源索引中心全域表名索引与极速寻址", ok)
+	return make_result("TC-RIC-01: 资源索引中心全域表名索引与快速寻址", ok)
 
 # ---- TC-RIC-02: 多态资源解码器注册与解析分发 ----
 static func test_resource_decoder_polymorphism() -> Dictionary:
@@ -93,7 +93,7 @@ static func test_resource_decoder_polymorphism() -> Dictionary:
 	ResourceDecoderRegistry.reset_for_tests()
 	return make_result("TC-RIC-02: 多态资源解码器注册与解析分发", ok)
 
-# ---- TC-RIC-03: GameConfig L0 极速启动与时间预算约束 ----
+# ---- TC-RIC-03: GameConfig L0 快速启动与时间预算约束 ----
 static func test_game_config_l0_boot_budget() -> Dictionary:
 	var ok := true
 	var start_us: int = Time.get_ticks_usec()
@@ -101,7 +101,7 @@ static func test_game_config_l0_boot_budget() -> Dictionary:
 	var elapsed_ms: float = float(Time.get_ticks_usec() - start_us) / 1000.0
 
 	ok = assert_true(GameConfig.is_loaded(), "TC-RIC-03A: L0 关键配置应已就绪") and ok
-	ok = assert_true(elapsed_ms < 100.0, "TC-RIC-03B: L0 极速启动耗时应严格控制在预算内") and ok
+	ok = assert_true(elapsed_ms < 100.0, "TC-RIC-03B: L0 快速启动耗时应严格控制在预算内") and ok
 
 	var storage_cfg: Dictionary = GameConfig.get_dict("infrastructure.storage", "")
 	ok = assert_gt(storage_cfg.size(), 0, "TC-RIC-03C: L0 读取 storage 表不应为空") and ok
@@ -109,7 +109,7 @@ static func test_game_config_l0_boot_budget() -> Dictionary:
 	var budget_ms: float = GameConfig.get_float("infrastructure.storage", "primary/minimal_state/max_restore_budget_ms", 0.0)
 	ok = assert_gt(budget_ms, 0.0, "TC-RIC-03D: storage 配置主恢复预算应成功读取") and ok
 
-	return make_result("TC-RIC-03: GameConfig L0 极速启动与时间预算约束", ok)
+	return make_result("TC-RIC-03: GameConfig L0 快速启动与时间预算约束", ok)
 
 # ---- TC-RIC-04: 辅助资源工作池批量载入栅栏与进度回调 ----
 static func test_worker_pool_batch_load_barrier() -> Dictionary:

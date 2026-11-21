@@ -111,8 +111,8 @@ static func _test_mail_expiry_update() -> Dictionary:
 		"passed": passed
 	}
 
-## M3：幂等缓存键必须含账户维度——
-## 跨账户同 mail_id（CDK 秒级时间戳碰撞场景）不得命中他人领取结果（红证：修复前 B 领到 A 的缓存）
+## 幂等缓存键必须含账户维度——
+## 跨账户同 mail_id（同秒连发碰撞场景）不得命中他人领取结果
 static func _test_claim_cache_owner_dimension() -> Dictionary:
 	var catalog := ItemLoaderPipeline.build_catalog_from_config()
 
@@ -139,6 +139,6 @@ static func _test_claim_cache_owner_dimension() -> Dictionary:
 		and wallet_a.gold == 200 and wallet_b.gold == 300 \
 		and res_b2.success and res_b2.claimed_gold == 300 and wallet_b.gold == 300
 	return {
-		"test": "TC-MAIL-04: 幂等缓存键含账户维度（M3 跨账户同 mail_id 不错配）",
+		"test": "TC-MAIL-04: 幂等缓存键含账户维度（跨账户同 mail_id 不错配）",
 		"passed": passed
 	}

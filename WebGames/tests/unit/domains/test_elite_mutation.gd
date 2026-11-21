@@ -16,7 +16,7 @@ static func test_backend_affix_roll() -> Dictionary:
 	var clamped = GenericAffixSolver.roll_random_affixes(3, 99, DeterministicRNG.from_seed(2))
 	var clamp_ok := clamped.size() == 3
 	var passed := det_ok and fallback_ok and clamp_ok
-	return {"test": "TC-GAP-S2-04/05: 后端词缀加权滚动（同种子确定性 + tier 回退 global + 容量截断）", "passed": passed}
+	return {"test": "TC-EM-03: 后端词缀加权滚动（同种子确定性 + tier 回退 global + 容量截断）", "passed": passed}
 
 static func test_pick_weighted_zero_safe() -> Dictionary:
 	# 词缀选择退化守卫：权重 0 不入选；全零退化均匀；空池返回 null
@@ -33,7 +33,7 @@ static func test_pick_weighted_zero_safe() -> Dictionary:
 	var degrade_ok := degraded != null and (degraded is Dictionary)
 	var empty_ok := rng.pick_weighted([], "weight") == null
 	var passed := only_b and degrade_ok and empty_ok
-	return {"test": "TC-GAP-S2-06/TC-FINAL-AFFIX-06: pick_weighted 零权重排除/退化/空池安全", "passed": passed}
+	return {"test": "TC-EM-04: pick_weighted 零权重排除/退化/空池安全", "passed": passed}
 
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()

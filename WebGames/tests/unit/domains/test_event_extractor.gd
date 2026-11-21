@@ -188,8 +188,8 @@ static func test_uid_isolation_and_idempotency() -> Dictionary:
 	}
 
 static func test_composite_key_no_separator_collision() -> Dictionary:
-	# L10：长度前缀组合键消除 "|" 拼接碰撞——
-	# account="A|B"+txn="TX" 与 account="A"+txn="B|TX"（旧 KEY_SEP 拼接出同键 → 跨账号并组污染）
+	# 长度前缀组合键消除 "|" 拼接碰撞：
+	# 区分 account="A|B"+txn="TX" 与 account="A"+txn="B|TX"，防止跨账号并组污染
 	var lib_a := AccountItemLibrary.new("A|B")
 	var lib_b := AccountItemLibrary.new("A")
 	var catalog := ItemLoaderPipeline.build_catalog_from_config()
@@ -207,4 +207,4 @@ static func test_composite_key_no_separator_collision() -> Dictionary:
 	]
 	var res = CompositeEventExtractor.extract(batch, { "A|B": lib_a, "A": lib_b }, {}, catalog)
 	var passed = res.success and int(res.composed_count) == 2
-	return { "test": "TC-EXT-05: 组合键长度前缀编码（L10 竖线分隔符碰撞消除）", "passed": passed }
+	return { "test": "TC-EXT-05: 组合键长度前缀编码（消除竖线分隔符碰撞）", "passed": passed }

@@ -631,7 +631,7 @@ static func _test_ls_18_log_query_service_truncation_cap() -> Dictionary:
 		"details": "truncated=%s, total=%d, page_size=%d" % [str(res.truncated), res.total, res.records.size()]
 	}
 
-## TC-LS-19: 脱敏安全红线链路断言 (落盘/内存/检索零明文)
+## TC-LS-19: 脱敏安全边界端到端断言 (落盘/内存/检索零明文)
 static func _test_ls_19_redaction_security_redline_full_pipeline() -> Dictionary:
 	LogCollector.reset_state()
 	LogRingBuffer.reset_state()
@@ -679,7 +679,7 @@ static func _test_ls_19_redaction_security_redline_full_pipeline() -> Dictionary
 	LogRingBuffer.reset_state()
 
 	return {
-		"test": "TC-LS-19: 脱敏安全红线链路断言 (落盘/内存/检索零明文)",
+		"test": "TC-LS-19: 脱敏安全边界端到端断言 (落盘/内存/检索零明文)",
 		"passed": ok,
 		"details": "rec_token=%s, rec_has_pwd=%s, ring_ok=%s, query_ok=%s" % [rec_token, str(rec_has_pwd), str(ring_ok), str(query_ok)]
 	}

@@ -125,7 +125,7 @@ static func test_envelope_contract_integrity() -> Dictionary:
 	var sha256: String = String(meta.get("signature_sha256", ""))
 
 	# 验证 SHA-256 签名指向 data_json 字符串本身（单字段信封契约）
-	var calculated_sha: String = SaveManager.compute_sha256(data_json)
+	var calculated_sha: String = data_json.sha256_text()
 	var sign_matches: bool = (calculated_sha == sha256)
 
 	var passed: bool = load_ok and sign_matches and not data_json.is_empty()

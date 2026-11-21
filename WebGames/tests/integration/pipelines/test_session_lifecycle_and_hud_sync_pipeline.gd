@@ -214,12 +214,12 @@ static func test_full_headless_lifecycle_pipeline() -> Dictionary:
 # ---- TC-HDS-07：叙事模板-载荷 args 契约一致（%s 参数槽与 args 对齐） ----
 static func test_narrative_template_args_contract() -> Dictionary:
 	var pairs := [
-		["account.registered", "【鉴权】开拓者 %s 已在当前世界成功建立身份档案。", 1],
-		["account.login_succeeded", "【鉴权】欢迎归来，开拓者 %s！", 1],
-		["account.session_revoked", "【鉴权】开拓者 %s 的会话已安全注销。", 1],
-		["world_state.snapshot_published", "【世界】开拓者 %s 已进入当前世界。", 1],
-		["world_state.stat_mutated", "【状态】角色属性 %s 发生变动（%+f → %+f）。", 3],
-		["world_state.wallet_mutated", "【财务】%s 变动 %+d。", 2]
+		["account.registered", "【鉴权】开拓者 {account_name} 已在当前世界成功建立身份档案。", 1],
+		["account.login_succeeded", "【鉴权】欢迎归来，开拓者 {account_name}！", 1],
+		["account.session_revoked", "【鉴权】开拓者 {account_name} 的会话已安全注销。", 1],
+		["world_state.snapshot_published", "【世界】开拓者 {character_name} 已进入当前世界。", 1],
+		["world_state.stat_mutated", "【状态】角色属性 {stat_name} 发生变动（{old_value} → {new_value}）。", 3],
+		["world_state.wallet_mutated", "【财务】{currency_name} 变动 {delta}。", 2]
 	]
 	var passed := true
 	for pair in pairs:
@@ -230,8 +230,8 @@ static func test_narrative_template_args_contract() -> Dictionary:
 		var table := "narratives." + parts[0]
 		var path := String(".").join(parts.slice(1))
 		var actual: String = GameConfig.get_string(table, path, "")
-		var count := actual.count("%s") + actual.count("%d") + actual.count("%+f") + actual.count("%+d")
-		if actual != template or count != expect_args:
+		var count := TemplateFormatter.compile_cached(actual).slot_count
+		if actual != template or count != expect_args or TemplateFormatter.has_legacy_percent_placeholders(actual):
 			passed = false
 	return {"test": "TC-HDS-07: 叙事模板-args 契约一致", "passed": passed}
 

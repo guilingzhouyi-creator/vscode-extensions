@@ -120,7 +120,7 @@ static func test_cross_restart_chain_and_rotation_isolation() -> Dictionary:
 		ef.store_string("\n")
 		ef.close()
 	var verify_empty := LogQueryService.verify_encrypted_log_file(empty_file, key_32)
-	var empty_rejected := (not bool(verify_empty.get("ok", true))) and str(verify_empty.get("error", "")) == LogConstants.LOG_ERR_TRUNCATED_EMPTY
+	var empty_rejected := (not bool(verify_empty.get("ok", true))) and str(verify_empty.get("error_code", "")) == LogConstants.LOG_ERR_TRUNCATED_EMPTY
 
 	_cleanup_dir(test_dir)
 	LogFileExporter.reset_for_test()

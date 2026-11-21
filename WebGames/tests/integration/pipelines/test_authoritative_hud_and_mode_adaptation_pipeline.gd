@@ -153,10 +153,10 @@ static func test_narrative_template_args_parity() -> Dictionary:
 		var key: String = entry[0]
 		var exp_args: int = entry[1]
 		var tpl: String = GameConfig.get_string("narratives.world_state", key, "")
-		if tpl.is_empty():
+		if tpl.is_empty() or TemplateFormatter.has_legacy_percent_placeholders(tpl):
 			all_match = false
 			break
-		var actual_args := tpl.count("%s") + tpl.count("%d") + tpl.count("%+f") + tpl.count("%+d")
+		var actual_args := TemplateFormatter.compile_cached(tpl).slot_count
 		if actual_args != exp_args:
 			all_match = false
 			break

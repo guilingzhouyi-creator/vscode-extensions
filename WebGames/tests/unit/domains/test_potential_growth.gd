@@ -129,8 +129,8 @@ static func test_enlightenment_alignment() -> Dictionary:
 	return { "test": "TC-POT-06: 定向加点由阅历突破驱动（默认 reason=ENLIGHTENMENT）", "passed": passed }
 
 static func test_respec_cost_never_negative() -> Dictionary:
-	# M9：越序 engine（lifetime < unassigned，绕过 deserialize 直接构造）
-	# 成本分子钳 0 —— 负成本扣减等价反向增发魔单晶（红证：修复前 crystal_cost < 0）
+	# 越序 engine（lifetime < unassigned，直接构造越序实例）
+	# 成本分子钳 0：防止负成本扣减等价反向增发魔单晶
 	var engine := PotentialGrowthEngine.new()
 	engine.lifetime_potential_earned = 5
 	engine.unassigned_potential_points = 12
@@ -145,10 +145,10 @@ static func test_respec_cost_never_negative() -> Dictionary:
 
 	var no_mint = wallet.mana_monocrystals == crystal_before and wallet.mana_monocrystals >= 0
 	var passed = res.success and int(cost.crystal_cost) == 0 and no_mint
-	return { "test": "TC-POT-07: 越序 engine 洗点成本钳 0（M9 负成本增发封堵）", "passed": passed }
+	return { "test": "TC-POT-07: 越序 engine 洗点成本钳 0（防负成本反向增发）", "passed": passed }
 
 static func test_deserialize_convergence() -> Dictionary:
-	# M9：反序列化收敛序关系（Inv-TX-3）——unassigned 夹紧 ∈ [0, lifetime]、负值归 0、合法存档零变化
+	# 反序列化收敛序关系（Inv-TX-3）：unassigned 夹紧于 [0, lifetime]、负值归 0、合法存档保持不变
 	var eng = PotentialGrowthEngine.deserialize({"unassigned_potential_points": 12, "lifetime_potential_earned": 5})
 	var conv_ok = eng.lifetime_potential_earned == 5 and eng.unassigned_potential_points == 5
 	var eng2 = PotentialGrowthEngine.deserialize({"unassigned_potential_points": -3, "lifetime_potential_earned": -7})
@@ -156,4 +156,4 @@ static func test_deserialize_convergence() -> Dictionary:
 	var eng3 = PotentialGrowthEngine.deserialize({"unassigned_potential_points": 8, "lifetime_potential_earned": 20})
 	var ok_ok = eng3.unassigned_potential_points == 8 and eng3.lifetime_potential_earned == 20
 	var passed = conv_ok and neg_ok and ok_ok
-	return { "test": "TC-POT-08: 反序列化收敛（M9：unassigned≤lifetime、负值归 0、合法零变化）", "passed": passed }
+	return { "test": "TC-POT-08: 反序列化收敛（unassigned<=lifetime、负值归 0、合法不变）", "passed": passed }

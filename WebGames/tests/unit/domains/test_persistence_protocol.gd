@@ -64,7 +64,7 @@ static func test_tampered_data_json_rejected() -> Dictionary:
 
 	var load_res = SaveManager.load_game(name_a)
 	var passed = (not load_res.get("success", true))
-	return { "test": "TC-PERS-03: 篡改存档数据触发完整性拒绝", "passed": passed, "error": load_res.get("error", "") }
+	return { "test": "TC-PERS-03: 篡改存档数据触发完整性拒绝", "passed": passed, "error_code": load_res.get("error_code", "") }
 
 ## 回归守护：信封中平行写入的 "data" 字段必须被忽略（防校验绕过）
 static func test_parallel_data_field_ignored() -> Dictionary:
@@ -188,12 +188,12 @@ static func test_save_version_migration_guard() -> Dictionary:
 	var unknown_old := GameSaveAssembler.migrate_save_data({ "gold": 1 }, "0.0.1-test")
 	GameSaveAssembler.register_migration("0.0.1-test", current, Callable(TestPersistenceDomain, "_fake_migrate"))
 	var migrated := GameSaveAssembler.migrate_save_data({ "gold": 1 }, "0.0.1-test")
-	var passed = (not empty_ver.compatible and empty_ver.get("error", "") == "MISSING_SAVE_VERSION") \
+	var passed = (not empty_ver.compatible and empty_ver.get("error_code", "") == "MISSING_SAVE_VERSION") \
 		and same_version.compatible and not unknown_old.compatible \
 		and migrated.compatible and migrated.data.get("migrated", false) and migrated.data.get("gold", 0) == 1
 	return {
 		"test": "TC-PERS-08: 存档版本兼容校验与链式迁移", "passed": passed,
-		"current": current, "unknown_error": unknown_old.get("error", "")
+		"current": current, "unknown_error": unknown_old.get("error_code", "")
 	}
 
 ## 测试专用迁移函数：标记数据已被迁移（不改原值）

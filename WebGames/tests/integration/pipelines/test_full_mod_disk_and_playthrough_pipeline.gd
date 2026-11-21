@@ -138,7 +138,7 @@ static func test_dangling_dag_and_kit_cross_table_rejection() -> Dictionary:
 		origins_dag[0]["prologue_dag_id"] = "DAG_UNKNOWN_DANGLING_999"
 	bad_dag_pkg["custom_origins"] = origins_dag
 	var dto_dag := DestinyModManifestDTO.from_dto(bad_dag_pkg)
-	var res_dag := ModPrecheckAndAdaptationSolver.precheck_single_mod(dto_dag, manifest)
+	var res_dag := ModManifestValidator.precheck_single_mod(dto_dag, manifest)
 	var dag_blocked: bool = not bool(res_dag.get("valid", true)) \
 		and (res_dag.get("errors", []) as Array).has("ERR_DESTINY_UNKNOWN_DAG_REF")
 
@@ -149,7 +149,7 @@ static func test_dangling_dag_and_kit_cross_table_rejection() -> Dictionary:
 		origins_kit[0]["starter_kit_id"] = "KIT_UNKNOWN_DANGLING_888"
 	bad_kit_pkg["custom_origins"] = origins_kit
 	var dto_kit := DestinyModManifestDTO.from_dto(bad_kit_pkg)
-	var res_kit := ModPrecheckAndAdaptationSolver.precheck_single_mod(dto_kit, manifest)
+	var res_kit := ModManifestValidator.precheck_single_mod(dto_kit, manifest)
 	var kit_blocked: bool = not bool(res_kit.get("valid", true)) \
 		and (res_kit.get("errors", []) as Array).has("ERR_DESTINY_UNKNOWN_KIT_REF")
 
@@ -163,7 +163,7 @@ static func test_dangling_dag_and_kit_cross_table_rejection() -> Dictionary:
 		}
 	}
 	var dto_graph := DestinyModManifestDTO.from_dto(bad_graph_pkg)
-	var res_graph := ModPrecheckAndAdaptationSolver.precheck_single_mod(dto_graph, manifest)
+	var res_graph := ModManifestValidator.precheck_single_mod(dto_graph, manifest)
 	var graph_blocked: bool = not bool(res_graph.get("valid", true)) \
 		and (res_graph.get("errors", []) as Array).has("ERR_DESTINY_INVALID_DAG_GRAPH")
 

@@ -67,8 +67,8 @@ static func test_multi_pull_execution() -> Dictionary:
 	var passed = res.success and (res.drops.size() == 10) and template_ok
 	return { "test": "TC-GACHA-03: 十连祈愿扣款与注册表三元组掉落实例化入包", "passed": passed }
 
-## M1：十连失败整批退款时 banner 保底进度必须整面回滚——
-## 封堵「退款但保底免费累积」刷取（红证：修复前 pity/歪率锁存不随事务回滚）
+## 十连失败整批退款时 banner 保底进度必须整面回滚——
+## 防止「退款后保底进度依然累积」（确保 pity/歪率锁存随事务原子回滚）
 static func test_banner_rollback_on_refund() -> Dictionary:
 	var banner := GachaBannerAggregate.new()
 	# 预置接近硬保底进度：若失败退款后进度仍保留，玩家可零成本把保底堆满
@@ -89,7 +89,7 @@ static func test_banner_rollback_on_refund() -> Dictionary:
 		and banner.is_next_guaranteed_up == true \
 		and wallet.gold == 2000 \
 		and inv.storage_items.is_empty()
-	return { "test": "TC-GACHA-04: 十连失败退款保底整面回滚（M1 刷保底封堵）", "passed": rollback_ok }
+	return { "test": "TC-GACHA-04: 十连失败退款保底整面回滚（阻断异常刷保底）", "passed": rollback_ok }
 
 ## 防御性加固：快照跨池防串扰校验、空值短路保护与数值下限钳制
 static func test_banner_restore_guard() -> Dictionary:

@@ -34,7 +34,7 @@ static func run_benchmarks() -> Dictionary:
 	))
 	metrics.append(BenchHarness.measure(
 		"SaveManager.compute_sha256 完整性签名", 20_000,
-		func(): SaveManager.compute_sha256(json_str)
+		func(): json_str.sha256_text()
 	))
 
 	# 完整 保存→读取 往返（含原子写 + SHA-256 校验），迭代压低避免磁盘抖动

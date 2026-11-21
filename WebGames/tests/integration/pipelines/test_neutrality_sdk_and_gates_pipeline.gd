@@ -204,7 +204,7 @@ static func _servers_neutral(servers_list: Array) -> bool:
 static func test_tc_neut_03_sdk_samples_and_official_digest() -> Dictionary:
 	_reset_phase_state()
 	var sample_payload := ModPackageDiscoverySolver.load_full_mod_package_from_dir("res://mod_sdk/templates/total_conversion_sample")
-	var sample_precheck := ModPrecheckAndAdaptationSolver.precheck_single_mod(sample_payload)
+	var sample_precheck := ModManifestValidator.precheck_single_mod(sample_payload)
 	var sample_dag_graphs: Dictionary = sample_payload.get("dag_graphs", {}) as Dictionary
 	var sample_ok := str(sample_payload.get("pack_id", "")) == "sample_total_conversion" \
 		and sample_dag_graphs.has("DAG_TC_PROLOGUE") \

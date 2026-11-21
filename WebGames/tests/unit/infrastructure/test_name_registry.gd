@@ -110,7 +110,7 @@ static func _test_migration_batch_one_done() -> Dictionary:
 	var passed = guest_prefix == "ROGUE_" and title_prefix == "Apprentice Adventurer" \
 		and archmage_key == "圣魔导师" and not archmage_key.begins_with("[")
 	return {
-		"test": "TC-NAM-06: 存量迁移批次 1（guest_name_prefix/职业称号英文化 + 魔法键中文解析）",
+		"test": "TC-NAM-06: guest_name_prefix/职业称号英文化 + 魔法键中文解析",
 		"passed": passed
 	}
 

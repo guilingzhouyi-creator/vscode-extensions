@@ -66,7 +66,7 @@ static func test_authority_audit_defense() -> Dictionary:
 	return { "test": "TC-DET-04: 时序攻击与透支作弊防御断言", "passed": passed }
 
 static func test_rng_coin_no_alternation() -> Dictionary:
-	# M2：高位派生后 randi_range(0,1) 不再奇偶严格交替（旧低比特取模输出 0,1,0,1 可预测）
+	# 高位派生后 randi_range(0,1) 不再奇偶严格交替（避免低比特取模输出 0,1,0,1 可预测）
 	var rng := DeterministicRNG.from_seed(20240917)
 	var seq: Array = []
 	for i in range(32):
@@ -79,10 +79,10 @@ static func test_rng_coin_no_alternation() -> Dictionary:
 	var has_zero := seq.has(0)
 	var has_one := seq.has(1)
 	var passed = has_adjacent_same and has_zero and has_one
-	return { "test": "TC-DET-05: 掷硬币无奇偶交替（M2 高位派生）", "passed": passed }
+	return { "test": "TC-DET-05: 掷硬币无奇偶交替（高位派生验证）", "passed": passed }
 
 static func test_rng_pick_no_short_cycle() -> Dictionary:
-	# M2：pick 偶数池下标不再固定短周期（红证：size=4 时下标 2,3,0,1 循环）
+	# pick 偶数池下标不再固定短周期（防 size=4 时下标 2,3,0,1 循环）
 	var rng := DeterministicRNG.from_seed(777)
 	var pool := ["A", "B", "C", "D"]
 	var idxs: Array = []
@@ -95,7 +95,7 @@ static func test_rng_pick_no_short_cycle() -> Dictionary:
 			cycle4 = false
 			break
 	var passed = has_all and not cycle4
-	return { "test": "TC-DET-06: pick 偶数池无短周期（M2）", "passed": passed }
+	return { "test": "TC-DET-06: pick 偶数池无短周期", "passed": passed }
 
 static func test_rng_primitives_boundaries() -> Dictionary:
 	# 边界守卫回归：hi==lo / hi<lo / 空池 / 单元素 / 同种子可复现
@@ -112,4 +112,4 @@ static func test_rng_primitives_boundaries() -> Dictionary:
 			same_seed_ok = false
 			break
 	var passed = eq and inv and empty and single == "ONLY" and same_seed_ok
-	return { "test": "TC-DET-07: RNG 原语边界守卫与同种子可复现（M2 回归）", "passed": passed }
+	return { "test": "TC-DET-07: RNG 原语边界守卫与同种子可复现回归", "passed": passed }

@@ -33,12 +33,12 @@ static func _test_pickup_add_item_and_statistics() -> Dictionary:
 	var item2 := ItemEntity.new()
 	item2.template_id = canonical
 	item2.mass_kg = 2.0
-	var drop2 := GroundDroppedItemAggregate.new("DROP_GAP02", item2, Vector2.ZERO, "ACC_HERO")
+	var drop2 := GroundDroppedItemAggregate.new("DROP_OPT_LIB", item2, Vector2.ZERO, "ACC_HERO")
 	drop2.protection_remain_seconds = 0.0
 	var res_no_lib = GroundLootPickupSolver.attempt_pickup("ACC_HERO", Vector2.ZERO, drop2, null)
 
 	var passed = res.success and stats_ok and res_no_lib.success
-	return {"test": "TC-GAP-S2-01~03: 拾取 add_item 对齐 + 统计台账接入（含不传 library 兼容）", "passed": passed}
+	return {"test": "TC-GL-01: 拾取 add_item 对齐 + 统计台账接入（含可选 library 缺省路径）", "passed": passed}
 
 static func _test_ground_loot_event_listener() -> Dictionary:
 	# 掉落表生成验收（TC-GAP-S3-05/06 + TC-FINAL-DROP-01~04）

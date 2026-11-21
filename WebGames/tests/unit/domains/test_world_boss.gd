@@ -46,8 +46,7 @@ static func test_universal_contribution_leaderboard() -> Dictionary:
 	return { "test": "TC-BOSS-02: 单机联机通用战功榜加权计算与 MVP 评定", "passed": passed }
 
 static func test_defeated_latch_blocks_resettlement() -> Dictionary:
-	# L9-b：击败终态锁存——终态后重复受击不再结算
-	# 红证：修复前无 is_defeated 锁存，重复伤害重复触发击败叙事/渠道、战功榜继续累计
+	# 击败终态锁存：终态后重复受击不再结算，防止重复触发击败叙事或继续累计战功榜
 	var boss := WorldBossAggregate.new()
 	boss.phase_max_hp = 500.0
 	boss.phase_current_hp = 500.0
@@ -60,4 +59,4 @@ static func test_defeated_latch_blocks_resettlement() -> Dictionary:
 	var ledger_damage: float = float(boss.battle_contribution_ledger.get("HERO_01", {}).get("damage", 0.0))
 	var passed = defeated_once and r2.get("error_code", "") == "BOSS_ALREADY_DEFEATED" \
 		and is_equal_approx(ledger_damage, 500.0) and boss.is_defeated
-	return { "test": "TC-BOSS-03: 击败终态锁存（L9-b：重复受击零结算零记账）", "passed": passed }
+	return { "test": "TC-BOSS-03: 击败终态锁存（重复受击不结算不记账）", "passed": passed }

@@ -174,7 +174,7 @@ static func test_companion_observer_bus_broadcast_and_bounded_capacity() -> Dict
 		"cap_ok": cap_ok
 	})
 
-## TC-AIS-05: 现场黑匣子转储生成与故障现场自愈
+## TC-AIS-05: 现场黑匣子转储生成与故障快照恢复
 static func test_companion_blackbox_recorder_diagnostic_dump() -> Dictionary:
 	CompanionObserverBus.reset_for_tests()
 	var bus := CompanionObserverBus.get_instance()

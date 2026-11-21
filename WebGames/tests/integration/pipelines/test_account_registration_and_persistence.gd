@@ -3,11 +3,11 @@
 # 文件路径: res://tests/integration/pipelines/test_account_registration_and_persistence.gd
 # 架构定位: Integration Pipeline Test Suite 跨域依赖: 上游: AuthService, AccountRepository | 下游: TestCase, AccountProfile
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
-# 职责说明: 覆盖账号标准注册物理落盘、冷启动恢复自愈、大小写不敏感查重拦截、复合鉴权自动注册并持久化、历史空盐重铸在持久化仓储中的原子更新以及账号删除与双层索引清理全生命周期断言。
+# 职责说明: 覆盖账号标准注册物理落盘、冷启动备份恢复、大小写不敏感查重拦截、复合鉴权自动注册并持久化、历史空盐重铸在持久化仓储中的原子更新以及账号删除与双层索引清理全生命周期断言。
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 业务域第一性原理 / 账号物理仓储与持久化落盘引擎规范
 # ==============================================================================
 
-## TestAccountRegistrationAndPersistence：覆盖账号标准注册物理落盘、冷启动恢复自愈、大小写不敏感查重拦截、复合鉴权自动注册并持久化、历史空盐重铸在持久化仓储中的原
+## TestAccountRegistrationAndPersistence：覆盖账号标准注册物理落盘、冷启动备份恢复、大小写不敏感查重拦截、复合鉴权自动注册并持久化、历史空盐重铸在持久化仓储中的原
 class_name TestAccountRegistrationAndPersistence
 extends RefCounted
 
@@ -105,7 +105,7 @@ static func test_tc_arp_01_registration_and_persistence_roundtrip() -> Dictionar
 
 	return TestCase.make_result("TC-ARP-01: 账号标准注册与物理落盘加载一致性断言", true)
 
-## TC-ARP-02: 内存仓储重置与冷启动后磁盘加载自愈（模拟重启恢复）
+## TC-ARP-02: 内存仓储重置与冷启动后磁盘备份加载恢复（模拟重启恢复）
 static func test_tc_arp_02_memory_reset_and_cold_boot_restore() -> Dictionary:
 	var repo := AccountRepository.get_instance()
 	var uname := "ColdBootHero"

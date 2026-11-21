@@ -169,7 +169,7 @@ static func test_tc_mde_03_human_control_lease_preemption_and_renewal() -> Dicti
 		"world_state", "ALLOCATE_POTENTIAL_STAT", {"stat_target": "STR"}, acc_id, "CHAR_01"
 	)
 	agent_req.session_token = tok
-	var resp_blocked := UnifiedProtocolDispatcher.dispatch(agent_req)
+	var resp_blocked := UnifiedProtocolDispatcher.dispatch_request(agent_req)
 	var blocked_ok: bool = not resp_blocked.success \
 		and resp_blocked.error_code == "ERR_PREEMPTED_BY_HUMAN"
 
@@ -178,7 +178,7 @@ static func test_tc_mde_03_human_control_lease_preemption_and_renewal() -> Dicti
 	var expired_ok: bool = not HumanControlLeaseManager.is_lease_active(acc_id)
 
 	# 4. Agent 动作重试 -> 成功放行
-	var resp_allowed := UnifiedProtocolDispatcher.dispatch(agent_req)
+	var resp_allowed := UnifiedProtocolDispatcher.dispatch_request(agent_req)
 	var allowed_ok: bool = resp_allowed.success
 
 	var passed: bool = human_active and blocked_ok and expired_ok and allowed_ok
@@ -202,7 +202,7 @@ static func test_tc_mde_04_esc_menu_action_payload_and_state_transition() -> Dic
 	var req_query := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_QUERY_READINESS", {}, tok, acc_id, "CHAR_01"
 	)
-	var resp_query := UnifiedProtocolDispatcher.dispatch(req_query)
+	var resp_query := UnifiedProtocolDispatcher.dispatch_request(req_query)
 	var query_ok: bool = resp_query.success \
 		and resp_query.data.has("can_save") \
 		and resp_query.data.has("can_exit")
@@ -211,7 +211,7 @@ static func test_tc_mde_04_esc_menu_action_payload_and_state_transition() -> Dic
 	var req_invalid := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_EXPLODE_UNIVERSE", {}, tok, acc_id, "CHAR_01"
 	)
-	var resp_invalid := UnifiedProtocolDispatcher.dispatch(req_invalid)
+	var resp_invalid := UnifiedProtocolDispatcher.dispatch_request(req_invalid)
 	var invalid_ok: bool = not resp_invalid.success \
 		and resp_invalid.error_code == "ERR_INVALID_ESC_ACTION"
 
@@ -236,14 +236,14 @@ static func test_tc_mde_05_save_guard_interception_semantics() -> Dictionary:
 	var req_save := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_SAVE_GAME", {"slot_id": "SLOT_TEST"}, tok, acc_id, "CHAR_01"
 	)
-	var resp_save := UnifiedProtocolDispatcher.dispatch(req_save)
+	var resp_save := UnifiedProtocolDispatcher.dispatch_request(req_save)
 
 	var blocked_ok: bool = not resp_save.success \
 		and resp_save.error_code == "ERR_SAVE_GUARD_BLOCKED"
 
 	# 解除阻断
 	SaveDataAccessLayer.set_mock_busy_for_test(false)
-	var resp_ok := UnifiedProtocolDispatcher.dispatch(req_save)
+	var resp_ok := UnifiedProtocolDispatcher.dispatch_request(req_save)
 	var normal_save_ok: bool = resp_ok.success \
 		and resp_ok.data.get("save_status") == "SUCCESS"
 
@@ -275,14 +275,14 @@ static func test_tc_mde_06_home_hud_directives_and_snapshot_sync() -> Dictionary
 	var req_rest := UnifiedProtocolFactory.create_human_request(
 		"world_state", "REST_AND_ADVANCE_TIME", {}, tok, acc_id, "CHAR_01"
 	)
-	var resp_rest := UnifiedProtocolDispatcher.dispatch(req_rest)
+	var resp_rest := UnifiedProtocolDispatcher.dispatch_request(req_rest)
 	var rest_ok: bool = resp_rest.success
 
 	# 派发 MARK_MAIL_READ
 	var req_mail := UnifiedProtocolFactory.create_human_request(
 		"world_state", "MARK_MAIL_READ", {"mail_id": "MAIL_01"}, tok, acc_id, "CHAR_01"
 	)
-	var resp_mail := UnifiedProtocolDispatcher.dispatch(req_mail)
+	var resp_mail := UnifiedProtocolDispatcher.dispatch_request(req_mail)
 	var mail_ok: bool = resp_mail.success
 
 	var passed: bool = rest_ok and mail_ok
@@ -300,7 +300,7 @@ static func test_tc_mde_07_mock_dispatcher_dual_track_envelope_roundtrip() -> Di
 	var req := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_QUERY_READINESS", {}, "", "ACC_01", "CHAR_01"
 	)
-	var resp := UnifiedProtocolDispatcher.dispatch(req)
+	var resp := UnifiedProtocolDispatcher.dispatch_request(req)
 
 	var resp_dict := resp.to_dto()
 	var has_fields: bool = resp_dict.has("request_id") \

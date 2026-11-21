@@ -276,8 +276,7 @@ static func _test_config_sanity_and_fallback() -> Dictionary:
 
 	return {"test": "TC-COMBAT-TIME-06: 配置热更与安全回退", "passed": true}
 
-## 两阶段排期——重排期不断供（不丢失）+ 事件表单调向未来
-## 红证：旧实现边遍历边 append，重排期被 67 行整体替换丢弃（后期断供）/ interval=0 同趟再触发
+## 两阶段排期——重排期不断供（不丢失）+ 事件表单调向未来（迭代外统一重排期且 interval >= 1ms 防同趟再触发）
 static func _test_timeline_two_phase_no_reschedule_loss() -> Dictionary:
 	var rng := DeterministicRNG.from_seed(4242)
 	var engine := TertiaryTimelineEngine.new()

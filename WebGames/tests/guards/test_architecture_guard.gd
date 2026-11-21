@@ -108,7 +108,9 @@ const CROSS_CUTTING_SUITES: Array[String] = [
 	"res://tests/integration/pipelines/test_neutrality_sdk_and_gates_pipeline.gd",
 	"res://tests/integration/pipelines/test_real_cold_start_bootstrap_pipeline.gd",
 	"res://tests/integration/pipelines/test_kmod_audio_media_and_tier3_pipeline.gd",
-	"res://tests/integration/pipelines/test_companion_ipc_and_hot_reload_pipeline.gd"
+	"res://tests/integration/pipelines/test_companion_ipc_and_hot_reload_pipeline.gd",
+	"res://tests/unit/infrastructure/test_backend_contracts_catalog.gd",
+	"res://tests/unit/infrastructure/test_backend_i18n_error_placeholder_closure.gd"
 ]
 
 ## 唯一允许出现全局随机字面调用的实现文件（内部为配置驱动的 LCG）
@@ -123,7 +125,9 @@ const IDENT_CHARS: String = "._0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLM
 ## 配置键引用扫描：GameConfig.<getter>("表名", "键路径", ...) 的双字面量形式。
 ## 只匹配两个参数都是字符串字面量的调用——任一侧是变量/拼接表达式时静态不可推导，
 ## 正则天然不命中（拼接常量前缀如 "rates/" + metal 会命中前半段，由 _is_dynamic_key 剔除）。
-const CONFIG_CALL_RE: String = "GameConfig\\.(?:get_string|get_int|get_float|get_bool|get_dict|get_array|get_value|has)\\s*\\(\\s*\"([^\"]+)\"\\s*,\\s*\"([^\"]*)\""
+const CONFIG_CALL_RE: String = "GameConfig\\.(?:get_string|get_int|get_float|get_bool|get_dict|get_array|get_value|has)\\s*\\(\\s*(?:\"([^\"]+)\"|(GameConfigTables\\.[A-Z0-9_]+))\\s*,\\s*\"([^\"]*)\""
+const TABLES_CONTRACT_FILE: String = "res://backend/contracts/constants/game_config_tables.gd"
+static var _table_const_cache: Dictionary = {}
 
 ## 文档领域计数的校验位置：匹配到的每个数字都必须等于清单条目数
 const DOC_FILES: Array[String] = ["res://README.md", "res://config/README.md"]
@@ -371,18 +375,40 @@ static func test_config_keys_exist(manifest: Array) -> Dictionary:
 	return _result("TC-ARCH-06: 代码读取的配置键在表中真实存在", violations)
 
 
+static func _get_table_const_map() -> Dictionary:
+	if not _table_const_cache.is_empty():
+		return _table_const_cache
+	if not FileAccess.file_exists(TABLES_CONTRACT_FILE):
+		return _table_const_cache
+	var const_re := RegEx.create_from_string("^const\\s+([A-Z0-9_]+)\\s*:\\s*String\\s*=\\s*\"([^\"]+)\"")
+	for raw_line in FileAccess.get_file_as_string(TABLES_CONTRACT_FILE).split("\n"):
+		var m := const_re.search(raw_line.strip_edges())
+		if m != null:
+			_table_const_cache[m.get_string(1)] = m.get_string(2)
+	return _table_const_cache
+
+
 static func _scan_config_keys_in_files(
 	scope_label: String,
 	files: Array[String],
 	re: RegEx,
 	violations: Array[String],
 ) -> int:
+	var table_const_map := _get_table_const_map()
 	var checked := 0
 	for file_path in files:
 		var source := _strip_comments(FileAccess.get_file_as_string(file_path))
 		for m in re.search_all(source):
-			var table := m.get_string(1)
-			var key := m.get_string(2)
+			var literal_table := m.get_string(1)
+			var const_expr := m.get_string(2)
+			var table := literal_table
+			if table.is_empty() and not const_expr.is_empty():
+				var parts := const_expr.split(".")
+				if parts.size() == 2:
+					table = String(table_const_map.get(parts[1], ""))
+			if table.is_empty():
+				continue
+			var key := m.get_string(3)
 			if _is_dynamic_key(key):
 				continue
 			checked += 1
@@ -474,7 +500,7 @@ static func test_compatibility_retirement_backend_clean() -> Dictionary:
 		violations.append("magic_rank_band_resolver.gd: rank_to_band 必须移除 = null")
 
 	# 6. 断言统一响应信封 DTO 零 is_success / "payload" 兼容别名残留
-	var envelope_code := _strip_comments(FileAccess.get_file_as_string("res://backend/domains/world_state/dto/unified_response_envelope_dto.gd"))
+	var envelope_code := _strip_comments(FileAccess.get_file_as_string("res://backend/contracts/envelopes/unified_response_envelope_dto.gd"))
 	for retired_field in ["is_success", "\"payload\""]:
 		if envelope_code.contains(retired_field):
 			violations.append("unified_response_envelope_dto.gd: 严禁残留已退役响应信封别名 %s" % retired_field)
@@ -684,12 +710,18 @@ static func _table_file_exists(table_name: String) -> bool:
 static func _scan_domain_config_literals(domain_id: String) -> Array[String]:
 	var out: Array[String] = []
 	var re := RegEx.create_from_string("\"(domains\\.[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*)\"")
+	var const_re := RegEx.create_from_string("\\bGameConfigTables\\.([A-Z0-9_]+)\\b")
+	var table_const_map := _get_table_const_map()
 	for file_path in _collect_gd_files(DOMAINS_DIR.path_join(domain_id)):
 		var source := _strip_comments(FileAccess.get_file_as_string(file_path))
 		for m in re.search_all(source):
 			var table := m.get_string(1)
 			if not out.has(table):
 				out.append(table)
+		for mc in const_re.search_all(source):
+			var resolved := String(table_const_map.get(mc.get_string(1), ""))
+			if resolved.begins_with("domains.") and not out.has(resolved):
+				out.append(resolved)
 	out.sort()
 	return out
 

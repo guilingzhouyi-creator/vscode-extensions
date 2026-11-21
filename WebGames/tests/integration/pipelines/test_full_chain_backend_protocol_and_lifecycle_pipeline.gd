@@ -28,6 +28,7 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_chain_09_double_cycle_bootstrap_teardown_symmetry())
 	results.append(test_chain_10_protocol_pool_and_deterministic_high_freq_conservation())
 	results.append(test_chain_11_bridge_pool_and_auth_parity())
+	results.append(test_chain_12_backend_esc_pause_guard_logout_isolation_and_shutdown_cleanup())
 	_teardown_env()
 	return TestCase.pack_results("全流程前后端交互协议与后端联调验收流水线", results)
 
@@ -478,3 +479,78 @@ static func test_chain_11_bridge_pool_and_auth_parity() -> Dictionary:
 		and bool(single_revoked.get("revoked_or_expired", false))
 	_teardown_env()
 	return TestCase.make_result("TC-CHAIN-11: 同步桥接池守恒与单次哈希鉴权一致性", passed)
+
+## TC-CHAIN-12: 后端 ESC 状态完备性、战时禁退与暂停复位、越权登出隔离及无引导装配停机清场
+static func test_chain_12_backend_esc_pause_guard_logout_isolation_and_shutdown_cleanup() -> Dictionary:
+	_setup_env()
+
+	var r_reg := _dispatch("account", "REGISTER_ACCOUNT", {
+		"username": "chain_hardening_12",
+		"password_plain": "HardPass123",
+		"device_fingerprint": "FP_CHAIN_12",
+		"auto_login": true
+	})
+	var acc_id := String(r_reg.data.get("account_id", ""))
+	var token := String(r_reg.data.get("session_token", ""))
+	_dispatch("world_gateway", "ENTER_GATEWAY", {}, token, acc_id)
+	_dispatch("world_gateway", "SELECT_OR_CREATE_WORLD", {
+		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
+		"world_id": "WORLD_CHAIN_12",
+		"slot_id": "SLOT_12",
+		"create_if_missing": true
+	}, token, acc_id)
+	var r_char := _dispatch("character_creation", "CREATE_AUTHORITATIVE_CHARACTER", {
+		"world_id": "WORLD_CHAIN_12",
+		"slot_id": "SLOT_12",
+		"slot_index": 12,
+		"character_name": "HardenedHero",
+		"request_seed": 202612
+	}, token, acc_id)
+	var char_id := String(r_char.data.get("character_id", ""))
+	_dispatch("prologue", "COMPLETE_PROLOGUE", {}, token, acc_id, char_id)
+
+	# 1. ESC_GET_MENU_STATE 包含暂停/恢复契约动作、can_exit 与 hud_summary
+	var menu_resp := _dispatch("world_state", "ESC_GET_MENU_STATE", {}, token, acc_id, char_id)
+	var allowed: Array = menu_resp.data.get("allowed_actions", [])
+	var hud_summary: Dictionary = menu_resp.data.get("hud_summary", {})
+	var ok_menu: bool = menu_resp.success and allowed.has("ESC_PAUSE_GAME") and allowed.has("ESC_RESUME_GAME") \
+		and bool(menu_resp.data.get("can_exit", false)) \
+		and String(hud_summary.get("character_id", "")) == char_id
+
+	# 2. ESC_PAUSE_GAME -> 战时(in_combat=true)拦截 ESC_EXIT_TO_GATEWAY -> 解锁战斗后退网关同步恢复 RUNNING
+	var pause_resp := _dispatch("world_state", "ESC_PAUSE_GAME", {}, token, acc_id, char_id)
+	var ok_paused: bool = pause_resp.success and int(GameLifecycleManager.get_instance().get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED
+	WorldSessionRuntimeService.set_guard_flags(true, false, false)
+	var combat_exit_resp := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_12", "auto_save": true}, token, acc_id, char_id)
+	var ok_combat_blocked: bool = (not combat_exit_resp.success) and combat_exit_resp.error_code == SaveReadinessGuard.ERR_CANNOT_SAVE_IN_COMBAT \
+		and WorldSessionRuntimeService.has_active_world()
+
+	WorldSessionRuntimeService.set_guard_flags(false, false, false)
+	var exit_resp := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_12", "auto_save": true}, token, acc_id, char_id)
+	var ok_exit_resumed: bool = exit_resp.success and not WorldSessionRuntimeService.has_active_world() \
+		and int(GameLifecycleManager.get_instance().get_current_phase()) == GameLifecycleModel.LifecyclePhase.RUNNING
+
+	# 3. 越权失败 LOGOUT_ACCOUNT 不得破坏有效会话与网关
+	var bad_logout_req := UnifiedProtocolFactory.create_human_request("account", "LOGOUT_ACCOUNT", {}, token, "ACC_WRONG_OWNER")
+	var bad_logout_resp := AccountProtocolHandler.dispatch(bad_logout_req, WorldSessionRuntimeService.get_gateway())
+	var ok_logout_isolated: bool = (not bad_logout_resp.success) and WorldSessionRuntimeService.has_authenticated_session() \
+		and WorldSessionRuntimeService.get_gateway() != null and bool(AuthService.validate_token(token, acc_id).get("success", false))
+
+	# 4. 匿名 REQUEST_GRACEFUL_SHUTDOWN（未传 token 且即使 GameBootstrap 未装配）也必须吊销活跃凭据与会话上下文
+	var shut_resp := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
+	var ok_shutdown_wipe: bool = shut_resp.success \
+		and (not WorldSessionRuntimeService.has_authenticated_session()) \
+		and WorldSessionRuntimeService.get_gateway() == null \
+		and (not HumanControlLeaseManager.is_lease_active()) \
+		and (not bool(AuthService.validate_token(token).get("success", true)))
+
+	_teardown_env()
+	var passed: bool = ok_menu and ok_paused and ok_combat_blocked and ok_exit_resumed and ok_logout_isolated and ok_shutdown_wipe
+	return TestCase.make_result("TC-CHAIN-12: 后端ESC完备性、战时禁退与暂停复位、登出隔离及停机清场", passed, {
+		"ok_menu": ok_menu,
+		"ok_paused": ok_paused,
+		"ok_combat_blocked": ok_combat_blocked,
+		"ok_exit_resumed": ok_exit_resumed,
+		"ok_logout_isolated": ok_logout_isolated,
+		"ok_shutdown_wipe": ok_shutdown_wipe
+	})
