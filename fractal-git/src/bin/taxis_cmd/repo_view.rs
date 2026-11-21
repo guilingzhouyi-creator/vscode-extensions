@@ -51,6 +51,7 @@ pub struct RepoView {
     odb: OdbRouter,
     refs: DiskRefStore,
     config: RepoConfig,
+    no_replace: bool,
 }
 
 impl RepoView {
@@ -66,12 +67,15 @@ impl RepoView {
         let odb = OdbRouter::open(git_dir.join("objects"))?;
         let refs = DiskRefStore::new(&git_dir);
         let config = RepoConfig::load(&git_dir);
+        let no_replace =
+            std::env::var_os("GIT_NO_REPLACE_OBJECTS").is_some() || !has_replace_refs(&git_dir);
         Ok(Self {
             git_dir,
             work_root,
             odb,
             refs,
             config,
+            no_replace,
         })
     }
 
@@ -114,7 +118,7 @@ impl RepoView {
 
     /// Resolves an object id, transparently substituting `refs/replace/<oid>` if present unless disabled.
     pub fn resolve_replace_oid(&self, oid: &Oid) -> Oid {
-        if std::env::var("GIT_NO_REPLACE_OBJECTS").is_ok() {
+        if self.no_replace {
             return *oid;
         }
         let replace_ref = format!("refs/replace/{}", oid.to_hex());
@@ -756,18 +760,49 @@ impl RepoView {
         }
         let raw = fs::read(&absolute).map_err(FractalError::Io)?;
         let action = attributes.crlf_action(path, self.config.auto_crlf());
+        if action == fg_index::CrlfAction::Binary || raw.is_empty() {
+            return Ok(raw);
+        }
+        let needs_index_crlf_check =
+            action == fg_index::CrlfAction::Auto && raw.windows(2).any(|pair| pair == b"\r\n");
         let index_has_crlf = match staged_oid {
-            Some(oid) => match self.blob_payload(oid) {
+            Some(oid) if needs_index_crlf_check => match self.blob_payload(oid) {
                 Ok(stored) => fg_index::blob_has_crlf(&stored),
                 // A missing blob cannot argue for deferring, and Git converts when the object is
                 // absent too. Reporting the read failure here would turn a stale index entry into a
                 // failed command instead of a correct answer.
                 Err(_) => false,
             },
-            None => false,
+            _ => false,
         };
         Ok(fg_index::to_git_bytes(&raw, action, index_has_crlf).into_owned())
     }
+}
+
+/// Probes whether `git_dir` currently holds any `refs/replace/*` loose or packed entries.
+fn has_replace_refs(git_dir: &Path) -> bool {
+    let replace_dir = git_dir.join("refs").join("replace");
+    if let Ok(mut entries) = fs::read_dir(&replace_dir) {
+        if entries.next().is_some() {
+            return true;
+        }
+    }
+    let packed_path = git_dir.join("packed-refs");
+    if packed_path.is_file() {
+        if let Ok(body) = fs::read_to_string(&packed_path) {
+            return body.lines().any(|line| {
+                let trimmed = line.trim();
+                !trimmed.is_empty()
+                    && !trimmed.starts_with('#')
+                    && !trimmed.starts_with('^')
+                    && trimmed
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|ref_name| ref_name.starts_with("refs/replace/"))
+            });
+        }
+    }
+    false
 }
 
 /// One ancestry step read from a `~` or `^` suffix.

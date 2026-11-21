@@ -18,7 +18,7 @@
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
 use super::common::fail_fatal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use fg_algorithms::merge::{
@@ -37,7 +37,8 @@ use fg_topology::DiskBlackboardStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::checkout::{
-    assert_worktree_cleanliness_for, materialize_files, remove_stale_files, update_dirc_index,
+    assert_worktree_cleanliness_for, load_index_entries, materialize_files,
+    materialize_files_preserving, preflight_worktree_paths, remove_stale_files, update_dirc_index,
     update_references,
 };
 use super::common::{fail_io, print_json, reject, CliContext};
@@ -315,11 +316,33 @@ fn handle_merge_abort(view: &RepoView) {
     println!("Merge aborted.");
 }
 
-/// Asserts that none of the merge target files collide with active blackboard leases.
-fn assert_blackboard_merge_permitted(
+/// Asserts in one batch that none of the modified/added/deleted merge files collide with active
+/// blackboard leases, and returns `(carried, changed_paths)`.
+fn compute_carried_and_check_blackboard(
     git_dir: &std::path::Path,
-    files: &BTreeMap<String, TreeEntry>,
-) {
+    current_files: &BTreeMap<String, TreeEntry>,
+    new_files: &BTreeMap<String, TreeEntry>,
+) -> BTreeSet<String> {
+    let mut carried = BTreeSet::new();
+    let mut changed_paths: Vec<&str> = Vec::new();
+    for (path, next_entry) in new_files {
+        match current_files.get(path) {
+            Some(prev) if prev.oid == next_entry.oid && prev.mode == next_entry.mode => {
+                carried.insert(path.clone());
+            }
+            _ => changed_paths.push(path.as_str()),
+        }
+    }
+    for old_path in current_files.keys() {
+        if !new_files.contains_key(old_path) {
+            changed_paths.push(old_path.as_str());
+        }
+    }
+
+    if changed_paths.is_empty() {
+        return carried;
+    }
+
     let store = DiskBlackboardStore::new(git_dir);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -327,22 +350,23 @@ fn assert_blackboard_merge_permitted(
         .unwrap_or(0);
     let agent = std::env::var("TAXIS_AGENT_ID").ok();
     let cell = std::env::var("TAXIS_CELL_ID").ok();
-    for path in files.keys() {
-        if let Ok(Some(collision)) =
-            store.assert_write_permitted(path, agent.as_deref(), cell.as_deref(), now_ms)
-        {
-            reject(
-                CliTag::VERIFY_FAIL,
-                format!(
-                    "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                    collision.scope_id,
-                    collision.file_path,
-                    collision.conflicting_agent,
-                    collision.conflicting_lease_id,
-                    collision.remaining_ttl_seconds
-                ),
-            );
-        }
+    match store.check_paths(&changed_paths, agent.as_deref(), cell.as_deref(), now_ms) {
+        Ok(Some(collision)) => reject(
+            CliTag::VERIFY_FAIL,
+            format!(
+                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+                collision.scope_id,
+                collision.file_path,
+                collision.conflicting_agent,
+                collision.conflicting_lease_id,
+                collision.remaining_ttl_seconds
+            ),
+        ),
+        Ok(None) => carried,
+        Err(bb_err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {bb_err}"),
+        ),
     }
 }
 
@@ -377,9 +401,15 @@ fn execute_fast_forward(
         reject(CliTag::ERROR, diff_err);
     }
 
-    assert_blackboard_merge_permitted(view.git_dir(), &new_files);
+    let carried = compute_carried_and_check_blackboard(view.git_dir(), &current_files, &new_files);
+    if let Err(detail) =
+        preflight_worktree_paths(view.work_root(), new_files.keys().map(String::as_str))
+    {
+        reject(CliTag::ERROR, detail);
+    }
     remove_stale_files(view.work_root(), &current_files, &new_files);
-    let index_entries = materialize_files(view, &new_files);
+    let existing_index = load_index_entries(view.git_dir());
+    let index_entries = materialize_files_preserving(view, &new_files, &carried, &existing_index);
     update_dirc_index(view.git_dir(), &index_entries);
     update_references(view.git_dir(), view.work_root(), theirs_commit, branch_name);
 
@@ -688,9 +718,17 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     let commit_oid = persist_commit_object(&commit, &odb)
         .unwrap_or_else(|err| fail_io("persist merge commit", err));
 
-    assert_blackboard_merge_permitted(m_ctx.view.git_dir(), &new_files);
+    let carried =
+        compute_carried_and_check_blackboard(m_ctx.view.git_dir(), m_ctx.ours_files, &new_files);
+    if let Err(detail) =
+        preflight_worktree_paths(m_ctx.view.work_root(), new_files.keys().map(String::as_str))
+    {
+        reject(CliTag::ERROR, detail);
+    }
     remove_stale_files(m_ctx.view.work_root(), m_ctx.ours_files, &new_files);
-    let index_entries = materialize_files(m_ctx.view, &new_files);
+    let existing_index = load_index_entries(m_ctx.view.git_dir());
+    let index_entries =
+        materialize_files_preserving(m_ctx.view, &new_files, &carried, &existing_index);
     update_dirc_index(m_ctx.view.git_dir(), &index_entries);
     update_references(
         m_ctx.view.git_dir(),

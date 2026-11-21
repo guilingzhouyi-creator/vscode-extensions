@@ -153,12 +153,16 @@ fn inspect_workspace_and_issue_receipt(
 
     let mut latest_receipt: Option<AutoAuditReceipt> = None;
     for rel_path in &target_files {
-        let Some(file_receipt) =
-            audit_single_workspace_file(&hook, &work_root, rel_path, test_override.as_deref())
-        else {
-            return (false, None);
-        };
-        latest_receipt = Some(file_receipt);
+        match audit_single_workspace_file(
+            &hook,
+            &work_root,
+            rel_path,
+            test_override.as_deref(),
+            &mut latest_receipt,
+        ) {
+            FileAuditOutcome::Audited | FileAuditOutcome::SkippedBinary => continue,
+            FileAuditOutcome::Failed => return (false, None),
+        }
     }
 
     if latest_receipt.is_none() {
@@ -208,13 +212,21 @@ fn collect_verify_targets(ctx: &CliContext, work_root: &Path) -> Vec<String> {
     staged
 }
 
-/// Audits one workspace file against ConflictGuard, TKCV, and IKCE Canary probes.
+enum FileAuditOutcome {
+    Audited,
+    SkippedBinary,
+    Failed,
+}
+
+/// Audits one workspace file against ConflictGuard, TKCV, and IKCE Canary probes, skipping binary
+/// blobs cleanly instead of aborting.
 fn audit_single_workspace_file(
     hook: &AutoAuditHook,
     work_root: &Path,
     rel_path: &str,
     test_override: Option<&str>,
-) -> Option<AutoAuditReceipt> {
+    receipt_slot: &mut Option<AutoAuditReceipt>,
+) -> FileAuditOutcome {
     let direct = Path::new(rel_path);
     let full_path = if direct.is_file() {
         direct.to_path_buf()
@@ -226,16 +238,30 @@ fn audit_single_workspace_file(
         .ok()
         .and_then(|sub| sub.to_str())
         .unwrap_or(rel_path);
-    let bytes = std::fs::read(&full_path).ok()?;
-    ConflictGuard::assert_clean_content(workspace_rel, &bytes).ok()?;
-    let source_code = std::str::from_utf8(&bytes).ok()?;
-    hook.audit_source_and_test(
+    let Ok(bytes) = std::fs::read(&full_path) else {
+        return FileAuditOutcome::Failed;
+    };
+    if bytes[..bytes.len().min(8000)].contains(&0) {
+        return FileAuditOutcome::SkippedBinary;
+    }
+    let Ok(source_code) = std::str::from_utf8(&bytes) else {
+        return FileAuditOutcome::SkippedBinary;
+    };
+    if ConflictGuard::assert_clean_content(workspace_rel, &bytes).is_err() {
+        return FileAuditOutcome::Failed;
+    }
+    match hook.audit_source_and_test(
         workspace_rel,
         source_code,
         test_override.unwrap_or(source_code),
         "taxis-verify",
-    )
-    .ok()
+    ) {
+        Ok(receipt) => {
+            *receipt_slot = Some(receipt);
+            FileAuditOutcome::Audited
+        }
+        Err(_) => FileAuditOutcome::Failed,
+    }
 }
 
 /// Persists the signed verification receipt to `.taxis/verify-receipt.json` and any `--receipt` path.

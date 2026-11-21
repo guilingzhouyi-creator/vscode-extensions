@@ -85,21 +85,22 @@ fn handle_claim(
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
 
-    let mut board = match store.load_or_create(card_id, cell_id) {
-        Ok(b) => b,
-        Err(err) => fail_io("load blackboard", err),
-    };
-
     let mut claim = SymbolClaim::new(agent, file, scope, ttl_sec, now_ms);
     if let Some(name) = symbol {
         claim = claim.with_symbol(name, symbol_kind);
     }
 
-    match board.claim_symbol(claim) {
+    let claim_result = match store.update_card(card_id, cell_id, |board| {
+        let outcome = board.claim_symbol(claim);
+        let dirty = outcome.is_ok();
+        Ok((dirty, outcome))
+    }) {
+        Ok(res_val) => res_val,
+        Err(err) => fail_io("update blackboard", err),
+    };
+
+    match claim_result {
         Ok(lease) => {
-            if let Err(err) = store.save(&board) {
-                fail_io("save blackboard", err);
-            }
             if ctx.json_mode {
                 print_json(&serde_json::json!({
                     "status": "claimed",
@@ -200,31 +201,58 @@ fn handle_release(
     cell_id: &str,
     _now_ms: i64,
 ) {
-    let mut board = match store.load_or_create(card_id, cell_id) {
-        Ok(b) => b,
-        Err(err) => fail_io("load blackboard", err),
-    };
-
     let maybe_lease = find_arg_value(&ctx.args, &["--lease"]);
     let maybe_agent = find_arg_value(&ctx.args, &["--agent"]);
-
-    let mut released_count = 0;
-    if let Some(lease_id) = maybe_lease {
-        if board.release(lease_id) {
-            released_count += 1;
-        }
-    } else if let Some(agent) = maybe_agent {
-        released_count += board.release_agent(agent);
-    } else {
+    if maybe_lease.is_none() && maybe_agent.is_none() {
         reject(
             CliTag::ERROR,
             "must specify either --lease <id> or --agent <uid> to release",
         );
     }
 
-    if let Err(err) = store.save(&board) {
-        fail_io("save blackboard", err);
+    let force = ctx.args.iter().any(|a| a == "--force" || a == "-f");
+    let has_authority = find_arg_value(&ctx.args, &["--token"]).is_some_and(|tok| {
+        fg_gate::authority::verify_human_authority(&ctx.git_dir, Some(tok)).is_ok()
+    });
+    let allow_override = force || has_authority;
+    let env_agent = std::env::var("TAXIS_AGENT_ID").ok();
+
+    if let (None, Some(target_agent), Some(ref caller)) = (maybe_lease, maybe_agent, &env_agent) {
+        if !allow_override && caller != target_agent {
+            reject(
+                CliTag::AUTHORITY_BREACH,
+                format!(
+                    "agent '{caller}' cannot release leases owned by '{target_agent}' without --force or human --token"
+                ),
+            );
+        }
     }
+
+    let caller_agent = maybe_agent.or(env_agent.as_deref());
+    let released_count = match store.update_card(card_id, cell_id, |board| {
+        let count = if let Some(lease_id) = maybe_lease {
+            if let Some(target_lease) = board.active_leases.iter().find(|l| l.lease_id == lease_id) {
+                if !allow_override && caller_agent != Some(target_lease.agent_uid.as_str()) {
+                    return Err(fg_core::error::FractalError::PolicyViolation(format!(
+                        "cannot release lease '{}' owned by '{}' without matching --agent/TAXIS_AGENT_ID or --force/--token",
+                        lease_id, target_lease.agent_uid
+                    )));
+                }
+            }
+            usize::from(board.release(lease_id))
+        } else if let Some(agent) = maybe_agent {
+            board.release_agent(agent)
+        } else {
+            0
+        };
+        Ok((count > 0, count))
+    }) {
+        Ok(count) => count,
+        Err(fg_core::error::FractalError::PolicyViolation(msg)) => {
+            reject(CliTag::AUTHORITY_BREACH, msg);
+        }
+        Err(err) => fail_io("update blackboard", err),
+    };
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -247,15 +275,13 @@ fn handle_list(
     cell_id: &str,
     now_ms: i64,
 ) {
-    let mut board = match store.load_or_create(card_id, cell_id) {
+    let board = match store.update_card(card_id, cell_id, |board| {
+        let pruned = board.prune_expired(now_ms);
+        Ok((pruned > 0, board.clone()))
+    }) {
         Ok(b) => b,
         Err(err) => fail_io("load blackboard", err),
     };
-
-    let pruned = board.prune_expired(now_ms);
-    if pruned > 0 {
-        let _ = store.save(&board);
-    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -272,8 +298,7 @@ fn handle_list(
             println!("  (no active leases held)");
         } else {
             for lease in &board.active_leases {
-                let expiry_ms = lease.acquired_at_ms + (lease.ttl_seconds as i64 * 1000);
-                let remaining = ((expiry_ms - now_ms).max(0) / 1000) as u64;
+                let remaining = lease.remaining_ttl_seconds(now_ms);
                 println!(
                     "  - [{}] Agent: '{}' -> '{}' | scope: '{}' (remaining: {}s)",
                     lease.lease_id, lease.agent_uid, lease.file_path, lease.scope_id, remaining

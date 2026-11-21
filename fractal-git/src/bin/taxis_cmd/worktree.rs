@@ -234,20 +234,24 @@ fn handle_worktree_add(ctx: &CliContext) {
     let agent = options.subagent_id.as_deref().or(env_agent.as_deref());
     let cell = options.cell_id.as_deref().or(env_cell.as_deref());
 
-    for scope in &projection.scopes {
-        if let Ok(Some(collision)) = bb_store.assert_write_permitted(scope, agent, cell, now_ms) {
-            reject(
-                CliTag::VERIFY_FAIL,
-                format!(
-                    "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                    collision.scope_id,
-                    collision.file_path,
-                    collision.conflicting_agent,
-                    collision.conflicting_lease_id,
-                    collision.remaining_ttl_seconds
-                ),
-            );
-        }
+    let scope_refs: Vec<&str> = projection.scopes.iter().map(String::as_str).collect();
+    match bb_store.check_paths(&scope_refs, agent, cell, now_ms) {
+        Ok(Some(collision)) => reject(
+            CliTag::VERIFY_FAIL,
+            format!(
+                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+                collision.scope_id,
+                collision.file_path,
+                collision.conflicting_agent,
+                collision.conflicting_lease_id,
+                collision.remaining_ttl_seconds
+            ),
+        ),
+        Ok(None) => {}
+        Err(bb_err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {bb_err}"),
+        ),
     }
 
     let started_at = Instant::now();
@@ -351,6 +355,32 @@ fn materialize_projection(destination: &Path, projection: &ScopeProjection) -> u
     created
 }
 
+fn should_materialize_path(
+    projection: &ScopeProjection,
+    mode: WorktreeMode,
+    rel_path: &str,
+) -> (bool, bool) {
+    let in_scope = projection.contains_path(rel_path);
+    let include = if mode == WorktreeMode::SparseGhost && !in_scope {
+        !rel_path.contains('/') && !rel_path.contains('\\')
+    } else {
+        true
+    };
+    (include, in_scope)
+}
+
+fn ensure_parent_dir(
+    dst_file: &Path,
+    created_parents: &mut std::collections::HashSet<PathBuf>,
+) -> std::io::Result<()> {
+    if let Some(parent) = dst_file.parent() {
+        if !parent.as_os_str().is_empty() && created_parents.insert(parent.to_path_buf()) {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    Ok(())
+}
+
 /// Materializes actual files into the allocated worktree using CoW block reflink, Ghost Linking,
 /// or Git ODB tree projection.
 ///
@@ -368,6 +398,8 @@ fn materialize_worktree_files(
     if mode == WorktreeMode::VirtualMemory {
         return 0;
     }
+
+    let mut created_parents: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
     if !from_workspace {
         if let Some(target) = target_commit_or_ref {
@@ -390,21 +422,16 @@ fn materialize_worktree_files(
                     {
                         let mut materialized_count = 0usize;
                         for (rel_path, entry) in tree_files.iter().take(PROJECTION_SCAN_LIMIT) {
-                            let in_scope = projection.contains_path(rel_path);
-                            if mode == WorktreeMode::SparseGhost && !in_scope {
-                                let is_root_manifest =
-                                    !rel_path.contains('/') && !rel_path.contains('\\');
-                                if !is_root_manifest {
-                                    continue;
-                                }
+                            let (include, in_scope) =
+                                should_materialize_path(projection, mode, rel_path);
+                            if !include {
+                                continue;
                             }
                             let dst_file = fg_core::safe_join(destination, rel_path)
                                 .unwrap_or_else(|err| {
                                     reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"))
                                 });
-                            if let Some(parent) = dst_file.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
+                            let _ = ensure_parent_dir(&dst_file, &mut created_parents);
                             if let Ok(payload) = view.blob_payload(&entry.oid) {
                                 if std::fs::write(&dst_file, payload).is_ok() {
                                     materialized_count += 1;
@@ -431,10 +458,8 @@ fn materialize_worktree_files(
     let index_file = git_dir.join("index");
     if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
         for e in git_index.entries() {
-            if let Ok(src) = fg_core::safe_join(&work_root, &e.path) {
-                if src.is_file() {
-                    tracked_paths.insert(e.path.clone());
-                }
+            if should_materialize_path(projection, mode, &e.path).0 {
+                tracked_paths.insert(e.path.clone());
             }
         }
     }
@@ -442,10 +467,8 @@ fn materialize_worktree_files(
     let container_path = fg_native::container_path(git_dir);
     if let Ok(doc) = RepoDocument::load(&container_path) {
         for e in doc.indx.entries() {
-            if let Ok(src) = fg_core::safe_join(&work_root, &e.path) {
-                if src.is_file() {
-                    tracked_paths.insert(e.path.clone());
-                }
+            if should_materialize_path(projection, mode, &e.path).0 {
+                tracked_paths.insert(e.path.clone());
             }
         }
     }
@@ -453,14 +476,9 @@ fn materialize_worktree_files(
     let mut materialized_count = 0usize;
 
     for rel_path in tracked_paths.iter().take(PROJECTION_SCAN_LIMIT) {
-        let in_scope = projection.contains_path(rel_path);
-
-        if mode == WorktreeMode::SparseGhost && !in_scope {
-            // In SparseGhost mode, keep top-level manifests only for toolchain resolution
-            let is_root_manifest = !rel_path.contains('/') && !rel_path.contains('\\');
-            if !is_root_manifest {
-                continue;
-            }
+        let (include, in_scope) = should_materialize_path(projection, mode, rel_path);
+        if !include {
+            continue;
         }
 
         let src_file = fg_core::safe_join(&work_root, rel_path)
@@ -468,7 +486,11 @@ fn materialize_worktree_files(
         let dst_file = fg_core::safe_join(destination, rel_path)
             .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
 
-        if let Ok(_kind) = fg_storage::reflink::clone_file_cow(&src_file, &dst_file) {
+        if ensure_parent_dir(&dst_file, &mut created_parents).is_err() {
+            continue;
+        }
+        if let Ok(_kind) = fg_storage::reflink::clone_file_cow_in_prepared_dir(&src_file, &dst_file)
+        {
             materialized_count += 1;
             if !in_scope {
                 let _ = fg_storage::reflink::set_readonly(&dst_file, true);

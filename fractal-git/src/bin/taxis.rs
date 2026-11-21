@@ -391,52 +391,54 @@ fn main() {
     }
 
     let (effective_subcommand, sub_args) = extract_effective_subcommand(&filtered_args);
-    let log_file_arg = find_arg_value(&raw_args, &["--log-file"]);
-    let log_path = log_file_arg
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var("TAXIS_LOG_FILE")
-                .ok()
-                .map(std::path::PathBuf::from)
-        })
-        .or_else(|| {
-            if git_dir.is_dir() {
-                Some(git_dir.join("diagnostics/taxis.jsonl"))
-            } else {
-                None
-            }
-        });
-    if let Some(path) = log_path {
-        let _ = fg_core::diagnostics::set_file_sink(path, None, None);
-    }
     fg_core::diagnostics::set_active_subcommand(effective_subcommand);
-    fg_core::diag_debug!(
-        "taxis",
-        "dispatching '{}' with {} argument(s), json={}",
-        effective_subcommand,
-        sub_args.len(),
-        json_mode
-    );
-    let invocation_summary = if sub_args.is_empty() {
-        format!("Dispatching '{effective_subcommand}'")
-    } else {
-        format!(
-            "Dispatching '{effective_subcommand} {}'",
-            sub_args.join(" ")
-        )
-    };
-    fg_core::diagnostics::record_event(
-        fg_core::diagnostics::LogLevel::Info,
-        "taxis::cli",
-        "command_dispatch",
-        &invocation_summary,
-        None,
-        Some(serde_json::json!({
-            "subcommand": effective_subcommand,
-            "args_count": sub_args.len(),
-            "json_mode": json_mode
-        })),
-    );
+    if fg_core::diagnostics::level() != fg_core::diagnostics::LogLevel::Off {
+        let log_file_arg = find_arg_value(&raw_args, &["--log-file"]);
+        let log_path = log_file_arg
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var("TAXIS_LOG_FILE")
+                    .ok()
+                    .map(std::path::PathBuf::from)
+            })
+            .or_else(|| {
+                if git_dir.is_dir() {
+                    Some(git_dir.join("diagnostics/taxis.jsonl"))
+                } else {
+                    None
+                }
+            });
+        if let Some(path) = log_path {
+            let _ = fg_core::diagnostics::set_file_sink(path, None, None);
+        }
+        fg_core::diag_debug!(
+            "taxis",
+            "dispatching '{}' with {} argument(s), json={}",
+            effective_subcommand,
+            sub_args.len(),
+            json_mode
+        );
+        let invocation_summary = if sub_args.is_empty() {
+            format!("Dispatching '{effective_subcommand}'")
+        } else {
+            format!(
+                "Dispatching '{effective_subcommand} {}'",
+                sub_args.join(" ")
+            )
+        };
+        fg_core::diagnostics::record_event(
+            fg_core::diagnostics::LogLevel::Info,
+            "taxis::cli",
+            "command_dispatch",
+            &invocation_summary,
+            None,
+            Some(serde_json::json!({
+                "subcommand": effective_subcommand,
+                "args_count": sub_args.len(),
+                "json_mode": json_mode
+            })),
+        );
+    }
 
     let ctx = CliContext {
         git_dir,

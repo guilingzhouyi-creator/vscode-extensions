@@ -75,11 +75,13 @@ pub fn handle_add(ctx: &CliContext) {
         Ok(rebased) => rebased,
         Err(reason) => fail_fatal(reason),
     };
-    for spec in &options.pathspecs {
-        if spec != "." && !spec.is_empty() {
-            assert_blackboard_write_permitted(view.git_dir(), spec);
-        }
-    }
+    let non_root_specs: Vec<&str> = options
+        .pathspecs
+        .iter()
+        .map(String::as_str)
+        .filter(|spec| !spec.is_empty() && *spec != ".")
+        .collect();
+    assert_blackboard_paths_permitted(view.git_dir(), &non_root_specs);
     let mut index_map = load_index_entries(view.git_dir());
     let matcher = match view.ignore_matcher() {
         Ok(loaded) => loaded,
@@ -199,10 +201,14 @@ fn stage_tracked_updates(
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
     let tracked_paths: Vec<String> = index_map.keys().cloned().collect();
-    for rel_path in &tracked_paths {
-        if !matches_any_pathspec(rel_path, &options.pathspecs) {
-            continue;
-        }
+    let matched_paths: Vec<String> = tracked_paths
+        .into_iter()
+        .filter(|rel_path| matches_any_pathspec(rel_path, &options.pathspecs))
+        .collect();
+    let batch_refs: Vec<&str> = matched_paths.iter().map(String::as_str).collect();
+    assert_blackboard_paths_permitted(s_ctx.view.git_dir(), &batch_refs);
+
+    for rel_path in &matched_paths {
         let full_path = s_ctx.view.work_root().join(rel_path);
         if full_path.is_file() || full_path.is_symlink() {
             if !options.dry_run {
@@ -221,33 +227,97 @@ fn stage_pathspecs_or_all(
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
     let (walk_ctx, options) = walk_and_options;
-    let mut worktree_files = Vec::new();
-    collect_worktree_files(walk_ctx, "", &mut worktree_files);
+    let can_fast_path = !options.all
+        && !options.pathspecs.is_empty()
+        && options.pathspecs.iter().all(|spec| !spec.is_empty());
 
-    for spec in &options.pathspecs {
-        if !spec.is_empty() && !spec_matches_anything(spec, &worktree_files, walk_ctx.tracked) {
-            fail_fatal(format!("pathspec '{spec}' did not match any files"));
+    let mut worktree_files = Vec::new();
+    if can_fast_path {
+        collect_literal_pathspec_files(walk_ctx, &options.pathspecs, &mut worktree_files);
+    } else {
+        collect_worktree_files(walk_ctx, "", &mut worktree_files);
+        for spec in &options.pathspecs {
+            if !spec.is_empty() && !spec_matches_anything(spec, &worktree_files, walk_ctx.tracked) {
+                fail_fatal(format!("pathspec '{spec}' did not match any files"));
+            }
         }
     }
 
-    for rel_path in &worktree_files {
-        if !options.all && !matches_any_pathspec(rel_path, &options.pathspecs) {
-            continue;
-        }
-        if !options.dry_run {
+    let files_to_stage: Vec<String> = worktree_files
+        .into_iter()
+        .filter(|rel_path| options.all || matches_any_pathspec(rel_path, &options.pathspecs))
+        .collect();
+    let deleted_tracked: Vec<String> = walk_ctx
+        .tracked
+        .iter()
+        .filter(|tracked| {
+            (options.all || matches_any_pathspec(tracked, &options.pathspecs))
+                && !s_ctx.view.work_root().join(tracked).exists()
+                && !s_ctx.view.work_root().join(tracked).is_symlink()
+        })
+        .cloned()
+        .collect();
+
+    let mut all_touched: Vec<&str> =
+        Vec::with_capacity(files_to_stage.len() + deleted_tracked.len());
+    all_touched.extend(files_to_stage.iter().map(String::as_str));
+    all_touched.extend(deleted_tracked.iter().map(String::as_str));
+    assert_blackboard_paths_permitted(s_ctx.view.git_dir(), &all_touched);
+
+    if !options.dry_run {
+        for rel_path in &files_to_stage {
             stage_single_file(s_ctx, rel_path, index_map);
         }
     }
+    for tracked in &deleted_tracked {
+        index_map.remove(tracked);
+    }
+}
 
-    for tracked in walk_ctx.tracked {
-        if !options.all && !matches_any_pathspec(tracked, &options.pathspecs) {
-            continue;
-        }
-        let full_path = s_ctx.view.work_root().join(tracked);
-        if !full_path.exists() && !full_path.is_symlink() {
-            index_map.remove(tracked);
+/// Fast-paths literal file and directory pathspecs without walking the whole repository.
+fn collect_literal_pathspec_files(
+    walk_ctx: &WorktreeWalkContext<'_>,
+    pathspecs: &[String],
+    out: &mut Vec<String>,
+) {
+    let mut sub_files = Vec::new();
+    for spec in pathspecs {
+        let full_path = match plan_worktree_path(walk_ctx.work_root, spec) {
+            Ok(planned) => planned,
+            Err(detail) => fail_fatal(detail),
+        };
+        match fs::symlink_metadata(&full_path) {
+            Ok(meta) if meta.is_dir() => {
+                sub_files.clear();
+                if walk_ctx.force
+                    || !walk_ctx.matcher.is_ignored(spec, true)
+                    || has_tracked_under(walk_ctx.tracked, spec)
+                {
+                    collect_worktree_files(walk_ctx, spec, &mut sub_files);
+                }
+                if sub_files.is_empty() && !has_tracked_under(walk_ctx.tracked, spec) {
+                    fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                }
+                out.append(&mut sub_files);
+            }
+            Ok(_) => {
+                let ignored = !walk_ctx.force
+                    && !walk_ctx.tracked.contains(spec)
+                    && walk_ctx.matcher.is_ignored(spec, false);
+                if ignored {
+                    fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                }
+                out.push(spec.clone());
+            }
+            Err(_) => {
+                if !walk_ctx.tracked.contains(spec) && !has_tracked_under(walk_ctx.tracked, spec) {
+                    fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                }
+            }
         }
     }
+    out.sort();
+    out.dedup();
 }
 
 /// Checks whether a pathspec matches at least one discovered worktree file or tracked entry.
@@ -332,8 +402,11 @@ fn has_tracked_under(tracked: &BTreeSet<String>, dir_rel: &str) -> bool {
         .is_some_and(|first| first.starts_with(&prefix))
 }
 
-/// Asserts that writing to `rel_path` is permitted by active blackboard leases.
-fn assert_blackboard_write_permitted(git_dir: &Path, rel_path: &str) {
+/// Asserts in one batch that writing to `rel_paths` is permitted by active blackboard leases.
+fn assert_blackboard_paths_permitted(git_dir: &Path, rel_paths: &[&str]) {
+    if rel_paths.is_empty() {
+        return;
+    }
     let store = DiskBlackboardStore::new(git_dir);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -341,10 +414,8 @@ fn assert_blackboard_write_permitted(git_dir: &Path, rel_path: &str) {
         .unwrap_or(0);
     let agent = std::env::var("TAXIS_AGENT_ID").ok();
     let cell = std::env::var("TAXIS_CELL_ID").ok();
-    if let Ok(Some(collision)) =
-        store.assert_write_permitted(rel_path, agent.as_deref(), cell.as_deref(), now_ms)
-    {
-        super::common::reject(
+    match store.check_paths(rel_paths, agent.as_deref(), cell.as_deref(), now_ms) {
+        Ok(Some(collision)) => super::common::reject(
             CliTag::VERIFY_FAIL,
             format!(
                 "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
@@ -354,7 +425,12 @@ fn assert_blackboard_write_permitted(git_dir: &Path, rel_path: &str) {
                 collision.conflicting_lease_id,
                 collision.remaining_ttl_seconds
             ),
-        );
+        ),
+        Ok(None) => {}
+        Err(bb_err) => super::common::reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {bb_err}"),
+        ),
     }
 }
 
@@ -364,7 +440,6 @@ fn stage_single_file(
     rel_path: &str,
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
-    assert_blackboard_write_permitted(s_ctx.view.git_dir(), rel_path);
     let full_path = match plan_worktree_path(s_ctx.view.work_root(), rel_path) {
         Ok(planned) => planned,
         Err(detail) => fail_fatal(detail),

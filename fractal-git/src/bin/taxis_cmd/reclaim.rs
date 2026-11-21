@@ -13,11 +13,56 @@
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fg_native::RepoDocument;
 
 use super::common::{fail_io, find_arg_value, print_json, CliContext};
 use super::reclaim_branch::{reclaim_branch, ReclaimBranchRequest};
+
+static TRASH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn build_trash_destination(trash_dir: &Path) -> PathBuf {
+    let seq = TRASH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    trash_dir.join(format!("wt-{}-{nanos}-{seq}", std::process::id()))
+}
+
+fn push_failure_entry(failed: &mut Vec<String>, raw_path: &str, detail: &str) {
+    failed.push(format!("{raw_path}: {detail}"));
+}
+
+enum ReclaimMoveOutcome {
+    AlreadyAbsent,
+    MovedToTrash(PathBuf),
+    RemovedDirectly,
+}
+
+fn move_target_to_trash(target: &Path, trash_dir: &Path) -> std::io::Result<ReclaimMoveOutcome> {
+    match std::fs::symlink_metadata(target) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ReclaimMoveOutcome::AlreadyAbsent);
+        }
+        Err(err) => return Err(err),
+    }
+
+    std::fs::create_dir_all(trash_dir)?;
+    let trash_entry = build_trash_destination(trash_dir);
+    if std::fs::rename(target, &trash_entry).is_ok() {
+        return Ok(ReclaimMoveOutcome::MovedToTrash(trash_entry));
+    }
+    match std::fs::remove_dir_all(target) {
+        Ok(()) => Ok(ReclaimMoveOutcome::RemovedDirectly),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(ReclaimMoveOutcome::AlreadyAbsent)
+        }
+        Err(err) => Err(err),
+    }
+}
 
 /// Reclaims worktree directories or lineage-verified ephemeral branches (`--branch <ref>`).
 pub fn handle_reclaim(ctx: &CliContext) {
@@ -50,9 +95,11 @@ pub fn handle_reclaim(ctx: &CliContext) {
 
     let registered: Vec<fg_native::WorktreeRecord> = document.wktr.records().to_vec();
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
+    let trash_dir = ctx.git_dir.join("trash");
     let mut reclaimed = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut survivors: Vec<fg_native::WorktreeRecord> = Vec::new();
+    let mut trashed_paths: Vec<PathBuf> = Vec::new();
 
     for record in registered {
         if record.path.is_empty() {
@@ -61,18 +108,21 @@ pub fn handle_reclaim(ctx: &CliContext) {
         let target = match validate_reclaim_target(&ctx.git_dir, &work_root, &record.path) {
             Ok(validated) => validated,
             Err(reason) => {
-                failed.push(format!("{}: {reason}", record.path));
+                push_failure_entry(&mut failed, &record.path, &reason);
                 survivors.push(record);
                 continue;
             }
         };
-        match std::fs::remove_dir_all(&target) {
-            Ok(()) => reclaimed += 1,
-            Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => {
+        match move_target_to_trash(&target, &trash_dir) {
+            Ok(ReclaimMoveOutcome::MovedToTrash(trashed)) => {
+                trashed_paths.push(trashed);
+                reclaimed += 1;
+            }
+            Ok(ReclaimMoveOutcome::AlreadyAbsent | ReclaimMoveOutcome::RemovedDirectly) => {
                 reclaimed += 1;
             }
             Err(remove_err) => {
-                failed.push(format!("{}: {}", record.path, remove_err));
+                push_failure_entry(&mut failed, &record.path, &remove_err.to_string());
                 survivors.push(record);
             }
         }
@@ -92,6 +142,10 @@ pub fn handle_reclaim(ctx: &CliContext) {
             ),
             save_err,
         );
+    }
+
+    for trashed in trashed_paths {
+        let _ = std::fs::remove_dir_all(&trashed);
     }
 
     let retained = survivors.len();
