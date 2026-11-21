@@ -327,9 +327,12 @@ impl FractalRef {
             if parts[2] == "integration" {
                 return Some(Self::Trunk);
             }
-            return Some(Self::SystemTrunk {
-                branch: parts[2].to_string(),
-            });
+            if parts[2] == "main" || parts[2] == "master" || parts[2] == "trunk" {
+                return Some(Self::SystemTrunk {
+                    branch: parts[2].to_string(),
+                });
+            }
+            return None;
         }
         if parts.len() == 1 && (parts[0] == "main" || parts[0] == "master") {
             return Some(Self::SystemTrunk {
@@ -552,8 +555,8 @@ pub struct DiskRefStore {
     /// timestamp. A stamp mismatch simply re-parses, so a torn or externally edited file cannot
     /// serve a stale table.
     ///
-    /// `Mutex` and `Arc` rather than `RefCell`/`Rc` because `RefStore` is `Send + Sync`.
-    packed_cache: std::sync::Mutex<Option<PackedCache>>,
+    /// `RwLock` and `Arc` rather than `RefCell`/`Rc` because `RefStore` is `Send + Sync`.
+    packed_cache: std::sync::RwLock<Option<PackedCache>>,
 }
 
 /// One cached `packed-refs` parse together with the file stamp it was built from.
@@ -616,7 +619,7 @@ impl DiskRefStore {
     pub fn new(git_dir: impl Into<PathBuf>) -> Self {
         Self {
             git_dir: git_dir.into(),
-            packed_cache: std::sync::Mutex::new(None),
+            packed_cache: std::sync::RwLock::new(None),
         }
     }
 
@@ -636,9 +639,12 @@ impl DiskRefStore {
             .ok()
             .and_then(|meta| meta.modified().ok().map(|modified| (modified, meta.len())));
 
-        // A poisoned lock must not fail a read: the cache is pure derived state, so falling back
-        // to an uncached parse is always correct.
-        if let Ok(guard) = self.packed_cache.lock() {
+        // Recover poison cleanly because the cache is pure derived state.
+        {
+            let guard = self
+                .packed_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(cached) = guard.as_ref() {
                 if cached.stamp == stamp {
                     return Ok(std::sync::Arc::clone(&cached.table));
@@ -647,12 +653,14 @@ impl DiskRefStore {
         }
 
         let table = std::sync::Arc::new(self.packed_table_uncached()?);
-        if let Ok(mut guard) = self.packed_cache.lock() {
-            *guard = Some(PackedCache {
-                stamp,
-                table: std::sync::Arc::clone(&table),
-            });
-        }
+        let mut guard = self
+            .packed_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(PackedCache {
+            stamp,
+            table: std::sync::Arc::clone(&table),
+        });
         Ok(table)
     }
 
@@ -714,17 +722,35 @@ impl DiskRefStore {
         Ok(HeadState::Detached(Oid::from_hex(&body)?))
     }
 
-    /// Resolves one reference name through both sources, following symbolic hops.
+    /// Resolves one reference name through loose files first, loading `packed-refs` lazily
+    /// only on a loose miss, while following symbolic hops up to [`MAX_SYMBOLIC_DEPTH`].
     fn resolve_name(&self, ref_name: &str) -> FractalResult<Option<Oid>> {
-        let packed = self.packed_table_shared()?;
-        let view = RefSources {
-            store: self,
-            packed: packed.as_ref(),
-        };
-        view.resolve(ref_name, 0)
+        let mut current = std::borrow::Cow::Borrowed(ref_name);
+        for depth in 0..=MAX_SYMBOLIC_DEPTH {
+            match self.lookup_body(&current)? {
+                Some(LooseBody::Direct(oid)) => return Ok(Some(oid)),
+                Some(LooseBody::Symbolic(next_name)) => {
+                    if depth == MAX_SYMBOLIC_DEPTH {
+                        return Err(FractalError::CorruptStore(format!(
+                            "symbolic reference chain exceeds {} hops at '{}'",
+                            MAX_SYMBOLIC_DEPTH, next_name
+                        )));
+                    }
+                    current = std::borrow::Cow::Owned(next_name);
+                }
+                None => {
+                    let packed = self.packed_table_shared()?;
+                    return Ok(packed.get(current.as_ref()).copied());
+                }
+            }
+        }
+        Err(FractalError::CorruptStore(format!(
+            "symbolic reference chain exceeds {} hops at '{}'",
+            MAX_SYMBOLIC_DEPTH, current
+        )))
     }
 
-    /// Reads the parsed body of one loose reference file, when the file exists.
+    /// Reads the parsed body of one loose reference file directly without a redundant `is_file()` stat.
     ///
     /// A name Git would never accept is reported as absent rather than joined into a path: the loose
     /// scan walks the whole `refs/` tree, and one stray filename must not make the listing fail or
@@ -734,11 +760,15 @@ impl DiskRefStore {
             return Ok(None);
         }
         let path = self.git_dir.join(ref_name);
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let Some(body) = Self::read_body(&path)? else {
-            return Ok(None);
+        let body = match fs::read_to_string(&path) {
+            Ok(raw) => raw.trim().to_string(),
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(io_err) => {
+                if path.is_dir() {
+                    return Ok(None);
+                }
+                return Err(FractalError::Io(io_err));
+            }
         };
         if let Some(target) = Self::parse_symbolic(&body) {
             return Ok(Some(LooseBody::Symbolic(target.to_string())));
@@ -980,18 +1010,51 @@ impl DiskRefStore {
             return Ok(false);
         }
         self.write_atomic(&packed_path, rewritten, false)?;
-        if let Ok(mut guard) = self.packed_cache.lock() {
-            *guard = None;
-        }
+        let mut guard = self
+            .packed_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
         Ok(true)
     }
 
-    /// Deletes one reference from both on-disk sources and drops the reflog that named it.
-    fn delete_ref_entry(&self, ref_name: &str) -> FractalResult<bool> {
+    /// Atomically deletes one reference under `RefLockGuard`, verifying an optional `expected_old`
+    /// OID inside the lock (`FGT-CAS-001`) and refusing append-only telemetry/audit deletion.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::AccessDenied`] for telemetry/audit refs, [`FractalError::RefConflict`]
+    /// on CAS mismatch or invalid ref names, and [`FractalError::Io`] on filesystem failures.
+    pub fn delete_ref_cas(
+        &self,
+        ref_name: &str,
+        expected_old: Option<&Oid>,
+    ) -> FractalResult<bool> {
+        validate_ref_name(ref_name)?;
+        if ref_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX)
+            || ref_name.starts_with("refs/fractal/audit/")
+        {
+            return Err(FractalError::AccessDenied(
+                "deletion of protected telemetry/audit references is strictly prohibited".into(),
+            ));
+        }
         if let Some(fractal_ref) = FractalRef::parse(ref_name) {
             fractal_ref.verify_telemetry_update_policy(None, None, false)?;
         }
         let path = self.ref_path(ref_name)?;
+        let _lock = RefLockGuard::acquire(&path)?;
+        let previous = self.resolve_name(ref_name)?;
+        if let Some(expected) = expected_old {
+            if previous.as_ref() != Some(expected) {
+                return Err(FractalError::RefConflict(format!(
+                    "cannot lock ref '{ref_name}': is at {} but expected {}",
+                    previous
+                        .map(|oid| oid.to_hex())
+                        .unwrap_or_else(|| "(none)".to_string()),
+                    expected.to_hex()
+                )));
+            }
+        }
         let mut removed = false;
         if path.is_file() {
             fs::remove_file(&path)?;
@@ -1002,7 +1065,15 @@ impl DiskRefStore {
             removed = true;
         }
         self.remove_reflog(ref_name)?;
+        if !removed {
+            Self::prune_empty_parents(&path, &self.git_dir.join("refs"));
+        }
         Ok(removed)
+    }
+
+    /// Deletes one reference from both on-disk sources and drops the reflog that named it.
+    fn delete_ref_entry(&self, ref_name: &str) -> FractalResult<bool> {
+        self.delete_ref_cas(ref_name, None)
     }
 
     /// Points HEAD at a symbolic branch reference, which is how Git records a checked-out branch.
@@ -1098,10 +1169,19 @@ impl DiskRefStore {
             )?;
         }
         if let Some(expected) = expected_old {
-            if previous.as_ref() != Some(expected) {
+            if *expected == Oid::ZERO {
+                if previous.is_some() {
+                    return Err(FractalError::RefConflict(format!(
+                        "cannot lock ref '{target_name}': reference already exists"
+                    )));
+                }
+            } else if previous.as_ref() != Some(expected) {
                 return Err(FractalError::RefConflict(format!(
-                    "CAS ref update conflict on {}: expected {:?}, got {:?}",
-                    target_name, expected, previous
+                    "cannot lock ref '{target_name}': is at {} but expected {}",
+                    previous
+                        .map(|oid| oid.to_hex())
+                        .unwrap_or_else(|| "(none)".to_string()),
+                    expected.to_hex()
                 )));
             }
         }
@@ -1309,6 +1389,44 @@ mod tests {
         store
             .update_ref("refs/heads/main", &oid2, Some(&oid1))
             .expect("CAS update on ordinary branch ref");
+        let _ = fs::remove_dir_all(base.parent().expect("parent"));
+    }
+
+    #[test]
+    fn rogue_heads_do_not_parse_as_system_trunk_and_cas_zero_guards_creation() {
+        assert!(FractalRef::parse("refs/heads/rogue").is_none());
+        assert!(FractalRef::parse("refs/heads/main").is_some());
+        assert!(FractalRef::parse("refs/heads/master").is_some());
+        assert!(FractalRef::parse("refs/heads/integration").is_some());
+        assert!(FractalRef::parse("refs/fractal/cell/fractal-git/main").is_some());
+
+        let base = std::path::PathBuf::from("target/test_tmp/refs-cas-zero-test/.git");
+        let _ = fs::remove_dir_all(base.parent().expect("parent"));
+        fs::create_dir_all(base.join("refs/heads")).expect("create test git dir");
+        let store = DiskRefStore::new(&base);
+        let oid1 = Oid::from_bytes([0x55; 20]);
+        let oid2 = Oid::from_bytes([0x66; 20]);
+
+        store
+            .update_ref("refs/heads/side", &oid1, Some(&Oid::ZERO))
+            .expect("creating non-existent ref with Oid::ZERO must succeed");
+        let dup_err = store
+            .update_ref("refs/heads/side", &oid2, Some(&Oid::ZERO))
+            .expect_err("re-creating existing ref with Oid::ZERO must fail atomically");
+        assert!(dup_err.to_string().contains("already exists"));
+
+        assert!(store
+            .delete_ref_cas("refs/heads/side", Some(&oid2))
+            .is_err());
+        assert!(store
+            .delete_ref_cas("refs/heads/side", Some(&oid1))
+            .expect("matching CAS delete must succeed"));
+        assert!(store
+            .delete_ref_cas(
+                "refs/fractal/telemetry/commit/1111111111111111111111111111111111111111",
+                None
+            )
+            .is_err());
         let _ = fs::remove_dir_all(base.parent().expect("parent"));
     }
 }

@@ -348,35 +348,109 @@ impl WktrSection {
 /// # Errors
 ///
 /// Returns [`NativeError::WorktreeScopeConflict`] when a full checkout lists scopes, and
-/// [`NativeError::InvalidPath`] when a scope is absolute, escapes the root, or uses a backslash.
+/// [`NativeError::InvalidPath`] when a worktree path or scope is empty (for non-full worktrees),
+/// absolute, contains `..` / `.` traversal, uses a backslash, or contains a drive/NUL token.
 fn validate_record(record: &WorktreeRecord) -> NativeResult<()> {
     if record.is_full && !record.scopes.is_empty() {
         return Err(NativeError::WorktreeScopeConflict);
     }
-    if record.path.contains('\\') {
-        return Err(NativeError::InvalidPath {
-            reason: "worktree path uses a backslash separator",
-        });
-    }
+    validate_worktree_path(&record.path, record.is_full)?;
 
     for scope in &record.scopes {
-        if scope.is_empty() {
+        if scope.is_empty() || scope.trim().is_empty() {
             return Err(NativeError::InvalidPath {
                 reason: "scope is empty",
             });
         }
-        if scope.starts_with('/') || scope.contains('\\') {
+        if scope.contains('\0') {
             return Err(NativeError::InvalidPath {
-                reason: "scope is absolute or uses a backslash",
+                reason: "scope contains a NUL byte",
             });
         }
-        for component in scope.trim_end_matches('/').split('/') {
-            if component == ".." {
+        if scope.starts_with('/') || scope.contains('\\') || scope.contains(':') {
+            return Err(NativeError::InvalidPath {
+                reason: "scope is absolute, uses a backslash, or contains a drive/ADS colon",
+            });
+        }
+        let trimmed = scope.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Err(NativeError::InvalidPath {
+                reason: "scope cannot be a bare separator",
+            });
+        }
+        for component in trimmed.split('/') {
+            if component.is_empty() || component == "." || component == ".." {
                 return Err(NativeError::InvalidPath {
-                    reason: "scope escapes the worktree root",
+                    reason: "scope escapes or contains an invalid component",
                 });
             }
         }
+    }
+    Ok(())
+}
+
+/// Validates the worktree path field of a [`WorktreeRecord`].
+///
+/// An empty string is permitted only for the full main-worktree sentinel (`is_full == true`).
+fn validate_worktree_path(path: &str, is_full: bool) -> NativeResult<()> {
+    if path.is_empty() {
+        if is_full {
+            return Ok(());
+        }
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be empty",
+        });
+    }
+    if path.trim().is_empty() {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be whitespace-only",
+        });
+    }
+    if path.contains('\0') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path contains a NUL byte",
+        });
+    }
+    if path.contains('\\') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path uses a backslash separator",
+        });
+    }
+    if path.starts_with('/') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be absolute",
+        });
+    }
+    if path.contains(':') {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot contain ':' (drive letter or alternate data stream)",
+        });
+    }
+    if std::path::Path::new(path).is_absolute() {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be absolute",
+        });
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path cannot be a root separator",
+        });
+    }
+    for component in trimmed.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(NativeError::InvalidPath {
+                reason: "worktree path contains an invalid or traversal component",
+            });
+        }
+    }
+    if std::path::Path::new(path)
+        .components()
+        .any(|comp| !matches!(comp, std::path::Component::Normal(_)))
+    {
+        return Err(NativeError::InvalidPath {
+            reason: "worktree path contains unsafe traversal or root components",
+        });
     }
     Ok(())
 }
@@ -562,5 +636,36 @@ mod tests {
             WktrSection::decode(&payload).expect_err("trailing byte must fail"),
             NativeError::TruncatedRecord { tag: "WKTR", .. }
         ));
+    }
+
+    #[test]
+    fn rejects_unsafe_worktree_paths() {
+        let mut registry = WktrSection::new();
+        assert!(registry.upsert(sparse("", &["src/"])).is_err());
+        for bad_path in [
+            " ",
+            ".",
+            "..",
+            "../outside",
+            "worktrees/../../outside",
+            "/",
+            "/etc",
+            concat!("C", ":/"),
+            "C:",
+            concat!("C", ":/Windows"),
+            r"\\server\share",
+            "a\\b",
+            "a//b",
+            "a/./b",
+        ] {
+            assert!(
+                registry.upsert(WorktreeRecord::full(bad_path)).is_err(),
+                "full worktree path '{bad_path}' should be rejected"
+            );
+            assert!(
+                registry.upsert(sparse(bad_path, &["src/"])).is_err(),
+                "sparse worktree path '{bad_path}' should be rejected"
+            );
+        }
     }
 }

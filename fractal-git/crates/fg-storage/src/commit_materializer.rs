@@ -147,6 +147,7 @@ pub fn write_index_commit_objects_with_parents(
     let mut blob_oids = Vec::with_capacity(request.entries.len());
     let mut modes = Vec::with_capacity(request.entries.len());
     for (path, mode, oid) in &request.entries {
+        fg_core::validate_repo_relative_path(path)?;
         index_tree.stage_oid(path, *mode, *oid)?;
         blob_oids.push(*oid);
         modes.push(*mode);
@@ -209,7 +210,7 @@ fn write_commit_objects_inner(
     let mut modes = Vec::with_capacity(request.files.len());
 
     for relative_path in &request.files {
-        let absolute_path = request.work_root.join(relative_path);
+        let absolute_path = fg_core::safe_join(&request.work_root, relative_path)?;
         let mode = staged_file_mode(&absolute_path, relative_path)?;
         let payload = read_staged_file(&absolute_path, relative_path, mode)?;
         let persisted_oid = odb.write_object(OBJ_BLOB, &payload)?;

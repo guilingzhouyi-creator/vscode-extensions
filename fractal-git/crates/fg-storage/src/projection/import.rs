@@ -24,7 +24,7 @@ use fg_native::sections::refs::RefsSection;
 use fg_native::RepoDocument;
 
 use super::index::import_git_index;
-use super::refs::import_git_refs;
+use super::refs::{import_git_refs, safe_join_ref, validate_projection_ref_name};
 use super::{format_head_state, ImportReport};
 use crate::backends::odb_router::OdbRouter;
 use crate::cas_backend::CasBackend;
@@ -85,11 +85,11 @@ pub fn import_git_to_native(
     })?;
 
     for record in doc.refs.records() {
-        let dest = native_dir.join(&record.name);
+        let dest = safe_join_ref(native_dir, &record.name)?;
         if let Some(parent) = dest.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        let _ = fs::write(&dest, format!("{}\n", record.oid.to_hex()));
+        fs::write(&dest, format!("{}\n", record.oid.to_hex()))?;
     }
     let head_str = match &doc.head {
         HeadState::Symbolic { target } => format!("ref: {target}\n"),
@@ -139,8 +139,10 @@ fn import_git_head(git_dir: &Path) -> FractalResult<HeadState> {
     let content = fs::read_to_string(&head_path)?;
     let trimmed = content.trim();
     if let Some(target) = trimmed.strip_prefix("ref:") {
+        let sym = target.trim();
+        validate_projection_ref_name(sym)?;
         Ok(HeadState::Symbolic {
-            target: target.trim().to_string(),
+            target: sym.to_string(),
         })
     } else if let Ok(oid) = Oid::from_hex(trimmed) {
         Ok(HeadState::Detached { oid })

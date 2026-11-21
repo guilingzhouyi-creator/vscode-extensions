@@ -389,7 +389,7 @@ fn extract_single_zip_member_in_place(
         fs::create_dir_all(parent).map_err(FractalError::Io)?;
     }
     fs::write(&target_path, &payload).map_err(FractalError::Io)?;
-    let _ = apply_zip_unix_permissions(&target_path, member.external_attributes);
+    apply_zip_unix_permissions(&target_path, member.external_attributes)?;
 
     if let Some(j) = journal.as_mut() {
         j.append_unbuffered(&InPlaceLogEntry::MemberExtracted {
@@ -583,6 +583,12 @@ pub fn extract_zip_standard<P: AsRef<Path>, D: AsRef<Path>>(
     })
 }
 
+/// Extracts and sanitizes standard rwxrwxrwx POSIX permission bits, stripping SUID/SGID/sticky.
+#[must_use]
+pub const fn sanitize_zip_unix_mode(external_attributes: u32) -> u32 {
+    (external_attributes >> 16) & 0o0777
+}
+
 /// Applies the POSIX mode stored in a ZIP member external attributes to an extracted file.
 #[cfg_attr(not(unix), allow(unused_variables))]
 fn apply_zip_unix_permissions(target_path: &Path, external_attributes: u32) -> FractalResult<()> {
@@ -590,7 +596,7 @@ fn apply_zip_unix_permissions(target_path: &Path, external_attributes: u32) -> F
     {
         use std::os::unix::fs::PermissionsExt;
 
-        let mode = (external_attributes >> 16) & 0o7777;
+        let mode = sanitize_zip_unix_mode(external_attributes);
         if mode != 0 {
             fs::set_permissions(target_path, fs::Permissions::from_mode(mode))
                 .map_err(FractalError::Io)?;
@@ -721,5 +727,14 @@ mod tests {
         assert_eq!(&extracted_alpha[..], data1);
         let extracted_beta = fs::read(extract_dir.join("dir/beta.bin")).expect("read beta");
         assert_eq!(&extracted_beta[..], &data2[..]);
+    }
+
+    #[test]
+    fn test_zip_strips_suid_sgid_and_sticky_bits() {
+        assert_eq!(sanitize_zip_unix_mode(0o104755 << 16), 0o0755);
+        assert_eq!(sanitize_zip_unix_mode(0o102750 << 16), 0o0750);
+        assert_eq!(sanitize_zip_unix_mode(0o101777 << 16), 0o0777);
+        assert_eq!(sanitize_zip_unix_mode(0o107755 << 16), 0o0755);
+        assert_eq!(sanitize_zip_unix_mode(0o100644 << 16), 0o0644);
     }
 }

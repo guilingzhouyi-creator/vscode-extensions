@@ -132,9 +132,10 @@ fn collect_tree_entries_recursive(
         path_buf.push_str(entry.name);
 
         if entry.mode.is_tree() {
+            fg_core::validate_repo_relative_path(path_buf.as_str())?;
             collect_tree_entries_recursive(router, work_root, &entry.oid, path_buf, out)?;
         } else {
-            let disk_file = work_root.join(path_buf.as_str());
+            let disk_file = fg_core::safe_join(work_root, path_buf.as_str())?;
             let (size, mtime_sec, mtime_nano) = read_disk_stat_triple(&disk_file);
             out.push(IndexEntry {
                 path: path_buf.clone(),
@@ -174,7 +175,7 @@ fn resolve_head_commit_oid(git_dir: &Path) -> Option<Oid> {
     let content = fs::read_to_string(head_file).ok()?;
     let trimmed = content.trim();
     if let Some(target) = trimmed.strip_prefix("ref:") {
-        let ref_path = git_dir.join(target.trim());
+        let ref_path = super::refs::safe_join_ref(git_dir, target.trim()).ok()?;
         let ref_content = fs::read_to_string(ref_path).ok()?;
         Oid::from_hex(ref_content.trim()).ok()
     } else {

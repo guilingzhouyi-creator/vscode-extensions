@@ -12,11 +12,61 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
-use fg_core::error::FractalResult;
+use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_native::sections::refs::{RefRecord, RefsSection};
+
+const FORBIDDEN_REF_CHARS: [char; 8] = [' ', '~', '^', ':', '?', '*', '[', '\\'];
+
+/// Validates a reference name before joining it beneath `.git/` or `.taxis/`.
+///
+/// # Errors
+/// Returns [`FractalError::PolicyViolation`] when the name leaves `refs/` or carries unsafe path syntax.
+pub(super) fn validate_projection_ref_name(name: &str) -> FractalResult<()> {
+    let refuse = |reason: &str| {
+        FractalError::PolicyViolation(format!("projection reference '{name}' {reason}"))
+    };
+    if name.is_empty() || !name.starts_with("refs/") {
+        return Err(refuse("must start with 'refs/'"));
+    }
+    if name.chars().any(char::is_control)
+        || name.chars().any(|ch| FORBIDDEN_REF_CHARS.contains(&ch))
+        || name.contains("..")
+        || name.contains("@{")
+    {
+        return Err(refuse("contains forbidden characters or traversal"));
+    }
+    for component in name.split('/') {
+        if component.is_empty()
+            || component.starts_with('.')
+            || component.ends_with('.')
+            || component.ends_with(".lock")
+        {
+            return Err(refuse("contains an invalid ref component"));
+        }
+    }
+    if Path::new(name)
+        .components()
+        .any(|comp| !matches!(comp, Component::Normal(_)))
+    {
+        return Err(refuse("contains non-normal path components"));
+    }
+    Ok(())
+}
+
+/// Validates `ref_name` and joins it under `base_dir`, enforcing lexical containment.
+pub(super) fn safe_join_ref(base_dir: &Path, ref_name: &str) -> FractalResult<PathBuf> {
+    validate_projection_ref_name(ref_name)?;
+    let joined = base_dir.join(ref_name);
+    if !joined.starts_with(base_dir) {
+        return Err(FractalError::PolicyViolation(format!(
+            "projection reference '{ref_name}' escapes repository dir"
+        )));
+    }
+    Ok(joined)
+}
 
 /// Writes all native references into `.git/refs/` hierarchy, projecting cell branches to `refs/heads/`.
 pub(super) fn write_git_refs(
@@ -55,7 +105,7 @@ fn write_single_git_ref(
     oid: &Oid,
     written: &mut BTreeSet<String>,
 ) -> FractalResult<()> {
-    let dest = git_dir.join(ref_name);
+    let dest = safe_join_ref(git_dir, ref_name)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -65,10 +115,16 @@ fn write_single_git_ref(
 }
 
 fn collect_projected_cell_branch(ref_name: &str, oid: Oid, out: &mut Vec<(String, Oid)>) {
+    if validate_projection_ref_name(ref_name).is_err() {
+        return;
+    }
     if let Some(rest) = ref_name.strip_prefix("refs/fractal/cell/") {
-        if let Some((_cell, branch)) = rest.split_once('/') {
-            if !branch.is_empty() {
-                out.push((format!("refs/heads/{branch}"), oid));
+        if let Some((cell, branch)) = rest.split_once('/') {
+            if !cell.is_empty() && !branch.is_empty() {
+                let candidate = format!("refs/heads/{branch}");
+                if validate_projection_ref_name(&candidate).is_ok() {
+                    out.push((candidate, oid));
+                }
             }
         }
     }
@@ -81,7 +137,9 @@ pub(super) fn import_git_refs(git_dir: &Path) -> FractalResult<RefsSection> {
     if packed_path.is_file() {
         let packed_refs = parse_packed_refs(&packed_path);
         for (name, oid, peeled) in packed_refs {
-            let _ = refs.upsert(RefRecord { name, oid, peeled });
+            if validate_projection_ref_name(&name).is_ok() {
+                let _ = refs.upsert(RefRecord { name, oid, peeled });
+            }
         }
     }
 
@@ -138,6 +196,9 @@ fn collect_loose_refs_recursive(
                 continue;
             };
             let ref_name = relative.to_string_lossy().replace('\\', "/");
+            if validate_projection_ref_name(&ref_name).is_err() {
+                continue;
+            }
             let Ok(content) = fs::read_to_string(&entry_path) else {
                 continue;
             };
