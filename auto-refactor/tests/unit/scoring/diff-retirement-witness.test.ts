@@ -216,4 +216,74 @@ describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
             fs.rmSync(tmpRepo, { recursive: true, force: true });
         }
     });
+
+    it('admits genuine pure doc-comment backfill while still rejecting plain comment chatter and trampoline mixing', () => {
+        const policy = require(path.join(LIB_DIR, 'diff-bounds-policy.js'));
+        const parser = require(path.join(LIB_DIR, 'differential-diff-parser.js'));
+
+        const gdBefore = Array.from({ length: 12 }, (_, idx) => `func helper_${idx}() -> int:\n\treturn ${idx}\n`).join('');
+        const gdAfter = Array.from({ length: 12 }, (_, idx) => `## Helper ${idx} contract.\nfunc helper_${idx}() -> int:\n\treturn ${idx}\n`).join('');
+        const gdDiff = Array.from({ length: 12 }, (_, idx) => `@@ -${idx * 2 + 1},0 +${idx * 3 + 1},1 @@\n+## Helper ${idx} contract.`).join('\n');
+        const gdMeasured = parser.evaluateStagedFile({
+            path: 'WebGames/backend/domains/sample/sample_service.gd',
+            status: 'M',
+            before: gdBefore,
+            after: gdAfter,
+            diff: gdDiff,
+        });
+        expect(gdMeasured.docCommentAdd).toBe(12);
+        expect(gdMeasured.nonCommentNonBlankAdd).toBe(0);
+        expect(policy.isDocCommentBackfillFile(gdMeasured)).toBe(true);
+
+        const docViolations: Array<{ type: string }> = [];
+        envelopeJudge.checkFileMicroViolations([gdMeasured], 0, docViolations, {});
+        expect(docViolations).toHaveLength(0);
+        const docBatchViolations: Array<{ type: string }> = [];
+        batchJudge.checkBatchMacroViolations(
+            {
+                totalElocAdd: 0,
+                weightedElocAdd: 0,
+                totalElocDel: 0,
+                totalTurnover: 0,
+                admissionThreshold: 3.0,
+                hasAuditableCode: true,
+                isPureDocBackfill: policy.isPureDocCommentBackfillBatch([gdMeasured], gdMeasured),
+            },
+            docBatchViolations,
+        );
+        expect(docBatchViolations).toHaveLength(0);
+
+        const plainChatterNotes = Array.from({ length: 12 }, (_, idx) => `# plain inline note ${idx}`).join('\n');
+        const plainChatter = parser.evaluateStagedFile({
+            path: 'WebGames/backend/domains/sample/sample_service.gd',
+            status: 'M',
+            before: gdBefore,
+            after: `${plainChatterNotes}\n${gdBefore}`,
+            diff: Array.from({ length: 12 }, (_, idx) => `@@ -1,0 +${idx + 1},1 @@\n+# plain inline note ${idx}`).join('\n'),
+        });
+        expect(plainChatter.docCommentAdd).toBe(0);
+        expect(policy.isDocCommentBackfillFile(plainChatter)).toBe(false);
+        const chatterViolations: Array<{ type: string }> = [];
+        envelopeJudge.checkFileMicroViolations([plainChatter], 0, chatterViolations, {});
+        expect(chatterViolations.some((v) => v.type === 'SUBSTANTIVE_FLOOR_BREACH')).toBe(true);
+
+        const mixedTrampoline = {
+            path: 'src/mixed.ts',
+            isNew: false,
+            physAdd: 14,
+            physDel: 0,
+            elocAdd: 0,
+            elocDel: 0,
+            nonCommentNonBlankAdd: 2,
+            docCommentAdd: 12,
+            blankAdd: 0,
+            executableDel: 0,
+            substantiveRatio: 2 / 14,
+            tspr: 0,
+        };
+        expect(policy.isDocCommentBackfillFile(mixedTrampoline)).toBe(false);
+        const mixedViolations: Array<{ type: string }> = [];
+        envelopeJudge.checkFileMicroViolations([mixedTrampoline], 0, mixedViolations, {});
+        expect(mixedViolations.some((v) => v.type === 'SUBSTANTIVE_FLOOR_BREACH')).toBe(true);
+    });
 });

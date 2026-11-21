@@ -40,6 +40,7 @@ const {
     classifyBand,
     classifyDensity,
     isTestFilePath,
+    isDocCommentBackfillFile,
     BAND_ABOVE_CEILING,
 } = require('./diff-bounds-policy');
 const { resolveVerifiedRetiredPaths } = require('./diff-retirement-witness');
@@ -200,6 +201,7 @@ function checkDensityBand(params, violations) {
  */
 function checkDensityEnvelopes(metrics, violations) {
     if (metrics.physAdd < DENSITY_MIN_PHYS_ADD) return;
+    if (isDocCommentBackfillFile(metrics)) return;
     // A payload ratio this high proves the non-code lines are explanation rather than filler, so the
     // substantive target stops blocking; the floor above still rejects genuinely empty content.
     const substantiveBand =

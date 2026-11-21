@@ -60,6 +60,7 @@ function checkBatchMacroViolations(params, violations) {
         totalTurnover,
         admissionThreshold,
         hasAuditableCode,
+        isPureDocBackfill = false,
         batchRefactorWitness = hasCrossFileRefactorWitness(totalElocAdd, totalElocDel),
     } = params;
 
@@ -97,7 +98,7 @@ function checkBatchMacroViolations(params, violations) {
         violations,
     );
 
-    if (!hasAuditableCode) return;
+    if (!hasAuditableCode || isPureDocBackfill) return;
     const turnoverBand = Object.freeze({ floor: admissionThreshold, ceiling: BATCH_BANDS.turnoverCap });
     if (classifyBand(totalTurnover, turnoverBand) !== BAND_BELOW_FLOOR) return;
     violations.push({

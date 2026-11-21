@@ -73,7 +73,7 @@ function classifyPowerShellLine(trimmed, state) {
   return isMechanicalTrampoline(trimmed) ? LINE_TRAMPOLINE : LINE_SUBSTANTIVE;
 }
 
-function classifyTripleQuoteLine(trimmed, state) {
+function classifyTripleQuoteLine(trimmed, state, ext = '') {
   if (state.inBlockComment && state.quoteChar) {
     const endIdx = trimmed.indexOf(state.quoteChar);
     if (endIdx < 0) return LINE_DOC_COMMENT;
@@ -97,6 +97,7 @@ function classifyTripleQuoteLine(trimmed, state) {
     if (rest.length === 0 || rest.startsWith('#')) return LINE_DOC_COMMENT;
     return isMechanicalTrampoline(rest) ? LINE_TRAMPOLINE : LINE_SUBSTANTIVE;
   }
+  if (isDocCommentStart(trimmed, ext)) return LINE_DOC_COMMENT;
   if (trimmed.startsWith('#')) return LINE_COMMENT;
   return isMechanicalTrampoline(trimmed) ? LINE_TRAMPOLINE : LINE_SUBSTANTIVE;
 }
@@ -142,7 +143,7 @@ function classifyLineWithState(line, state, ext = '') {
   const normExt = ext ? ext.toLowerCase() : '';
 
   if (POWERSHELL_EXTS.has(normExt)) return classifyPowerShellLine(trimmed, state);
-  if (HASH_DOCSTRING_EXTS.has(normExt)) return classifyTripleQuoteLine(trimmed, state);
+  if (HASH_DOCSTRING_EXTS.has(normExt)) return classifyTripleQuoteLine(trimmed, state, normExt);
   if (HASH_ONLY_EXTS.has(normExt) || INI_EXTS.has(normExt)) {
     if (isSingleLineComment(trimmed, normExt)) return LINE_COMMENT;
     return isMechanicalTrampoline(trimmed) ? LINE_TRAMPOLINE : LINE_SUBSTANTIVE;

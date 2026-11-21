@@ -28,6 +28,7 @@ const GATE_NAME = 'pre-commit';
 const {
     BATCH_BANDS,
     hasCrossFileRefactorWitness,
+    isPureDocCommentBackfillBatch,
     isTestFilePath,
 } = require('./lib/diff-bounds-policy');
 const { checkFileMicroViolations } = require('./lib/diff-envelope-judge');
@@ -67,7 +68,17 @@ const ESCALATION_NOTICE_STREAK = 2;
 function measureStagedFiles(stagedList) {
     const fileMetricsList = [];
     const metricsByPath = new Map();
-    const totals = { physAdd: 0, physDel: 0, elocAdd: 0, elocDel: 0, weightedElocAdd: 0 };
+    const totals = {
+        physAdd: 0,
+        physDel: 0,
+        elocAdd: 0,
+        elocDel: 0,
+        weightedElocAdd: 0,
+        nonCommentNonBlankAdd: 0,
+        docCommentAdd: 0,
+        blankAdd: 0,
+        executableDel: 0,
+    };
 
     for (const entry of stagedList) {
         const metrics = evaluateStagedFile(entry);
@@ -79,6 +90,10 @@ function measureStagedFiles(stagedList) {
         totals.elocAdd += metrics.elocAdd;
         totals.elocDel += metrics.elocDel;
         totals.weightedElocAdd += metrics.elocAdd * addWeight;
+        totals.nonCommentNonBlankAdd += metrics.nonCommentNonBlankAdd || 0;
+        totals.docCommentAdd += metrics.docCommentAdd || 0;
+        totals.blankAdd += metrics.blankAdd || 0;
+        totals.executableDel += metrics.executableDel || 0;
     }
     totals.weightedElocAdd = Math.round(totals.weightedElocAdd * 100) / 100;
     totals.turnover = totals.elocAdd + totals.elocDel * DELETION_TURNOVER_WEIGHT;
@@ -210,6 +225,7 @@ function evaluateDifferentialSnapshot(snapshot, options) {
         : loadRecentTurnoverRecords();
     const admissionThreshold = calculateEmpiricalAdmissionThreshold(recentSamples);
     const batchRefactorWitness = hasCrossFileRefactorWitness(totals.elocAdd, totals.elocDel);
+    const isPureDocBackfill = isPureDocCommentBackfillBatch(fileMetricsList, totals);
 
     const violations = [];
     checkFileMicroViolations(fileMetricsList, totals.elocAdd, violations, { batchRefactorWitness });
@@ -221,6 +237,7 @@ function evaluateDifferentialSnapshot(snapshot, options) {
             totalTurnover: totals.turnover,
             admissionThreshold,
             hasAuditableCode: fileMetricsList.length > 0,
+            isPureDocBackfill,
             batchRefactorWitness,
         },
         violations,

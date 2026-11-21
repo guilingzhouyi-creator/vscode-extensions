@@ -102,6 +102,9 @@ function isSingleLineComment(trimmed, ext = '') {
  * @returns {boolean}
  */
 function isDocCommentStart(trimmed, ext = '') {
+  if (ext === '.gd') {
+    return trimmed.startsWith('##') && !/^#+$/.test(trimmed);
+  }
   if (ext && (POWERSHELL_EXTS.has(ext) || HASH_DOCSTRING_EXTS.has(ext) || HASH_ONLY_EXTS.has(ext) || INI_EXTS.has(ext))) {
     return false;
   }
