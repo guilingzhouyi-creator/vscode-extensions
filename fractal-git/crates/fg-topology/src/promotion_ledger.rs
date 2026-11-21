@@ -79,7 +79,7 @@ impl PromotionStagingLedger {
         })
     }
 
-    /// Flushes ledger data into the repository container.
+    /// Flushes ledger data into the repository container under `ContainerFileLock`.
     ///
     /// # Errors
     ///
@@ -89,9 +89,14 @@ impl PromotionStagingLedger {
             return Ok(());
         };
 
+        let lock_path = path.with_extension("txc.lock");
+        let _lock_guard = fg_native::container::ContainerFileLock::acquire(&lock_path, 5000)
+            .map_err(native_to_domain)?;
+
         let mut document = RepoDocument::load(path).map_err(native_to_domain)?;
         document.prom = self.to_prom_section()?;
-        document.save_atomic(path).map_err(native_to_domain)
+        let bytes = document.to_bytes().map_err(native_to_domain)?;
+        fg_core::write_file_atomic(path, &bytes, true).map_err(FractalError::Io)
     }
 
     /// Projects the in-memory ledger onto the container's `PROM` section.

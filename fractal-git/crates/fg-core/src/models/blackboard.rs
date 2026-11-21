@@ -17,6 +17,36 @@ use std::hash::BuildHasher;
 
 use serde::{Deserialize, Serialize};
 
+/// Normalizes a lease or target path to canonical `/`-separated repository-relative form.
+#[must_use]
+pub fn normalize_lease_path(raw: &str) -> String {
+    let mut normalized = raw.replace('\\', "/");
+    while let Some(rest) = normalized.strip_prefix("./") {
+        normalized = rest.to_string();
+    }
+    let trimmed = normalized.trim_start_matches('/').trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if !trimmed.contains("//") {
+        return trimmed.to_string();
+    }
+    let mut collapsed = String::with_capacity(trimmed.len());
+    let mut prev_slash = false;
+    for ch in trimmed.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push(ch);
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+            collapsed.push(ch);
+        }
+    }
+    collapsed
+}
+
 /// Represents an active intention lease on a semantic code block or path range.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntentLease {
@@ -41,10 +71,25 @@ pub struct IntentLease {
 }
 
 impl IntentLease {
+    /// Computes the overflow-safe expiration timestamp in Unix milliseconds.
+    #[must_use]
+    pub fn expiry_ms(&self) -> i64 {
+        let ttl_ms = i64::try_from(self.ttl_seconds)
+            .ok()
+            .and_then(|secs| secs.checked_mul(1000))
+            .unwrap_or(i64::MAX);
+        self.acquired_at_ms.checked_add(ttl_ms).unwrap_or(i64::MAX)
+    }
+
+    /// Computes remaining whole seconds until expiry relative to `now_ms`.
+    #[must_use]
+    pub fn remaining_ttl_seconds(&self, now_ms: i64) -> u64 {
+        (self.expiry_ms().saturating_sub(now_ms).max(0) / 1000) as u64
+    }
+
     /// Checks if this lease has expired relative to `now_ms`.
     pub fn is_expired(&self, now_ms: i64) -> bool {
-        let expiry_ms = self.acquired_at_ms + (self.ttl_seconds as i64 * 1000);
-        now_ms > expiry_ms
+        now_ms > self.expiry_ms()
     }
 
     /// Checks if this lease collides with a requested file and scope.
@@ -63,11 +108,17 @@ impl IntentLease {
         if self.is_expired(now_ms) {
             return false;
         }
-        if self.file_path != file_path {
+        let norm_self = normalize_lease_path(&self.file_path);
+        let norm_req = normalize_lease_path(file_path);
+        let paths_overlap = norm_self == norm_req
+            || crate::path_matches_scope(&norm_self, &norm_req)
+            || crate::path_matches_scope(&norm_req, &norm_self);
+        if !paths_overlap {
             return false;
         }
-        // If either lease is a whole-file claim ("*"), they collide
-        if self.scope_id == "*" || scope_id == "*" {
+        // If either lease is a whole-file claim ("*") or paths overlap as ancestor/descendant,
+        // they collide.
+        if self.scope_id == "*" || scope_id == "*" || norm_self != norm_req {
             return true;
         }
         // If both specify a symbol_name, they collide only if symbol names match
@@ -180,13 +231,14 @@ impl CardBlackboard {
         let now_ms = claim.now_ms;
         self.prune_expired(now_ms);
 
+        let normalized_path = normalize_lease_path(claim.file_path);
+
         if let Some(existing) = self.active_leases.iter().find(|lease| {
-            lease.collides_with_symbol(claim.file_path, claim.scope_id, claim.symbol_name, now_ms)
+            lease.collides_with_symbol(&normalized_path, claim.scope_id, claim.symbol_name, now_ms)
         }) {
-            let expiry_ms = existing.acquired_at_ms + (existing.ttl_seconds as i64 * 1000);
-            let remaining_ttl = ((expiry_ms - now_ms).max(0) / 1000) as u64;
+            let remaining_ttl = existing.remaining_ttl_seconds(now_ms);
             return Err(BlackboardCollision {
-                file_path: claim.file_path.to_string(),
+                file_path: normalized_path,
                 scope_id: claim.scope_id.to_string(),
                 conflicting_agent: existing.agent_uid.clone(),
                 conflicting_lease_id: existing.lease_id.clone(),
@@ -203,7 +255,7 @@ impl CardBlackboard {
         let lease = IntentLease {
             lease_id,
             agent_uid: claim.agent_uid.to_string(),
-            file_path: claim.file_path.to_string(),
+            file_path: normalized_path,
             scope_id: claim.scope_id.to_string(),
             symbol_name: claim.symbol_name.map(|symbol| symbol.to_string()),
             symbol_kind: claim.symbol_kind.map(|kind| kind.to_string()),
@@ -233,14 +285,14 @@ impl CardBlackboard {
         symbol_name: Option<&str>,
         now_ms: i64,
     ) -> Option<BlackboardCollision> {
+        let normalized_path = normalize_lease_path(file_path);
         self.active_leases
             .iter()
-            .find(|l| l.collides_with_symbol(file_path, scope_id, symbol_name, now_ms))
+            .find(|l| l.collides_with_symbol(&normalized_path, scope_id, symbol_name, now_ms))
             .map(|existing| {
-                let expiry_ms = existing.acquired_at_ms + (existing.ttl_seconds as i64 * 1000);
-                let remaining_ttl = ((expiry_ms - now_ms).max(0) / 1000) as u64;
+                let remaining_ttl = existing.remaining_ttl_seconds(now_ms);
                 BlackboardCollision {
-                    file_path: file_path.to_string(),
+                    file_path: normalized_path,
                     scope_id: scope_id.to_string(),
                     conflicting_agent: existing.agent_uid.clone(),
                     conflicting_lease_id: existing.lease_id.clone(),

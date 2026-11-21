@@ -244,11 +244,18 @@ pub fn emit_with(threshold: Threshold, level: LogLevel, target: &str, message: &
         return;
     }
 
+    let to_stderr = is_diagnostic_mode() || level >= LogLevel::Warn;
+    let mut guard = FILE_SINK.lock().ok();
+    let has_sink = guard.as_ref().is_some_and(|g| g.is_some());
+    if !has_sink && !to_stderr {
+        return;
+    }
+
     let clean = sanitize_sensitive_tokens(message);
     let (rule_id, _) = split_rule_id(&clean);
 
-    if let Ok(mut guard) = FILE_SINK.lock() {
-        if let Some(ref mut sink) = *guard {
+    if let Some(ref mut locked) = guard {
+        if let Some(ref mut sink) = **locked {
             let record = DiagnosticRecord {
                 timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
                 level: level.as_str().to_ascii_uppercase(),
@@ -267,8 +274,9 @@ pub fn emit_with(threshold: Threshold, level: LogLevel, target: &str, message: &
             }
         }
     }
+    drop(guard);
 
-    if is_diagnostic_mode() || level >= LogLevel::Warn {
+    if to_stderr {
         eprintln!("taxis[{}] {target}: {clean}", level.as_str());
     }
 }
@@ -290,11 +298,18 @@ pub fn record_event(
     rule_id: Option<&str>,
     attributes: Option<serde_json::Value>,
 ) {
+    let to_stderr = is_diagnostic_mode();
+    let mut guard = FILE_SINK.lock().ok();
+    let has_sink = guard.as_ref().is_some_and(|g| g.is_some());
+    if !has_sink && !to_stderr {
+        return;
+    }
+
     let clean = sanitize_sensitive_tokens(message);
     let effective_rule = rule_id.or_else(|| split_rule_id(&clean).0);
 
-    if let Ok(mut guard) = FILE_SINK.lock() {
-        if let Some(ref mut sink) = *guard {
+    if let Some(ref mut locked) = guard {
+        if let Some(ref mut sink) = **locked {
             let record = DiagnosticRecord {
                 timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
                 level: level.as_str().to_ascii_uppercase(),
@@ -313,8 +328,9 @@ pub fn record_event(
             }
         }
     }
+    drop(guard);
 
-    if is_diagnostic_mode() {
+    if to_stderr {
         if let Some(r) = effective_rule {
             eprintln!(
                 "taxis[{}] {target} [{event}] [{r}]: {clean}",

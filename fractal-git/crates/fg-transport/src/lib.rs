@@ -35,6 +35,9 @@ pub const IPC_FRAME_HEADER_LEN: usize = 4;
 /// Hard upper bound (16 MiB) on a single IPC payload frame to prevent memory exhaustion.
 pub const MAX_IPC_FRAME_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum wire size of one complete IPC frame including its 4-byte length prefix.
+pub const MAX_IPC_FRAME_WIRE_BYTES: usize = IPC_FRAME_HEADER_LEN + MAX_IPC_FRAME_PAYLOAD_BYTES;
+
 /// Canonical Git pkt-line maximum frame length in bytes (`65520`).
 pub const MAX_PKT_LINE_BYTES: usize = 65520;
 

@@ -17,11 +17,96 @@
 //! - `FGT-PRF-001`: Zero transient heap allocations on hot path queries
 //! - `FGT-SAF-001`: Unsafe block proof and raw pointer isolation guard
 
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::write_file_atomic;
+
+static DETACH_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(windows)]
+static WIN_REFLINK_CAPS: OnceLock<RwLock<HashMap<String, bool>>> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+static LINUX_REFLINK_CAPS: OnceLock<RwLock<HashMap<u64, bool>>> = OnceLock::new();
+
+#[cfg(windows)]
+fn win_volume_key(path: &Path) -> String {
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        return prefix.as_os_str().to_string_lossy().to_ascii_uppercase();
+    }
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| match cwd.components().next() {
+            Some(Component::Prefix(prefix)) => {
+                Some(prefix.as_os_str().to_string_lossy().to_ascii_uppercase())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| ".".to_string())
+}
+
+#[cfg(windows)]
+fn win_reflink_supported(volume_key: &str) -> Option<bool> {
+    let lock = WIN_REFLINK_CAPS.get_or_init(|| RwLock::new(HashMap::new()));
+    lock.read()
+        .ok()
+        .and_then(|guard| guard.get(volume_key).copied())
+}
+
+#[cfg(windows)]
+fn cache_win_reflink(volume_key: String, supported: bool) {
+    let lock = WIN_REFLINK_CAPS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(mut guard) = lock.write() {
+        guard.insert(volume_key, supported);
+    }
+}
+
+#[cfg(windows)]
+fn is_win_unsupported_ioctl(err: &FractalError) -> bool {
+    const ERROR_INVALID_FUNCTION: i32 = 1;
+    const ERROR_NOT_SUPPORTED: i32 = 50;
+    const ERROR_NOT_CAPABLE: i32 = 775;
+    matches!(
+        err,
+        FractalError::Io(io_err)
+            if matches!(
+                io_err.raw_os_error(),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_NOT_CAPABLE)
+            )
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn linux_reflink_supported(dev_id: u64) -> Option<bool> {
+    let lock = LINUX_REFLINK_CAPS.get_or_init(|| RwLock::new(HashMap::new()));
+    lock.read()
+        .ok()
+        .and_then(|guard| guard.get(&dev_id).copied())
+}
+
+#[cfg(target_os = "linux")]
+fn cache_linux_reflink(dev_id: u64, supported: bool) {
+    let lock = LINUX_REFLINK_CAPS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(mut guard) = lock.write() {
+        guard.insert(dev_id, supported);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_unsupported_ioctl(err: &FractalError) -> bool {
+    matches!(
+        err,
+        FractalError::Io(io_err)
+            if matches!(
+                io_err.raw_os_error(),
+                Some(code) if code == libc::EOPNOTSUPP || code == libc::ENOTTY || code == libc::ENOSYS
+            )
+    )
+}
 
 /// Classification of physical file instantiation strategy used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,29 +135,62 @@ pub fn is_readonly(path: &Path) -> bool {
 
 /// Projects `src` to `dst` using the most efficient CoW strategy available on the host filesystem.
 pub fn clone_file_cow(src: &Path, dst: &Path) -> FractalResult<ReflinkKind> {
-    if !src.is_file() {
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() && !parent.is_dir() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    clone_file_cow_in_prepared_dir(src, dst)
+}
+
+/// Projects `src` to `dst` assuming `dst`'s parent directory already exists.
+pub fn clone_file_cow_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<ReflinkKind> {
+    let src_meta = fs::metadata(src)?;
+    if !src_meta.is_file() {
         return Err(FractalError::CorruptStore(format!(
             "source path '{}' does not exist or is not a regular file",
             src.display()
         )));
     }
 
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    // Tier 1: Try OS-level block cloning (ReFS / Dev Drive / Btrfs / XFS)
+    // Tier 1: Try OS-level block cloning (ReFS / Dev Drive / Btrfs / XFS), skipping volumes
+    // already known not to support extent duplication.
     #[cfg(windows)]
     {
-        if let Ok(()) = win_block_clone(src, dst) {
-            return Ok(ReflinkKind::BlockCloned);
+        let volume_key = win_volume_key(dst);
+        if win_reflink_supported(&volume_key) != Some(false) {
+            match win_block_clone(src, dst, src_meta.len()) {
+                Ok(()) => {
+                    if win_reflink_supported(&volume_key).is_none() {
+                        cache_win_reflink(volume_key, true);
+                    }
+                    return Ok(ReflinkKind::BlockCloned);
+                }
+                Err(err) if is_win_unsupported_ioctl(&err) => {
+                    cache_win_reflink(volume_key, false);
+                }
+                Err(_) => {}
+            }
         }
     }
 
     #[cfg(target_os = "linux")]
     {
-        if let Ok(()) = linux_block_clone(src, dst) {
-            return Ok(ReflinkKind::BlockCloned);
+        use std::os::unix::fs::MetadataExt;
+        let dev_id = src_meta.dev();
+        if linux_reflink_supported(dev_id) != Some(false) {
+            match linux_block_clone(src, dst) {
+                Ok(()) => {
+                    if linux_reflink_supported(dev_id).is_none() {
+                        cache_linux_reflink(dev_id, true);
+                    }
+                    return Ok(ReflinkKind::BlockCloned);
+                }
+                Err(err) if is_linux_unsupported_ioctl(&err) => {
+                    cache_linux_reflink(dev_id, false);
+                }
+                Err(_) => {}
+            }
         }
     }
 
@@ -87,21 +205,60 @@ pub fn clone_file_cow(src: &Path, dst: &Path) -> FractalResult<ReflinkKind> {
     Ok(ReflinkKind::DeepCopied)
 }
 
+struct DetachStageGuard<'a> {
+    path: &'a Path,
+    committed: bool,
+}
+
+impl Drop for DetachStageGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
+fn build_detach_stage_path(target: &Path) -> PathBuf {
+    let parent = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let stem = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("detach");
+    let seq = DETACH_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{stem}.{}.{seq}.stage", std::process::id()))
+}
+
 /// Detaches a ghost-hardlinked or read-only file into an independent mutable private copy.
 ///
-/// If target is read-only or shared, breaks the hardlink via atomic staged copy and enables writes.
-/// Returns true if detachment occurred, false if file was already independent and writable.
+/// Stages the private copy in a sibling file before atomically renaming over `path` so no
+/// unlink-then-write data-loss window can occur. Returns true if detachment occurred.
 pub fn detach_for_write(path: &Path) -> FractalResult<bool> {
     if !path.exists() {
         return Ok(false);
     }
 
     if is_readonly(path) {
-        // Read contents before detaching the shared hardlink, then stage and replace atomically.
         let contents = fs::read(path)?;
-        let _ = set_readonly(path, false);
-        fs::remove_file(path)?;
-        write_file_atomic(path, &contents, false)?;
+        let staging_path = build_detach_stage_path(path);
+        let mut cleanup = DetachStageGuard {
+            path: &staging_path,
+            committed: false,
+        };
+        fs::write(&staging_path, &contents)?;
+        match fs::rename(&staging_path, path) {
+            Ok(()) => {
+                cleanup.committed = true;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                set_readonly(path, false)?;
+                fs::rename(&staging_path, path)?;
+                cleanup.committed = true;
+            }
+            Err(err) => return Err(FractalError::Io(err)),
+        }
         set_readonly(path, false)?;
         return Ok(true);
     }
@@ -110,7 +267,7 @@ pub fn detach_for_write(path: &Path) -> FractalResult<bool> {
 }
 
 #[cfg(windows)]
-fn win_block_clone(src: &Path, dst: &Path) -> FractalResult<()> {
+fn win_block_clone(src: &Path, dst: &Path, src_bytes: u64) -> FractalResult<()> {
     use std::os::windows::ffi::OsStrExt;
 
     #[link(name = "kernel32")]
@@ -163,12 +320,11 @@ fn win_block_clone(src: &Path, dst: &Path) -> FractalResult<()> {
         byte_count: i64,
     }
 
-    let src_meta = fs::metadata(src)?;
-    let src_len = i64::try_from(src_meta.len()).map_err(|_| {
+    let src_len = i64::try_from(src_bytes).map_err(|_| {
         FractalError::CorruptStore(format!(
             "source path '{}' length {} exceeds i64 extent range",
             src.display(),
-            src_meta.len()
+            src_bytes
         ))
     })?;
     if src_len == 0 {

@@ -7,8 +7,8 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
 /// Default maximum log file size before rotation: 5 MiB.
@@ -23,10 +23,12 @@ pub struct RotatingLogSink {
     max_bytes: u64,
     max_backups: usize,
     current_size: u64,
+    writer: Option<BufWriter<File>>,
 }
 
 impl RotatingLogSink {
-    /// Opens or creates the log file at `file_path`.
+    /// Opens or creates the log file handle metadata at `file_path` lazily without opening a file
+    /// until the first diagnostic line is actually written.
     pub fn open(
         file_path: PathBuf,
         max_bytes: Option<u64>,
@@ -41,6 +43,7 @@ impl RotatingLogSink {
             max_bytes: max_bytes.unwrap_or(DEFAULT_MAX_LOG_BYTES),
             max_backups: max_backups.unwrap_or(DEFAULT_MAX_BACKUPS),
             current_size,
+            writer: None,
         })
     }
 
@@ -48,6 +51,10 @@ impl RotatingLogSink {
     fn rotate_if_needed(&mut self, next_write_len: usize) -> Result<(), std::io::Error> {
         if self.current_size + (next_write_len as u64) <= self.max_bytes {
             return Ok(());
+        }
+
+        if let Some(mut active) = self.writer.take() {
+            let _ = active.flush();
         }
 
         let base_str = self.file_path.to_string_lossy().to_string();
@@ -72,18 +79,25 @@ impl RotatingLogSink {
         Ok(())
     }
 
-    /// Appends one line to the log file.
+    /// Appends one line to the log file through the persistent buffered handle.
     pub fn append_line(&mut self, line: &str) -> Result<(), std::io::Error> {
         let line_bytes_len = line.len() + 1;
         let _ = self.rotate_if_needed(line_bytes_len);
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.file_path)?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
-        self.current_size += line_bytes_len as u64;
+        if self.writer.is_none() {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.file_path)?;
+            self.writer = Some(BufWriter::new(file));
+        }
+
+        if let Some(ref mut writer) = self.writer {
+            writer.write_all(line.as_bytes())?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
+            self.current_size += line_bytes_len as u64;
+        }
         Ok(())
     }
 }

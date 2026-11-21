@@ -12,7 +12,10 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{ElevationAttestation, StagedPromotionRequest};
 use serde::{Deserialize, Serialize};
 
-use crate::{validate_ipc_frame_bounds, IPC_FRAME_HEADER_LEN};
+use crate::{
+    validate_ipc_frame_bounds, IPC_FRAME_HEADER_LEN, MAX_IPC_FRAME_PAYLOAD_BYTES,
+    MAX_IPC_FRAME_WIRE_BYTES,
+};
 
 /// File entry descriptor carried inside an IPC `Stage` or `Commit` command frame.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -256,6 +259,77 @@ impl IpcCodec {
         }
         Ok((decoded_frames, cursor))
     }
+
+    /// Reads and decodes one length-prefixed frame from `stream` into `buffer`, failing fast
+    /// on declared length bound violations (`> 16 MiB`) or malformed JSON payloads (`FGT-TRN-001`).
+    ///
+    /// Returns `Ok(None)` on clean EOF or idle socket read timeout when `buffer` has no partial
+    /// frame bytes buffered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] on truncated frames, invalid bounds, or invalid JSON,
+    /// and [`FractalError::Io`] on underlying stream read failures.
+    pub fn read_bounded_frame<R: std::io::Read>(
+        stream: &mut R,
+        buffer: &mut Vec<u8>,
+    ) -> FractalResult<Option<IpcMessage>> {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some((msg, consumed)) = Self::decode_validated_prefix(buffer)? {
+                buffer.drain(..consumed);
+                return Ok(Some(msg));
+            }
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    return if buffer.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(err_truncated_ipc_frame())
+                    };
+                }
+                Ok(count) => {
+                    if buffer.len().saturating_add(count) > MAX_IPC_FRAME_WIRE_BYTES {
+                        return Err(err_ipc_wire_ceiling());
+                    }
+                    buffer.extend_from_slice(&chunk[..count]);
+                }
+                Err(io_err)
+                    if matches!(
+                        io_err.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return if buffer.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(FractalError::Io(io_err))
+                    };
+                }
+                Err(io_err) => return Err(FractalError::Io(io_err)),
+            }
+        }
+    }
+
+    fn decode_validated_prefix(bytes: &[u8]) -> FractalResult<Option<(IpcMessage, usize)>> {
+        if bytes.len() >= IPC_FRAME_HEADER_LEN {
+            let mut len_bytes = [0u8; IPC_FRAME_HEADER_LEN];
+            len_bytes.copy_from_slice(&bytes[..IPC_FRAME_HEADER_LEN]);
+            let payload_len = u32::from_be_bytes(len_bytes) as usize;
+            let _ = validate_ipc_frame_bounds(payload_len)?;
+        }
+        Self::decode(bytes)
+    }
+}
+
+fn err_truncated_ipc_frame() -> FractalError {
+    FractalError::ObjectCodec(String::from("truncated IPC frame before stream EOF"))
+}
+
+fn err_ipc_wire_ceiling() -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "IPC frame exceeded {MAX_IPC_FRAME_PAYLOAD_BYTES} byte payload ceiling"
+    ))
 }
 
 #[cfg(test)]
@@ -307,5 +381,42 @@ mod tests {
             assert_eq!(consumed, encoded.len());
             assert_eq!(&decoded, msg);
         }
+    }
+
+    #[test]
+    fn read_bounded_frame_fails_fast_on_oversized_header_and_bad_json() {
+        let oversized_len = u32::try_from(MAX_IPC_FRAME_PAYLOAD_BYTES + 1).expect("u32");
+        let mut oversized_wire = Vec::new();
+        oversized_wire.extend_from_slice(&oversized_len.to_be_bytes());
+        oversized_wire.extend_from_slice(b"{}");
+        let mut cursor_over = std::io::Cursor::new(oversized_wire);
+        let mut buf_over = Vec::new();
+        assert!(IpcCodec::read_bounded_frame(&mut cursor_over, &mut buf_over).is_err());
+
+        let mut bad_json_wire = Vec::new();
+        bad_json_wire.extend_from_slice(&4u32.to_be_bytes());
+        bad_json_wire.extend_from_slice(b"{bad");
+        let mut cursor_bad = std::io::Cursor::new(bad_json_wire);
+        let mut buf_bad = Vec::new();
+        assert!(IpcCodec::read_bounded_frame(&mut cursor_bad, &mut buf_bad).is_err());
+
+        let mut multi_wire = IpcCodec::encode(&IpcMessage::QueryAuditStatus).expect("encode 1");
+        multi_wire.extend_from_slice(
+            &IpcCodec::encode(&IpcMessage::Ping { timestamp_ms: 9 }).expect("encode 2"),
+        );
+        let mut cursor_ok = std::io::Cursor::new(multi_wire);
+        let mut buf_ok = Vec::new();
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("frame 1"),
+            Some(IpcMessage::QueryAuditStatus)
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("frame 2"),
+            Some(IpcMessage::Ping { timestamp_ms: 9 })
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("eof"),
+            None
+        );
     }
 }

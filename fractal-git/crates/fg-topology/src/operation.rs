@@ -279,7 +279,7 @@ impl OperationGraph {
         result
     }
 
-    /// Atomically publishes the operation DAG into the repository container.
+    /// Atomically publishes the operation DAG into the repository container under `ContainerFileLock`.
     ///
     /// # Errors
     ///
@@ -288,6 +288,10 @@ impl OperationGraph {
         let Some(ref path) = self.disk_path else {
             return Ok(());
         };
+
+        let lock_path = path.with_extension("txc.lock");
+        let _lock_guard = fg_native::container::ContainerFileLock::acquire(&lock_path, 5000)
+            .map_err(native_to_domain)?;
 
         let mut document = if path.exists() {
             RepoDocument::load(path).map_err(native_to_domain)?
@@ -299,7 +303,8 @@ impl OperationGraph {
         };
 
         document.oplog = self.to_oplog_section()?;
-        document.save_atomic(path).map_err(native_to_domain)
+        let bytes = document.to_bytes().map_err(native_to_domain)?;
+        fg_core::write_file_atomic(path, &bytes, true).map_err(FractalError::Io)
     }
 
     /// Projects the in-memory graph onto the container's `OPLG` section.
