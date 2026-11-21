@@ -52,7 +52,7 @@ static func _capture_from_context(bundle: TestSnapshotBundleDTO, ctx: RefCounted
 			bundle.physiology_data[k] = ctx.physiology_snapshot[k]
 
 static func _capture_from_live_entities(bundle: TestSnapshotBundleDTO) -> void:
-	var live_wallet = SnapshotInjectionSolver.get_active_wallet()
+	var live_wallet: CharacterWalletEntity = SnapshotInjectionSolver.get_active_wallet()
 	if live_wallet != null:
 		bundle.wallet_data["gold"] = live_wallet.gold
 		bundle.wallet_data["copper"] = live_wallet.copper
@@ -60,7 +60,7 @@ static func _capture_from_live_entities(bundle: TestSnapshotBundleDTO) -> void:
 		bundle.wallet_data["platinum"] = live_wallet.platinum
 		bundle.wallet_data["mana_monocrystals"] = live_wallet.mana_monocrystals
 
-	var live_phys = SnapshotInjectionSolver.get_active_physiology()
+	var live_phys: CharacterPhysiologySheet = SnapshotInjectionSolver.get_active_physiology()
 	if live_phys != null and not live_phys.race_id.is_empty():
 		bundle.race_id = live_phys.race_id
 
@@ -79,7 +79,7 @@ static func _capture_from_dal_payload(bundle: TestSnapshotBundleDTO, data: Dicti
 		bundle.race_id = String(char_data.get("selected_race_id", bundle.race_id))
 		bundle.gender = String(char_data.get("selected_gender", bundle.gender))
 		bundle.level = int(char_data.get("level", bundle.level))
-		var raw_attr = char_data.get("attributes", {})
+		var raw_attr: Variant = char_data.get("attributes", {})
 		if raw_attr is Dictionary:
 			bundle.attributes = (raw_attr as Dictionary).duplicate(true)
 
@@ -94,7 +94,7 @@ static func _capture_from_dal_payload(bundle: TestSnapshotBundleDTO, data: Dicti
 			bundle.wallet_data[k] = wallet_data[k]
 
 	var inv_data: Dictionary = data.get("inventory", {})
-	var items = inv_data.get("items", [])
+	var items: Variant = inv_data.get("items", [])
 	if items is Array:
 		bundle.inventory_items = (items as Array).duplicate(true)
 

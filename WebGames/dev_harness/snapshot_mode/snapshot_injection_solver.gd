@@ -76,7 +76,7 @@ static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "")
 
     # 7. 生命周期状态机跃迁推进至 RUNNING 态
     GameLifecycleManager.reset_for_test()
-    var fsm = GameLifecycleManager.get_instance()
+    var fsm: GameLifecycleManager = GameLifecycleManager.get_instance()
     fsm.transition_to(GameLifecycleModel.LifecyclePhase.BOOT_INITIALIZING)
     fsm.transition_to(GameLifecycleModel.LifecyclePhase.RUNNING)
 
@@ -183,7 +183,7 @@ static func _hydrate_virtual_destiny_mods(raw_snapshot: Variant, bundle: TestSna
 static func _build_physiology_sheet(snapshot: TestSnapshotBundleDTO) -> CharacterPhysiologySheet:
     var physiology := CharacterPhysiologySheet.new()
     physiology.race_id = snapshot.race_id
-    var raw_attr = snapshot.attributes
+    var raw_attr: Variant = snapshot.attributes
     if raw_attr is Dictionary:
         for k in (raw_attr as Dictionary).keys():
             physiology.attribute_levels[String(k).to_upper()] = int(raw_attr[k])

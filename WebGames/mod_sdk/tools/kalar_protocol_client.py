@@ -162,6 +162,8 @@ def validate_unified_response_envelope(data: dict[str, Any]) -> tuple[bool, list
         "data",
         "error_code",
         "error_message",
+        "message_key",
+        "message_parameters",
         "causal_delta",
         "server_timestamp_ms",
     }
