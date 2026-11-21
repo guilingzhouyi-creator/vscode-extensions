@@ -115,7 +115,7 @@ static func assemble_versioned(target_version: String, token: ActivationTokenDTO
 		return {
 			"success": false,
 			"error_code": gate_result.get("error_code", "VERSION_GATE_REJECTED"),
-			"reason": gate_result.get("reason", "版本未获运行授权")
+			"reason": gate_result.get("reason", GameConfig.resolve_i18n_text("protocol.governance.unauthorized_startup"))
 		}
 
 	# 3. 释放旧上下文 (若有)
@@ -190,10 +190,6 @@ static func quality_tier_registry() -> QualityTierRegistry:
 	_quality_registry = QualityTierRegistry.new()
 	_quality_registry.reload_configuration()
 	return _quality_registry
-
-## 判断当前是否运行于工程开发构建（统一代理 AssetPathResolver，隔离领域层静态引用）
-static func is_engineering_build() -> bool:
-	return AssetPathResolver.is_engineering_build()
 
 ## 查询全域引导装配流水线是否已全部就绪
 static func is_assembled() -> bool:

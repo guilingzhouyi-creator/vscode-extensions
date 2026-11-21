@@ -160,7 +160,7 @@ static func load_kdat_buffer(buffer: PackedByteArray) -> Variant:
 
 	var payload_to_decompress: PackedByteArray
 	if (flags & FLAG_ENCRYPTED) != 0:
-		payload_to_decompress = ClientSecretVault.unmask_stream(payload_slice)
+		payload_to_decompress = ClientSecretVault.xor_stream(payload_slice)
 	else:
 		payload_to_decompress = payload_slice
 

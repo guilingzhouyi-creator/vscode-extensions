@@ -158,7 +158,7 @@ static func _redact_dict(source: Dictionary, redacted_keys: Array[String]) -> Di
 				MODE_DROP:
 					pass
 				MODE_HASH:
-					target[entry_key] = CryptoIntegrityLib.sha256_hex(str(entry_value))
+					target[entry_key] = str(entry_value).sha256_text()
 				MODE_SALTED_HASH:
 					target[entry_key] = CryptoIntegrityLib.salted_hash_hex(str(entry_value), matched_rule.salt)
 				MODE_MASK:

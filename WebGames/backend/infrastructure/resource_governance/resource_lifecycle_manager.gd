@@ -1,13 +1,13 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Resource Governance)
 # 文件路径: res://backend/infrastructure/resource_governance/resource_lifecycle_manager.gd
-# 架构定位: Memory Governor / Bounded Cache
-# 依赖与触发: 上游: GameBootstrap, ViewRouter, 资源消费方 | 下游: BoundedResourceCache, CachePolicySpec | 配置: config/infrastructure/resource.json | 信号: 缓存淘汰 / 内存预警事件
+# 架构定位: Resource Lifecycle Registry / Owner Guard
+# 依赖与触发: 上游: GameBootstrap, ViewRouter, 宿主控制器 | 下游: ResourceLifecycleDescriptor | 配置: 无 | 信号: 无
 # 职责说明: 全域资源生命周期中心治理器：负责跨场景资源预加载、按需引用计数管理、异步流式解构与峰值内存主动 GC 协同触发。
 # 退出语义与设计依据: 有界资源与内存生命周期治理标准
 # ==============================================================================
 
-## ResourceLifecycleManager：Memory Governor / Bounded Cache
+## ResourceLifecycleManager：非 RefCounted 资源生命周期治理器
 class_name ResourceLifecycleManager extends RefCounted
 
 ## 已注册资源映射表: resource_id -> ResourceLifecycleDescriptor

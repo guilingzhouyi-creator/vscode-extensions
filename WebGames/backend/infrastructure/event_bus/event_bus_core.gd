@@ -367,7 +367,7 @@ func dispatch_now(packet: EventPacket) -> void:
 
 	targets.clear()
 	seen.clear()
-	_dispatch_depth = depth # 自愈式恢复：无论回调如何扰动计数，退出时锚定进入前快照
+	_dispatch_depth = depth # 异常安全恢复：无论回调如何扰动嵌套计数，退出时恒锚定进入前快照
 
 # ==============================================================================
 # 原语 ②：enqueue_frame + flush_frame_events（帧级双缓冲合批）
@@ -490,23 +490,30 @@ static func render_narrative(template_key: String, format_arguments: Variant = [
 	if _narrative_template_cache_version != config_version:
 		_narrative_template_cache.clear()
 		_narrative_template_cache_version = config_version
-	var compiled_variant: Variant = _narrative_template_cache.get(template_key, null)
+	var runtime_locale := GameConfig.get_runtime_locale()
+	var cache_key := runtime_locale + "::" + str(GameConfig.get_mod_i18n_version()) + "::" + template_key
+	var compiled_variant: Variant = _narrative_template_cache.get(cache_key, null)
 	var compiled: TemplateFormatter.CompiledTemplate
 	if compiled_variant != null:
 		compiled = compiled_variant as TemplateFormatter.CompiledTemplate
 	else:
-		var template: String
+		# 优先检索 i18n 覆写文案，未命中再回退 narratives.<域> 配置表并编译入缓存
+		var template: String = ""
 		var slash_index := template_key.find("/")
 		if slash_index < 0:
 			template = GameConfig.get_string("narratives." + template_key, "", template_key)
 		else:
-			var table_name := "narratives." + template_key.substr(0, slash_index)
+			var table_stem := template_key.substr(0, slash_index)
 			var path := template_key.substr(slash_index + 1)
-			template = GameConfig.get_string(table_name, path, template_key)
+			var i18n_dot_key := "narratives." + table_stem + "." + path.replace("/", ".")
+			template = GameConfig.lookup_i18n_template(i18n_dot_key, runtime_locale)
+			if template.is_empty():
+				template = GameConfig.get_string("narratives." + table_stem, path, template_key)
 		compiled = TemplateFormatter.compile_cached(template)
 		if _narrative_template_cache.size() >= MAX_NARRATIVE_TEMPLATE_CACHE:
 			_narrative_template_cache.clear()
-		_narrative_template_cache[template_key] = compiled
+		_narrative_template_cache[cache_key] = compiled
+	# 按实参类型（索引数组 / 命名字典 / 空参）分发格式化
 	if format_arguments is Array:
 		return TemplateFormatter.format_compiled_indexed(compiled, format_arguments as Array)
 	if format_arguments == null:
@@ -570,7 +577,10 @@ static func render_domain_event_text(channel: String, payload: Dictionary = {}) 
 	var table_name: String = String(table_and_event[0])
 	var event_name: String = String(table_and_event[1])
 	if not table_name.is_empty() and not event_name.is_empty():
-		var template := GameConfig.get_string(table_name, event_name, "")
+		var i18n_event_key := table_name + "." + event_name.replace("/", ".")
+		var template := GameConfig.lookup_i18n_template(i18n_event_key)
+		if template.is_empty():
+			template = GameConfig.get_string(table_name, event_name, "")
 		if not template.is_empty():
 			var narrative_arguments: Variant = payload.get("args", [])
 			return _format_template_safely(template, narrative_arguments)

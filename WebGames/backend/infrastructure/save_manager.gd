@@ -83,10 +83,6 @@ static func _cleanup_orphan_tmp_files(save_directory: String) -> void:
 	if removed > 0:
 		EventBusCore.get_instance().emit_log("warn", _msg("orphan_tmp_cleaned", {"count": removed}))
 
-## 内容 SHA-256 摘要（数据完整性校验用，委托纯密码学域库）
-static func compute_sha256(content_string: String) -> String:
-	return CryptoIntegrityLib.sha256_hex(content_string)
-
 ## 存档名合法性校验：拒绝空名、超长名、路径分隔符与路径穿越片段
 static func is_valid_save_name(save_name: String) -> bool:
 	if save_name.is_empty():
@@ -114,7 +110,7 @@ static func save_game(save_name: String, payload: Dictionary) -> Dictionary:
 
 	var save_payload: Dictionary = payload.get("data", {})
 	var canonical_data_text := JSON.stringify(save_payload)
-	var sha256_hash := compute_sha256(canonical_data_text)
+	var sha256_hash := canonical_data_text.sha256_text()
 
 	var full_envelope := {
 		"format_version": _cached_format_version,
@@ -199,7 +195,7 @@ static func load_game(save_name: String) -> Dictionary:
 	if raw_data_json.is_empty():
 		return _fail_or_recover("load", "INVALID_ENVELOPE", _msg("invalid_envelope"), save_name)
 
-	var calculated_hash := compute_sha256(raw_data_json)
+	var calculated_hash := raw_data_json.sha256_text()
 	if not CryptoIntegrityLib.constant_time_equals(calculated_hash, recorded_hash):
 		return _fail_or_recover("load", "CHECKSUM_MISMATCH", _msg("checksum_mismatch"), save_name, {"recorded": recorded_hash, "calculated": calculated_hash})
 
@@ -254,7 +250,7 @@ static func restore_backup(save_name: String) -> Dictionary:
 	var backup_signature: String = String(backup_envelope.get("signature_sha256", ""))
 	if backup_payload_json.is_empty() or backup_signature.is_empty():
 		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_NO_VALID_PAYLOAD}))
-	if not CryptoIntegrityLib.constant_time_equals(compute_sha256(backup_payload_json), backup_signature):
+	if not CryptoIntegrityLib.constant_time_equals(backup_payload_json.sha256_text(), backup_signature):
 		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
 	var payload_json_parser := JSON.new()
 	if payload_json_parser.parse(backup_payload_json) != OK or not (payload_json_parser.get_data() is Dictionary):

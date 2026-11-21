@@ -85,6 +85,7 @@ static func validate_changed_json_files(changed_paths: Array[String], latest_fil
 	return {"valid": true}
 
 
+## 处理单个目录条目：忽略隐藏前缀，目录递归深入，JSON 文件记录时间戳与 SHA-256 指纹
 static func _visit_directory_entry(
 	directory_handle: DirAccess,
 	root_directory: String,
@@ -103,6 +104,7 @@ static func _visit_directory_entry(
 		collected_files[entry_path] = _make_file_fingerprint(root_directory, entry_path)
 
 
+## 构造单个 JSON 文件的根目录归属、修改时间与 SHA-256 内容摘要指纹
 static func _make_file_fingerprint(root_directory: String, file_path: String) -> Dictionary:
 	return {
 		"root_directory": root_directory,

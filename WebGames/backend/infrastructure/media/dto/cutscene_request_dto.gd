@@ -2,9 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · 媒体与全域CG动画 (Media & Cutscene))
 # 文件路径: res://backend/infrastructure/media/dto/cutscene_request_dto.gd
 # 架构定位: Infrastructure Data Transfer Object (DTO) / Invocation Envelope
-# 依赖与触发: 上游: CutsceneHookRegistry, NarrativeDag, QuestCausality | 下游: CutsceneOrchestrator, CutscenePlayerView
+# 依赖与触发: 上游: CutsceneHookRegistry, NarrativeDag, QuestCausality
+#           下游: CutsceneOrchestrator, CutscenePlayerView
 # 职责说明: 封装跨域播放视频/CG的强类型请求信封；承载跳过阈值、音量、音频总线、淡入淡出、字幕轨及回调；
-#           彻底解耦剧情与媒体实现，杜绝任何剧情脚本内的物理路径与播放器硬编码；
+#           解耦剧情与媒体实现，不在剧情脚本内固定物理路径与播放器参数；
 #           天然支持早期无艺术资源下的文字演播回退（Text Presentation Fallback）与主线程通用调度。
 # 退出语义与设计依据: 业务领域第一性原理与参数化请求信封契约 (Inv-REENTRANT-DTO-3)
 # ==============================================================================
@@ -114,6 +115,7 @@ static func from_dict(request_payload: Dictionary) -> CutsceneRequestDTO:
 	if request_payload.is_empty():
 		return request_dto
 
+	# 填充过场标识、资源路径、跳过策略、音频与过渡参数
 	request_dto.cutscene_id = str(request_payload.get("cutscene_id", ""))
 	request_dto.video_path = str(request_payload.get("video_path", ""))
 	request_dto.is_placeholder = bool(request_payload.get("is_placeholder", false))
@@ -133,6 +135,7 @@ static func from_dict(request_payload: Dictionary) -> CutsceneRequestDTO:
 	request_dto.play_once_per_save = bool(request_payload.get("play_once_per_save", false))
 	request_dto.preload_priority = int(request_payload.get("preload_priority", 1))
 
+	# 深拷贝透传上下文载荷，隔离外部调用方字典变更
 	var raw_context: Variant = request_payload.get("context_payload", {})
 	if raw_context is Dictionary:
 		request_dto.context_payload = (raw_context as Dictionary).duplicate(true)

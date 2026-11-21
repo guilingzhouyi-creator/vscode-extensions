@@ -2,8 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · Clock & Timing)
 # 文件路径: res://backend/infrastructure/world_clock_master.gd
 # 架构定位: Deterministic Clock Master
-# 依赖与触发: 上游: CombatCore, QuestCausality, WorldNavigation | 下游: 无 | 配置: config/infrastructure/clock.json | 信号: 游戏虚拟时钟心跳与昼夜更迭信号
-# 职责说明: 统一调度微观战斗时钟 (Δt=20ms)、行军探索时钟 (1h) 与生理年轮时钟 (1mo)。 历法常数与事件文案由 config/infrastructure/clock.json、config/narratives/clock.json 驱动。
+# 依赖与触发: 上游: CombatCore, QuestCausality, WorldNavigation | 下游: GameConfig, EventBusCore
+#           配置: config/infrastructure/clock.json | 信号: 游戏虚拟时钟心跳与昼夜更迭信号
+# 职责说明: 统一调度微观战斗时钟 (Δt=20ms)、行军探索时钟 (1h) 与生理年轮时钟 (1mo)。
+#           历法常数与事件文案由 config/infrastructure/clock.json、config/narratives/clock.json 驱动。
 # 退出语义与设计依据: 确定性虚拟时钟驱动协议
 # ==============================================================================
 
@@ -28,6 +30,7 @@ var _category_combat_cached: String = "combat"
 var _category_travel_cached: String = "travel"
 var _category_bio_cached: String = "bio"
 
+## 按配置重载版本刷新历法进位常数与事件分类名称缓存
 func _ensure_clock_cache() -> void:
 	var config_version: int = GameConfig.config_reload_version()
 	if _clock_config_version == config_version:
@@ -130,19 +133,3 @@ func deserialize(serialized_clock: Dictionary) -> void:
 	calendar_days = serialized_clock.get("calendar_days", 1)
 	calendar_months = serialized_clock.get("calendar_months", 1)
 	calendar_years = serialized_clock.get("calendar_years", 1)
-
-# ==============================================================================
-# 三、配置读取（历法常数，clock.json 驱动）
-# ==============================================================================
-
-## 每日小时数（infrastructure.clock hours_per_day 配置，下限 1）
-func _get_hours_per_day() -> int:
-	return maxi(1, GameConfig.get_int("infrastructure.clock", "hours_per_day", 24))
-
-## 每月天数（infrastructure.clock days_per_month 配置，下限 1）
-func _get_days_per_month() -> int:
-	return maxi(1, GameConfig.get_int("infrastructure.clock", "days_per_month", 30))
-
-## 每年月数（infrastructure.clock months_per_year 配置，下限 1）
-func _get_months_per_year() -> int:
-	return maxi(1, GameConfig.get_int("infrastructure.clock", "months_per_year", 12))

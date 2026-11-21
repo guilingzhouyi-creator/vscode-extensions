@@ -2,8 +2,11 @@
 # 模块归属: 基础设施层 (Infrastructure · Deterministic Randomness)
 # 文件路径: res://backend/infrastructure/deterministic_rng.gd
 # 架构定位: Deterministic PRNG Engine
-# 依赖与触发: 上游: CombatCore, LootTable, DropResolver | 下游: 无 | 配置: 无 | 信号: 无
-# 职责说明: 以配置驱动的 LCG 提供可复现随机源，取代 Godot 全局 randf()/randi()。  为什么不能用全局 randf()/randi(): 全局随机依赖引擎内部状态，未显式 seed 时每次进程启动序列都不同， 导致抽卡、属性掷骰、强化成败等结果不可复现、不可回放， 与本项目「全域确定性」的核心契约直接冲突。  用法: var rng := DeterministicRNG.from_seed(12345)   # 独立实例，完全隔离 rng.randf(); rng.randi_range(1, 6); rng.pick(arr)  DeterministicRNG.global().randf()              # 共享实例（业务默认入口） DeterministicRNG.reseed_global(seed)           # 整局复现开关  LCG 常数（multiplier / increment / mask / 默认种子）由 config/domains/deterministic.json 的 lcg.* 驱动。
+# 依赖与触发: 上游: CombatCore, LootTable, DropResolver | 下游: GameConfig
+#           配置: config/domains/deterministic.json | 信号: 无
+# 职责说明: 以配置驱动的 LCG 提供可复现随机源，取代 Godot 全局 randf()/randi()。
+#           全局随机依赖引擎内部状态且不可回放；本类支持独立实例与全局共享实例，
+#           LCG 常数（multiplier/increment/mask/默认种子）由 deterministic.json 驱动。
 # 退出语义与设计依据: 确定性离散随机数规范
 # ==============================================================================
 
@@ -40,6 +43,7 @@ static func global() -> DeterministicRNG:
 		_global.set_seed(_default_seed())
 	return _global
 
+# facade: 暴露全局单例确定性重设公共门面（屏蔽 global() 获取细节）
 ## 重设共享实例种子，使后续全部随机可复现（回放 / 存档续局入口）
 static func reseed_global(seed_value: int) -> void:
 	global().set_seed(seed_value)
@@ -57,6 +61,7 @@ static func resolve(rng_or_seed: Variant = null) -> DeterministicRNG:
 			return from_seed(seed_value)
 	return global()
 
+## 读取配置驱动的全局共享 RNG 默认种子
 static func _default_seed() -> int:
 	return GameConfig.get_int("domains.deterministic", "lcg/global_default_seed", 20240917)
 

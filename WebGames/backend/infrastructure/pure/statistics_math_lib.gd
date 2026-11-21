@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · Pure Statistics & Sanitization Library)
 # 文件路径: res://backend/infrastructure/pure/statistics_math_lib.gd
 # 架构定位: Pure Statistical, Masking & Text Scrubbing Calculation Library
-# 依赖与触发: 上游: TelemetryAggregate, RedactionRule, LogCollector, EventBusCore | 下游: LogConstants | 配置: 无 | 信号: 无
+# 依赖与触发: 上游: TelemetryAggregate, RedactionRule, LogCollector, EventBusCore | 下游: LogConstants
+#           配置: 无 | 信号: 无
 # 职责说明: 集中收口纯计算统计分位（中位数与第95百分位）、环形索引步进、字符串掩码裁剪、消息内联敏感凭据清洗与调用栈文件名提取算子。
 # 退出语义与设计依据: 纯计算域库化集中治理规范 / 热路径零副作用规约
 # ==============================================================================
@@ -90,7 +91,7 @@ static func scrub_inline_secrets(message: String, mask_token: String = LogConsta
 		scrubbed_text = _inline_home_path_regex.sub(scrubbed_text, "$1" + mask_token, true)
 	return scrubbed_text
 
-## 从调用栈提取首个非跳过白名单的源文件 basename 与行号（杜绝绝对路径泄漏）
+## 从调用栈提取首个非跳过白名单的源文件 basename 与行号（避免绝对路径泄漏）
 static func extract_caller_from_stack(stack_frames: Array, skip_basenames: Array[String]) -> Dictionary:
 	if stack_frames.is_empty():
 		return {"source_file": "", "source_line": 0}

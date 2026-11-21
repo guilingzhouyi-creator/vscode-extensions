@@ -2,12 +2,14 @@
 # 模块归属: 基础设施层 (Infrastructure · Resource Governance)
 # 文件路径: res://backend/infrastructure/resource_governance/bounded_resource_cache.gd
 # 架构定位: Memory Governor / Bounded Cache
-# 依赖与触发: 上游: GameBootstrap, ViewRouter, 资源消费方 | 下游: BoundedResourceCache, CachePolicySpec | 配置: config/infrastructure/resource.json | 信号: 缓存淘汰 / 内存预警事件
-# 职责说明: 有界资源缓存容器：基于 LRU 权重算法管理已载入的只读静态配置与纹理/音效资源，强制受控于内存配额上限，防无界内存泄漏。
+# 依赖与触发: 上游: ResourceLifecycleManager, 缓存消费方 | 下游: CachePolicySpec
+#           配置: 由 CachePolicySpec 传入 | 信号: 无
+# 职责说明: 有界资源缓存容器：基于 LRU/FIFO/TTL 策略管理已载入的只读配置与资源，
+#           受控于容量上限，防止无界内存增长。
 # 退出语义与设计依据: 有界资源与内存生命周期治理标准
 # ==============================================================================
 
-## BoundedResourceCache：Memory Governor / Bounded Cache
+## BoundedResourceCache：受策略约束的有界资源缓存容器
 class_name BoundedResourceCache extends RefCounted
 
 var _policy_specification: CachePolicySpec
@@ -96,11 +98,13 @@ func _evict_one() -> void:
 	if not victim_key.is_empty():
 		_remove_internal(victim_key)
 
+## 从主表、时间戳表及插入序跟踪集合中同步移除指定缓存键
 func _remove_internal(cache_key: String) -> void:
 	_store.erase(cache_key)
 	_timestamps.erase(cache_key)
 	_access_order_map.erase(cache_key)
 
+## 将已访问缓存键移至插入序集合尾部以维护 LRU 最近使用顺序
 func _touch(cache_key: String) -> void:
 	# O(1) 均摊：先删后插移到尾部，保持 LRU 尾部为最近
 	if _access_order_map.has(cache_key):

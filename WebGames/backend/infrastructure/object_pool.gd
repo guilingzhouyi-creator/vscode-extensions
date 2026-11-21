@@ -2,8 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · High Pressure Pooling)
 # 文件路径: res://backend/infrastructure/object_pool.gd
 # 架构定位: Generic RefCounted Object Pool
-# 依赖与触发: 上游: ObjectPoolManager, 业务系统 | 下游: ObjectPoolConfigDTO, ObjectPoolStatsDTO | 配置: config/infrastructure/object_pool.json | 信号: 溢出告警
-# 职责说明: 泛化引用计数对象池核心实现：提供 O(1) LIFO 借还管理、借出彻底重置（reset_state）、
+# 依赖与触发: 上游: ObjectPoolManager, 业务系统
+#           下游: ObjectPoolConfigDTO, ObjectPoolStatsDTO, EventBusCore, SystemBaseMessages
+#           配置: config/infrastructure/object_pool.json | 信号: 溢出告警日志事件
+# 职责说明: 泛化引用计数对象池核心实现：提供 O(1) LIFO 借还管理、借出完全复位（reset_state）、
 #           防双重释放安全拦截与基于容量上限的自动丢弃策略，阻断瞬态堆内存碎片。
 # 退出语义与设计依据: 高承压对象池与数据导向无头处理器架构规范
 # ==============================================================================
@@ -33,6 +35,7 @@ func _init(factory: Callable, pool_config: ObjectPoolConfigDTO = null) -> void:
 	_pool_statistics.pool_name = _pool_name
 	_preallocate()
 
+## 探测并缓存池化对象的 reset_state 与生命周期标记回调能力
 func _detect_capabilities(pooled_object: RefCounted) -> void:
 	# 首次接触实例时缓存方法存在标记，避免后续每次 borrow/release 热路径重复执行 has_method 反射
 	if _has_reset_capability == -1:
@@ -40,6 +43,7 @@ func _detect_capabilities(pooled_object: RefCounted) -> void:
 	if _has_pool_lifecycle_capability == -1:
 		_has_pool_lifecycle_capability = 1 if (pooled_object.has_method(METHOD_MARK_ACQUIRE) and pooled_object.has_method(METHOD_MARK_RELEASE)) else 0
 
+## 按 preallocate_size 配置在构造期预分配对象并压入空闲栈
 func _preallocate() -> void:
 	var preallocate_count := _config.preallocate_size
 	for slot_index in range(preallocate_count):
@@ -55,6 +59,7 @@ func acquire() -> RefCounted:
 	_pool_statistics.total_acquires += 1
 	var pooled_object: RefCounted = null
 	var is_reused: bool = false
+	# 优先弹出栈顶空闲对象；栈空时按 allow_overflow_alloc 决定溢出新建或硬上限拒收
 	if not _idle_stack.is_empty():
 		pooled_object = _idle_stack.pop_back()
 		is_reused = true
@@ -73,6 +78,7 @@ func acquire() -> RefCounted:
 		EventBusCore.get_instance().emit_log(LogConstants.LEVEL_LOWER_ERROR, SystemBaseMessages.format(SystemBaseMessages.MSG_POOL_HARD_LIMIT_ERR, {"pool_name": _pool_name}))
 		return null
 
+	# 复位/标记借出生命周期并登记活跃实例 ID 防双重归还
 	if pooled_object != null:
 		_detect_capabilities(pooled_object)
 		if not is_reused and _has_reset_capability == 1 and _has_pool_lifecycle_capability == 0:

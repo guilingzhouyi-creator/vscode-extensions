@@ -1,9 +1,11 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Core Engine)
 # 文件路径: res://backend/infrastructure/authority_sync_stub.gd
-# 架构定位: Infrastructure Service
-# 依赖与触发: 上游: 全域业务域 (Domains) | 下游: GameConfig, EventBusCore | 配置: config/infrastructure/*.json | 信号: 无直接信号 (由子系统广播)
-# 职责说明: 文字版完备版不落地 WebSocket/ENet，仅定义服务器权威校验与快照差分契约； 客户端预测与插值补偿预留接口，全部配置驱动，零硬编码。
+# 架构定位: Authority Verification & Snapshot Diff Stub
+# 依赖与触发: 上游: 全域业务域 (Domains) | 下游: GameConfig, RunModeIsolationSolver
+#           配置: config/infrastructure/admin.json | 信号: 无
+# 职责说明: 单机文字版不落地 WebSocket/ENet，仅定义服务器权威校验与快照差分契约；
+#           客户端预测与插值补偿预留接口，全部由配置驱动，不在代码内固定模式常量。
 # 退出语义与设计依据: WebGames 基础设施分层架构规范
 # ==============================================================================
 
@@ -35,7 +37,7 @@ func _init(initial_mode: SyncMode = DEFAULT_MODE) -> void:
 func verify_authority(payload: Dictionary) -> Dictionary:
 	if mode == SyncMode.OFFLINE_TEXT:
 		return {"success": true, "verified": true, "mode": mode, "fast_path": true}
-	# 联机模式存根：由 RunModeIsolationSolver 快速失败阻断，杜绝空跑协程
+	# 联机模式存根：由 RunModeIsolationSolver 快速失败阻断，避免空跑协程
 	return RunModeIsolationSolver.dispatch_authority_sync(WorldGatewayModel.GameMode.MULTIPLAYER, payload)
 
 ## 快照差分：文字版返回空差分，联机预留插值

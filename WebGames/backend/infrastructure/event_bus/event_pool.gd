@@ -1,13 +1,14 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · EventBus)
 # 文件路径: res://backend/infrastructure/event_bus/event_pool.gd
-# 架构定位: Event Broker / Decoupling Foundation
-# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置: config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
-# 职责说明: 事件包高频复用对象池，严格遵循 ADV-POOL-001 规范。 提供 borrow/recycle/get_free_count/get_borrowed_count 核心 API， 通过 is_borrowed 状态位防止双重归还，保障借还守恒与零热路径堆分配。
+# 架构定位: EventPacket Object Pool
+# 依赖与触发: 上游: EventBusCore | 下游: EventPacket, ErrorReporter | 配置: 无 | 信号: 无
+# 职责说明: 事件包高频复用对象池，遵循 ADV-POOL-001 规范。提供 borrow/recycle 等核心 API，
+#           通过 is_borrowed 状态位防止双重归还，保障借还守恒与零热路径堆分配。
 # 退出语义与设计依据: 事件总线解耦规范 / 前后端通信隔离契约
 # ==============================================================================
 
-## EventPool：Event Broker / Decoupling Foundation
+## EventPool：EventPacket 高频复用对象池
 class_name EventPool
 extends RefCounted
 
@@ -78,6 +79,7 @@ func clear() -> void:
 	_is_reporting = false
 	_has_overflow_warned = false
 
+## 通过 ErrorReporter 发送池满溢出告警（池外分配边沿通知）
 func _push_pool_overflow_hint() -> void:
 	# 池满新建属池外分配，经 ErrorReporter 统一通道遥测告警
 	ErrorReporter.emit("event_bus2_pool_overflow", {})

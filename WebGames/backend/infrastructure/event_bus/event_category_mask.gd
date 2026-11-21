@@ -1,13 +1,14 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · EventBus)
 # 文件路径: res://backend/infrastructure/event_bus/event_category_mask.gd
-# 架构定位: Event Broker / Decoupling Foundation
-# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置: config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
-# 职责说明: 定义五大正交二进制位掩码，支撑事件流分频治理与隔离， 热路径零字符串匹配与反射，杜绝跨类别隐式穿透。
+# 架构定位: Event Category Bitmask Constants
+# 依赖与触发: 上游: EventBusCore, 各事件发布/订阅方 | 下游: 无 | 配置: 无 | 信号: 无
+# 职责说明: 定义五大正交二进制位掩码，支撑事件流分频治理与隔离，
+#           热路径零字符串匹配与反射，避免跨类别隐式穿透。
 # 退出语义与设计依据: 事件总线解耦规范 / 前后端通信隔离契约
 # ==============================================================================
 
-## EventCategoryMask：Event Broker / Decoupling Foundation
+## EventCategoryMask：事件流正交分类位掩码常量表
 class_name EventCategoryMask
 extends RefCounted
 

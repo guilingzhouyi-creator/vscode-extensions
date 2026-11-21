@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · 媒体与全域CG动画 (Media & Cutscene))
 # 文件路径: res://backend/infrastructure/media/cutscene_orchestrator.gd
 # 架构定位: Playback Lifecycle Orchestrator / Headless FSM Coordinator
-# 依赖与触发: 上游: NarrativeDag, QuestCausality, CutsceneHookRegistry | 下游: CutsceneAsyncLoader, EventBusCore, Presenter
+# 依赖与触发: 上游: NarrativeDag, QuestCausality, CutsceneHookRegistry
+#           下游: CutsceneAsyncLoader, EventBusCore, Presenter
 # 职责说明: 编排 CG 视频播放全生命周期状态跃迁（缓冲、解码、文字演播、字幕同步、跳过、完结）；
 #           向全域广播强类型事件（cutscene.started / finished / skipped），
 #           并协调恢复被挂起的剧情主流程，支持主线程一键调用与无头自动化测试的确定性步进仿真。
@@ -101,6 +102,7 @@ func play_cutscene(request: CutsceneRequestDTO) -> Dictionary:
 		"duration_sec": effective_duration
 	}
 
+## 用注册表静态清单字段补全请求信封中缺省的资源路径、占位文本与时长
 func _enrich_request_from_manifest(request: CutsceneRequestDTO) -> void:
 	var registry := CutsceneHookRegistryClass.get_instance()
 	var manifest: CutsceneManifestDTO = registry.get_manifest(request.cutscene_id)
@@ -119,6 +121,7 @@ func _enrich_request_from_manifest(request: CutsceneRequestDTO) -> void:
 	if manifest.is_placeholder:
 		request.is_placeholder = true
 
+## 初始化本次过场播放的运行时状态快照并在需要时登记已观看记录
 func _prepare_playback_state(request: CutsceneRequestDTO, duration: float) -> void:
 	_current_state.cutscene_id = request.cutscene_id
 	_current_state.current_time_sec = 0.0
@@ -130,6 +133,7 @@ func _prepare_playback_state(request: CutsceneRequestDTO, duration: float) -> vo
 	if request.play_once_per_save:
 		CutsceneHookRegistryClass.get_instance().mark_cutscene_viewed(request.cutscene_id)
 
+## 依据物理资产是否就绪切换至 BUFFERING 异步装载或直接进入 PLAYING 态
 func _trigger_resource_buffering(request: CutsceneRequestDTO, has_physical_asset: bool) -> void:
 	var loader := CutsceneAsyncLoaderClass.get_instance()
 	if has_physical_asset and not loader.is_resource_ready(request.video_path):
@@ -141,6 +145,7 @@ func _trigger_resource_buffering(request: CutsceneRequestDTO, has_physical_asset
 	else:
 		_current_state.state = CutscenePlaybackStateDTOClass.PlaybackState.PLAYING
 
+## 向全域事件总线广播 cutscene.started 领域事件与表现层播放参数
 func _broadcast_playback_started(request: CutsceneRequestDTO, duration: float) -> void:
 	_notify_event("cutscene.started", {
 		"category_key": "system",
@@ -242,10 +247,12 @@ func step_simulation(delta_seconds: float) -> void:
 	else:
 		update_playback_progress(new_time, duration, _current_state.active_subtitle_text)
 
+## 清空当前活跃请求并将播放状态复位为 IDLE
 func _cleanup_active() -> void:
 	_active_request = null
 	_current_state.state = CutscenePlaybackStateDTOClass.PlaybackState.IDLE
 
+## 向 EventBusCore 单例广播过场生命周期领域事件
 func _notify_event(event_name: String, payload: Dictionary) -> void:
 	var bus: EventBusCore = EventBusCoreClass.get_instance()
 	if bus != null:

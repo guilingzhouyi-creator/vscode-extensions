@@ -71,7 +71,7 @@ static func encode_kdat_buffer(
 			compress_type = KDataHeaderDTO.COMPRESS_DEFLATE
 			flags |= KDataHeaderDTO.FLAG_COMPRESSED
 	if encrypt:
-		final_payload = ClientSecretVault.mask_stream(final_payload)
+		final_payload = ClientSecretVault.xor_stream(final_payload)
 		flags |= FLAG_ENCRYPTED
 
 	var header := KDataHeaderDTO.new()

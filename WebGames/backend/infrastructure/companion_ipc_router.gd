@@ -56,6 +56,7 @@ func dispatch_frame(
 	var request_token: String = str(frame_payload.get("id", ""))
 	var method_name: String = str(frame_payload.get("method", "")).strip_edges().to_lower()
 
+	# 先校验会话口令，再放行内置心跳/鉴权或领域路由
 	if not _authorize_peer_frame(frame_payload, peer_slot, session_passphrase):
 		return build_error_response(request_token, "ERR_IPC_UNAUTHORIZED", "Valid session passphrase required")
 
@@ -93,6 +94,7 @@ func build_error_response(request_token: String, error_code: String, error_text:
 	}
 
 
+## 使用常量时间口令比对完成对端连接槽首次鉴权并缓存认证状态
 func _authorize_peer_frame(frame_payload: Dictionary, peer_slot: Dictionary, session_passphrase: String) -> bool:
 	if bool(peer_slot.get("authenticated", false)):
 		return true
@@ -106,6 +108,7 @@ func _authorize_peer_frame(frame_payload: Dictionary, peer_slot: Dictionary, ses
 	return false
 
 
+## 按方法名分派推演会话控制、黑匣子探针或热重载指令
 func _route_domain_method(request_token: String, method_name: String, frame_payload: Dictionary) -> Dictionary:
 	var action_parameters: Dictionary = frame_payload.get("params", {}) if frame_payload.get("params") is Dictionary else {}
 	match method_name:
@@ -125,6 +128,7 @@ func _route_domain_method(request_token: String, method_name: String, frame_payl
 			return build_error_response(request_token, "ERR_IPC_UNKNOWN_METHOD", "Unsupported IPC method")
 
 
+## 经鸭子类型安全调用已绑定的推演会话方法并包装标准响应
 func _invoke_session_method(
 	request_token: String,
 	method_name: String,
@@ -138,12 +142,14 @@ func _invoke_session_method(
 	return build_ok_response(request_token, _bound_session.call(method_name))
 
 
+## 经鸭子类型安全调用已绑定的 MOD 热重载求解器方法
 func _invoke_reload_method(request_token: String, method_name: String) -> Dictionary:
 	if _hot_reload_solver == null or not _hot_reload_solver.has_method(method_name):
 		return build_error_response(request_token, "ERR_HOT_RELOAD_NOT_BOUND", "No hot reload solver bound")
 	return build_ok_response(request_token, _hot_reload_solver.call(method_name))
 
 
+## 采集当前会话最近诊断转储与事件尾部快照的只读副本
 func _collect_blackbox_state() -> Dictionary:
 	var diagnostic_dump: Dictionary = {}
 	if _bound_session != null:

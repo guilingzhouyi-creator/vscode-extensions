@@ -1,13 +1,15 @@
 # ==============================================================================
 # 模块归属: 基础设施层 (Infrastructure · Logging & Telemetry)
 # 文件路径: res://backend/infrastructure/log_record_dto.gd
-# 架构定位: Log Collector & Stream Processor
-# 依赖与触发: 上游: 全域业务模块与异常拦截器 | 下游: RingBuffer, FileAccess | 配置: config/infrastructure/log.json | 信号: FATAL/ERROR 级别告警信号
-# 职责说明: 承载全域单调递增序号的结构化日志与错误记录，实现 error_code 与 message 分离， 支持原子落盘导出、前端渲染与调试追踪对账（Inv-LG-1, Inv-LG-2, Inv-LG-3）。
+# 架构定位: Structured Log Record Base DTO
+# 依赖与触发: 上游: LogCollector, ErrorReporter, UnifiedLoggerService | 下游: LogConstants
+#           配置: 无 | 信号: 无
+# 职责说明: 承载全域单调递增序号的结构化日志与错误记录，实现 error_code 与 message 分离，
+#           支持原子落盘导出、前端渲染与调试追踪对账（Inv-LG-1, Inv-LG-2, Inv-LG-3）。
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
-## LogRecordDTO：Log Collector & Stream Processor
+## LogRecordDTO：结构化日志与错误记录基础 DTO
 class_name LogRecordDTO extends RefCounted
 
 # ==============================================================================
@@ -39,7 +41,7 @@ var context: Dictionary = {}
 # 二、生命周期与转换
 # ==============================================================================
 
-## 池化复位（ADV-POOL-001）：归还/借出时彻底清零，供对象池复用
+## 池化复位（ADV-POOL-001）：归还/借出时完全清零，供对象池复用
 func reset_state() -> void:
 	sequence = 0
 	timestamp_utc = 0

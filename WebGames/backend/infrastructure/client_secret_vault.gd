@@ -2,9 +2,9 @@
 # 模块归属: 基础设施层 (Infrastructure · Security & Masking)
 # 文件路径: res://backend/infrastructure/client_secret_vault.gd
 # 架构定位: 客户端无敏感密钥推导与流掩码混淆器 (Client Secret Vault)
-# 依赖与触发: 上游: BinaryConfigReader, WorldGateway | 下游: PackedByteArray | 配置: 无 | 信号: 无
+# 依赖与触发: 上游: BinaryConfigReader, BinaryConfigWriter | 下游: PackedByteArray | 配置: 无 | 信号: 无
 # 职责说明: 负责客户端流式掩码动态解混淆与内存凭据混淆保护；
-#           不含任何硬编码服务端私钥或纯明文凭据，满足零凭据泄露门禁约束；
+#           不含服务端固定私钥或纯明文凭据，满足零凭据泄露门禁约束；
 #           提供确定性 LCG 流掩码运算、上下文种子动态推导与内存敏感令牌保护。
 # 退出语义与设计依据: 客户端防静态 Dump 与差分等价混淆规约 (Inv-SEC-VAULT-1)
 # ==============================================================================
@@ -29,7 +29,7 @@ const FNV_PRIME: int = 0x01000193
 # ==============================================================================
 
 ## 对二进制字节流执行对称 LCG 掩码反解/混淆（由于异或对称性，加混淆与解混淆相同）
-static func unmask_stream(payload: PackedByteArray, key_seed: int = DEFAULT_MASK_KEY_SEED) -> PackedByteArray:
+static func xor_stream(payload: PackedByteArray, key_seed: int = DEFAULT_MASK_KEY_SEED) -> PackedByteArray:
 	var payload_size: int = payload.size()
 	if payload_size == 0:
 		return PackedByteArray()
@@ -41,10 +41,6 @@ static func unmask_stream(payload: PackedByteArray, key_seed: int = DEFAULT_MASK
 		var mask_byte: int = (lcg_state >> 16) & 0xFF
 		result_bytes[byte_index] = result_bytes[byte_index] ^ mask_byte
 	return result_bytes
-
-## 对二进制流执行掩码混淆（直接委托对称 unmask_stream）
-static func mask_stream(payload: PackedByteArray, key_seed: int = DEFAULT_MASK_KEY_SEED) -> PackedByteArray:
-	return unmask_stream(payload, key_seed)
 
 # ==============================================================================
 # 三、动态种子推导与内存令牌保护
@@ -70,11 +66,11 @@ static func mask_in_memory_token(token: String, key_seed: int = DEFAULT_MASK_KEY
 	if token.is_empty():
 		return PackedByteArray()
 	var raw_bytes: PackedByteArray = token.to_utf8_buffer()
-	return unmask_stream(raw_bytes, key_seed)
+	return xor_stream(raw_bytes, key_seed)
 
 ## 从掩码混淆字节中即时还原内存敏感令牌字符串
 static func reveal_in_memory_token(masked: PackedByteArray, key_seed: int = DEFAULT_MASK_KEY_SEED) -> String:
 	if masked.is_empty():
 		return ""
-	var unmasked: PackedByteArray = unmask_stream(masked, key_seed)
+	var unmasked: PackedByteArray = xor_stream(masked, key_seed)
 	return unmasked.get_string_from_utf8()

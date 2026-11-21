@@ -2,9 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · Logging & Telemetry)
 # 文件路径: res://backend/infrastructure/logging/log_constants.gd
 # 架构定位: Centralized Logging Constants & Severity Taxonomy
-# 依赖与触发: 上游: 全域日志、脱敏与遥测基础设施 | 下游: 无外部依赖 | 配置: config/infrastructure/log.json | 信号: 无
-# 职责说明: 全源码统一日志、安全加密、脱敏模式与配置键值常量库，彻底消除散落魔法字符串与数字硬编码。
-# 退出语义与设计依据: 零硬编码契约 / 单一真源常量化规范
+# 依赖与触发: 上游: 全域日志、脱敏与遥测基础设施 | 下游: 无外部依赖
+#           配置: config/infrastructure/log.json | 信号: 无
+# 职责说明: 全源码统一日志、安全加密、脱敏模式与配置键值常量库，消除散落的魔法字符串与数字字面量。
+# 退出语义与设计依据: 全配置驱动契约 / 单一真源常量化规范
 # ==============================================================================
 
 ## LogConstants：Centralized Logging Constants & Severity Taxonomy
@@ -174,6 +175,7 @@ const SHA256_HEX_LEN: int = 64
 
 ## 归一化日志级别权重（用于导出门槛过滤：0=debug .. 3=error）
 static func level_weight(level: String) -> int:
+	# 按规范化大写级别名称映射到 0..3 的导出门槛权重
 	match level.to_upper():
 		LEVEL_TRACE, LEVEL_DEBUG:
 			return 0

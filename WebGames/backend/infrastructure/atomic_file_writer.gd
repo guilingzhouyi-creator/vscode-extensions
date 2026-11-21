@@ -2,8 +2,9 @@
 # 模块归属: 基础设施层 (Infrastructure · Atomic File Persistence)
 # 文件路径: res://backend/infrastructure/atomic_file_writer.gd
 # 架构定位: Persistence Primitive / Crash-Safe Atomic Writer
-# 依赖与触发: 上游: SaveManager, AccountRepository, WorldArchiveRepository, WorldModAffinityManager | 下游: FileAccess, DirAccess | 配置: 由调用方传入策略选项 | 信号: 无
-# 职责说明: 收口全后端目录创建、孤儿临时文件清理、多代备份轮转、临时文件写入及原子重命名替换原语。
+# 依赖与触发: 上游: SaveManager, AccountRepository, WorldArchiveRepository
+#           下游: FileAccess, DirAccess | 配置: 由调用方传入策略选项 | 信号: 无
+# 职责说明: 收口全后端目录创建、孤儿临时文件清理、多代备份轮转、临时文件写入及原子重命名覆盖原语。
 # 退出语义与设计依据: 事务型存档原子写入规范 (先写 .tmp -> 备份 .bak -> rename 原子替换)
 # ==============================================================================
 
@@ -18,6 +19,7 @@ const DEFAULT_BACKUP_FAIL_POLICY: String = "continue"
 
 static var _temporary_sequence_number: int = 0
 
+## 递增并返回进程内唯一临时文件序号
 static func _next_temporary_id() -> int:
     _temporary_sequence_number += 1
     return _temporary_sequence_number
@@ -30,7 +32,7 @@ static func ensure_directory(directory_path: String) -> bool:
         return true
     return DirAccess.make_dir_recursive_absolute(directory_path) == OK
 
-## 清理目录内遗留的孤儿临时文件，返回实际删除数量
+## 清理目录内残留的孤儿临时文件，返回实际删除数量
 static func cleanup_orphan_tmp_files(directory_path: String, temporary_suffix: String = DEFAULT_TMP_SUFFIX) -> int:
     if directory_path.is_empty() or temporary_suffix.is_empty():
         return 0
@@ -157,6 +159,7 @@ static func write_text_atomic(
         }
     return {"success": true, "error_stage": "", "error_code": OK, "backup_error": backup_error}
 
+## 在原子替换前按选项执行多代备份轮转并拷贝当前正档
 static func _prepare_backup_before_replace(
     file_path: String,
     temporary_path: String,
@@ -180,6 +183,7 @@ static func _prepare_backup_before_replace(
             return {"ok": false, "backup_error": backup_error}
     return {"ok": true, "backup_error": backup_error}
 
+## 打开目标路径写入完整文本并校验写入与刷盘错误码
 static func _write_text_handle(target_path: String, content: String) -> bool:
     var file: FileAccess = FileAccess.open(target_path, FileAccess.WRITE)
     if file == null:
@@ -191,6 +195,7 @@ static func _write_text_handle(target_path: String, content: String) -> bool:
     file.close()
     return write_error == OK and flush_error == OK
 
+## 将第 version_index - 1 代备份安全平移至下一代备份路径
 static func _shift_backup_version(file_path: String, backup_suffix: String, version_index: int) -> void:
     var source_path: String = file_path + backup_suffix if version_index == 1 else file_path + backup_suffix + "." + str(version_index - 1)
     var destination_path: String = file_path + backup_suffix + "." + str(version_index)
