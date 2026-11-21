@@ -392,6 +392,16 @@ impl CommitGraphReader {
         )
     }
 
+    /// Reads the raw 36-byte `CDAT` record slice for `position`, preserving checked bounds.
+    fn cdat_record(&self, position: usize) -> Option<&[u8]> {
+        if position >= self.num_commits {
+            return None;
+        }
+        let cdat_off = self.cdat_offset.checked_add(position.checked_mul(36)?)?;
+        let cdat_end = cdat_off.checked_add(36)?;
+        self.binary_buffer.get(cdat_off..cdat_end)
+    }
+
     /// Extracts complete commit entry at zero-based commit index position.
     pub fn get_entry(&self, position: usize) -> Option<CommitGraphEntry> {
         if position >= self.num_commits {
@@ -409,9 +419,7 @@ impl CommitGraphReader {
         let commit_oid = Oid::from_bytes(commit_bytes);
 
         // 2. CDAT Record (36 bytes)
-        let cdat_off = self.cdat_offset.checked_add(position.checked_mul(36)?)?;
-        let cdat_end = cdat_off.checked_add(36)?;
-        let cdat_record = self.binary_buffer.get(cdat_off..cdat_end)?;
+        let cdat_record = self.cdat_record(position)?;
         let tree_bytes: [u8; 20] = cdat_record[0..20].try_into().ok()?;
         let tree_oid = Oid::from_bytes(tree_bytes);
 
@@ -455,9 +463,18 @@ impl CommitGraphReader {
         if count == 0 {
             return fg_algorithms::EliasFano::from_slice(&[]);
         }
-        let mut timestamps: Vec<u64> = (0..count)
-            .filter_map(|position| self.get_entry(position).map(|entry| entry.timestamp_sec))
-            .collect();
+        let mut timestamps = Vec::with_capacity(count);
+        for position in 0..count {
+            if let Some(cdat_record) = self.cdat_record(position) {
+                let ts = u32::from_be_bytes([
+                    cdat_record[32],
+                    cdat_record[33],
+                    cdat_record[34],
+                    cdat_record[35],
+                ]) as u64;
+                timestamps.push(ts);
+            }
+        }
         timestamps.sort_unstable();
         fg_algorithms::EliasFano::from_slice(&timestamps)
     }
@@ -468,12 +485,18 @@ impl CommitGraphReader {
         if count == 0 {
             return fg_algorithms::EliasFano::from_slice(&[]);
         }
-        let mut generations: Vec<u64> = (0..count)
-            .filter_map(|position| {
-                self.get_entry(position)
-                    .map(|entry| entry.generation as u64)
-            })
-            .collect();
+        let mut generations = Vec::with_capacity(count);
+        for position in 0..count {
+            if let Some(cdat_record) = self.cdat_record(position) {
+                let gen_val = u32::from_be_bytes([
+                    cdat_record[28],
+                    cdat_record[29],
+                    cdat_record[30],
+                    cdat_record[31],
+                ]) & 0x3fff_ffff;
+                generations.push(u64::from(gen_val));
+            }
+        }
         generations.sort_unstable();
         fg_algorithms::EliasFano::from_slice(&generations)
     }

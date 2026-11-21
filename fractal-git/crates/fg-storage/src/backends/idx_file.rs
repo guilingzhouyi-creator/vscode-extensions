@@ -195,15 +195,60 @@ impl PackIndex {
 
     /// Collects all object ids in the fanout bucket for `first_byte` whose hex string starts with `hex_prefix`.
     pub fn match_prefix(&self, first_byte: u8, hex_prefix: &str, out: &mut Vec<Oid>) {
+        let Some((prefix_bytes, full_len, odd_nibble)) = parse_hex_prefix(hex_prefix) else {
+            return;
+        };
         let fanout_start = if self.version == 1 { 0 } else { V2_HEADER_LEN };
         let (low, high) = fanout_range(&self.bytes, fanout_start, first_byte);
-        for index in low..high {
-            if let Some(oid) = self.oid_at(index) {
-                if oid.to_hex().starts_with(hex_prefix) {
-                    out.push(oid);
+        let start_index = self.lower_bound_prefix(low, high, &prefix_bytes[..full_len]);
+        for index in start_index..high {
+            let Some(start) = self.oid_start(index) else {
+                continue;
+            };
+            let Some(raw) = self.bytes.get(start..start + OID_LEN) else {
+                continue;
+            };
+            if raw[..full_len] > prefix_bytes[..full_len] {
+                break;
+            }
+            if raw[..full_len] != prefix_bytes[..full_len] {
+                continue;
+            }
+            if let Some(nibble) = odd_nibble {
+                let candidate_nibble = raw[full_len] >> 4;
+                if candidate_nibble > nibble {
+                    break;
+                }
+                if candidate_nibble != nibble {
+                    continue;
                 }
             }
+            let mut oid_raw = [0u8; OID_LEN];
+            oid_raw.copy_from_slice(raw);
+            out.push(Oid::from_bytes(oid_raw));
         }
+    }
+
+    /// Binary-searches `[low, high)` for the first entry whose leading bytes are `>= prefix`.
+    fn lower_bound_prefix(&self, mut left: usize, mut right: usize, prefix: &[u8]) -> usize {
+        if prefix.is_empty() {
+            return left;
+        }
+        while left < right {
+            let mid = left + (right - left) / 2;
+            let Some(start) = self.oid_start(mid) else {
+                break;
+            };
+            let Some(raw) = self.bytes.get(start..start + prefix.len()) else {
+                break;
+            };
+            if raw < prefix {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        left
     }
 
     /// Returns the pack offset stored at `index`.
@@ -247,6 +292,37 @@ impl PackIndex {
             .collect();
         sorted_offsets.sort_unstable();
         fg_algorithms::EliasFano::from_slice(&sorted_offsets)
+    }
+}
+
+/// Parses an ASCII hex prefix (`0..=40` chars) into raw bytes plus an optional trailing high nibble.
+fn parse_hex_prefix(hex_prefix: &str) -> Option<([u8; OID_LEN], usize, Option<u8>)> {
+    let raw = hex_prefix.as_bytes();
+    if raw.len() > OID_LEN * 2 {
+        return None;
+    }
+    let mut prefix_bytes = [0u8; OID_LEN];
+    let full_len = raw.len() / 2;
+    for idx in 0..full_len {
+        let hi = hex_nibble(raw[idx * 2])?;
+        let lo = hex_nibble(raw[idx * 2 + 1])?;
+        prefix_bytes[idx] = (hi << 4) | lo;
+    }
+    let odd_nibble = if raw.len() % 2 == 1 {
+        Some(hex_nibble(raw[raw.len() - 1])?)
+    } else {
+        None
+    };
+    Some((prefix_bytes, full_len, odd_nibble))
+}
+
+#[inline]
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
