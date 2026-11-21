@@ -90,6 +90,7 @@ impl HierarchicalHistoryRollup {
         let mut total_viols = 0u32;
         let mut total_tauts = 0u32;
         let mut d_norm_sum = 0.0f32;
+        let mut total_turn = 0.0f32;
         let mut any_quarantined = false;
         let mut all_cfg_passed = true;
 
@@ -99,6 +100,7 @@ impl HierarchicalHistoryRollup {
             total_viols += audit_entry.tkcv.viol;
             total_tauts += audit_entry.ikce.taut;
             d_norm_sum += audit_entry.score.d_norm;
+            total_turn += audit_entry.score.turn;
             if audit_entry.score.quar {
                 any_quarantined = true;
             }
@@ -111,8 +113,6 @@ impl HierarchicalHistoryRollup {
         let posterior = jeffreys_beta_trials(0, 0);
         let credit_posterior_mean = posterior.mean * 100.0;
         let mean_d_norm = d_norm_sum / (records.len() as f32);
-
-        let total_turn: f32 = records.iter().map(|r| r.score.turn).sum();
 
         let mut milestone_record = AuditRecord::new_unsigned(UnsignedAuditRecordParams {
             t: tip_record.t,

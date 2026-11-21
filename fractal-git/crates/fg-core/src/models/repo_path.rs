@@ -26,6 +26,18 @@ const WINDOWS_RESERVED_NAMES: [&str; 22] = [
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
+/// Returns `true` when `stem` matches one of the 22 Windows reserved DOS device names
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) without heap allocation.
+#[inline]
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    if stem.len() < 3 || stem.len() > 4 {
+        return false;
+    }
+    WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
+
 /// Builds the single rejection surface for path-jail violations.
 fn violation(path: &str, reason: &str) -> FractalError {
     FractalError::PolicyViolation(format!("repository path '{path}' {reason}"))
@@ -81,13 +93,8 @@ pub fn validate_repo_relative_path(path: &str) -> FractalResult<()> {
                 "contains a component ending in a space or dot",
             ));
         }
-        let device_stem = component
-            .split('.')
-            .next()
-            .unwrap_or(component)
-            .trim()
-            .to_ascii_lowercase();
-        if WINDOWS_RESERVED_NAMES.contains(&device_stem.as_str()) {
+        let device_stem = component.split('.').next().unwrap_or(component).trim();
+        if is_windows_reserved_stem(device_stem) {
             return Err(violation(path, "names a Windows reserved device"));
         }
     }

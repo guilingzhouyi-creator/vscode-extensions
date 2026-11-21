@@ -17,7 +17,45 @@
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::hash::Hash;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const DEFAULT_SHARD_COUNT: usize = 16;
+const MIN_SHARDED_BUDGET_BYTES: usize = 16 * 1024;
+
+#[derive(Default)]
+struct FastHasher {
+    state: u64,
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.state
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        const PRIME: u64 = 0x517c_c1b7_2722_0a95;
+        let mut hash = self.state ^ PRIME;
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            let word = u64::from_le_bytes(*chunk);
+            hash = (hash.rotate_left(5) ^ word).wrapping_mul(PRIME);
+        }
+        for &byte in remainder {
+            hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(PRIME);
+        }
+        self.state = hash;
+    }
+}
+
+#[inline]
+fn hash_key<K: Hash>(key: &K) -> u64 {
+    let mut hasher = FastHasher::default();
+    key.hash(&mut hasher);
+    hasher.finish()
+}
 
 struct LruNode<K, V> {
     key: K,
@@ -28,9 +66,8 @@ struct LruNode<K, V> {
 }
 
 struct LruInner<K, V> {
-    max_bytes: usize,
     current_bytes: usize,
-    entries: HashMap<K, usize>,
+    entries: HashMap<K, usize, BuildHasherDefault<FastHasher>>,
     nodes: Vec<Option<LruNode<K, V>>>,
     free_slots: Vec<usize>,
     head_index: Option<usize>,
@@ -38,11 +75,10 @@ struct LruInner<K, V> {
 }
 
 impl<K: Hash + Eq + Clone, V> LruInner<K, V> {
-    fn new(max_bytes: usize) -> Self {
+    fn new() -> Self {
         Self {
-            max_bytes,
             current_bytes: 0,
-            entries: HashMap::new(),
+            entries: HashMap::with_hasher(BuildHasherDefault::default()),
             nodes: Vec::new(),
             free_slots: Vec::new(),
             head_index: None,
@@ -142,19 +178,40 @@ impl<K: Hash + Eq + Clone, V> LruInner<K, V> {
         }
     }
 
-    fn insert(&mut self, key: K, value: V, size_bytes: usize) -> bool {
-        if size_bytes > self.max_bytes {
-            if let Some(slot_index) = self.entries.remove(&key) {
-                if let Some(Some(ref node)) = self.nodes.get(slot_index) {
-                    self.current_bytes = self.current_bytes.saturating_sub(node.size_bytes);
-                }
-                self.detach_node(slot_index);
-                self.nodes[slot_index] = None;
-                self.free_slots.push(slot_index);
-            }
-            return false;
-        }
+    fn remove_key(&mut self, key: &K) -> usize {
+        let Some(slot_index) = self.entries.remove(key) else {
+            return 0;
+        };
+        let removed_bytes = self
+            .nodes
+            .get(slot_index)
+            .and_then(|slot| slot.as_ref())
+            .map_or(0, |node| node.size_bytes);
+        self.current_bytes = self.current_bytes.saturating_sub(removed_bytes);
+        self.detach_node(slot_index);
+        self.nodes[slot_index] = None;
+        self.free_slots.push(slot_index);
+        removed_bytes
+    }
 
+    fn evict_one(&mut self) -> usize {
+        if let Some((lru_key, evicted_size)) = self.pop_lru_node() {
+            self.entries.remove(&lru_key);
+            self.current_bytes = self.current_bytes.saturating_sub(evicted_size);
+            evicted_size
+        } else {
+            0
+        }
+    }
+
+    fn insert(
+        &mut self,
+        key: K,
+        value: V,
+        size_bytes: usize,
+        shard_budget: usize,
+    ) -> (usize, usize) {
+        let mut evicted_total = 0usize;
         if let Some(&slot_index) = self.entries.get(&key) {
             let old_size = if let Some(Some(ref mut node)) = self.nodes.get_mut(slot_index) {
                 let previous = node.size_bytes;
@@ -165,13 +222,16 @@ impl<K: Hash + Eq + Clone, V> LruInner<K, V> {
                 0
             };
             self.current_bytes = self.current_bytes.saturating_sub(old_size);
+            evicted_total = evicted_total.saturating_add(old_size);
             self.promote_to_mru(slot_index);
         } else {
-            while self.current_bytes + size_bytes > self.max_bytes && self.head_index.is_some() {
-                if let Some((lru_key, evicted_size)) = self.pop_lru_node() {
-                    self.entries.remove(&lru_key);
-                    self.current_bytes = self.current_bytes.saturating_sub(evicted_size);
-                }
+            while self
+                .current_bytes
+                .checked_add(size_bytes)
+                .is_none_or(|next| next > shard_budget)
+                && self.head_index.is_some()
+            {
+                evicted_total = evicted_total.saturating_add(self.evict_one());
             }
 
             let slot = self.allocate_slot();
@@ -186,64 +246,145 @@ impl<K: Hash + Eq + Clone, V> LruInner<K, V> {
             self.entries.insert(key, slot);
         }
 
-        self.current_bytes += size_bytes;
+        self.current_bytes = self.current_bytes.saturating_add(size_bytes);
 
-        while self.current_bytes > self.max_bytes && self.head_index.is_some() {
-            if let Some((lru_key, evicted_size)) = self.pop_lru_node() {
-                self.entries.remove(&lru_key);
-                self.current_bytes = self.current_bytes.saturating_sub(evicted_size);
-            }
+        while self.current_bytes > shard_budget && self.head_index.is_some() {
+            evicted_total = evicted_total.saturating_add(self.evict_one());
         }
-        true
+        (size_bytes, evicted_total)
     }
 
-    fn clear(&mut self) {
+    fn clear(&mut self) -> usize {
+        let cleared = self.current_bytes;
         self.entries.clear();
         self.nodes.clear();
         self.free_slots.clear();
         self.head_index = None;
         self.tail_index = None;
         self.current_bytes = 0;
+        cleared
     }
 }
 
 /// Thread-safe byte-bounded LRU cache for high-throughput object databases.
 pub struct ByteLruCache<K, V> {
-    inner: Mutex<LruInner<K, V>>,
+    shards: Vec<Mutex<LruInner<K, V>>>,
+    shard_mask: usize,
+    max_bytes: usize,
+    total_bytes: AtomicUsize,
 }
 
 impl<K: Hash + Eq + Clone, V> ByteLruCache<K, V> {
     /// Constructs a cache with maximum byte budget (e.g. 128 MB = 128 * 1024 * 1024).
     pub fn new(max_bytes: usize) -> Self {
+        let shard_count = if max_bytes >= MIN_SHARDED_BUDGET_BYTES {
+            DEFAULT_SHARD_COUNT
+        } else {
+            1
+        };
+        let shards = (0..shard_count)
+            .map(|_| Mutex::new(LruInner::new()))
+            .collect();
         Self {
-            inner: Mutex::new(LruInner::new(max_bytes)),
+            shards,
+            shard_mask: shard_count - 1,
+            max_bytes,
+            total_bytes: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline]
+    fn shard_index(&self, key: &K) -> usize {
+        if self.shard_mask == 0 {
+            0
+        } else {
+            (hash_key(key) as usize) & self.shard_mask
+        }
+    }
+
+    fn adjust_total_bytes(&self, added: usize, removed: usize) {
+        if added >= removed {
+            let delta = added - removed;
+            if delta > 0 {
+                self.total_bytes.fetch_add(delta, Ordering::AcqRel);
+            }
+        } else {
+            self.total_bytes
+                .fetch_sub(removed - added, Ordering::AcqRel);
+        }
+    }
+
+    fn enforce_global_budget(&self, origin_shard: usize) {
+        let shard_count = self.shards.len();
+        if shard_count <= 1 || self.total_bytes.load(Ordering::Acquire) <= self.max_bytes {
+            return;
+        }
+        let max_evictions = shard_count * 4;
+        let mut steps = 0usize;
+        while self.total_bytes.load(Ordering::Acquire) > self.max_bytes && steps < max_evictions {
+            let mut evicted_any = false;
+            for offset in 1..=shard_count {
+                if self.total_bytes.load(Ordering::Acquire) <= self.max_bytes {
+                    return;
+                }
+                let idx = (origin_shard + offset) & self.shard_mask;
+                let evicted = self.shards[idx].lock().evict_one();
+                if evicted > 0 {
+                    self.total_bytes.fetch_sub(evicted, Ordering::AcqRel);
+                    evicted_any = true;
+                }
+            }
+            if !evicted_any {
+                break;
+            }
+            steps += 1;
         }
     }
 
     /// Checks whether `key` is resident in the cache and promotes it to most-recently-used
     /// without cloning the cached value (`FGT-PRF-001`).
     pub fn contains(&self, key: &K) -> bool {
-        self.inner.lock().contains(key)
+        let idx = self.shard_index(key);
+        self.shards[idx].lock().contains(key)
     }
 
     /// Inserts an entry along with its physical byte footprint. Returns true if accepted, false if oversized.
     pub fn insert(&self, key: K, value: V, size_bytes: usize) -> bool {
-        self.inner.lock().insert(key, value, size_bytes)
+        let idx = self.shard_index(&key);
+        if size_bytes > self.max_bytes {
+            let removed = self.shards[idx].lock().remove_key(&key);
+            if removed > 0 {
+                self.total_bytes.fetch_sub(removed, Ordering::AcqRel);
+            }
+            return false;
+        }
+
+        let shard_budget = (self.max_bytes / self.shards.len()).max(size_bytes);
+        let (added, evicted) = {
+            let mut shard = self.shards[idx].lock();
+            shard.insert(key, value, size_bytes, shard_budget)
+        };
+        self.adjust_total_bytes(added, evicted);
+        self.enforce_global_budget(idx);
+        true
     }
 
     /// Current allocated memory footprint in bytes.
     pub fn current_bytes(&self) -> usize {
-        self.inner.lock().current_bytes
+        self.total_bytes.load(Ordering::Acquire)
     }
 
     /// Maximum memory capacity in bytes.
     pub fn max_bytes(&self) -> usize {
-        self.inner.lock().max_bytes
+        self.max_bytes
     }
 
     /// Number of cached items currently residing in memory.
     pub fn len(&self) -> usize {
-        self.inner.lock().entries.len()
+        self.shards
+            .iter()
+            .map(|shard| shard.lock().entries.len())
+            .sum()
     }
 
     /// Returns true if the cache contains zero elements.
@@ -253,7 +394,12 @@ impl<K: Hash + Eq + Clone, V> ByteLruCache<K, V> {
 
     /// Clears all cached items and resets byte footprint to zero.
     pub fn clear(&self) {
-        self.inner.lock().clear();
+        for shard in &self.shards {
+            let cleared = shard.lock().clear();
+            if cleared > 0 {
+                self.total_bytes.fetch_sub(cleared, Ordering::AcqRel);
+            }
+        }
     }
 }
 
@@ -261,7 +407,8 @@ impl<K: Hash + Eq + Clone, V: Clone> ByteLruCache<K, V> {
     /// Retrieves a cloned entry (cheap `O(1)` refcount bump when `V = Arc<[u8]>`) if present,
     /// marking it as most-recently-used.
     pub fn get(&self, key: &K) -> Option<V> {
-        self.inner.lock().get(key).cloned()
+        let idx = self.shard_index(key);
+        self.shards[idx].lock().get(key).cloned()
     }
 }
 

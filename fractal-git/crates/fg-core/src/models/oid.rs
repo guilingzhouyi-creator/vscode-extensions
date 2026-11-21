@@ -16,6 +16,23 @@ use crate::error::{FractalError, FractalResult};
 /// Character width of a hexadecimal OID rendering.
 const HEX_WIDTH: usize = 40;
 
+/// Encodes up to 32 raw digest bytes into a stack-allocated 64-byte ASCII hex buffer.
+#[inline]
+fn encode_hex_stack<'a>(bytes: &[u8], buf: &'a mut [u8; 64]) -> &'a str {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out_len = 0usize;
+    for &byte_val in bytes.iter().take(32) {
+        buf[out_len] = HEX_DIGITS[usize::from(byte_val >> 4)];
+        buf[out_len + 1] = HEX_DIGITS[usize::from(byte_val & 0x0f)];
+        out_len += 2;
+    }
+    // SAFETY:
+    // - Preconditions: `buf[..out_len]` is written strictly from `HEX_DIGITS` with `out_len <= 64`.
+    // - Invariants: Every byte in `HEX_DIGITS` (`0`-`9`, `a`-`f`) is valid single-byte ASCII UTF-8.
+    // - Postconditions: `&buf[..out_len]` is guaranteed valid UTF-8 with zero heap allocation.
+    unsafe { std::str::from_utf8_unchecked(&buf[..out_len]) }
+}
+
 /// Cryptographic hash algorithm families for object identification and audit chains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum HashAlgorithm {
@@ -197,6 +214,13 @@ impl Oid {
         &self.bytes[..self.algo.digest_length()]
     }
 
+    /// Encodes this OID into a caller-provided stack buffer as lowercase hexadecimal
+    /// (40 bytes for SHA-1, 64 bytes for SHA-256/SM3) without heap allocation.
+    #[inline]
+    pub fn to_hex_buf<'a>(&self, buf: &'a mut [u8; 64]) -> &'a str {
+        encode_hex_stack(self.as_slice(), buf)
+    }
+
     /// Returns lowercase hexadecimal representation (40 or 64 characters).
     pub fn to_hex(&self) -> String {
         encode_hex(self.as_slice())
@@ -292,13 +316,15 @@ impl From<Oid> for TypedOid {
 
 impl fmt::Debug for Oid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "Oid({})", self.to_hex())
+        let mut buf = [0u8; 64];
+        write!(formatter, "Oid({})", self.to_hex_buf(&mut buf))
     }
 }
 
 impl fmt::Display for Oid {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}", self.to_hex())
+        let mut buf = [0u8; 64];
+        formatter.write_str(self.to_hex_buf(&mut buf))
     }
 }
 
@@ -308,7 +334,8 @@ impl Serialize for Oid {
         S: serde::Serializer,
     {
         if serializer.is_human_readable() {
-            serializer.serialize_str(&self.to_hex())
+            let mut buf = [0u8; 64];
+            serializer.serialize_str(self.to_hex_buf(&mut buf))
         } else {
             match self.algo {
                 HashAlgorithm::Sha1 => serializer.serialize_bytes(self.as_bytes()),

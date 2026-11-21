@@ -157,20 +157,34 @@ impl GitCommit {
         agent_meta: Option<&AgentCommitMeta>,
     ) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(256 + message.len());
-        use std::io::Write;
-        let _ = writeln!(bytes, "tree {}", tree_oid.to_hex());
+        let mut hex_buf = [0u8; 64];
+        bytes.extend_from_slice(b"tree ");
+        bytes.extend_from_slice(tree_oid.to_hex_buf(&mut hex_buf).as_bytes());
+        bytes.push(b'\n');
         for parent in parent_oids {
-            let _ = writeln!(bytes, "parent {}", parent.to_hex());
+            bytes.extend_from_slice(b"parent ");
+            bytes.extend_from_slice(parent.to_hex_buf(&mut hex_buf).as_bytes());
+            bytes.push(b'\n');
         }
-        let _ = writeln!(bytes, "author {}", author.to_git_line());
-        let _ = writeln!(bytes, "committer {}", committer.to_git_line());
+        use std::io::Write;
+        let _ = writeln!(
+            bytes,
+            "author {} <{}> {} {}",
+            author.name, author.email, author.timestamp_sec, author.tz_offset
+        );
+        let _ = writeln!(
+            bytes,
+            "committer {} <{}> {} {}",
+            committer.name, committer.email, committer.timestamp_sec, committer.tz_offset
+        );
         bytes.push(b'\n');
 
         bytes.extend_from_slice(message.as_bytes());
         if let Some(meta) = agent_meta {
-            if let Ok(json_str) = serde_json::to_string(meta) {
-                bytes.extend_from_slice(b"\n\nPraxis-Agent-Meta: ");
-                bytes.extend_from_slice(json_str.as_bytes());
+            let saved_len = bytes.len();
+            bytes.extend_from_slice(b"\n\nPraxis-Agent-Meta: ");
+            if serde_json::to_writer(&mut bytes, meta).is_err() {
+                bytes.truncate(saved_len);
             }
         }
         bytes

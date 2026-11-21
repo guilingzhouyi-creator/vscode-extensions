@@ -69,19 +69,33 @@ impl GitTreeEntry {
         if !self_is_dir && !other_is_dir {
             return self.name.cmp(&other.name);
         }
-        let self_bytes =
-            self.name
-                .as_bytes()
-                .iter()
-                .copied()
-                .chain(if self_is_dir { Some(b'/') } else { None });
-        let other_bytes = other
-            .name
-            .as_bytes()
-            .iter()
-            .copied()
-            .chain(if other_is_dir { Some(b'/') } else { None });
-        self_bytes.cmp(other_bytes)
+        let self_bytes = self.name.as_bytes();
+        let other_bytes = other.name.as_bytes();
+        let common_len = self_bytes.len().min(other_bytes.len());
+        match self_bytes[..common_len].cmp(&other_bytes[..common_len]) {
+            std::cmp::Ordering::Equal => {}
+            non_eq => return non_eq,
+        }
+        match self_bytes.len().cmp(&other_bytes.len()) {
+            std::cmp::Ordering::Equal => self_is_dir.cmp(&other_is_dir),
+            std::cmp::Ordering::Greater => {
+                if other_is_dir {
+                    self_bytes[common_len]
+                        .cmp(&b'/')
+                        .then(std::cmp::Ordering::Greater)
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            }
+            std::cmp::Ordering::Less => {
+                if self_is_dir {
+                    b'/'.cmp(&other_bytes[common_len])
+                        .then(std::cmp::Ordering::Less)
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            }
+        }
     }
 }
 
@@ -135,7 +149,11 @@ impl GitTree {
     }
 
     fn serialize_entries(entries: &[GitTreeEntry]) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(entries.len() * 40);
+        let exact_len: usize = entries
+            .iter()
+            .map(|entry| entry.mode.as_octal_str().len() + 1 + entry.name.len() + 1 + 20)
+            .sum();
+        let mut buf = Vec::with_capacity(exact_len);
         for entry in entries {
             buf.extend_from_slice(entry.mode.as_octal_str().as_bytes());
             buf.push(b' ');

@@ -117,11 +117,8 @@ impl PageBufferPool {
             }
         };
 
-        if let Some(mut buf) = local_hit {
-            if buf.capacity() < min_cap {
-                buf.reserve(min_cap - buf.capacity());
-            }
-            return buf;
+        if let Some(buf) = local_hit {
+            return ensure_min_capacity(buf, min_cap);
         }
 
         let shared_hit = match class {
@@ -130,11 +127,8 @@ impl PageBufferPool {
             BufferSizeClass::Large => self.shared_large.lock().pop(),
         };
 
-        if let Some(mut buf) = shared_hit {
-            if buf.capacity() < min_cap {
-                buf.reserve(min_cap - buf.capacity());
-            }
-            return buf;
+        if let Some(buf) = shared_hit {
+            return ensure_min_capacity(buf, min_cap);
         }
 
         Vec::with_capacity(min_cap)
@@ -286,5 +280,27 @@ impl Drop for PooledBuffer<'_> {
     fn drop(&mut self) {
         let reusable_buf = std::mem::take(&mut self.buffer);
         self.pool.release_sized(reusable_buf, self.class);
+    }
+}
+
+/// Ensures a recycled buffer meets `min_cap` without double-reserving or underflowing `reserve`.
+fn ensure_min_capacity(mut buf: Vec<u8>, min_cap: usize) -> Vec<u8> {
+    if buf.capacity() < min_cap {
+        buf.reserve(min_cap.saturating_sub(buf.len()));
+    }
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acquire_sized_grows_undersized_recycled_buffer_to_full_min_capacity() {
+        let pool = PageBufferPool::new(DEFAULT_PAGE_SIZE, 8);
+        let tiny = Vec::with_capacity(64);
+        pool.release_sized(tiny, BufferSizeClass::Small);
+        let acquired = pool.acquire_sized(BufferSizeClass::Small);
+        assert!(acquired.capacity() >= BufferSizeClass::Small.bytes());
     }
 }
