@@ -28,7 +28,7 @@ def _check_response_envelope_parity(
     mod_sdk_dir: Path, root: Path, findings: list[AuditFinding]
 ) -> None:
   """审查服务端响应信封 DTO 与 SDK 客户端 allowed_keys 及 Schema properties 一致性。"""
-  resp_dto_path = root / "backend" / "domains" / "world_state" / "dto" / "unified_response_envelope_dto.gd"
+  resp_dto_path = root / "backend" / "contracts" / "envelopes" / "unified_response_envelope_dto.gd"
   if not resp_dto_path.is_file():
     return
 
@@ -95,7 +95,7 @@ def _check_request_envelope_parity(
     mod_sdk_dir: Path, root: Path, findings: list[AuditFinding]
 ) -> None:
   """审查客户端请求信封 DTO 与 SDK 客户端 allowed_keys 及 Schema properties 一致性。"""
-  req_dto_path = root / "backend" / "domains" / "world_state" / "dto" / "client_request_envelope_dto.gd"
+  req_dto_path = root / "backend" / "contracts" / "envelopes" / "client_request_envelope_dto.gd"
   if not req_dto_path.is_file():
     return
 

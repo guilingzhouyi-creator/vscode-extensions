@@ -20,6 +20,7 @@ import tempfile
 
 from audit_common import ensure_utf8_stdout
 import audit_hardcode
+import audit_protocol_wiring
 import audit_script_comment
 import audit_secrets
 from lib.arch_guard_rules import check_tc_arch_12, check_tc_arch_13, check_tc_arch_14
@@ -177,7 +178,7 @@ def _test_gd_strict_style_evasion() -> list[str]:
         bad_gd.write_text(
             "# 模块归属: Test\n"
             "# 文件路径: res://backend/domains/probe/stale_name.gd\n"
-            "# 职责说明: R-18 与全链路底座闭环校验\n"
+            "# 职责说明: R-18 与全链路底座闭环极速红证 M6（）：校验\n"
             "class_name WrongClassName extends RefCounted\n"
             "class CacheHelper:\n"
             "\tvar min_lv: int = 1\n"
@@ -188,7 +189,9 @@ def _test_gd_strict_style_evasion() -> list[str]:
             "\tvar dir: String = \"north\"\n"
             "\tvar filtered: Array = [].filter(func(a, ok): return str(a) != ok)\n"
             "\tfor k in req.keys():\n"
-            "\t\tres += int(k)\n",
+            "\t\tres += int(k)\n"
+            "func _probe_private() -> void:\n"
+            "\tpass\n",
             encoding="utf-8",
         )
         violations: list[str] = []
@@ -197,10 +200,10 @@ def _test_gd_strict_style_evasion() -> list[str]:
         for tag in ("STYLE-HDR-001", "STYLE-CLS-001", "STYLE-DOC-001", "STYLE-JRG-001", "STYLE-NAM-002"):
             if tag not in joined:
                 failures.append(f"gd/style_rules 对抗样本未拦截 {tag} (实得: {violations})")
-        for jargon_tok in ("全链路", "底座", "闭环"):
+        for jargon_tok in ("全链路", "底座", "闭环", "极速", "红证", "M6", "（）"):
             if jargon_tok not in joined:
                 failures.append(f"gd/style_rules 新增禁忌黑话未拦截 {jargon_tok} (实得: {violations})")
-        for cryptic in ("min_lv", "「ch」", "「data」", "「dir」", "「a」", "「ok」"):
+        for cryptic in ("min_lv", "「ch」", "「data」", "「dir」", "「a」", "「ok」", "私有方法「_probe_private」"):
             if cryptic not in joined:
                 failures.append(f"gd/style_rules 未拦截隐蔽命名 {cryptic} (实得: {violations})")
 
@@ -244,6 +247,56 @@ def _test_gd_strict_style_evasion() -> list[str]:
     return failures
 
 
+def _test_passthrough_trampoline_evasion() -> list[str]:
+    """对抗样本 6：验证单语句/内联/成员委托/var-bounce/空容器跳板（SIM-WRP-002）必被阻断。"""
+    from gd import gd_common, simplification_rules  # noqa: PLC0415
+
+    failures: list[str] = []
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        probe_dir = root / "backend" / "domains" / "probe"
+        probe_dir.mkdir(parents=True, exist_ok=True)
+        bad_file = probe_dir / "trampoline_probe.gd"
+        bad_file.write_text(
+            "class_name TrampolineProbe extends RefCounted\n"
+            "var _lib: RefCounted\n"
+            "static func bad_static_forward(alpha: int, beta: String) -> int:\n"
+            "\treturn TargetSolver.resolve(alpha, beta)\n"
+            "func bad_local_forward(gamma: int) -> void:\n"
+            "\t_do_work(gamma)\n"
+            "func bad_inline_member(key: String) -> String: return _lib.lookup(key)\n"
+            "func bad_chained_forward() -> Dictionary:\n"
+            "\treturn _get_sub().export_all() as Dictionary\n"
+            "func bad_var_bounce(delta: int) -> int:\n"
+            "\tvar res := _lib.compute(delta)\n"
+            "\treturn res\n"
+            "static func _new_list() -> Array:\n"
+            "\treturn []\n"
+            "# facade: 显式边界门面允许跨多行文档注释保留\n"
+            "## 多行文档第一行\n"
+            "## 多行文档第二行\n"
+            "static func allowed_facade(alpha: int) -> int:\n"
+            "\treturn TargetSolver.resolve_one(alpha)\n",
+            encoding="utf-8",
+        )
+        auditor = simplification_rules.SimplificationAuditor(gd_common.get_rules_config())
+        orig_root = simplification_rules.ROOT
+        simplification_rules.ROOT = root
+        try:
+            auditor.audit_file_content(bad_file)
+        finally:
+            simplification_rules.ROOT = orig_root
+        wrp2 = [f for f in auditor.findings if f.rule_id == "SIM-WRP-002"]
+        expected_lines = {3, 5, 7, 8, 10, 13}
+        got_lines = {f.line_number for f in wrp2}
+        if got_lines != expected_lines or 18 in got_lines:
+            failures.append(
+                f"SIM-WRP-002 对抗自检期望拦截行 {sorted(expected_lines)} 且放行行 18，"
+                f"实际命中 {sorted(got_lines)}: {wrp2}"
+            )
+    return failures
+
+
 def main() -> int:
     """CLI 入口：运行脚本库对抗性逃逸全量自检并返回退出码。"""
     failures: list[str] = []
@@ -252,8 +305,10 @@ def main() -> int:
     failures.extend(_test_arch_log_and_crypto_evasion())
     failures.extend(_test_case_sensitive_res_and_esc_drift())
     failures.extend(_test_gd_strict_style_evasion())
+    failures.extend(_test_passthrough_trampoline_evasion())
     failures.extend(run_reporting_and_aggregate_guards())
     failures.extend(run_perf_and_refactor_purity_guards())
+    failures.extend(audit_protocol_wiring.run_adversarial_selftest())
 
     if failures:
         for item in failures:

@@ -87,7 +87,7 @@ def _collect_declared_rules(config_path: Path) -> set[str]:
 
 
 def verify_rule_config_coverage() -> int:
-    """规则配置覆盖率自检：悬空引用返回 1（阻断），声明未实施仅提示（返回 0）。"""
+    """规则配置覆盖率自检：悬空引用或声明未实施均返回 1（闭环阻断）。"""
     gd_dir = Path(__file__).resolve().parent / "gd"
     consumed = _collect_consumed_rules(gd_dir)
     if not consumed:
@@ -107,10 +107,10 @@ def verify_rule_config_coverage() -> int:
         )
     if unimplemented:
         print(
-            f"  ⚠️ 声明未实施 {len(unimplemented)} 项（config 已声明但代码无消费点）: {', '.join(unimplemented)}"
+            f"  ❌ 声明未实施 {len(unimplemented)} 项（config 已声明但代码无消费点）: {', '.join(unimplemented)}"
         )
     print("-" * 80)
-    return 1 if dangling else 0
+    return 1 if (dangling or unimplemented) else 0
 
 
 def main() -> int:

@@ -13,8 +13,8 @@
 |------|--------|------|------|
 | `bench-*` | bench | 性能基准 / 数据吞吐量测量（单次，或 N 次 sweep 取中位数消抖） | `bench-run.sh`、`bench-sweep.sh` |
 | `test-*` | test | 单元测试一键运行（封装 test_runner.gd，解析断言计数输出 JSON 汇总） | `test-run.sh` |
-| `audit-*` | audit | 自动化审查（声明式配置值域与完整性 / 架构护栏与领域清单自洽 / 命名风格 / 高级规范质量治理 / 简化与防过度工程化 / 硬编码 / 热路径 / 测试覆盖 / 死配置 / 密钥泄露扫描 / 物品三元组 / 上下界 / 命名键 / 文案 / 魔法维度 / 事件概率 / CDC / 信道审计 / 重构度量与十维质量健康度 / 头注释契约 / 文档四域审查 / 异步并行与切片调度） | `audit_config.py`（由 `scripts/config/value_domain_rules.json` 声明式规则驱动，彻底解耦业务表）、`audit_gd.py`（基于 `scripts/config/code_governance_rules.json` v1.1.0 审查 GDScript 4 架构规范）、`audit_script_comment.py`（三语言头注释七字段契约，task_id=`script_comment`）、`audit_event_channels.py`（EventBusCore 信道注册一致性，task_id=`event_channels`）、`audit_runner.py`（AUDIT_TASKS 为审计任务唯一事实源）、`audit-all.sh`+`audit-all.ps1`（一键全量门禁）、`audit-arch.sh`+`audit-arch.ps1`（桥接 `tests/arch_runner.gd` 无头 Godot 架构护栏，缺 Godot 即跳过）、`audit-refactor-metrics.sh`+`audit-refactor-metrics.ps1`（桥接 auto-refactor 静态圈复杂度、十维代码质量分与多维重构建议） |
-| `check-*` | check | 前置校验（环境依赖 / Godot 全量 513 个 .gd（随新卷增长）语法单进程极速批处理门禁 / mermaid 真解析校验·可选） | `check-env.sh`、`check-gdscript.sh`、`check-mermaid.sh` |
+| `audit-*` | audit | 自动化审查（声明式配置值域与完整性 / 架构护栏与领域清单自洽 / 命名风格 / 高级规范质量治理 / 简化与防过度工程化 / 硬编码 / 热路径 / 测试覆盖 / 死配置 / 密钥泄露扫描 / 物品三元组 / 上下界 / 命名键 / 文案 / 魔法维度 / 事件概率 / CDC / 信道审计 / 重构度量与十维质量健康度 / 头注释契约 / 文档四域审查 / 异步并行与切片调度） | `audit_config.py`（由 `scripts/config/value_domain_rules.json` 声明式规则驱动，彻底解耦业务表）、`audit_gd.py`（基于 `scripts/config/code_governance_rules.json` v1.1.0 审查 GDScript 4 架构规范）、`audit_script_comment.py`（三语言头注释六字段契约，task_id=`script_comment`）、`audit_event_channels.py`（EventBusCore 信道注册一致性，task_id=`event_channels`）、`audit_runner.py`（AUDIT_TASKS 为审计任务唯一事实源）、`audit-all.sh`+`audit-all.ps1`（一键全量门禁）、`audit-arch.sh`+`audit-arch.ps1`（桥接 `tests/arch_runner.gd` 无头 Godot 架构护栏，缺 Godot 即跳过）、`audit-refactor-metrics.sh`+`audit-refactor-metrics.ps1`（桥接 auto-refactor 静态圈复杂度、十维代码质量分与多维重构建议） |
+| `check-*` | check | 前置校验（环境依赖 / Godot 全量 820+ .gd（随域增长）语法单进程极速批处理门禁 / mermaid 真解析校验·可选） | `check-env.sh`、`check-gdscript.sh`、`check-mermaid.sh` |
 | `package-*` | package | 无头打包与产物导出（自动化导出 PCK 资源包并计算 SHA-256 校验和） | `package-webgames.sh`、`package-webgames.ps1` |
 | `report-*` | report/audit | 基线聚合 / 历史趋势 / sweep 中位数 + 回归门禁（`--gate`）/ 晋升（`--promote`） | `report_aggregate.py`、`report_sweep.py` |
 | `audit-perf.*` | audit | 性能专项编排：静态热点扫描 + 回归门禁 | `audit-perf.sh` |
@@ -32,28 +32,27 @@
 
 ## 二、脚本头注释模板（新脚本必须遵守）
 
-> 三语言统一七字段全集：**MUST**（文件路径 / 职责）＋ **SHOULD**（职能域 / 触发方 / 用法 / 依赖 / 退出码）；
-> 头块上下分隔线等宽 **78 字符**；生产注释禁止未决标记（待办/修复/存疑/临时整词）。
-> 门禁：`python3 scripts/py/audit_script_comment.py`（task_id=`script_comment`，已登记 audit_runner）。
+> 三语言统一六字段全集（`audit_script_comment.py` 强制，缺一或空值即阻断）：`模块归属:` / `文件路径:` / `架构定位:` / `依赖与触发:` / `职责说明:` / `退出语义与设计依据:`；
+> 头块上下分隔线固定 **78 字符**等宽（Python / Bash 使用 `#`、PowerShell 在 `<# ... #>` 块内对齐）；生产注释禁止未决标记（TODO/FIXME/XXX/HACK）与批次黑话。
+> 门禁：`python3 scripts/py/audit_script_comment.py`（task_id=`script_comment`，已登记 `audit_runner`）。
 
 ```bash
 #!/usr/bin/env bash
 # ==============================================================================
-# <脚本名> — <一句话职责>
-# 文件路径: scripts/sh/<name>.sh
-# 职责: <2~5 行>——核心职责、关键契约、配置/输入来源、边界约定（幂等/退出码语义）
-# -----------------------------------------------------------------------------
-# 职能域：<bench|audit|check|report|archive|install|dev-util>
-# 触发方：<本地 CLI / CI workflow / 定时任务>
-# 用法：
+# 模块归属: 工程效能与质量门禁 (Tooling · 脚本分类说明)
+# 文件路径: WebGames/scripts/sh/<name>.sh
+# 架构定位: <组件角色定位>
+# 依赖与触发: 触发方: <本地 CLI / CI workflow> | 上游: <输入/配置> | 下游: <产物> | 运行时: Bash 4+
+# 职责说明: <1~3 行>——核心职责、关键契约、配置/输入来源与边界约定
+# 退出语义与设计依据: 退出码: 0=成功, 1=失败, 2=用法错误 | 设计依据: 脚本库工程化标准契约
+# ------------------------------------------------------------------------------
+# 用法示例:
 #   bash scripts/sh/<script>.sh <args...>
-# 依赖：<环境变量 / 外部命令（godot、python3）/ 前置脚本>
-# 退出码：0=成功；1=审查不通过/业务失败；2=用法错误
 # ==============================================================================
 set -uo pipefail
 ```
 
-PowerShell 用 `<# .SYNOPSIS / .DESCRIPTION / .EXAMPLE #>` 注释块（DESCRIPTION 内必须含「文件路径:」与「职责:」字段，并尽量补齐依赖/退出码/用法/触发方），Python 用 `#` 头注释块（同 bash 字段集，含 shebang 与 78 字符等宽分隔线），docstring 仅作模块级说明补充。
+PowerShell 使用 `<# ... #>` 标准头注释块并补齐 `Set-StrictMode -Version Latest` 与 `$ErrorActionPreference = 'Stop'`；Python 使用 `#` 六字段头块（紧随 shebang 后接模块 docstring）。所有脚本中的 `文件路径:` 必须与仓库物理相对路径严格一致。
 
 ## 三、错误处理与健壮性规范
 
@@ -79,11 +78,11 @@ PowerShell 用 `<# .SYNOPSIS / .DESCRIPTION / .EXAMPLE #>` 注释块（DESCRIPTI
 
 - `bash scripts/sh/test-run.sh` —— 单元测试一键运行（JSON 汇总到 `tests/reports/`）
 - `bash scripts/sh/check-gdscript.sh [--scope 收敛]` —— 全量 .gd 语法/解析门禁（`godot --check-only`）
-- `bash scripts/sh/audit-all.sh` —— 静态审查全家桶（配置 / 风格 / 硬编码 / 热路径 / 测试覆盖 / 死配置 / 密钥泄露 / 头注释契约 / 信道审计等 20 项静态门禁）
+- `bash scripts/sh/audit-all.sh` —— 静态审查全家桶（默认执行 `AUDIT_TASKS` 中 24 项静态门禁；配置 / 风格 / 硬编码 / 热路径 / 测试覆盖 / 死配置 / 密钥泄露 / 头注释契约 / 信道审计等）
 
 ## 五、文档库审查工作流（audit-docs）
 
-面向 `docs/` 全库（<!-- METRICS:BEGIN wg-docs-md-all -->**1096 份 md**<!-- METRICS:END wg-docs-md-all -->，含归档案卷；活跃案卷 <!-- METRICS:BEGIN wg-docs-md-active -->**206 份活跃 md**<!-- METRICS:END wg-docs-md-active -->，实时清单以 `--manifest` 为准）的四域静态审查：**命名**（文件/文件夹/序号族，模式声明在
+面向 `docs/` 全库（<!-- METRICS:BEGIN wg-docs-md-all -->**1104 份 md**<!-- METRICS:END wg-docs-md-all -->，含归档案卷；活跃案卷 <!-- METRICS:BEGIN wg-docs-md-active -->**214 份活跃 md**<!-- METRICS:END wg-docs-md-active -->，实时清单以 `--manifest` 为准）的四域静态审查：**命名**（文件/文件夹/序号族，模式声明在
 `scripts/config/docs_governance_rules.json` 的 `naming_rules`，由 `audit_docs.py --rules` 暴露为单一事实源；覆盖 `后端架构`/`前端架构`/`路线图`/`归档库`/`玩法汇总`/`模板`/`艺术工单需求表`/`audit`/`源码文档` 及 `docs/` 根稳定命名族）、**布局**（H1/围栏/表格列数/表前空行/行尾空白）、
 **链接**（file:/// 绝对路径、死链、锚点失效——含跨文件锚点索引与候选标题提示）、
 **图表**（mermaid 节点标签未引号特殊字符，渲染必败类），以及**短期施工区细则规范**（PHASE-TITLE-FORMAT 标题格式、PHASE-STAGE-STD 四段式核心结构、PHASE-CODE-SANITY 代码块健康度）。
@@ -110,7 +109,7 @@ bash scripts/sh/audit-docs.sh --self-test     # 引擎夹具自测（临时目�
 **基线棘轮**：基线按（规则 × 文件）计数记录已接受存量；门禁只阻断新增违规，实现
 「存量只许消化、不许增长」的增量约束。**Agent 行为契约**（改前/改中/改后 SOP 与禁止行为）
 见 `docs/README.md`；性能上引擎单趟装载 + 单趟审查（fix 模式跳过冗余预检），
-全库 <!-- METRICS:BEGIN wg-docs-md-all -->**1096 份 md**<!-- METRICS:END wg-docs-md-all -->亚秒级完成，`--time` 可复核。
+全库 <!-- METRICS:BEGIN wg-docs-md-all -->**1104 份 md**<!-- METRICS:END wg-docs-md-all -->亚秒级完成，`--time` 可复核。
 
 修复域仅限六类（mermaid 引号包裹 / file:/// 转相对链接 / 行尾空白 / `<br>` 统一 / 标题空格 / 表前空行）；
 改名、死链重定向、锚点改写等需内容决策的发现**只报不修**，由 Agent 依据 JSON 的
@@ -138,5 +137,5 @@ bash scripts/sh/audit-docs.sh --self-test     # 引擎夹具自测（临时目�
 
 `test-run.*`、`check-env.*`、`check-gdscript.*`、`check-mermaid.*`、`package-webgames.*` 等**有意不并入
 audit-all**：它们或存在「编译 → 测试 → 门禁」的顺序依赖，或属打包/前置校验用途。`audit-all` 的 audit 组
-仅承载 20 项**无顺序依赖的静态门禁**（bench/archive 亦须显式 `--group` 触发），以保并行调度语义不被破坏；
+仅承载 24 项**无顺序依赖的静态门禁**（bench/archive 亦须显式 `--group` 触发），以保并行调度语义不被破坏；
 CI 编排需要时请显式按序调用各脚本，勿将 check/test 直接并入 audit 组。

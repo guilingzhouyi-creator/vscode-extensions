@@ -32,6 +32,28 @@ UPPER_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 LOOP_RE = GD_LOOP_HEAD_RE
 
 
+def strip_gd_comment(line: str) -> str:
+    """引号感知剥离行内 GDScript 注释，防止字符串内 `#` 截断同行语法。"""
+    quote_char = ""
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and quote_char:
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if not quote_char:
+                quote_char = ch
+            elif quote_char == ch:
+                quote_char = ""
+            continue
+        if ch == "#" and not quote_char:
+            return line[:idx]
+    return line
+
+
 class GDFileCache:
     """全进程单趟 GDScript 文本与行切片内存缓存，消除跨节多趟重复读盘。"""
 

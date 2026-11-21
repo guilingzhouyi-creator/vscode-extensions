@@ -119,6 +119,12 @@
       "description": "禁止无实际业务价值的空包装类（类中仅 1-2 个单行透传方法且无任何数据转换、校验或拦截逻辑）",
       "fix_suggestion": "直接使用底层领域服务或将无意义中间包装类内联简化"
     },
+    "SIM-WRP-002": {
+      "level": "ERROR",
+      "name": "单函数无效嵌套与透传跳板阻断",
+      "description": "禁止无额外校验/转换/封装语义的单语句函数直接 1:1 透传转发至同类或跨类静态方法（Trampoline / Pass-through Wrapper）",
+      "fix_suggestion": "直接调用目标方法或内联消除冗余包装；若确属架构边界门面，须在函数上方标注 # facade: <理由>"
+    },
     "SIM-DED-001": {
       "level": "WARN",
       "name": "冗余代码与死代码消除",
@@ -141,6 +147,7 @@
         "ADV-TYP-003",
         "ADV-SIG-001",
         "SIM-WRP-001",
+        "SIM-WRP-002",
         "SIM-CMP-001"
       ],
       "benchmarks/": [
@@ -148,6 +155,7 @@
         "ADV-LAM-001",
         "ADV-TYP-003",
         "ADV-SIG-001",
+        "SIM-WRP-002",
         "SIM-CMP-001"
       ]
     },

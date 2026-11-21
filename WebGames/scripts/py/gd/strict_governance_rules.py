@@ -25,8 +25,14 @@ STRICT_HEADER_FIELDS = (
     "退出语义与设计依据:",
 )
 FORBIDDEN_JARGON_RE = re.compile(
-    r"(?:\bR-\d+\b|\bphase[\s_]*\d+\b|\bST\d+\b|\bp\d{2,3}\b|演进[\s_]*\d+|兜底|数据桩|双轨|洗脱|防投毒|速通|防伪|水化|脱水|回灌|施工|案卷|铁律|降维|底座|全链路|闭环)",
+    r"(?:\bR-\d+\b|\bphase[\s_]*\d+\b|\bST\d+\b|\bp\d{2,3}\b|演进[\s_]*\d+|"
+    r"《[^》]*v\d+》|"
+    r"兜底|数据桩|双轨|洗脱|防投毒|速通|防伪|水化|脱水|回灌|施工|案卷|铁律|降维|底座|全链路|闭环|"
+    r"极速|极致|工业级|神谕|完美|秒级关闭|秒级放行|迁正|历史包袱|红证|红线|凑合)",
     re.IGNORECASE,
+)
+COMMENT_SCAR_JARGON_RE = re.compile(
+    r"（\s*）|（\s*·|\bL[13]（|(?<![A-Za-z0-9_-])(?:M[1-9]|L9-[ab]|L10)\b"
 )
 PERCENTILE_ALLOW_RE = re.compile(r"^p(?:50|95|99)$", re.IGNORECASE)
 FOR_ITER_RE = re.compile(r"^\s*for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+")
@@ -160,7 +166,7 @@ def check_strict_class_and_docs(
     class_name_re: re.Pattern[str],
     func_re: re.Pattern[str],
 ) -> None:
-    """校验 class_name 与文件名 1:1 对齐，以及类与公开方法 ## 文档注释完整性 (STYLE-CLS-001 / STYLE-DOC-001)。"""
+    """校验 class_name 与文件名 1:1 对齐，以及类、公开方法与后端私有方法 ## 文档注释完整性 (STYLE-CLS-001 / STYLE-DOC-001)。"""
     expected_pascal = "".join(word.capitalize() for word in Path(path_name).stem.split("_") if word)
     found_class = False
     for idx, ln in enumerate(lines):
@@ -181,9 +187,11 @@ def check_strict_class_and_docs(
         m_fn = func_re.match(ln)
         if m_fn:
             fname = m_fn.group(1)
-            if not fname.startswith("_") and not has_preceding_doc_comment(lines, idx):
+            is_backend_private = rel.as_posix().startswith("backend/") and fname.startswith("_") and fname != "_init"
+            if (not fname.startswith("_") or is_backend_private) and not has_preceding_doc_comment(lines, idx):
+                scope_label = "私有方法" if is_backend_private else "公开方法"
                 violations.append(
-                    f"{rel}:{lineno}: 公开方法「{fname}」上方缺少 ## 文档注释 (STYLE-DOC-001)"
+                    f"{rel}:{lineno}: {scope_label}「{fname}」上方缺少 ## 文档注释 (STYLE-DOC-001)"
                 )
     if not found_class:
         violations.append(f"{rel}: 缺少 top-level class_name 声明 (STYLE-CLS-001)")
@@ -215,13 +223,20 @@ def check_forbidden_jargon(
     lines: list[str],
     violations: list[str],
 ) -> None:
-    """校验脚本中零残留过程术语与批次标签，豁免 p50/p95/p99 分位数标记 (STYLE-JRG-001)。"""
+    """校验脚本中零残留过程术语、夸大表达与注释伤疤，豁免 p50/p95/p99 分位数标记 (STYLE-JRG-001)。"""
     for idx, ln in enumerate(lines):
         lineno = idx + 1
         for hit in FORBIDDEN_JARGON_RE.findall(ln):
             if not PERCENTILE_ALLOW_RE.match(hit):
                 violations.append(
                     f"{rel}:{lineno}: 检测到未清理黑话或过程批次标签「{hit}」(STYLE-JRG-001)"
+                )
+        cmt_idx = ln.find("#")
+        if cmt_idx >= 0:
+            cmt_tail = ln[cmt_idx:]
+            for scar in COMMENT_SCAR_JARGON_RE.findall(cmt_tail):
+                violations.append(
+                    f"{rel}:{lineno}: 检测到残留注释空括号或批次伤疤「{scar}」(STYLE-JRG-001)"
                 )
 
 
