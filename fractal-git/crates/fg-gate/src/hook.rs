@@ -17,6 +17,7 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -27,6 +28,9 @@ use fg_core::models::{
 
 use crate::commit_guard::CommitMessageGuard;
 use crate::conflict_guard::ConflictGuard;
+use crate::diff_bounds::{
+    AdmissionSample, CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, SingleFile5dBounds,
+};
 
 /// Topological boundary tier at which a fractal hook intercepts staging transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,20 +140,28 @@ fn inspect_staged_file_hygiene(
             "FGT-GAT-001: Attempted to stage empty path entry".into(),
         ));
     }
+    let joined = match fg_core::safe_join(work_root, path) {
+        Ok(safe_path) => safe_path,
+        Err(jail_err) => {
+            return Ok(Some(format!(
+                "FGT-GAT-001: Path jail violation for '{path}': {jail_err}"
+            )));
+        }
+    };
     if !enforce_content {
         return Ok(None);
     }
-    let direct = Path::new(path);
-    let resolved = if direct.is_file() {
-        Some(direct.to_path_buf())
-    } else {
-        let joined = work_root.join(path);
-        joined.is_file().then_some(joined)
-    };
-    let Some(file_path) = resolved else {
+    if !joined.is_file() {
         return Ok(None);
-    };
-    let bytes = std::fs::read(&file_path)?;
+    }
+    if let (Ok(canon_root), Ok(canon_file)) = (work_root.canonicalize(), joined.canonicalize()) {
+        if !canon_file.starts_with(&canon_root) {
+            return Ok(Some(format!(
+                "FGT-GAT-001: Path '{path}' resolves outside worktree root"
+            )));
+        }
+    }
+    let bytes = std::fs::read(&joined)?;
     match ConflictGuard::assert_clean_content(path, &bytes) {
         Ok(()) => Ok(None),
         Err(FractalError::GateRejection { violations, .. }) => Ok(Some(violations.join("; "))),
@@ -251,9 +263,83 @@ impl FractalHook for ElevationPromotionGateHook {
 // Built-in Level 1 Hook: Two-Tier Differential Bounds & Admission Governance
 // -----------------------------------------------------------------------------
 
+/// Optional differential bounds snapshot attached to [`DiffBoundsGovernanceHook`].
+#[derive(Debug, Clone)]
+pub struct DiffBoundsHookInput {
+    /// Per-file `(path, bounds, has_del_witness)` entries to evaluate.
+    pub staged_files: Vec<(String, SingleFile5dBounds, bool)>,
+    /// Macro batch totals across the staged slice.
+    pub batch_totals: CommitBatchTotals,
+    /// Historical Jeffreys Beta(0.5, 0.5) admission samples.
+    pub recent_samples: Vec<AdmissionSample>,
+}
+
 /// Level 1 Hook: Enforces two-tier differential bounds and empirical turnover admission.
 #[derive(Debug, Default)]
-pub struct DiffBoundsGovernanceHook;
+pub struct DiffBoundsGovernanceHook {
+    input: Option<DiffBoundsHookInput>,
+}
+
+impl DiffBoundsGovernanceHook {
+    /// Creates a differential bounds hook with no precomputed bounds snapshot attached.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { input: None }
+    }
+
+    /// Creates a differential bounds hook configured to enforce `input` during evaluation.
+    #[must_use]
+    pub fn with_bounds_input(input: DiffBoundsHookInput) -> Self {
+        Self { input: Some(input) }
+    }
+
+    /// Evaluates precomputed differential bounds directly through [`DiffBoundsGovernor`].
+    #[must_use]
+    pub fn evaluate_bounds(
+        &self,
+        staged_files: &[(&str, SingleFile5dBounds, bool)],
+        batch_totals: &CommitBatchTotals,
+        recent_samples: &[AdmissionSample],
+    ) -> HookVerdict {
+        let verdict =
+            DiffBoundsGovernor::evaluate_with_witnesses(staged_files, batch_totals, recent_samples);
+        verdict_to_hook_verdict(&verdict)
+    }
+}
+
+/// Converts a [`DiffBoundsVerdict`] into a [`HookVerdict`].
+fn verdict_to_hook_verdict(verdict: &DiffBoundsVerdict) -> HookVerdict {
+    if verdict.is_admitted {
+        return HookVerdict::Pass;
+    }
+    let mut reason = String::from("FGT-GAT-001: ");
+    let mut first = true;
+    for single in &verdict.file_violations {
+        if !first {
+            reason.push_str("; ");
+        }
+        first = false;
+        let _ = write!(
+            reason,
+            "[{}] {} ({})",
+            single.rule_id, single.message, single.file_path
+        );
+    }
+    if let Some(ref batch) = verdict.batch_violation {
+        if !first {
+            reason.push_str("; ");
+        }
+        first = false;
+        let _ = write!(reason, "[{}] {}", batch.rule_id, batch.message);
+    }
+    if let Some(ref admission) = verdict.admission_violation {
+        if !first {
+            reason.push_str("; ");
+        }
+        let _ = write!(reason, "[{}] {}", admission.rule_id, admission.message);
+    }
+    HookVerdict::Block { reason }
+}
 
 impl FractalHook for DiffBoundsGovernanceHook {
     fn id(&self) -> &'static str {
@@ -265,10 +351,34 @@ impl FractalHook for DiffBoundsGovernanceHook {
     }
 
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
-        if ctx.staged_files.is_empty() {
+        if ctx.policy.enforcement_tier() == EnforcementTier::Native {
             return Ok(HookVerdict::Pass);
         }
-        Ok(HookVerdict::Pass)
+        let Some(ref bounds_input) = self.input else {
+            return Ok(HookVerdict::Pass);
+        };
+        if bounds_input.staged_files.is_empty() && ctx.staged_files.is_empty() {
+            return Ok(HookVerdict::Pass);
+        }
+        let mut borrowed = Vec::with_capacity(bounds_input.staged_files.len());
+        for (path, bounds, has_witness) in &bounds_input.staged_files {
+            if let Err(jail_err) = fg_core::validate_repo_relative_path(path) {
+                return Ok(format_path_jail_block(path, &jail_err));
+            }
+            borrowed.push((path.as_str(), *bounds, *has_witness));
+        }
+        Ok(self.evaluate_bounds(
+            &borrowed,
+            &bounds_input.batch_totals,
+            &bounds_input.recent_samples,
+        ))
+    }
+}
+
+/// Formats a path-jail rejection outside loop bodies to satisfy FGT-PRF-001.
+fn format_path_jail_block(path: &str, jail_err: &FractalError) -> HookVerdict {
+    HookVerdict::Block {
+        reason: format!("FGT-GAT-001: Path jail violation for '{path}': {jail_err}"),
     }
 }
 
@@ -325,6 +435,20 @@ impl FractalHook for TopologyFractalHook {
                     reason: format!("FGT-TOP-001: Topological promotion breach: {err}"),
                 }),
             }
+        } else if ctx.policy.enforcement_tier() == EnforcementTier::Strict {
+            if ctx.source_ref == ctx.target_ref
+                && ctx.source_ref.starts_with("refs/heads/")
+                && !ctx.source_ref.contains("..")
+            {
+                Ok(HookVerdict::Pass)
+            } else {
+                Ok(HookVerdict::Block {
+                    reason: format!(
+                        "FGT-TOP-001: Unparseable fractal ref under Strict enforcement (source='{}', target='{}')",
+                        ctx.source_ref, ctx.target_ref
+                    ),
+                })
+            }
         } else {
             Ok(HookVerdict::Pass)
         }
@@ -356,7 +480,7 @@ impl HookPipeline {
         let mut pipeline = Self::new();
         pipeline.register(Arc::new(HygieneConflictHook));
         pipeline.register(Arc::new(CommitGovernanceHook));
-        pipeline.register(Arc::new(DiffBoundsGovernanceHook));
+        pipeline.register(Arc::new(DiffBoundsGovernanceHook::new()));
         pipeline.register(Arc::new(crate::auto_audit_hook::AutoAuditHook::new(
             HookTier::SubToCard,
         )));
@@ -444,7 +568,7 @@ mod tests {
         let policy = TaxisPolicy::workspace_strict();
         let hook = HygieneConflictHook;
 
-        let staged_empty = vec![empty_file.to_string_lossy().to_string()];
+        let staged_empty = vec!["empty.rs".to_string()];
         let ctx_empty = HookContext {
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
@@ -454,30 +578,130 @@ mod tests {
             staged_files: &staged_empty,
             commit_message: None,
         };
-        let verdict_empty = hook.evaluate(&ctx_empty).unwrap();
+        let verdict_empty = hook.evaluate_in_worktree(&scratch, &ctx_empty).unwrap();
         assert!(!verdict_empty.is_passing());
         assert!(verdict_empty.block_reason().unwrap().contains("Zero-byte"));
 
-        let staged_conflict = vec![conflicted_file.to_string_lossy().to_string()];
+        let staged_conflict = vec!["conflict.rs".to_string()];
         let ctx_conflict = HookContext {
             staged_files: &staged_conflict,
             ..ctx_empty
         };
-        let verdict_conflict = hook.evaluate(&ctx_conflict).unwrap();
+        let verdict_conflict = hook.evaluate_in_worktree(&scratch, &ctx_conflict).unwrap();
         assert!(!verdict_conflict.is_passing());
         assert!(verdict_conflict
             .block_reason()
             .unwrap()
             .contains("FGT-GAT-001"));
 
-        let staged_clean = vec![clean_file.to_string_lossy().to_string()];
+        let staged_clean = vec!["clean.rs".to_string()];
         let ctx_clean = HookContext {
             staged_files: &staged_clean,
             ..ctx_empty
         };
-        let verdict_clean = hook.evaluate(&ctx_clean).unwrap();
+        let verdict_clean = hook.evaluate_in_worktree(&scratch, &ctx_clean).unwrap();
         assert_eq!(verdict_clean, HookVerdict::Pass);
 
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn test_hygiene_conflict_hook_rejects_traversal_and_outside_root_paths() {
+        let scratch =
+            std::env::temp_dir().join(format!("fg_hook_traversal_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
+        let policy = TaxisPolicy::workspace_strict();
+        let hook = HygieneConflictHook;
+
+        for bad_path in ["../escape.rs", "/etc/passwd", "a/../../secret.rs"] {
+            let staged = vec![bad_path.to_string()];
+            let ctx = HookContext {
+                tier: HookTier::SubToCard,
+                source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
+                target_ref: "refs/fractal/cell/c1/card/k1/main",
+                actor: &actor,
+                policy: &policy,
+                staged_files: &staged,
+                commit_message: None,
+            };
+            let verdict = hook.evaluate_in_worktree(&scratch, &ctx).unwrap();
+            assert!(!verdict.is_passing(), "must reject {bad_path}");
+            assert!(verdict.block_reason().unwrap().contains("Path jail"));
+        }
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn test_topology_fractal_hook_fails_closed_on_unparseable_refs_in_strict() {
+        let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
+        let strict_policy = TaxisPolicy::workspace_strict();
+        let native_policy = TaxisPolicy::git_native();
+        let hook = TopologyFractalHook::new(HookTier::SubToCard);
+
+        let ctx_bad_fractal = HookContext {
+            tier: HookTier::SubToCard,
+            source_ref: "refs/fractal/broken/path",
+            target_ref: "refs/fractal/cell/c1/main",
+            actor: &actor,
+            policy: &strict_policy,
+            staged_files: &[],
+            commit_message: None,
+        };
+        let verdict = hook.evaluate(&ctx_bad_fractal).unwrap();
+        assert!(!verdict.is_passing());
+        assert!(verdict.block_reason().unwrap().contains("FGT-TOP-001"));
+
+        let ctx_native = HookContext {
+            policy: &native_policy,
+            ..ctx_bad_fractal
+        };
+        assert_eq!(hook.evaluate(&ctx_native).unwrap(), HookVerdict::Pass);
+    }
+
+    #[test]
+    fn test_diff_bounds_governance_hook_enforces_bounds_when_provided() {
+        let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
+        let strict_policy = TaxisPolicy::workspace_strict();
+        let staged = vec!["src/existing.rs".to_string()];
+
+        let overflow_hook = DiffBoundsGovernanceHook::with_bounds_input(DiffBoundsHookInput {
+            staged_files: vec![(
+                "src/existing.rs".to_string(),
+                SingleFile5dBounds::new(false, 200, 0, 190.0, 0.0, 0.90, 0.90),
+                false,
+            )],
+            batch_totals: CommitBatchTotals::new(200, 0, 190.0, 0.0, 190.0),
+            recent_samples: Vec::new(),
+        });
+        let ctx = HookContext {
+            tier: HookTier::SubToCard,
+            source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
+            target_ref: "refs/fractal/cell/c1/card/k1/main",
+            actor: &actor,
+            policy: &strict_policy,
+            staged_files: &staged,
+            commit_message: None,
+        };
+        let blocked = overflow_hook.evaluate(&ctx).unwrap();
+        assert!(!blocked.is_passing());
+        assert!(blocked
+            .block_reason()
+            .unwrap()
+            .contains("BLOCK_FILE_ADD_OVERFLOW"));
+
+        let clean_hook = DiffBoundsGovernanceHook::with_bounds_input(DiffBoundsHookInput {
+            staged_files: vec![(
+                "src/existing.rs".to_string(),
+                SingleFile5dBounds::new(false, 25, 5, 22.0, 4.0, 0.88, 0.90),
+                false,
+            )],
+            batch_totals: CommitBatchTotals::new(25, 5, 22.0, 4.0, 25.2),
+            recent_samples: Vec::new(),
+        });
+        assert_eq!(clean_hook.evaluate(&ctx).unwrap(), HookVerdict::Pass);
     }
 }
