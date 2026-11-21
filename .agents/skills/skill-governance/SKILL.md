@@ -6,7 +6,7 @@ description: >-
 
 # skill-governance — Engineering Skill Architecture, JIT Disclosure & Mirror Parity
 
-Governs 4-part layout, frontmatter, JIT disclosure, and 100% plugin mirror parity across <!-- METRICS:BEGIN skill-count -->**28 项**<!-- METRICS:END skill-count --> skills (<!-- METRICS:BEGIN skill-doc-count -->**75 篇**<!-- METRICS:END skill-doc-count --> Markdown docs).
+Governs 4-part layout, frontmatter, JIT disclosure, and 100% plugin mirror parity across <!-- METRICS:BEGIN skill-count -->**29 项**<!-- METRICS:END skill-count --> skills (<!-- METRICS:BEGIN skill-doc-count -->**77 篇**<!-- METRICS:END skill-doc-count --> Markdown docs).
 
 <!-- SKILL-LINKS:BEGIN -->
 ## 联动技能
@@ -21,7 +21,7 @@ Governs 4-part layout, frontmatter, JIT disclosure, and 100% plugin mirror parit
 
 ## 1. Three-Layer Topology & Four-Part Layout
 
-The <!-- METRICS:BEGIN skill-count -->**28 项**<!-- METRICS:END skill-count --> skills partition orthogonally (Layer 3 never duplicates Layers 1–2):
+The <!-- METRICS:BEGIN skill-count -->**29 项**<!-- METRICS:END skill-count --> skills partition orthogonally (Layer 3 never duplicates Layers 1–2):
 
 | Layer | Scope | Boundary Contract (full roster in [docs/skill-catalog.md](../../../docs/skill-catalog.md)) |
 | :--- | :--- | :--- |

@@ -17,13 +17,13 @@ Linkage roles by domain: **Predecessor** (upstream entry/constraint), **Successo
 
 ## 2. Three-Layer Skill Topology
 
-Workspace carries `28` engineering skills across 3 orthogonal layers:
+Workspace carries `29` engineering skills across 3 orthogonal layers:
 
 | Layer | Scope | Skills |
 | :--- | :--- | :--- |
 | **Layer 1** Universal Methodology | Project-agnostic engineering craft, complexity budgets, falsification, debugging, caching, and statistical telemetry. | [`algorithmic-operator-engineering`](../.agents/skills/algorithmic-operator-engineering/SKILL.md), [`coding-craft`](../.agents/skills/coding-craft/SKILL.md), [`complexity-budget`](../.agents/skills/complexity-budget/SKILL.md), [`constraint-driven-development`](../.agents/skills/constraint-driven-development/SKILL.md), [`debugging-and-error-recovery`](../.agents/skills/debugging-and-error-recovery/SKILL.md), [`defensive-security-and-taint-safety`](../.agents/skills/defensive-security-and-taint-safety/SKILL.md), [`facade-discipline`](../.agents/skills/facade-discipline/SKILL.md), [`interaction-design-physics`](../.agents/skills/interaction-design-physics/SKILL.md), [`spec-driven-development`](../.agents/skills/spec-driven-development/SKILL.md), [`state-concurrency-and-crash-recovery`](../.agents/skills/state-concurrency-and-crash-recovery/SKILL.md), [`telemetry-statistical-modeling`](../.agents/skills/telemetry-statistical-modeling/SKILL.md), [`tiered-cache-and-wal-persistence`](../.agents/skills/tiered-cache-and-wal-persistence/SKILL.md) |
 | **Layer 2** Workspace Governance | Unified commit, gate, skill, rule-catalog, docs-archive, release, subagent, and test-benchmark invariants. | [`batch-commit`](../.agents/skills/batch-commit/SKILL.md), [`docs-archive-governance`](../.agents/skills/docs-archive-governance/SKILL.md), [`gate-governance`](../.agents/skills/gate-governance/SKILL.md), [`release-package-workflow`](../.agents/skills/release-package-workflow/SKILL.md), [`rule-catalog-governance`](../.agents/skills/rule-catalog-governance/SKILL.md), [`skill-governance`](../.agents/skills/skill-governance/SKILL.md), [`subagent-orchestration`](../.agents/skills/subagent-orchestration/SKILL.md), [`test-benchmark-engineering`](../.agents/skills/test-benchmark-engineering/SKILL.md) |
-| **Layer 3** Domain Adapters | Subsystem-specific rules and workflows for auto-refactor, fractal-git (Taxis), workspace-timing, WebGames, and Rust. | [`auto-refactor-dev`](../.agents/skills/auto-refactor-dev/SKILL.md), [`fractal-git-dev`](../.agents/skills/fractal-git-dev/SKILL.md), [`praxis-vfs-and-trajectory-learning`](../.agents/skills/praxis-vfs-and-trajectory-learning/SKILL.md), [`rust-engineering`](../.agents/skills/rust-engineering/SKILL.md), [`sparse-moe-and-ast-routing`](../.agents/skills/sparse-moe-and-ast-routing/SKILL.md), [`taxis-daemon-and-agent-control`](../.agents/skills/taxis-daemon-and-agent-control/SKILL.md), [`webgames-workflow`](../.agents/skills/webgames-workflow/SKILL.md), [`workspace-timing-dev`](../.agents/skills/workspace-timing-dev/SKILL.md) |
+| **Layer 3** Domain Adapters | Subsystem-specific rules and workflows for auto-refactor, fractal-git (Taxis), workspace-timing, WebGames, and Rust. | [`auto-refactor-dev`](../.agents/skills/auto-refactor-dev/SKILL.md), [`fractal-git-dev`](../.agents/skills/fractal-git-dev/SKILL.md), [`praxis-vfs-and-trajectory-learning`](../.agents/skills/praxis-vfs-and-trajectory-learning/SKILL.md), [`rust-engineering`](../.agents/skills/rust-engineering/SKILL.md), [`sparse-moe-and-ast-routing`](../.agents/skills/sparse-moe-and-ast-routing/SKILL.md), [`taxis-daemon-and-agent-control`](../.agents/skills/taxis-daemon-and-agent-control/SKILL.md), [`webgames-evolution-and-canary-ops`](../.agents/skills/webgames-evolution-and-canary-ops/SKILL.md), [`webgames-workflow`](../.agents/skills/webgames-workflow/SKILL.md), [`workspace-timing-dev`](../.agents/skills/workspace-timing-dev/SKILL.md) |
 
 ## 3. Domain Chains & Intent Scenarios
 
@@ -71,7 +71,7 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 
 ### Godot Game Engine (`WebGames`)
 
-- **Chain**: `webgames-workflow` -> `algorithmic-operator-engineering` -> `interaction-design-physics` -> `test-benchmark-engineering`
+- **Chain**: `webgames-workflow` -> `webgames-evolution-and-canary-ops` -> `algorithmic-operator-engineering` -> `interaction-design-physics` -> `test-benchmark-engineering`
 - **Supports**: `spec-driven-development`, `coding-craft`, `complexity-budget`, `state-concurrency-and-crash-recovery`, `debugging-and-error-recovery`, `constraint-driven-development`
 - **Archetype**: `game-engine`
 
@@ -81,6 +81,8 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 | Eliminate per-frame object allocation in gameplay loops | `webgames-workflow` + `algorithmic-operator-engineering` + `complexity-budget` |
 | GameConfig schema mismatches UI snapshot state | `webgames-workflow` + `debugging-and-error-recovery` + `coding-craft` |
 | Implement damped motion and power-law vignette curves | `webgames-workflow` + `interaction-design-physics` + `test-benchmark-engineering` |
+| Build progressive visual adapters or hybrid render bridge with seed oracle parity | `webgames-workflow` + `webgames-evolution-and-canary-ops` + `test-benchmark-engineering` |
+| Roll out dual-mode canary switches, chronicle DLC scrubbers or .kmod sandboxes | `webgames-evolution-and-canary-ops` + `state-concurrency-and-crash-recovery` + `constraint-driven-development` |
 
 ### Gate & Shell Infrastructure (`scripts / pre-commit / CI`)
 
@@ -126,8 +128,8 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 - **Purpose**: Drop algorithmic complexity via SoA inversion, LUTs, and single-pass fusion backed by byte-parity microbenchmarks.
 - **Description**: `【触发：bench/route/slow/jank/SoA/LUT/SWAR/SIMD】Apply 5-step SoA/LUT complexity reduction and differential parity verification on hot-loop bottlenecks.`
 - **Layer**: Universal Methodology
-- **Roles**: Fractal-Git Kernel (step 5); Auto-Refactor Engine (step 5); Godot Game Engine (step 2); VS Code Timing Extension (support)
-- **Predecessors**: `state-concurrency-and-crash-recovery`, `rust-engineering`, `webgames-workflow`
+- **Roles**: Fractal-Git Kernel (step 5); Auto-Refactor Engine (step 5); Godot Game Engine (step 3); VS Code Timing Extension (support)
+- **Predecessors**: `state-concurrency-and-crash-recovery`, `rust-engineering`, `webgames-evolution-and-canary-ops`
 - **Successors**: `test-benchmark-engineering`, `telemetry-statistical-modeling`, `interaction-design-physics`
 - **Parallel**: `coding-craft`, `complexity-budget`, `constraint-driven-development`, `debugging-and-error-recovery`
 - **Specialists**: 不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
@@ -278,7 +280,7 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 - **Purpose**: Eliminate nested borders, layout thrash, and premature IME submits via physical animation and dark-UI math.
 - **Description**: `【触发：style/design/jank/glitch/CSS/IME/dark/motion】Enforce dark lightness steps, single-border CSS, damped spring motion, power-law vignettes, and IME compose locks.`
 - **Layer**: Universal Methodology
-- **Roles**: VS Code Timing Extension (step 3); Godot Game Engine (step 3)
+- **Roles**: VS Code Timing Extension (step 3); Godot Game Engine (step 4)
 - **Predecessors**: `state-concurrency-and-crash-recovery`, `algorithmic-operator-engineering`
 - **Successors**: `test-benchmark-engineering`
 - **Parallel**: `coding-craft`, `complexity-budget`, `constraint-driven-development`, `debugging-and-error-recovery`
@@ -541,7 +543,7 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 - **Purpose**: Require reproducible failing tests before fixes, register new suites cleanly, and guard timing/latency ratchets.
 - **Description**: `【触发：test/bench/flaky/orphan/TDD/clock/seed/OnceLock】Enforce red-green TDD, deterministic clocks/seeds, suite-manifest closure, and monotonic benchmark ratchets.`
 - **Layer**: Workspace Governance
-- **Roles**: Fractal-Git Kernel (step 6); Auto-Refactor Engine (step 7); VS Code Timing Extension (step 4); Godot Game Engine (step 4); Gate & Shell Infrastructure (step 4); Parallel Delivery & Meta-Governance (support)
+- **Roles**: Fractal-Git Kernel (step 6); Auto-Refactor Engine (step 7); VS Code Timing Extension (step 4); Godot Game Engine (step 5); Gate & Shell Infrastructure (step 4); Parallel Delivery & Meta-Governance (support)
 - **Predecessors**: `algorithmic-operator-engineering`, `telemetry-statistical-modeling`, `interaction-design-physics`, `coding-craft`
 - **Successors**: `release-package-workflow`
 - **Parallel**: `constraint-driven-development`, `debugging-and-error-recovery`, `complexity-budget`, `spec-driven-development`
@@ -691,6 +693,28 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 - `node fractal-git/scripts/common/validate-git-parity.js --require-git --build-taxis --require-taxis`
 - `node scripts/common/validate-branch-governance.js`
 
+### webgames-evolution-and-canary-ops
+
+- **Purpose**: Scale WebGames from headless Stage 1 gameplay to stylized 3D/hybrid rendering and dual-mode chronicle/creator ecosystems without breaking determinism or save safety.
+- **Description**: `【触发：隔离/联调/验收/stage/dirty/Godot/JSON】Govern WebGames explicit-auth evolution, 4-stage visual adapters, dual-mode canary ops, chronicle DLC pipelines, and signed .kmod sandboxes.`
+- **Layer**: Domain Adapters
+- **Roles**: Godot Game Engine (step 2)
+- **Predecessors**: `webgames-workflow`
+- **Successors**: `algorithmic-operator-engineering`
+- **Parallel**: `coding-craft`, `complexity-budget`, `constraint-driven-development`, `debugging-and-error-recovery`
+- **Specialists**: 原型 `game-engine`：`wg-construct`、`wg-review`、`wg-refactor`、`wg-explore`
+
+**Typical Situations**:
+
+- Wire progressive visual adapters behind IVisualPresentationAdapter with Stage 1 seed parity (ADV-DEC-002, ADV-SIM-002)
+- Gate experimental live-ops rules and singleplayer save epochs behind fail-closed canary fallbacks (ADV-CAN-001)
+- Enforce declarative zero-script signatures on .kmod creator packages and scrub PII in ChronicleLoggerPipeline (ADV-MOD-001)
+
+**Verification**:
+
+- `python WebGames/scripts/py/audit_docs.py && python WebGames/scripts/py/audit_arch_static.py`
+- `pwsh -File WebGames/scripts/ps1/test-run.ps1 && pwsh -File WebGames/scripts/ps1/audit-all.ps1`
+
 ### webgames-workflow
 
 - **Purpose**: Keep Godot/GDScript domains decoupled from presentation nodes and free of per-frame heap allocations.
@@ -698,8 +722,8 @@ Workspace carries `28` engineering skills across 3 orthogonal layers:
 - **Layer**: Domain Adapters
 - **Roles**: Godot Game Engine (entry)
 - **Predecessors**: — (domain entry)
-- **Successors**: `algorithmic-operator-engineering`
-- **Parallel**: `coding-craft`, `complexity-budget`, `constraint-driven-development`, `debugging-and-error-recovery`
+- **Successors**: `webgames-evolution-and-canary-ops`
+- **Parallel**: `algorithmic-operator-engineering`, `coding-craft`, `complexity-budget`, `constraint-driven-development`
 - **Specialists**: 原型 `game-engine`：`wg-construct`、`wg-review`、`wg-refactor`、`wg-explore`
 
 **Typical Situations**:

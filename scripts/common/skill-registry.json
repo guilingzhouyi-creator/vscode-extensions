@@ -225,6 +225,7 @@
       "archetype": "game-engine",
       "chain": [
         "webgames-workflow",
+        "webgames-evolution-and-canary-ops",
         "algorithmic-operator-engineering",
         "interaction-design-physics",
         "test-benchmark-engineering"
@@ -257,6 +258,16 @@
           "intent": "Implement damped motion and power-law vignette curves",
           "posture": "construct",
           "skills": ["webgames-workflow", "interaction-design-physics", "test-benchmark-engineering"]
+        },
+        {
+          "intent": "Build progressive visual adapters or hybrid render bridge with seed oracle parity",
+          "posture": "construct",
+          "skills": ["webgames-workflow", "webgames-evolution-and-canary-ops", "test-benchmark-engineering"]
+        },
+        {
+          "intent": "Roll out dual-mode canary switches, chronicle DLC scrubbers or .kmod sandboxes",
+          "posture": "review",
+          "skills": ["webgames-evolution-and-canary-ops", "state-concurrency-and-crash-recovery", "constraint-driven-development"]
         }
       ]
     },
@@ -766,6 +777,21 @@
       "verification": [
         "cd auto-refactor && npm test",
         "cd workspace-timing && npm run test:fast"
+      ]
+    },
+    "webgames-evolution-and-canary-ops": {
+      "layer": "domain-adapter",
+      "pitch": "Govern WebGames explicit-auth evolution, 4-stage visual adapters, dual-mode canary ops, chronicle DLC pipelines, and signed .kmod sandboxes.",
+      "purpose": "Scale WebGames from headless Stage 1 gameplay to stylized 3D/hybrid rendering and dual-mode chronicle/creator ecosystems without breaking determinism or save safety.",
+      "triggers": ["隔离", "联调", "验收", "stage", "dirty", "Godot", "JSON"],
+      "situations": [
+        "Wire progressive visual adapters behind IVisualPresentationAdapter with Stage 1 seed parity (ADV-DEC-002, ADV-SIM-002)",
+        "Gate experimental live-ops rules and singleplayer save epochs behind fail-closed canary fallbacks (ADV-CAN-001)",
+        "Enforce declarative zero-script signatures on .kmod creator packages and scrub PII in ChronicleLoggerPipeline (ADV-MOD-001)"
+      ],
+      "verification": [
+        "python WebGames/scripts/py/audit_docs.py && python WebGames/scripts/py/audit_arch_static.py",
+        "pwsh -File WebGames/scripts/ps1/test-run.ps1 && pwsh -File WebGames/scripts/ps1/audit-all.ps1"
       ]
     },
     "webgames-workflow": {

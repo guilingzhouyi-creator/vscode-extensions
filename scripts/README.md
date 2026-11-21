@@ -146,6 +146,9 @@
 | `common/lib/fast-staged-checks.js` | 单遍文件物理卫生（EOL/BOM/缩进/空洞）与双轨 ELOC/LOC/POR 体积检查原语 | `gate-fast-staged.js` |
 | `common/lib/staged-slice-metrics.js` | TypeScript 编译器解析、McCabe 圈复杂度、嵌套深度与噪声稀释度量原语 | `staged-slice-analyzers.js` |
 | `common/lib/staged-slice-analyzers.js` | 函数可见性与爆炸半径分类、标识符命名校验及每函数/文件切片违规评估 | `validate-staged-slice.js` |
+| `common/lib/staged-diff-input.js` | 固定差分基准和属性来源，按 Git 对象 ID 批量加载暂存门禁使用的内容 | `gate-differential-bounds.js` |
+
+暂存差分门禁要求 Git 2.43 或更新版本。它使用固定基准提交的 `.gitattributes` 生成补丁，暂存的属性变更提交后才会用于后续差分。首次提交以空树为基准。仓库本地 `info/attributes` 及 Git 配置仍可影响补丁生成。
 
 ### 文档规模数字的渲染约定
 

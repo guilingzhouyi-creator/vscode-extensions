@@ -1,7 +1,7 @@
 {
   "schema": "webgames-rules-catalog/v1",
   "generatedAt": "2026-10-17T14:47:32.215Z",
-  "totalRules": 50,
+  "totalRules": 54,
   "rules": [
     {
       "id": "ADV-BND-001",
@@ -11,6 +11,15 @@
       "summary": "Inside backend/domains one sub-domain must not read or write another sub-domain's underscore-prefixed members or call its private methods. Such access bypasses the anti-corruption seam, so a refactor in one domain silently breaks another; interaction must go through public contract methods, DTO payloads or EventBus events.",
       "sourceRef": "WebGames/scripts/config/code_governance_rules.json",
       "enforced": true
+    },
+    {
+      "id": "ADV-CAN-001",
+      "family": "ADV",
+      "severity": "error",
+      "title": "Dual-mode canary circuit breaker and immutable snapshot envelope",
+      "summary": "Any canary feature flag, remote live-ops rule or hybrid render bridge must route through a fail-closed capability gate that reverts to the locked stable baseline on timeout, hash mismatch or error spike. Singleplayer saves must write a verified immutable shadow backup before cross-epoch migration.",
+      "sourceRef": "WebGames/docs/路线图/02_长期演进区/演进_06_双模灰度运营编年史萃取与创作者收编闭环/阶段1_双模灰度分流与单机安全快照契约设计.md",
+      "enforced": false
     },
     {
       "id": "ADV-CFG-001",
@@ -38,6 +47,15 @@
       "summary": "A pure domain model or solver must extend RefCounted or Object; extending Node, Node2D, Control or any other scene-tree type couples domain logic to render-tree lifetime and blocks headless testing. Presentation interaction must travel through EventBus broadcasts or DTO arguments.",
       "sourceRef": "WebGames/scripts/config/code_governance_rules.json",
       "enforced": true
+    },
+    {
+      "id": "ADV-DEC-002",
+      "family": "ADV",
+      "severity": "error",
+      "title": "Unidirectional visual presentation adapter contract",
+      "summary": "All progressive presentation tiers and external hybrid render bridges must consume read-only incremental world snapshots exclusively through IVisualPresentationAdapter and never mutate authoritative simulation state from view callbacks or render loops. Switching adapters must preserve running world determinism.",
+      "sourceRef": "WebGames/docs/路线图/02_长期演进区/演进_05_四阶渐进表现适配与可插拔混合渲染桥架构/阶段1_表现适配契约与无头增量快照边界设计.md",
+      "enforced": false
     },
     {
       "id": "ADV-EVT-001",
@@ -83,6 +101,15 @@
       "summary": "In GDScript 4 a lambda captures built-in typed locals by value and captured objects can form reference cycles, so assigning to a captured primitive inside the closure never updates the outer variable. Mutable state must travel through a Callable or a RefCounted holder object.",
       "sourceRef": "WebGames/scripts/config/code_governance_rules.json",
       "enforced": true
+    },
+    {
+      "id": "ADV-MOD-001",
+      "family": "ADV",
+      "severity": "error",
+      "title": "Declarative zero-script .kmod sandbox and attribution manifest",
+      "summary": "Community .kmod packages promoted to multiplayer custom rooms or official curated DLC pipelines may declare GameConfig deltas, whitelisted localization and budgeted shader assets, and must forbid arbitrary executable code hooks, path traversal or unverified signatures. Attribution scoring must reject empty zero-interaction matches.",
+      "sourceRef": "WebGames/docs/路线图/02_长期演进区/演进_06_双模灰度运营编年史萃取与创作者收编闭环/阶段3_创作者签名存证与联机分红隔离沙箱治理.md",
+      "enforced": false
     },
     {
       "id": "ADV-NAM-001",
@@ -155,6 +182,15 @@
       "summary": "Arguments passed to emit_signal() or signal.emit() must match the signal declaration in count and type, and a bare null must not be emitted into a typed parameter. A mismatch crashes or silently corrupts the receiving side.",
       "sourceRef": "WebGames/scripts/config/code_governance_rules.json",
       "enforced": true
+    },
+    {
+      "id": "ADV-SIM-002",
+      "family": "ADV",
+      "severity": "error",
+      "title": "Cross-presentation deterministic oracle parity and chronicle scrubbing",
+      "summary": "Under a fixed random seed and ActionIntent sequence, all progressive presentation tiers and chronicle DLC exports extracted from multiplayer matches must match the headless Stage 1 golden state-hash oracle with zero divergence and zero retained PII.",
+      "sourceRef": "WebGames/docs/路线图/02_长期演进区/演进_05_四阶渐进表现适配与可插拔混合渲染桥架构/阶段4_同种子跨表现对拍与双Tick性能验收矩阵.md",
+      "enforced": false
     },
     {
       "id": "ADV-TYP-001",
