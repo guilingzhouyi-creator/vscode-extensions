@@ -251,7 +251,13 @@ fn handle_worktree_add(ctx: &CliContext) {
     }
 
     let started_at = Instant::now();
-    let destination = PathBuf::from(target_path);
+    let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
+    let normalized_target = target_path.replace('\\', "/");
+    if let Err(err) = fg_core::validate_repo_relative_path(&normalized_target) {
+        reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"));
+    }
+    let destination = fg_core::safe_join(&work_root, &normalized_target)
+        .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
     if let Err(create_err) = std::fs::create_dir_all(&destination) {
         fail_io(
             format!("create worktree directory '{}'", destination.display()),
@@ -270,9 +276,9 @@ fn handle_worktree_add(ctx: &CliContext) {
         );
     let creation_latency_us = started_at.elapsed().as_micros() as u64;
     let mut record = if projection.is_full {
-        WorktreeRecord::full(destination.display().to_string())
+        WorktreeRecord::full(normalized_target.clone())
     } else {
-        WorktreeRecord::sparse(destination.display().to_string(), projection.scopes.clone())
+        WorktreeRecord::sparse(normalized_target.clone(), projection.scopes.clone())
     };
     record.mode = to_container_mode(mode);
     record.tier = WorktreeTier::Hot;
@@ -327,7 +333,8 @@ fn materialize_projection(destination: &Path, projection: &ScopeProjection) -> u
         if cleaned.is_empty() {
             continue;
         }
-        let envelope = destination.join(cleaned.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let envelope = fg_core::safe_join(destination, &cleaned)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
         let result = if scope.ends_with('/') {
             std::fs::create_dir_all(&envelope)
         } else {
@@ -391,8 +398,10 @@ fn materialize_worktree_files(
                                     continue;
                                 }
                             }
-                            let dst_file = destination
-                                .join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                            let dst_file = fg_core::safe_join(destination, rel_path)
+                                .unwrap_or_else(|err| {
+                                    reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"))
+                                });
                             if let Some(parent) = dst_file.parent() {
                                 let _ = std::fs::create_dir_all(parent);
                             }
@@ -422,8 +431,10 @@ fn materialize_worktree_files(
     let index_file = git_dir.join("index");
     if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
         for e in git_index.entries() {
-            if work_root.join(&e.path).is_file() {
-                tracked_paths.insert(e.path.clone());
+            if let Ok(src) = fg_core::safe_join(&work_root, &e.path) {
+                if src.is_file() {
+                    tracked_paths.insert(e.path.clone());
+                }
             }
         }
     }
@@ -431,8 +442,10 @@ fn materialize_worktree_files(
     let container_path = fg_native::container_path(git_dir);
     if let Ok(doc) = RepoDocument::load(&container_path) {
         for e in doc.indx.entries() {
-            if work_root.join(&e.path).is_file() {
-                tracked_paths.insert(e.path.clone());
+            if let Ok(src) = fg_core::safe_join(&work_root, &e.path) {
+                if src.is_file() {
+                    tracked_paths.insert(e.path.clone());
+                }
             }
         }
     }
@@ -450,8 +463,10 @@ fn materialize_worktree_files(
             }
         }
 
-        let src_file = work_root.join(rel_path);
-        let dst_file = destination.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let src_file = fg_core::safe_join(&work_root, rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        let dst_file = fg_core::safe_join(destination, rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
 
         if let Ok(_kind) = fg_storage::reflink::clone_file_cow(&src_file, &dst_file) {
             materialized_count += 1;

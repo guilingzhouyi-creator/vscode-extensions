@@ -162,18 +162,67 @@ fn record_fetched_tracking_refs(
     target_url: &str,
     discovered_refs: &[(String, Oid)],
 ) -> Vec<(String, String, &'static str)> {
-    let remotes_dir = git_dir.join("refs/remotes").join(remote_target);
-    let _ = std::fs::create_dir_all(&remotes_dir);
+    let remote_ref_prefix = format!("refs/remotes/{remote_target}");
+    if remote_target.is_empty()
+        || remote_target.contains('/')
+        || fg_topology::refs::validate_ref_name(&remote_ref_prefix).is_err()
+    {
+        super::common::reject(
+            fractal_git::constants::cli::CliTag::ERROR,
+            format!("invalid remote name '{remote_target}'"),
+        );
+    }
+    let remotes_dir = fg_core::safe_join(git_dir, &remote_ref_prefix).unwrap_or_else(|err| {
+        super::common::reject(
+            fractal_git::constants::cli::CliTag::ERROR,
+            format!("unsafe remote tracking directory '{remote_target}': {err}"),
+        )
+    });
+    if let Err(io_err) = std::fs::create_dir_all(&remotes_dir) {
+        super::common::fail_io(
+            format!(
+                "create remote tracking directory '{}'",
+                remotes_dir.display()
+            ),
+            io_err,
+        );
+    }
     let mut fetch_head_lines = Vec::new();
     let mut report_refs = Vec::new();
 
     for (branch, oid) in discovered_refs {
-        let tracking_ref_file = remotes_dir.join(branch);
+        let full_tracking_ref = format!("{remote_ref_prefix}/{branch}");
+        if let Err(err) = fg_topology::refs::validate_ref_name(&full_tracking_ref) {
+            super::common::reject(
+                fractal_git::constants::cli::CliTag::ERROR,
+                format!("unsafe remote branch ref '{full_tracking_ref}': {err}"),
+            );
+        }
+        let tracking_ref_file =
+            fg_core::safe_join(git_dir, &full_tracking_ref).unwrap_or_else(|err| {
+                super::common::reject(
+                    fractal_git::constants::cli::CliTag::ERROR,
+                    format!("unsafe tracking ref path '{full_tracking_ref}': {err}"),
+                )
+            });
+        if let Some(parent) = tracking_ref_file.parent() {
+            if let Err(io_err) = std::fs::create_dir_all(parent) {
+                super::common::fail_io(
+                    format!("create tracking ref directory '{}'", parent.display()),
+                    io_err,
+                );
+            }
+        }
         let was_old = std::fs::read_to_string(&tracking_ref_file)
             .ok()
             .and_then(|s| Oid::from_hex(s.trim()).ok());
 
-        let _ = std::fs::write(&tracking_ref_file, format!("{}\n", oid.to_hex()));
+        if let Err(io_err) = std::fs::write(&tracking_ref_file, format!("{}\n", oid.to_hex())) {
+            super::common::fail_io(
+                format!("write tracking ref '{}'", tracking_ref_file.display()),
+                io_err,
+            );
+        }
         fetch_head_lines.push(format!(
             "{}\t\tbranch '{branch}' of {target_url}\n",
             oid.to_hex()
@@ -187,7 +236,9 @@ fn record_fetched_tracking_refs(
         report_refs.push((branch.clone(), oid.to_hex(), status_desc));
     }
 
-    let _ = std::fs::write(git_dir.join("FETCH_HEAD"), fetch_head_lines.join(""));
+    if let Err(io_err) = std::fs::write(git_dir.join("FETCH_HEAD"), fetch_head_lines.join("")) {
+        super::common::fail_io("write FETCH_HEAD", io_err);
+    }
     report_refs
 }
 

@@ -286,11 +286,28 @@ fn handle_merge_abort(view: &RepoView) {
         );
     }
 
+    let current_files = match view.effective_head_commit() {
+        Ok(Some((_, head_commit))) => match flatten_commit_tree(view, &head_commit) {
+            Ok(files) => files,
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!(
+                    "cannot read HEAD tree {} during merge --abort: {err}",
+                    head_commit.to_hex()
+                ),
+            ),
+        },
+        Ok(None) => BTreeMap::new(),
+        Err(err) => reject(
+            CliTag::ERROR,
+            format!("cannot resolve HEAD during merge --abort: {err}"),
+        ),
+    };
+
     let _ = fs::remove_file(&merge_head_file);
     let _ = fs::remove_file(view.git_dir().join("MERGE_MSG"));
 
-    if let Ok(Some((_, head_commit))) = view.effective_head_commit() {
-        let current_files = flatten_commit_tree(view, &head_commit).unwrap_or_default();
+    if !current_files.is_empty() {
         let index_entries = materialize_files(view, &current_files);
         update_dirc_index(view.git_dir(), &index_entries);
     }
@@ -343,12 +360,17 @@ fn execute_fast_forward(
         Err(err) => reject(CliTag::ERROR, err),
     };
 
-    let current_files = view
-        .effective_head_commit()
-        .ok()
-        .flatten()
-        .and_then(|(_, oid)| flatten_commit_tree(view, &oid).ok())
-        .unwrap_or_default();
+    let current_files = match view.effective_head_commit() {
+        Ok(Some((_, oid))) => match flatten_commit_tree(view, &oid) {
+            Ok(files) => files,
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!("cannot read current HEAD tree {}: {err}", oid.to_hex()),
+            ),
+        },
+        Ok(None) => BTreeMap::new(),
+        Err(err) => reject(CliTag::ERROR, format!("cannot resolve HEAD commit: {err}")),
+    };
 
     let mut new_files = BTreeMap::new();
     if let Err(diff_err) = flatten_tree_for_diff(view, &theirs_tree, "", &mut new_files) {
@@ -755,6 +777,13 @@ fn finish_conflicted_merge(
         });
     }
 
+    // Preflight all conflict target paths before writing conflict markers or mutating the index.
+    for conflict in conflicts {
+        if let Err(err) = fg_core::safe_join(c_ctx.view.work_root(), &conflict.path) {
+            reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"));
+        }
+    }
+
     // 2. Stage conflicting files with stage 1, 2, 3 and write conflict markers
     for conflict in conflicts {
         println!("Auto-merging {}", conflict.path);
@@ -785,11 +814,19 @@ fn finish_conflicted_merge(
             ),
         );
 
-        let target_path = c_ctx.view.work_root().join(&conflict.path);
+        let target_path = fg_core::safe_join(c_ctx.view.work_root(), &conflict.path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
         if let Some(parent) = target_path.parent() {
-            let _ = fs::create_dir_all(parent);
+            if let Err(err) = fs::create_dir_all(parent) {
+                fail_io(
+                    format!("create conflict parent directory '{}'", parent.display()),
+                    err,
+                );
+            }
         }
-        let _ = fs::write(target_path, marker_bytes);
+        if let Err(err) = fs::write(&target_path, marker_bytes) {
+            fail_io(format!("write conflict markers '{}'", conflict.path), err);
+        }
     }
 
     let agent_slices = build_agent_conflict_slices(conflicts, c_ctx);

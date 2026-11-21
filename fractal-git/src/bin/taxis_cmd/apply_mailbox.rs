@@ -26,7 +26,10 @@ use fg_topology::{DiskRefStore, HeadState};
 use fractal_git::LooseOdb;
 use serde::{Deserialize, Serialize};
 
-use super::apply::{execute_apply, parse_unified_diff, ApplyOptions};
+use super::apply::{
+    execute_apply, parse_unified_diff, preflight_patch_paths, preflight_raw_patch_headers,
+    ApplyOptions,
+};
 use super::common::{fail_fatal, CliContext};
 use super::repo_view::RepoView;
 
@@ -263,6 +266,22 @@ fn run_patch_loop(view: &RepoView, session: &mut AmSessionState, state_file: &Pa
             }
         };
 
+        if let Err(path_err) = preflight_raw_patch_headers(
+            view.work_root(),
+            &patch.patch_bytes,
+            apply_opts.strip_leading,
+            file_patches.is_empty(),
+        )
+        .and_then(|()| preflight_patch_paths(view.work_root(), &file_patches))
+        {
+            fail_and_save_am_state(
+                session,
+                state_file,
+                format!("Patch path confinement rejected: {path_err}"),
+            );
+            return;
+        }
+
         if let Err(apply_err) = execute_apply(view, &file_patches, &apply_opts) {
             fail_and_save_am_state(
                 session,
@@ -300,7 +319,12 @@ fn commit_applied_patch(view: &RepoView, session: &AmSessionState, patch: &Parse
         if entry.stage != IndexStage::Normal {
             fail_fatal("cannot commit with unmerged conflict slots");
         }
-        let _ = mem_tree.stage_oid(&entry.path, entry.mode, entry.oid);
+        if let Err(err) = fg_core::validate_repo_relative_path(&entry.path) {
+            fail_fatal(format!("unsafe index path '{}': {err}", entry.path));
+        }
+        if let Err(err) = mem_tree.stage_oid(&entry.path, entry.mode, entry.oid) {
+            fail_fatal(format!("stage index entry '{}': {err}", entry.path));
+        }
     }
 
     let odb = LooseOdb::new(view.git_dir());
@@ -369,13 +393,15 @@ fn abort_am_session(view: &RepoView, state_file: &Path) {
     if let Ok(orig_oid) = Oid::from_hex(&session.original_head) {
         let ref_store = DiskRefStore::new(view.git_dir());
         if let Some(ref_name) = &session.target_ref {
+            if let Err(err) = fg_topology::refs::validate_ref_name(ref_name) {
+                fail_fatal(format!("invalid saved am target_ref '{ref_name}': {err}"));
+            }
             let prev = ref_store.get_ref(ref_name).ok().flatten();
-            let _ = ref_store.update_ref(ref_name, &orig_oid, prev.as_ref());
-        } else {
-            let _ = fs::write(
-                view.git_dir().join("HEAD"),
-                format!("{}\n", orig_oid.to_hex()),
-            );
+            if let Err(err) = ref_store.update_ref(ref_name, &orig_oid, prev.as_ref()) {
+                fail_fatal(format!("restore ref '{ref_name}' during am --abort: {err}"));
+            }
+        } else if let Err(err) = ref_store.update_head_detached(&orig_oid) {
+            fail_fatal(format!("restore HEAD during am --abort: {err}"));
         }
     }
 
