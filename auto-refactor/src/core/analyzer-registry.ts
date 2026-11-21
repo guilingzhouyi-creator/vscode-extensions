@@ -297,7 +297,12 @@ function resolveCustomAnalyzers(
     const customAnalyzers = config.customAnalyzers;
     if (!customAnalyzers) return;
     for (const customDecl of customAnalyzers) {
-        if (customDecl.enabled === false || seen.has(customDecl.name)) continue;
+        if (
+            customDecl.enabled === false ||
+            config.analyzers?.[customDecl.name]?.enabled === false ||
+            seen.has(customDecl.name)
+        )
+            continue;
         if (
             !customDecl.signals ||
             !Array.isArray(customDecl.signals) ||

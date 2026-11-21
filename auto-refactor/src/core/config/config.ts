@@ -12,10 +12,10 @@
  *   CLI overrides, custom analyzers, and deep-merged options; apply scale and maturity
  *   tuning; cascade comment/security levels and literal-classification rules; and apply the
  *   `--analyzers` allow-list.
- * Exit Semantics & Design Rationale: A missing config file is ignored silently, while an
- *   unreadable or malformed existing file warns and falls back to defaults instead of
- *   throwing, so CI never dies on a broken config; precedence is defaults < file < CLI,
- *   unlisted analyzers become disabled only for an explicit allow-list, and setting
+ * Exit Semantics & Design Rationale: Missing or invalid explicit config files fail the scan.
+ *   Invalid auto-discovered files warn and fall back to defaults.
+ *   Precedence is defaults < file < CLI.
+ *   Unlisted analyzers become disabled only for an explicit allow-list, and setting
  *   `securityLevel` to `off` disables the security and secrets analyzers.
  */
 import * as fs from 'fs';
@@ -78,6 +78,7 @@ import {
     resolveScalar,
     resolveFlag,
 } from './config-cascades';
+import { defaultPluginPackRegistry } from '../plugins/plugin-pack-registry';
 import type { ConfigOverrides } from './config-tuning';
 
 // Compatibility surface: callers historically imported ConfigOverrides from this module.
@@ -438,17 +439,25 @@ function loadConfigFile(
     let baseDir = root;
     const isDifferentRoot = path.resolve(root) !== path.resolve(process.cwd());
     const candidates = [
-        configFile,
         path.join(root, CONFIG_FILE_NAME),
         !isDifferentRoot ? path.join(process.cwd(), CONFIG_FILE_NAME) : undefined,
     ].filter(Boolean) as string[];
 
-    const existingFile = findFirstExistingCandidate(candidates);
+    const existingFile = configFile ?? findFirstExistingCandidate(candidates);
     if (existingFile) {
         try {
-            fileCfg = JSON.parse(readTextFile(existingFile));
+            const parsed: unknown = JSON.parse(readTextFile(existingFile));
+            if (!isPlainObject(parsed)) {
+                throw new Error('Expected a JSON object');
+            }
+            fileCfg = parsed;
             baseDir = path.dirname(path.resolve(existingFile));
         } catch (readError) {
+            if (configFile !== undefined) {
+                throw new Error(`Cannot load explicit config file: ${configFile}`, {
+                    cause: readError,
+                });
+            }
             console.warn(
                 `[auto-refactor] config file exists but is invalid/unreadable, falling back to defaults: ${existingFile} ` +
                     `(${readError instanceof Error ? readError.message : String(readError)})`,
@@ -533,11 +542,13 @@ function assembleDomainOptions(
  *
  * @param analyzers - Declared analyzers map.
  * @param allowList - Optional list of analyzer names to enable.
+ * @param customAnalyzers - External analyzer declarations eligible for selection.
  * @returns Filtered analyzer declarations.
  */
 function applyCliAnalyzersFilter(
     analyzers: Record<string, AnalyzerDeclaration>,
     allowList?: unknown,
+    customAnalyzers: readonly CustomAnalyzerDeclaration[] = [],
 ): Record<string, AnalyzerDeclaration> {
     if (!allowList) return analyzers;
     let items: string[];
@@ -560,8 +571,14 @@ function applyCliAnalyzersFilter(
     for (const [name, decl] of Object.entries(analyzers)) {
         next[name] = { ...decl, enabled: set.has(name) };
     }
+    for (const { name } of customAnalyzers) {
+        if (!Object.hasOwn(next, name)) next[name] = { enabled: set.has(name) };
+    }
+    for (const { id } of defaultPluginPackRegistry.listAnalyzerDescriptors()) {
+        if (!Object.hasOwn(next, id)) next[id] = { enabled: set.has(id) };
+    }
     for (const name of set) {
-        if (!next[name]) next[name] = { enabled: true };
+        if (!Object.hasOwn(next, name)) throw new Error(`Unknown analyzer: ${name}`);
     }
     return next;
 }
@@ -662,7 +679,7 @@ export function resolveConfig(overrides: ConfigOverrides = {}): ScanConfig {
         baseDir,
         include: overrides.include || fileCfg.include || base.include,
         exclude: overrides.exclude || fileCfg.exclude || base.exclude,
-        analyzers: applyCliAnalyzersFilter(analyzers, overrides.analyzers),
+        analyzers: applyCliAnalyzersFilter(analyzers, overrides.analyzers, customAnalyzers),
         customAnalyzers,
         thresholds: tunedThresholds,
         commentLevel,

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
     defaultPluginPackRegistry,
     registerPluginPack,
@@ -9,14 +9,10 @@ import {
 import { resolveAnalyzers } from '../../../src/core/analyzer-registry';
 import { resolveConfig } from '../../../src/core/config/config';
 import { defaultTriggerCatalog } from '../../../src/core/scanner/trigger-catalog';
-import { registerAdapter } from '../../../src/core/ast/adapters';
+import { adapterFor } from '../../../src/core/ast/adapters';
+import { defaultLanguageRegistry } from '../../../src/core/ast/language-registry';
 import { NodeKind, type LanguageAdapter } from '../../../src/core/ast/multilang';
 import type { Analyzer, AnalyzerContext, Issue } from '../../../src/core/types';
-
-vi.mock('../../../src/core/ast/adapters', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('../../../src/core/ast/adapters')>();
-    return { ...actual, registerAdapter: vi.fn(actual.registerAdapter) };
-});
 
 function makeAdapter(id = 'test-ts-adapter', extensions = ['.ts']): LanguageAdapter {
     return {
@@ -67,7 +63,6 @@ function makeDesc(
 describe('PluginPackRegistry and declarative analyzer resolution', () => {
     afterEach(() => {
         defaultPluginPackRegistry.clear();
-        vi.clearAllMocks();
     });
 
     it('registers pack, orders topologically after hygiene, merges options, and executes', () => {
@@ -169,6 +164,11 @@ describe('PluginPackRegistry and declarative analyzer resolution', () => {
         ).map((entry) => entry.name);
         expect(overriddenNames).not.toContain('pack-auto-on');
         expect(overriddenNames).toContain('pack-opt-in');
+
+        const selected = resolveConfig({ root: process.cwd(), analyzers: ['pack-opt-in'] });
+        expect(resolveAnalyzers(selected, selected.baseDir).map(({ name }) => name)).toEqual([
+            'pack-opt-in',
+        ]);
     });
 
     it('registers and unregisters triggers in defaultTriggerCatalog and language adapters', () => {
@@ -181,7 +181,16 @@ describe('PluginPackRegistry and declarative analyzer resolution', () => {
         });
 
         expect(receipt.adapterIds).toEqual(['custom-dsl-adapter']);
-        expect(registerAdapter).toHaveBeenCalledWith(customAdapter);
+        defaultLanguageRegistry.registerLanguage({
+            id: customAdapter.id,
+            adapterId: customAdapter.id,
+            extensions: customAdapter.extensions,
+        });
+        try {
+            expect(adapterFor('demo.cdsl')).toBe(customAdapter);
+        } finally {
+            defaultLanguageRegistry.unregisterLanguage(customAdapter.id);
+        }
         expect(defaultTriggerCatalog.hasTriggers('pack-trigger-check')).toBe(true);
         expect(defaultTriggerCatalog.shouldExecuteAnalyzer('pack-trigger-check', 'plain')).toBe(
             false,

@@ -257,6 +257,7 @@ export async function handleAsymmetricScan(
         const exec = await executeDualTrack(scanner, inputs, {
             author: options.author,
             forceFull: options.forceFull,
+            deferDeep: options.prefillOnly,
         });
 
         let deepStatus = 'SKIPPED';

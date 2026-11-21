@@ -27,6 +27,7 @@ import { collectSymbols } from '../intelligence/symbol-index';
 import { LiteralIndex, type LiteralOccurrence } from '../intelligence/literal-index';
 import type { LoopSite } from '../intelligence/semantic-complexity';
 import {
+    NodeKind,
     OTHER_PLACEHOLDER,
     type LanguageAdapter,
     type NodeProjector,
@@ -195,14 +196,7 @@ function prepareParse(opts: PrepareParseOptions): ParseState {
     const { adapter, content, rel, seed, activeStreamingNames, legacyCount, needSymbols } = opts;
     const proj = seed
         ? null
-        : tryCreateProjector(
-              adapter,
-              content,
-              rel,
-              activeStreamingNames,
-              legacyCount,
-              needSymbols,
-          );
+        : tryCreateProjector(adapter, content, rel, activeStreamingNames, legacyCount, needSymbols);
     if (proj) {
         // ctx.root must be the REAL SourceFile projection (L/M detect top-level children via
         // parent.kind === SourceFile) — never the placeholder.
@@ -349,17 +343,18 @@ function buildStreamingEntries(
 }
 
 /**
- * Collect the symbol/literal indexes of one projected node during the shared traversal.
+ * Collect symbol definitions and references from a projected node.
  *
  * @param host - Runner host carrying the cross-file symbol store.
- * @param literalIndex - Literal index receiving file occurrences.
  * @param rel - Repository-relative POSIX path of the file being analyzed.
  * @param node - Node visited by the projected traversal.
  * @param caller - Enclosing function name reported by the traversal, when known.
+ * @param fileSymbols - Per-file symbol accumulator for worker and cache results.
+ * @param fileSymbols.definitions - Definitions observed in the file.
+ * @param fileSymbols.references - References observed in the file.
  */
 function indexProjectedNode(
     host: AnalyzerHost,
-    literalIndex: LiteralIndex,
     rel: string,
     node: NormalizedNode,
     caller: string | null,
@@ -369,19 +364,16 @@ function indexProjectedNode(
         return;
     }
     try {
-        if (host.skipSymbolIndexing !== true) {
-            const collected = collectSymbols(node, rel, caller);
-            if (host.symbolIndex) {
-                host.symbolIndex.addDefinitions(collected.definitions);
-                host.symbolIndex.addReferences(collected.references);
-                host.symbolIndex.markBuiltFrom('projection');
-            }
-            if (fileSymbols) {
-                fileSymbols.definitions.push(...collected.definitions);
-                fileSymbols.references.push(...collected.references);
-            }
+        const collected = collectSymbols(node, rel, caller);
+        if (host.symbolIndex) {
+            host.symbolIndex.addDefinitions(collected.definitions);
+            host.symbolIndex.addReferences(collected.references);
+            host.symbolIndex.markBuiltFrom('projection');
         }
-        literalIndex.addTree(rel, node);
+        if (fileSymbols) {
+            fileSymbols.definitions.push(...collected.definitions);
+            fileSymbols.references.push(...collected.references);
+        }
     } catch {
         /* Best-effort: index building must not abort the scan */
     }
@@ -421,16 +413,29 @@ function runStreamingPhase(
         issues.push(...runStreaming(adapter, parse.ast!.root!, entries, lineBounds));
         return { issues, metric, ast: parse.ast, complexityInstance };
     }
+    const projectedLiterals: Array<{ node: NormalizedNode; symbol: string | null }> = [];
     try {
         issues.push(
             ...runStreamingProjected(
                 parse.proj,
                 entries,
-                (node, caller) =>
-                    indexProjectedNode(host, literalIndex, base.rel, node, caller, fileSymbols),
+                (node, caller, symbol) => {
+                    if (
+                        node.kind === NodeKind.NumericLiteral ||
+                        node.kind === NodeKind.StringLiteral
+                    ) {
+                        projectedLiterals.push({ node, symbol });
+                    }
+                    if (host.skipSymbolIndexing !== true) {
+                        indexProjectedNode(host, base.rel, node, caller, fileSymbols);
+                    }
+                },
                 lineBounds,
             ),
         );
+        for (const { node, symbol } of projectedLiterals) {
+            literalIndex.addLiteral(base.rel, node, symbol);
+        }
         return { issues, metric, ast: parse.ast, complexityInstance };
     } catch (error) {
         // Projector failure → materialized fallback (mirrors worker-pool → in-process fallback
@@ -490,7 +495,7 @@ function seedIndexes(
             fileSymbols.definitions.push(...collected.definitions);
             fileSymbols.references.push(...collected.references);
         }
-        literalIndex.addTree(rel, rootForCtx);
+        if (proj === null) literalIndex.addTree(rel, rootForCtx);
         literalIndex.markBuiltFrom(proj !== null ? 'projection' : 'materialized');
     } catch {
         /* Best-effort: index building must not abort the scan */

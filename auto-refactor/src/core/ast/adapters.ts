@@ -121,8 +121,8 @@ export function registerAdapter(adapter: LanguageAdapter): void {
  *
  * @param filePath - Path to classify; only its lower-cased extension participates in the
  *   lookup, so the file does not need to exist on disk.
- * @param parser - Parser family preference for TS/JS-family extensions: `'oxc'` (or legacy
- *   `'typescript'`) consults the oxc adapter first before falling back to extension lookup.
+ * @param parser - Parser preference. Both `'oxc'` and the legacy alias `'typescript'`
+ *   select Oxc for TS/JS-family files.
  * @returns The matching LanguageAdapter; unknown extensions fall back to the Oxc
  *   adapter, so the result is never undefined.
  */

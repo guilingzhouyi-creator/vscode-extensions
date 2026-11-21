@@ -23,6 +23,7 @@ import {
     buildPoolFingerprint,
 } from '../cache-key';
 import type { CachedResult, Fingerprint } from '../cache';
+import { classifyLiteralRole } from '../intelligence/literal-index';
 import * as fs from 'fs';
 import type { IncrementalFileState } from '../diff/incremental-state';
 
@@ -97,9 +98,11 @@ export function getRemappedCachedResult(
             })),
         };
     }
-    const literals = cachedResult.literals
-        ? cachedResult.literals.map((lit) => ({ ...lit, file: toRel }))
-        : undefined;
+    const literals = cachedResult.literals?.map((lit) => ({
+        ...lit,
+        file: toRel,
+        role: classifyLiteralRole(toRel, lit.symbol, lit.value ?? '', lit.kind),
+    }));
     const loopSites = cachedResult.loopSites
         ? cachedResult.loopSites.map((site) => ({ ...site, file: toRel }))
         : undefined;

@@ -529,7 +529,8 @@ export class DaemonServer {
                 id: msg.id,
                 type: MESSAGE_TYPE_ERROR,
                 code: 'VERSION_DRIFT',
-                message: `Client ${msg.version}/p${msg.protocol} does not match daemon ` +
+                message:
+                    `Client ${msg.version}/p${msg.protocol} does not match daemon ` +
                     `${PROTOCOL_SOFTWARE_VERSION}/p${PROTOCOL_VERSION}`,
             });
             return;
@@ -684,7 +685,24 @@ export class DaemonServer {
                     signal.throwIfAborted();
                     return {
                         report: {
-                            fastVerdict: result.fastVerdict,
+                            fastVerdict: {
+                                ...result.fastVerdict,
+                                sparseRouting: Object.fromEntries(
+                                    Object.entries(result.fastVerdict.sparseRouting).map(
+                                        ([file, route]) => [
+                                            file,
+                                            {
+                                                ...route,
+                                                activeAnalyzers: [...route.activeAnalyzers],
+                                                skippedAnalyzers: [...route.skippedAnalyzers],
+                                                overflowAnalyzers: [
+                                                    ...(route.overflowAnalyzers ?? []),
+                                                ],
+                                            },
+                                        ],
+                                    ),
+                                ),
+                            },
                             deepStatus: result.deepStatus,
                             deepIssuesCount: result.deepIssuesCount,
                         },

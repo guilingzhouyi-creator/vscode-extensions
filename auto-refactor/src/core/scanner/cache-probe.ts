@@ -224,11 +224,7 @@ export async function probeSingleFileCache(options: ProbeSingleFileOptions): Pro
     const fpHash = fpContext.fpHashFor(rel);
     const l2Result = lookupFreshL2(cache, fpContext, fpHash, contentHash);
     if (l2Result) {
-        const cachedResultPayload = remapCachedResult(
-            { issues: l2Result.issues, metric: l2Result.metric },
-            l2Result.p,
-            rel,
-        );
+        const cachedResultPayload = remapCachedResult(l2Result, l2Result.p, rel);
         perFile[fileIndex] = cachedResultPayload;
         sessionBucket.set(rel, cachedResultPayload);
         queue.l2Hit++;

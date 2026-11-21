@@ -158,16 +158,15 @@ export function classifyLiteralRole(
 /**
  * Cross-file literal store filled by the shared traversal.
  *
- * The store is intentionally idempotent per site: callers may hand it overlapping subtrees
- * (the lazy projection path observes parents whose children were materialized too), and
- * occurrences are de-duplicated by file, position, kind and value so counts stay exact.
+ * Occurrences are deduplicated by file, position, kind and literal value across traversal and
+ * cached or worker results.
  */
 export class LiteralIndex {
     private readonly byValue = new Map<string, LiteralOccurrence[]>();
 
     private readonly seen = new Set<string>();
 
-    private readonly contributingFiles = new Set<string>();
+    private readonly byFile = new Map<string, Array<{ value: string; site: LiteralOccurrence }>>();
 
     private builtFrom = 'unset';
 
@@ -186,7 +185,7 @@ export class LiteralIndex {
             const frame = stack.pop() as { node: LiteralNodeView; symbol: string | null };
             const node = frame.node;
             if (LITERAL_KINDS.has(node.kind)) {
-                this.record(file, node, frame.symbol);
+                this.addLiteral(file, node, frame.symbol);
                 continue;
             }
             const declared =
@@ -217,16 +216,7 @@ export class LiteralIndex {
      * @returns Array of occurrences with `value` populated.
      */
     extractFileOccurrences(file: string): LiteralOccurrence[] {
-        const out: LiteralOccurrence[] = [];
-        for (const [value, sites] of this.byValue) {
-            for (let i = 0; i < sites.length; i++) {
-                const site = sites[i];
-                if (site.file === file) {
-                    out.push({ ...site, value });
-                }
-            }
-        }
-        return out;
+        return this.byFile.get(file)?.map(({ value, site }) => ({ ...site, value })) ?? [];
     }
 
     /**
@@ -244,21 +234,14 @@ export class LiteralIndex {
             const occ = occurrences[i];
             const value = occ.value ?? '';
             if (value.length === 0) continue;
-            const key = `${occ.file}|${occ.line}|${occ.column}|${occ.kind}|${value}`;
-            if (this.seen.has(key)) continue;
-            this.seen.add(key);
-            const site: LiteralOccurrence = {
+            this.record(value, {
                 file: occ.file,
                 line: occ.line,
                 column: occ.column,
                 kind: occ.kind,
                 role: occ.role || classifyLiteralRole(occ.file, occ.symbol, value, occ.kind),
                 symbol: occ.symbol ?? null,
-            };
-            this.contributingFiles.add(occ.file);
-            const existing = this.byValue.get(value);
-            if (existing === undefined) this.byValue.set(value, [site]);
-            else existing.push(site);
+            });
         }
     }
 
@@ -328,44 +311,65 @@ export class LiteralIndex {
     stats(): LiteralIndexStats {
         const byRole: Record<string, number> = {};
         let occurrences = 0;
+        let crossFileValues = 0;
+        let multiMeaningValues = 0;
         for (const sites of this.byValue.values()) {
+            occurrences += sites.length;
+            const first = sites[0];
+            let crossFile = false;
+            let multiMeaning = false;
             for (const site of sites) {
-                occurrences += 1;
                 byRole[site.role] = (byRole[site.role] ?? 0) + 1;
+                crossFile ||= site.file !== first.file;
+                multiMeaning ||=
+                    site.role !== first.role || (site.symbol ?? '') !== (first.symbol ?? '');
             }
+            crossFileValues += Number(crossFile);
+            multiMeaningValues += Number(multiMeaning);
         }
-        const entries = this.entries();
         return {
-            files: this.contributingFiles.size,
-            values: entries.length,
+            files: this.byFile.size,
+            values: this.byValue.size,
             occurrences,
-            crossFileValues: entries.filter((entry) => entry.crossFile).length,
-            multiMeaningValues: entries.filter((entry) => entry.multiMeaning).length,
+            crossFileValues,
+            multiMeaningValues,
             byRole,
             builtFrom: this.builtFrom,
         };
     }
 
-    private record(file: string, node: LiteralNodeView, symbol: string | null): void {
-        const value = node.text ?? '';
-        if (value.length === 0) return;
-        const line = node.start?.line ?? 0;
-        const column = node.start?.column ?? 0;
-        const key = `${file}|${line}|${column}|${node.kind}|${value}`;
-        if (this.seen.has(key)) return;
-        this.seen.add(key);
-        const site: LiteralOccurrence = {
+    /**
+     * Record a single literal observed during the projected traversal.
+     *
+     * @param file - Repository-relative file path.
+     * @param node - The normalized literal with spelling and position.
+     * @param symbol - Name inherited from the enclosing AST.
+     */
+    addLiteral(file: string, node: LiteralNodeView, symbol: string | null): void {
+        const value = node.text;
+        if (!value) return;
+        this.record(value, {
             file,
-            line,
-            column,
+            line: node.start?.line ?? 0,
+            column: node.start?.column ?? 0,
             kind: node.kind,
             role: classifyLiteralRole(file, symbol, value, node.kind),
             symbol,
-        };
-        this.contributingFiles.add(file);
-        const existing = this.byValue.get(value);
-        if (existing === undefined) this.byValue.set(value, [site]);
-        else existing.push(site);
+        });
+    }
+
+    private record(value: string, site: LiteralOccurrence): void {
+        const { file, line, column, kind } = site;
+        const key = `${file}|${line}|${column}|${kind}|${value}`;
+        if (this.seen.has(key)) return;
+        this.seen.add(key);
+        const sites = this.byValue.get(value);
+        if (sites) sites.push(site);
+        else this.byValue.set(value, [site]);
+        const fileSites = this.byFile.get(file);
+        const occurrence = { value, site };
+        if (fileSites) fileSites.push(occurrence);
+        else this.byFile.set(file, [occurrence]);
     }
 
     private updateMeaning(meanings: Map<string, LiteralMeaning>, site: LiteralOccurrence): void {

@@ -297,9 +297,10 @@ const SPECIAL_VALUE_HANDLERS: Readonly<Record<string, SpecialValueHandler>> = Ob
         }
     },
     [FLAG_FAIL_ON_SEVERITY]: (cliOptions: CliOptions, flagValue: string): void => {
-        if (VALID_SEVERITIES.has(flagValue)) {
-            cliOptions.failOnSeverity = flagValue as Severity;
+        if (!VALID_SEVERITIES.has(flagValue)) {
+            throw new Error(`Invalid --${FLAG_FAIL_ON_SEVERITY}: ${flagValue}`);
         }
+        cliOptions.failOnSeverity = flagValue as Severity;
     },
     [FLAG_BASELINE_GRANULARITY]: (cliOptions: CliOptions, flagValue: string): void => {
         if (flagValue === STR_ID || flagValue === STR_GROUPED) {
@@ -345,7 +346,9 @@ function applyValueFlag(cliOptions: CliOptions, flagName: string, flagValue: str
     if (applyListValueFlag(cliOptions, flagName, flagValue)) {
         return;
     }
-    applySpecialValueFlag(cliOptions, flagName, flagValue);
+    if (!applySpecialValueFlag(cliOptions, flagName, flagValue)) {
+        throw new Error(`Unknown scan option --${flagName}`);
+    }
 }
 
 /**
@@ -456,6 +459,9 @@ function dispatchGenericFlag(cliOptions: CliOptions, flagContext: FlagTokenConte
         flagContext.inlineValue,
         flagContext.nextArgumentToken,
     );
+    if (!flagValue.trim()) {
+        throw new Error(`Missing value for --${flagContext.flagName}`);
+    }
     applyValueFlag(cliOptions, flagContext.flagName, flagValue);
     return stepOffset;
 }
@@ -473,6 +479,10 @@ export function parseArgs(argv: string[]): CliOptions {
 
     for (let tokenIndex = 0; tokenIndex < argv.length; tokenIndex++) {
         const rawToken = argv[tokenIndex];
+        if (rawToken === `${PREFIX_SINGLE_DASH}${FLAG_HELP_SHORT}`) {
+            applyStandaloneFlag(cliOptions, FLAG_HELP_SHORT);
+            continue;
+        }
         if (tryCollectPositional(rawToken, positionalPaths)) {
             continue;
         }

@@ -47,6 +47,15 @@ export async function executePreflightPlan(
         throw new TypeError('PreflightPlanOptions must be a valid non-null object');
     }
 
+    if (
+        options.activationThreshold !== undefined &&
+        !Number.isFinite(options.activationThreshold)
+    ) {
+        throw new Error('Preflight activationThreshold must be finite');
+    }
+    if (options.maxWorkers !== undefined && !Number.isInteger(options.maxWorkers)) {
+        throw new Error('Preflight maxWorkers must be an integer');
+    }
     const sanitizedOptions: PreflightPlanOptions = Object.freeze({
         ledgerDir: options.ledgerDir || '.refactor-trajectory',
         fileContents: options.fileContents ?? new Map(),

@@ -505,8 +505,7 @@ function resolveChildCaller(node: NormalizedNode, fallbackCaller: string | null)
  *   `project` and `forEachChild` for raw-driven descent.
  * @param entries - Analyzer plus merged-context pairs participating in this pass, dispatched
  *   in array order.
- * @param onNode - Optional scan-wide node observer (cross-file symbol index); called once per
- *   projected node, in traversal order.
+ * @param onNode - Optional index observer receiving each visited node and its enclosing names.
  * @param lineBounds - Optional 1-based [first, last] audited span enabling subtree pruning.
  * @param hopperStats - Optional counters receiving visited/pruned node totals for this pass.
  * @returns Issues emitted by each analyzer's `finalize`, plus at most one analyzer-error issue
@@ -516,7 +515,7 @@ function resolveChildCaller(node: NormalizedNode, fallbackCaller: string | null)
 export function runStreamingProjected(
     projector: NodeProjector,
     entries: StreamingEntry[],
-    onNode?: (node: NormalizedNode, caller: string | null) => void,
+    onNode?: (node: NormalizedNode, caller: string | null, symbol: string | null) => void,
     lineBounds?: readonly [number, number],
     hopperStats?: SparseHopperStats,
 ): Issue[] {
@@ -564,6 +563,7 @@ export function runStreamingProjected(
         parentRaw: unknown | undefined,
         grandparentRaw: unknown | undefined,
         caller: string | null,
+        symbol: string | null,
     ): void => {
         const node = projector.project(raw, parentRaw, grandparentRaw);
         const prunable = hasWindow && isSubtreePrunable(node, window);
@@ -578,7 +578,7 @@ export function runStreamingProjected(
         }
 
         if (onNode && (shouldDispatch || hasExemptVisits)) {
-            onNode(node, caller);
+            onNode(node, caller, symbol);
         }
 
         dispatchNodeHooks(visitDispatch, node, scope, shouldDispatch);
@@ -590,9 +590,10 @@ export function runStreamingProjected(
         const prevGrandparent = scope.grandparent;
         advanceScope(scope, node);
         const childCaller = resolveChildCaller(node, caller);
+        const childSymbol = symbol ?? (node.name || null);
 
         for (const childRaw of projector.forEachChild(raw)) {
-            visitRaw(childRaw, raw, parentRaw, childCaller);
+            visitRaw(childRaw, raw, parentRaw, childCaller, childSymbol);
         }
 
         scope.depth = prevDepth;
@@ -607,7 +608,7 @@ export function runStreamingProjected(
     };
 
     for (const childRaw of projector.forEachChild(rootRaw)) {
-        visitRaw(childRaw, rootRaw, undefined, null);
+        visitRaw(childRaw, rootRaw, undefined, null, null);
     }
 
     finalizeStreamingEntries(entries, issues, pushError);

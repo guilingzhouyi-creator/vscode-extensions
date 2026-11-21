@@ -644,7 +644,8 @@ async function handleGateCommand(args: string[]): Promise<void> {
  */
 async function main(): Promise<void> {
     const args = process.argv.slice(2);
-    const subcommand = args.find((argument) => !argument.startsWith('--')) || CMD_SCAN;
+    const firstArg = args[0];
+    const subcommand = !firstArg || firstArg.startsWith('-') ? CMD_SCAN : firstArg;
 
     if (subcommand === CMD_SYMBOLS) {
         await handleSymbolsCommand(args);

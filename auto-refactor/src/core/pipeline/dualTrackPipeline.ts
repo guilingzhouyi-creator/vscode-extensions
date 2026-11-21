@@ -2,9 +2,9 @@
  * Module: Core Engine — Asymmetric Dual-Track Audit Pipeline
  * File Path: src/core/pipeline/dualTrackPipeline.ts
  * Architecture Role: Orchestration layer between Scanner and the router/scoring/memory
- *   subsystems; Track 1 (FastTrack) is a localized, sparse-routed speculative audit producing verdicts, scores and agent prompts, while Track 2
- *   (DeepTrack) asynchronously audits global dependency impact, cycles and architectural
- *   boundaries, escalating violations.
+ *   subsystems. FastTrack runs a localized, sparse-routed audit and produces verdicts, scores,
+ *   and agent prompts. DeepTrack audits dependency impact, cycles, and architectural boundaries
+ *   asynchronously, escalating violations.
  * Dependencies & Triggers: Imports path, Scanner, Issue/Severity/FileMetric, classifyDiff,
  *   routeDiffToAnalyzers, EscalationChannel/EscalationEvent, LoadGovernor, QualityScorer,
  *   review-revision recorder, AgentConstraintGenerator,
@@ -12,8 +12,9 @@
  *   detectDependencyCycles available to dependency-graph consumers.
  * Responsibilities: detectDependencyCycles runs an iterative three-color DFS with an explicit
  *   frame stack over the dependency graph, normalizes target roots and returns deduplicated
- *   cycle paths; executeDualTrack classifies each diff, sparsely routes analyzers, runs localized scans, scores files, updates
- *   Review Memory and change trajectory, and generates agent guidance; its background track
+ *   cycle paths. executeDualTrack classifies each diff, routes analyzers, and runs localized scans.
+ *   It scores files, updates review memory and change trajectory, and generates agent guidance.
+ *   Its background track
  *   registers modified content into the dependency graph, computes reverse-dependency affected
  *   files, detects cycles, and flags core/domain imports of ui/view/frontend/cli/controllers
  *   by publishing CIRCULAR_DEPENDENCY / ARCHITECTURE_BREACH events to the EscalationChannel.
@@ -29,6 +30,7 @@ import type { Scanner } from '../analyzer';
 import type { FileExecutionObservation } from '../review/analyzer-execution';
 import type { Issue, FileMetric, ProjectArchetype } from '../types';
 import { SEVERITY_ERROR } from '../types';
+import { analyzerNameToBit } from '../constants/analyzer-bitmask';
 import { classifyDiff } from '../router/diffClassifier';
 import type { SparseRouteResult } from '../router/sparseRuleRouter';
 import { routeDiffToAnalyzers } from '../router/sparseRuleRouter';
@@ -228,8 +230,10 @@ export interface DualTrackOptions {
     loadGovernor?: LoadGovernor;
     /** Agent identity recorded on trajectory revisions; defaults to 'agent-worker'. */
     author?: string;
-    /** When true, disables sparse routing so every analyzer runs on every input. */
+    /** Bypass sparse candidate selection. File preflight and explicit line windows still apply. */
     forceFull?: boolean;
+    /** Start the deep track only once the caller accesses the returned promise. */
+    deferDeep?: boolean;
     /** Dependency graph to audit; falls back to the scanner's graph, then to an empty one. */
     graph?: ModuleDependencyGraph;
     /** Project archetype to steer sparse general code routing instead of 100% full activation. */
@@ -591,8 +595,10 @@ function resolveActiveAnalyzersForFile(context: ResolveAnalyzersContext): Set<st
     const { scanner, input, options, archetype, acc } = context;
     const { filePath, oldContent, newContent } = input;
     const classification = classifyDiff(oldContent, newContent, { filePath });
+    const availableAnalyzers = scanner.getPlan().map(({ name }) => name);
     const routing = routeDiffToAnalyzers(classification, {
-        availableAnalyzers: scanner.getPlan().map((planEntry) => planEntry.name),
+        availableAnalyzers,
+        customAnalyzers: availableAnalyzers.filter((name) => analyzerNameToBit(name) === 0),
         forceFull: options.forceFull,
         archetype,
     });
@@ -882,19 +888,23 @@ export async function executeDualTrack(
     // ----------------------------------------------------------------------
     // TRACK 2: DeepTrack (Background Asynchronous Deep Analysis)
     // ----------------------------------------------------------------------
-    const deepPromise = executeDeepTrack({
-        scanner,
-        inputs,
-        options,
-        governor,
-        channel,
-        memory,
-        trajectory,
-        sparseRouting: acc.sparseRouting,
-    });
-
+    const startDeepTrack = () =>
+        executeDeepTrack({
+            scanner,
+            inputs,
+            options,
+            governor,
+            channel,
+            memory,
+            trajectory,
+            sparseRouting: acc.sparseRouting,
+        });
+    let deepPromise = options.deferDeep ? undefined : startDeepTrack();
     return {
         fastVerdict,
-        deepPromise,
+        get deepPromise() {
+            deepPromise ??= startDeepTrack();
+            return deepPromise;
+        },
     };
 }

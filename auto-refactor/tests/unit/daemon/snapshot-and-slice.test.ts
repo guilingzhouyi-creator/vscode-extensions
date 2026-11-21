@@ -79,7 +79,7 @@ function buildKeepAliveFramesPayload(rootDir: string): string {
     const asymConfig = {
         root: rootDir,
         archetype: 'library',
-        analyzers: {},
+        analyzers: { constants: { enabled: true } },
         include: ["**/*.ts"],
         exclude: [],
         severityThreshold: 'warning',
@@ -185,6 +185,17 @@ describe('Daemon keep-alive capabilities & stdio EOF lifecycle', () => {
         expect(frames.find((f) => f.requestId === 'slice-1')?.type).toBe('scan_done');
         const asymDone = frames.find((f) => f.requestId === 'asym-1');
         expect(asymDone?.message ?? asymDone?.type).toBe('scan_done');
+        expect(asymDone?.report).toMatchObject({
+            fastVerdict: {
+                sparseRouting: {
+                    'src/demo.ts': {
+                        activeAnalyzers: expect.arrayContaining(['constants']),
+                        skippedAnalyzers: expect.any(Array),
+                        overflowAnalyzers: expect.any(Array),
+                    },
+                },
+            },
+        });
         const snapDone = frames.find((f) => f.requestId === 'snap-1');
         expect(snapDone?.type).toBe('scan_done');
         expect((snapDone?.stats as Record<string, unknown>)?.snapshotEntries).toBe(1);

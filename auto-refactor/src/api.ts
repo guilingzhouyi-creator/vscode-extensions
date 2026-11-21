@@ -112,8 +112,7 @@ export interface ScanOptions {
     respectGitignore?: boolean;
     failOnAnalyzerError?: boolean;
     /**
-     * TS/JS-family parser: 'typescript' (default) or 'oxc' (Rust oxc-parser, byte-equivalent
-     * normalized output). Rust files are unaffected.
+     * TS/JS-family parser. Defaults to 'oxc'. The legacy 'typescript' value also selects Oxc.
      */
     parser?: ParserKind;
     /** Write the rendered report to this file instead of stdout (machine-readable output). */
