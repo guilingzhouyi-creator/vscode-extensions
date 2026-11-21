@@ -21,23 +21,6 @@ use std::collections::BTreeMap;
 /// Maximum directory nesting depth allowed during recursive canonical tree diffing.
 pub const MAX_TREE_DEPTH: usize = 128;
 
-/// Tracks recursion depth and active ancestor OIDs to guard against cycles or deep trees.
-struct DiffTraversalGuard {
-    depth: usize,
-    old_ancestors: Vec<Oid>,
-    new_ancestors: Vec<Oid>,
-}
-
-impl DiffTraversalGuard {
-    fn new() -> Self {
-        Self {
-            depth: 0,
-            old_ancestors: Vec::with_capacity(16),
-            new_ancestors: Vec::with_capacity(16),
-        }
-    }
-}
-
 /// Type of change detected for a path in a tree diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
@@ -59,6 +42,8 @@ pub struct DiffEntry {
 #[derive(Debug, Default)]
 pub struct TreeDiffState {
     path_stack: String,
+    old_ancestors: Vec<Oid>,
+    new_ancestors: Vec<Oid>,
     pub changes: Vec<DiffEntry>,
 }
 
@@ -67,6 +52,8 @@ impl TreeDiffState {
     pub fn new() -> Self {
         Self {
             path_stack: String::with_capacity(256),
+            old_ancestors: Vec::with_capacity(16),
+            new_ancestors: Vec::with_capacity(16),
             changes: Vec::with_capacity(64),
         }
     }
@@ -74,12 +61,16 @@ impl TreeDiffState {
     /// Resets internal scratch buffers for another tree diff traversal.
     pub fn clear(&mut self) {
         self.path_stack.clear();
+        self.old_ancestors.clear();
+        self.new_ancestors.clear();
         self.changes.clear();
     }
 
     /// Extracts accumulated diff entries, replacing the internal buffer with fresh capacity.
     pub fn take_changes(&mut self) -> Vec<DiffEntry> {
         self.path_stack.clear();
+        self.old_ancestors.clear();
+        self.new_ancestors.clear();
         let cap = self.changes.capacity().max(64);
         std::mem::replace(&mut self.changes, Vec::with_capacity(cap))
     }
@@ -161,7 +152,7 @@ impl TreeDiff {
         new_entry: &fg_object::GitTreeEntry,
         lookup_tree: &mut F,
         state: &mut TreeDiffState,
-        guard: &mut DiffTraversalGuard,
+        depth: usize,
     ) -> FractalResult<()>
     where
         F: FnMut(&Oid) -> Option<GitTree>,
@@ -182,7 +173,7 @@ impl TreeDiff {
                     sub_new.as_ref(),
                     lookup_tree,
                     state,
-                    guard,
+                    depth,
                 )
             } else {
                 state.changes.push(DiffEntry {
@@ -204,22 +195,22 @@ impl TreeDiff {
         new_entry: &fg_object::GitTreeEntry,
         lookup_tree: &mut F,
         state: &mut TreeDiffState,
-        guard: &mut DiffTraversalGuard,
+        depth: usize,
     ) -> FractalResult<(usize, usize)>
     where
         F: FnMut(&Oid) -> Option<GitTree>,
     {
         match old_entry.cmp_canonical(new_entry) {
             std::cmp::Ordering::Equal => {
-                Self::process_matching_entry(old_entry, new_entry, lookup_tree, state, guard)?;
+                Self::process_matching_entry(old_entry, new_entry, lookup_tree, state, depth)?;
                 Ok((1, 1))
             }
             std::cmp::Ordering::Less => {
-                Self::emit_deleted_subtree(old_entry, lookup_tree, state, guard)?;
+                Self::emit_deleted_subtree(old_entry, lookup_tree, state, depth)?;
                 Ok((1, 0))
             }
             std::cmp::Ordering::Greater => {
-                Self::emit_added_subtree(new_entry, lookup_tree, state, guard)?;
+                Self::emit_added_subtree(new_entry, lookup_tree, state, depth)?;
                 Ok((0, 1))
             }
         }
@@ -252,8 +243,9 @@ impl TreeDiff {
     where
         F: FnMut(&Oid) -> Option<GitTree>,
     {
-        let mut guard = DiffTraversalGuard::new();
-        Self::compare_canonical_with_guard(old_tree, new_tree, lookup_tree, state, &mut guard)
+        state.old_ancestors.clear();
+        state.new_ancestors.clear();
+        Self::compare_canonical_with_guard(old_tree, new_tree, lookup_tree, state, 0)
     }
 
     fn compare_canonical_with_guard<F>(
@@ -261,7 +253,7 @@ impl TreeDiff {
         new_tree: Option<&GitTree>,
         lookup_tree: &mut F,
         state: &mut TreeDiffState,
-        guard: &mut DiffTraversalGuard,
+        depth: usize,
     ) -> FractalResult<()>
     where
         F: FnMut(&Oid) -> Option<GitTree>,
@@ -273,13 +265,13 @@ impl TreeDiff {
             }
         }
 
-        if guard.depth >= MAX_TREE_DEPTH {
+        if depth >= MAX_TREE_DEPTH {
             return Err(FractalError::ObjectCodec(format!(
                 "tree diff exceeded maximum depth ({MAX_TREE_DEPTH})"
             )));
         }
         if let Some(old_ref) = old_tree {
-            if guard.old_ancestors.contains(old_ref.oid()) {
+            if state.old_ancestors.contains(old_ref.oid()) {
                 return Err(FractalError::ObjectCodec(format!(
                     "cyclic old tree reference detected at {}",
                     old_ref.oid().to_hex()
@@ -287,7 +279,7 @@ impl TreeDiff {
             }
         }
         if let Some(new_ref) = new_tree {
-            if guard.new_ancestors.contains(new_ref.oid()) {
+            if state.new_ancestors.contains(new_ref.oid()) {
                 return Err(FractalError::ObjectCodec(format!(
                     "cyclic new tree reference detected at {}",
                     new_ref.oid().to_hex()
@@ -296,12 +288,12 @@ impl TreeDiff {
         }
 
         let pushed_old = old_tree.map(|tree| {
-            guard.old_ancestors.push(*tree.oid());
+            state.old_ancestors.push(*tree.oid());
         });
         let pushed_new = new_tree.map(|tree| {
-            guard.new_ancestors.push(*tree.oid());
+            state.new_ancestors.push(*tree.oid());
         });
-        guard.depth += 1;
+        let next_depth = depth + 1;
 
         let walk_outcome = (|| -> FractalResult<()> {
             let old_entries = old_tree.map(|tree| tree.entries()).unwrap_or(&[]);
@@ -321,17 +313,17 @@ impl TreeDiff {
                             new_entry,
                             lookup_tree,
                             state,
-                            guard,
+                            next_depth,
                         )?;
                         old_index += delta_old;
                         new_index += delta_new;
                     }
                     (Some(old_entry), None) => {
-                        Self::emit_deleted_subtree(old_entry, lookup_tree, state, guard)?;
+                        Self::emit_deleted_subtree(old_entry, lookup_tree, state, next_depth)?;
                         old_index += 1;
                     }
                     (None, Some(new_entry)) => {
-                        Self::emit_added_subtree(new_entry, lookup_tree, state, guard)?;
+                        Self::emit_added_subtree(new_entry, lookup_tree, state, next_depth)?;
                         new_index += 1;
                     }
                     (None, None) => break,
@@ -340,12 +332,11 @@ impl TreeDiff {
             Ok(())
         })();
 
-        guard.depth -= 1;
         if pushed_old.is_some() {
-            guard.old_ancestors.pop();
+            state.old_ancestors.pop();
         }
         if pushed_new.is_some() {
-            guard.new_ancestors.pop();
+            state.new_ancestors.pop();
         }
         walk_outcome
     }
@@ -362,7 +353,7 @@ impl TreeDiff {
         entry: &fg_object::GitTreeEntry,
         lookup_tree: &mut F,
         state: &mut TreeDiffState,
-        guard: &mut DiffTraversalGuard,
+        depth: usize,
     ) -> FractalResult<()>
     where
         F: FnMut(&Oid) -> Option<GitTree>,
@@ -372,7 +363,7 @@ impl TreeDiff {
 
         let walk_outcome = if entry.mode == FileMode::Directory {
             if let Some(sub_tree) = lookup_tree(&entry.oid) {
-                Self::compare_canonical_with_guard(None, Some(&sub_tree), lookup_tree, state, guard)
+                Self::compare_canonical_with_guard(None, Some(&sub_tree), lookup_tree, state, depth)
             } else {
                 Ok(())
             }
@@ -394,7 +385,7 @@ impl TreeDiff {
         entry: &fg_object::GitTreeEntry,
         lookup_tree: &mut F,
         state: &mut TreeDiffState,
-        guard: &mut DiffTraversalGuard,
+        depth: usize,
     ) -> FractalResult<()>
     where
         F: FnMut(&Oid) -> Option<GitTree>,
@@ -404,7 +395,7 @@ impl TreeDiff {
 
         let walk_outcome = if entry.mode == FileMode::Directory {
             if let Some(sub_tree) = lookup_tree(&entry.oid) {
-                Self::compare_canonical_with_guard(Some(&sub_tree), None, lookup_tree, state, guard)
+                Self::compare_canonical_with_guard(Some(&sub_tree), None, lookup_tree, state, depth)
             } else {
                 Ok(())
             }

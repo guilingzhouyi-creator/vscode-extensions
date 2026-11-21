@@ -305,12 +305,13 @@ impl ThreeWayMerge {
         let mut context = CanonicalMergeContext {
             lookup_tree,
             out_conflicts: &mut conflicts,
+            path_stack: String::with_capacity(256),
             base_ancestors,
             ours_ancestors,
             theirs_ancestors,
         };
 
-        context.merge_canonical_recursive("", 0, base, ours, theirs, &mut merged_entries);
+        context.merge_canonical_recursive(0, base, ours, theirs, &mut merged_entries);
 
         if conflicts.is_empty() {
             CanonicalMergeResult::Clean(GitTree::new(merged_entries))
@@ -332,6 +333,7 @@ impl ThreeWayMerge {
 struct CanonicalMergeContext<'a, F> {
     lookup_tree: &'a mut F,
     out_conflicts: &'a mut Vec<CanonicalConflictEntry>,
+    path_stack: String,
     base_ancestors: Vec<Oid>,
     ours_ancestors: Vec<Oid>,
     theirs_ancestors: Vec<Oid>,
@@ -343,7 +345,6 @@ where
 {
     fn merge_canonical_recursive(
         &mut self,
-        prefix: &str,
         depth: usize,
         base: Option<&GitTree>,
         ours: Option<&GitTree>,
@@ -373,7 +374,6 @@ where
                 Self::advance_matching_entry(theirs_entries, &mut theirs_index, min_name);
 
             self.resolve_three_way_entry(
-                prefix,
                 depth,
                 min_name,
                 base_entry,
@@ -428,10 +428,8 @@ where
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_three_way_entry(
         &mut self,
-        prefix: &str,
         depth: usize,
         min_name: &str,
         base_entry: Option<&GitTreeEntry>,
@@ -467,7 +465,6 @@ where
         if let (Some(ours_item), Some(theirs_item)) = (ours_entry, theirs_entry) {
             if ours_item.mode == FileMode::Directory && theirs_item.mode == FileMode::Directory {
                 self.merge_subdirectory_entry(
-                    prefix,
                     depth,
                     min_name,
                     base_entry,
@@ -480,21 +477,20 @@ where
         }
 
         // Divergent modifications => conflict
-        self.record_conflict(prefix, min_name, base_entry, ours_entry, theirs_entry);
+        self.record_conflict(min_name, base_entry, ours_entry, theirs_entry);
     }
 
     fn record_conflict(
         &mut self,
-        prefix: &str,
         min_name: &str,
         base_entry: Option<&GitTreeEntry>,
         ours_entry: Option<&GitTreeEntry>,
         theirs_entry: Option<&GitTreeEntry>,
     ) {
-        let conflict_path = if prefix.is_empty() {
+        let conflict_path = if self.path_stack.is_empty() {
             min_name.to_string()
         } else {
-            format!("{}/{}", prefix, min_name)
+            format!("{}/{}", self.path_stack, min_name)
         };
         self.out_conflicts.push(CanonicalConflictEntry {
             path: conflict_path,
@@ -507,10 +503,8 @@ where
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn merge_subdirectory_entry(
         &mut self,
-        prefix: &str,
         depth: usize,
         name: &str,
         base_entry: Option<&GitTreeEntry>,
@@ -523,21 +517,15 @@ where
             || self.ours_ancestors.contains(&ours_entry.oid)
             || self.theirs_ancestors.contains(&theirs_entry.oid);
         if next_depth >= MAX_TREE_DEPTH || has_cycle {
-            self.record_conflict(
-                prefix,
-                name,
-                base_entry,
-                Some(ours_entry),
-                Some(theirs_entry),
-            );
+            self.record_conflict(name, base_entry, Some(ours_entry), Some(theirs_entry));
             return;
         }
 
-        let sub_path = if prefix.is_empty() {
-            name.to_string()
-        } else {
-            format!("{}/{}", prefix, name)
-        };
+        let prev_len = self.path_stack.len();
+        if !self.path_stack.is_empty() {
+            self.path_stack.push('/');
+        }
+        self.path_stack.push_str(name);
         let sub_base = base_entry.and_then(|base_elem| (self.lookup_tree)(&base_elem.oid));
         let sub_ours = (self.lookup_tree)(&ours_entry.oid);
         let sub_theirs = (self.lookup_tree)(&theirs_entry.oid);
@@ -546,9 +534,12 @@ where
         self.ours_ancestors.push(ours_entry.oid);
         self.theirs_ancestors.push(theirs_entry.oid);
 
-        let mut sub_entries = Vec::new();
+        let initial_cap = sub_ours
+            .as_ref()
+            .map_or(0, |tree| tree.entries().len())
+            .max(sub_theirs.as_ref().map_or(0, |tree| tree.entries().len()));
+        let mut sub_entries = Vec::with_capacity(initial_cap);
         self.merge_canonical_recursive(
-            &sub_path,
             next_depth,
             sub_base.as_ref(),
             sub_ours.as_ref(),
@@ -561,6 +552,7 @@ where
         if pushed_base.is_some() {
             self.base_ancestors.pop();
         }
+        self.path_stack.truncate(prev_len);
 
         let merged_sub_tree = GitTree::new(sub_entries);
         out_entries.push(GitTreeEntry::new(

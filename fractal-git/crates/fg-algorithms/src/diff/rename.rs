@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use fg_core::models::{FileMode, Oid};
+use fg_core::models::{FastOidMap, FileMode, Oid};
 
 /// Git's similarity scale: a score of this value means the two sides are identical.
 pub const MAX_SCORE: u32 = 60_000;
@@ -107,9 +107,11 @@ pub fn detect_renames(sources: &[BlobRef<'_>], dests: &[BlobRef<'_>]) -> Vec<Opt
     }
     let mut used = vec![false; sources.len()];
 
+    let (mut oid_heads, mut next_with_oid) = build_oid_index(sources);
     for (dest_index, dest) in dests.iter().enumerate() {
-        if let Some(source) = identical_source(sources, &used, dest) {
-            used[source] = true;
+        if let Some(source) =
+            take_identical_source(sources, &mut used, &mut oid_heads, &mut next_with_oid, dest)
+        {
             hits[dest_index] = Some(RenameHit {
                 source,
                 score: MAX_SCORE,
@@ -117,18 +119,23 @@ pub fn detect_renames(sources: &[BlobRef<'_>], dests: &[BlobRef<'_>]) -> Vec<Opt
         }
     }
 
-    let remaining = unused(&used);
+    let mut remaining = unused(&used);
     if remaining.is_empty() {
         return hits;
     }
 
-    let mut scratch = SimilarityScratch::new(sources, dests);
-    match_by_basename(&mut scratch, &mut hits, &mut used, &remaining);
-
-    let remaining = unused(&used);
-    let open: Vec<usize> = (0..dests.len())
+    let mut open: Vec<usize> = (0..dests.len())
         .filter(|index| hits[*index].is_none())
         .collect();
+    if open.is_empty() {
+        return hits;
+    }
+
+    let mut scratch = SimilarityScratch::new(sources, dests);
+    match_by_basename(&mut scratch, &mut hits, &mut used, &remaining, &open);
+
+    remaining.retain(|&index| !used[index]);
+    open.retain(|&index| hits[index].is_none());
     if remaining.is_empty() || open.is_empty() {
         return hits;
     }
@@ -144,26 +151,61 @@ fn unused(used: &[bool]) -> Vec<usize> {
     (0..used.len()).filter(|index| !used[*index]).collect()
 }
 
-/// Finds a source holding byte-identical content, preferring one whose basename matches.
-fn identical_source(sources: &[BlobRef<'_>], used: &[bool], dest: &BlobRef<'_>) -> Option<usize> {
-    let mut best: Option<(usize, u32)> = None;
-    for (index, source) in sources.iter().enumerate() {
-        if used[index] || source.oid != dest.oid {
-            continue;
-        }
-        if (!is_regular(source.mode) || !is_regular(dest.mode)) && source.mode != dest.mode {
-            continue;
-        }
-        let score = 1 + basename_same(source.path, dest.path);
-        let better = best.is_none_or(|(_, best_score)| score > best_score);
-        if better {
-            best = Some((index, score));
-            if score == 2 {
-                break;
-            }
+/// Builds an O(S) OID-to-source-index singly linked index preserving ascending index order.
+fn build_oid_index(sources: &[BlobRef<'_>]) -> (FastOidMap<usize>, Vec<usize>) {
+    let mut oid_heads: FastOidMap<usize> =
+        FastOidMap::with_capacity_and_hasher(sources.len(), Default::default());
+    let mut next_with_oid = vec![usize::MAX; sources.len()];
+    for index in (0..sources.len()).rev() {
+        let prev_head = oid_heads.insert(sources[index].oid, index);
+        if let Some(head) = prev_head {
+            next_with_oid[index] = head;
         }
     }
-    best.map(|(index, _)| index)
+    (oid_heads, next_with_oid)
+}
+
+/// Finds and consumes a source holding byte-identical content in O(1) amortized lookup.
+fn take_identical_source(
+    sources: &[BlobRef<'_>],
+    used: &mut [bool],
+    oid_heads: &mut FastOidMap<usize>,
+    next_with_oid: &mut [usize],
+    dest: &BlobRef<'_>,
+) -> Option<usize> {
+    let head_ptr = oid_heads.get_mut(&dest.oid)?;
+    while *head_ptr != usize::MAX && used[*head_ptr] {
+        *head_ptr = next_with_oid[*head_ptr];
+    }
+    let mut best: Option<(usize, usize, u32)> = None;
+    let mut prev = usize::MAX;
+    let mut cur = *head_ptr;
+    while cur != usize::MAX {
+        if !used[cur] {
+            let source = &sources[cur];
+            let mode_ok =
+                (is_regular(source.mode) && is_regular(dest.mode)) || source.mode == dest.mode;
+            if mode_ok {
+                let score = 1 + basename_same(source.path, dest.path);
+                if best.is_none_or(|(_, _, best_score)| score > best_score) {
+                    best = Some((cur, prev, score));
+                    if score == 2 {
+                        break;
+                    }
+                }
+            }
+        }
+        prev = cur;
+        cur = next_with_oid[cur];
+    }
+    let (chosen, chosen_prev, _) = best?;
+    if chosen_prev == usize::MAX {
+        *head_ptr = next_with_oid[chosen];
+    } else {
+        next_with_oid[chosen_prev] = next_with_oid[chosen];
+    }
+    used[chosen] = true;
+    Some(chosen)
 }
 
 /// Pairs files whose basenames are unique on both sides and that score at least the basename floor.
@@ -172,6 +214,7 @@ fn match_by_basename(
     hits: &mut [Option<RenameHit>],
     used: &mut [bool],
     remaining: &[usize],
+    open_dests: &[usize],
 ) {
     let floor = DEFAULT_RENAME_SCORE + (MAX_SCORE - DEFAULT_RENAME_SCORE) / 2;
     let source_index = unique_basenames(
@@ -179,9 +222,6 @@ fn match_by_basename(
             .iter()
             .map(|index| (*index, scratch.sources[*index].path)),
     );
-    let open_dests: Vec<usize> = (0..scratch.dests.len())
-        .filter(|index| hits[*index].is_none())
-        .collect();
     let dest_index = unique_basenames(
         open_dests
             .iter()

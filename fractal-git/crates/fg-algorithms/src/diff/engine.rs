@@ -47,8 +47,10 @@ fn run_compacted_alignment<F>(
 where
     F: FnOnce(&PreparedSide, &PreparedSide) -> (Vec<bool>, Vec<bool>),
 {
-    let old_records: Vec<&[u8]> = old_text.split_inclusive('\n').map(str::as_bytes).collect();
-    let new_records: Vec<&[u8]> = new_text.split_inclusive('\n').map(str::as_bytes).collect();
+    let mut old_records = Vec::with_capacity(old_lines.len());
+    old_records.extend(old_text.split_inclusive('\n').map(str::as_bytes));
+    let mut new_records = Vec::with_capacity(new_lines.len());
+    new_records.extend(new_text.split_inclusive('\n').map(str::as_bytes));
     let (prepared_old, prepared_new) = prepare(&old_records, &new_records);
     let (mut old_changed, mut new_changed) = align_fn(&prepared_old, &prepared_new);
     Compaction::new(
@@ -102,6 +104,13 @@ impl DiffEngine {
         if old_text == new_text {
             let line_count = old_text.split_inclusive('\n').count();
             return (vec![false; line_count], vec![false; line_count]);
+        }
+        let use_histogram = matches!(self.algorithm, DiffAlgorithm::Histogram)
+            || (matches!(self.algorithm, DiffAlgorithm::Auto)
+                && (has_more_than_lines(old_text, BIT_PARALLEL_MAX_LINES)
+                    || has_more_than_lines(new_text, BIT_PARALLEL_MAX_LINES)));
+        if use_histogram {
+            return self.compute_imara_flags(old_text, new_text, Algorithm::Histogram);
         }
         let old_lines = split_lines(old_text);
         let new_lines = split_lines(new_text);
@@ -202,6 +211,28 @@ impl DiffEngine {
             hunk_context,
         )
     }
+}
+
+/// Returns `true` when `text` contains strictly more than `max_lines` `split_inclusive('\n')`
+/// records, stopping as soon as the threshold is crossed without allocating.
+fn has_more_than_lines(text: &str, max_lines: usize) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut count = 0usize;
+    for &byte_val in bytes {
+        if byte_val == b'\n' {
+            count += 1;
+            if count > max_lines {
+                return true;
+            }
+        }
+    }
+    if bytes[bytes.len() - 1] != b'\n' {
+        count += 1;
+    }
+    count > max_lines
 }
 
 #[cfg(test)]
