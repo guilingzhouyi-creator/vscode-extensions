@@ -41,6 +41,9 @@ const TAXIS_DIR_NAME: &str = ".taxis";
 /// Prefix that a symbolic reference body carries before its target.
 const SYMBOLIC_PREFIX: &str = "ref:";
 
+/// Maximum number of symbolic reference hops followed before rejecting a cycle.
+const MAX_SYMREF_DEPTH: usize = 32;
+
 /// One opened repository, ready for read commands.
 pub struct RepoView {
     git_dir: PathBuf,
@@ -611,10 +614,20 @@ impl RepoView {
 
     /// Returns the id a reference records, or `None` when it does not exist.
     fn lookup_reference(&self, name: &str) -> FractalResult<Option<Oid>> {
+        self.lookup_reference_depth(name, 0)
+    }
+
+    /// Recursively resolves symbolic references up to [`MAX_SYMREF_DEPTH`] hops.
+    fn lookup_reference_depth(&self, name: &str, depth: usize) -> FractalResult<Option<Oid>> {
+        if depth >= MAX_SYMREF_DEPTH {
+            return Err(FractalError::CorruptStore(format!(
+                "symbolic reference '{name}' exceeds maximum depth ({MAX_SYMREF_DEPTH}) or forms a cycle"
+            )));
+        }
         if let Ok(body) = std::fs::read_to_string(self.git_dir.join(name)) {
             let trimmed = body.trim();
             if let Some(target) = trimmed.strip_prefix(SYMBOLIC_PREFIX) {
-                return self.lookup_reference(target.trim());
+                return self.lookup_reference_depth(target.trim(), depth + 1);
             }
             let first_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
             if let Ok(oid) = Oid::from_hex(first_token) {
@@ -1035,5 +1048,27 @@ mod tests {
             Oid::from_hex(&Oid::ZERO.to_hex()).expect("parse"),
             Oid::ZERO
         );
+    }
+
+    #[test]
+    fn rejects_cyclic_symbolic_reference_without_stack_overflow() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let git_dir = temp_dir.path().join(".git");
+        std::fs::create_dir_all(git_dir.join("objects")).expect("objects");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).expect("refs/heads");
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/a\n").expect("write HEAD");
+        std::fs::write(git_dir.join("refs/heads/a"), "ref: refs/heads/b\n").expect("write a");
+        std::fs::write(git_dir.join("refs/heads/b"), "ref: refs/heads/a\n").expect("write b");
+
+        let ctx = super::CliContext {
+            git_dir: temp_dir.path().to_path_buf(),
+            json_mode: false,
+            args: Vec::new(),
+        };
+        let view = super::RepoView::open(&ctx).expect("open repo view");
+        let err = view
+            .lookup_reference("HEAD")
+            .expect_err("cyclic symref must return typed error");
+        assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
     }
 }

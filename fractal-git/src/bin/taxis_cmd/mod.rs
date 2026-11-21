@@ -46,6 +46,11 @@ pub mod doctor;
 pub mod format_patch;
 pub mod fractal_context;
 pub mod gate_slice;
+pub mod gate_slice_ledger;
+pub mod gate_slice_retire_matchers;
+pub mod gate_slice_retirement;
+#[cfg(test)]
+mod gate_slice_tests;
 pub mod git_hooks;
 pub mod hash_object;
 pub mod index_plumbing;
