@@ -61,7 +61,7 @@ node .agents/skills/subagent-orchestration/scripts/validate-subagent-catalog.js 
 ```
 *(`--intent "<text>"` routes via Dice $\ge 0.3$ on `skill-registry.json#domains[].scenarios[]`.)*
 
-**8-Step Cross-Review**: ① Path Jail (`git diff --name-only`) $\to$ ② Build $\to$ ③ Volume/Density (`evaluate-eloc-budget.js`, `validate-code-density.js`) $\to$ ④ Rule Closure (`validate-rule-id-closure.js`) $\to$ ⑤ Domain Guard $\to$ ⑥ Self-Scan Ratchet $\to$ ⑦ Domain Tests (`auto-refactor` <!-- METRICS:BEGIN test-suite-count -->**197 套**<!-- METRICS:END test-suite-count -->, `workspace-timing` <!-- METRICS:BEGIN ws-test-case-count -->**246 项**<!-- METRICS:END ws-test-case-count -->) $\to$ ⑧ Workspace <!-- METRICS:BEGIN pillar-count -->**6 大支柱**<!-- METRICS:END pillar-count --> (`audit-all.ps1 -Fast`).
+**8-Step Cross-Review**: ① Path Jail (`git diff --name-only`) $\to$ ② Build $\to$ ③ Volume/Density (`evaluate-eloc-budget.js`, `validate-code-density.js`) $\to$ ④ Rule Closure (`validate-rule-id-closure.js`) $\to$ ⑤ Domain Guard $\to$ ⑥ Self-Scan Ratchet $\to$ ⑦ Domain Tests (`auto-refactor` <!-- METRICS:BEGIN test-suite-count -->**178 套**<!-- METRICS:END test-suite-count -->, `workspace-timing` <!-- METRICS:BEGIN ws-test-case-count -->**246 项**<!-- METRICS:END ws-test-case-count -->) $\to$ ⑧ Workspace <!-- METRICS:BEGIN pillar-count -->**6 大支柱**<!-- METRICS:END pillar-count --> (`audit-all.ps1 -Fast`).
 
 ---
 

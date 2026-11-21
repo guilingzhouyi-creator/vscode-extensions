@@ -6,7 +6,7 @@ description: >-
 
 # auto-refactor-dev — Static Refactoring Engine, Dual-Track Operators & Praxis SDK Contract
 
-Governs the `auto-refactor/` 6-layer architecture, Rust+TS 100% byte parity, <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-count --> built-in Sparse MoE analyzers across 4 pipeline stages (Stage 0–3), <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> (<!-- METRICS:BEGIN test-suite-count -->**197 套**<!-- METRICS:END test-suite-count --> test suites), `PraxisReviewClient` SDK, and 3-layer topological Diff engine.
+Governs the `auto-refactor/` 6-layer architecture, Rust+TS 100% byte parity, <!-- METRICS:BEGIN analyzer-count -->**32 个**<!-- METRICS:END analyzer-count --> built-in Sparse MoE analyzers across 4 pipeline stages (Stage 0–3), <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor --> (<!-- METRICS:BEGIN test-suite-count -->**178 套**<!-- METRICS:END test-suite-count --> test suites), `PraxisReviewClient` SDK, and 3-layer topological Diff engine.
 
 ---
 
@@ -41,7 +41,7 @@ Governs the `auto-refactor/` 6-layer architecture, Rust+TS 100% byte parity, <!-
 | **3: Graph** (12) | `performance`, `architecture`, `data-architecture`, `dependency-layout`, `dependency-graph`, `gate-architecture`, `gdscript-game`, `vscode-extension`, `client-exposure`, `test-modernity`, `concurrency`, `governance` | `SemanticGraph` (Tarjan SCC/dominators); loop alloc, facade substance, cycles, async/lock, SSOT |
 
 - **Sparse MoE**: Preflight/trigger gates, `(bit >>> 0)` bitmask parity (`AnalyzerBit.CONCURRENCY = 1 << 31`), `LineFeatureTape`, `resetState()` pooling, and lazy `ctx.sourceFile` live in [sparse-moe-and-ast-routing](../sparse-moe-and-ast-routing/SKILL.md).
-- **SSOT**: Register `FAMILY-TOPIC-NNN` across `src/core/rules/`, `dimension-rule-table.ts` ($\text{AxesPerFinding}\le 4$), and `scripts/common/rule-catalog.json`; register validators in `scripts/test-parallel.js` (<!-- METRICS:BEGIN test-suite-count -->**197 套**<!-- METRICS:END test-suite-count --> suites, `validate-suite-manifest.js`); centralize regexes in `src/core/constants/regex-patterns.ts` (`validate-regex-ssot.js`); prevent `export *` collisions in `src/api.ts` (`TS2308`).
+- **SSOT**: Register `FAMILY-TOPIC-NNN` across `src/core/rules/`, `dimension-rule-table.ts` ($\text{AxesPerFinding}\le 4$), and `scripts/common/rule-catalog.json`; register validators in `scripts/test-parallel.js` (<!-- METRICS:BEGIN test-suite-count -->**178 套**<!-- METRICS:END test-suite-count --> suites, `validate-suite-manifest.js`); centralize regexes in `src/core/constants/regex-patterns.ts` (`validate-regex-ssot.js`); prevent `export *` collisions in `src/api.ts` (`TS2308`).
 
 ---
 
