@@ -17,6 +17,7 @@
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FileUid, Oid, ReservationStatus, ReservedFileToken, SliceAuthorization};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -46,14 +47,24 @@ impl VirtualInodeTable {
     }
 
     /// Normalizes path strings to canonical forward slashes without leading/trailing slashes.
-    pub fn normalize_path(path: &str) -> String {
-        let normalized = path.replace('\\', "/");
-        normalized.trim_matches('/').to_string()
+    /// Returns a borrowed slice without heap allocation when the input is already canonical.
+    pub fn normalize_path(path: &str) -> Cow<'_, str> {
+        let trimmed = path.trim_matches('/');
+        if !trimmed.contains('\\') {
+            return Cow::Borrowed(trimmed);
+        }
+        let replaced = trimmed.replace('\\', "/");
+        let clean = replaced.trim_matches('/');
+        if clean.len() == replaced.len() {
+            Cow::Owned(replaced)
+        } else {
+            Cow::Owned(clean.to_string())
+        }
     }
 
     /// Registers an existing tracked file with a known or derived FileUid.
     pub fn insert(&mut self, uid: FileUid, rel_path: &str) -> FractalResult<()> {
-        let clean_path = Self::normalize_path(rel_path);
+        let clean_path = Self::normalize_path(rel_path).into_owned();
         if let Some(existing_uid) = self.path_to_uid.get(&clean_path) {
             if *existing_uid != uid {
                 return Err(FractalError::VirtualInodeConflict {
@@ -79,7 +90,7 @@ impl VirtualInodeTable {
     /// Looks up invariant FileUid for a given repository-relative path.
     pub fn lookup_uid_by_path(&self, rel_path: &str) -> Option<FileUid> {
         let clean_path = Self::normalize_path(rel_path);
-        self.path_to_uid.get(&clean_path).copied()
+        self.path_to_uid.get(clean_path.as_ref()).copied()
     }
 
     /// Executes a file rename or directory move while preserving the FileUid invariant.
@@ -87,32 +98,41 @@ impl VirtualInodeTable {
         let clean_old = Self::normalize_path(old_path);
         let clean_new = Self::normalize_path(new_path);
 
-        if clean_old == clean_new {
-            return self.lookup_uid_by_path(&clean_old).ok_or_else(|| {
-                FractalError::CorruptStore(format!("Path not tracked: {}", clean_old))
-            });
+        if clean_old.as_ref() == clean_new.as_ref() {
+            return self
+                .path_to_uid
+                .get(clean_old.as_ref())
+                .copied()
+                .ok_or_else(|| {
+                    FractalError::CorruptStore(format!("Path not tracked: {}", clean_old))
+                });
         }
 
-        let uid = self.path_to_uid.get(&clean_old).copied().ok_or_else(|| {
-            FractalError::CorruptStore(format!(
-                "Source path '{}' not tracked in inode table",
-                clean_old
-            ))
-        })?;
+        let uid = self
+            .path_to_uid
+            .get(clean_old.as_ref())
+            .copied()
+            .ok_or_else(|| {
+                FractalError::CorruptStore(format!(
+                    "Source path '{}' not tracked in inode table",
+                    clean_old
+                ))
+            })?;
 
-        if let Some(target_uid) = self.path_to_uid.get(&clean_new) {
+        if let Some(target_uid) = self.path_to_uid.get(clean_new.as_ref()) {
             if *target_uid != uid {
                 return Err(FractalError::VirtualInodeConflict {
-                    rel_path: clean_new,
+                    rel_path: clean_new.into_owned(),
                     existing_uid: target_uid.to_hex(),
                     attempted_uid: uid.to_hex(),
                 });
             }
         }
 
-        self.path_to_uid.remove(&clean_old);
-        self.path_to_uid.insert(clean_new.clone(), uid);
-        self.uid_to_path.insert(uid, clean_new);
+        self.path_to_uid.remove(clean_old.as_ref());
+        let owned_new = clean_new.into_owned();
+        self.path_to_uid.insert(owned_new.clone(), uid);
+        self.uid_to_path.insert(uid, owned_new);
 
         Ok(uid)
     }
@@ -126,7 +146,7 @@ impl VirtualInodeTable {
         ttl_secs: u64,
         nonce: u64,
     ) -> FractalResult<ReservedFileToken> {
-        let clean_path = Self::normalize_path(rel_path);
+        let clean_path = Self::normalize_path(rel_path).into_owned();
 
         // 1. Verify prefix whitelist scope
         if !slice_auth.is_path_permitted_for_new_file(&clean_path) {
@@ -213,14 +233,14 @@ impl VirtualInodeTable {
     ) -> FractalResult<FileUid> {
         let clean_path = Self::normalize_path(rel_path);
 
-        match self.lookup_uid_by_path(&clean_path) {
+        match self.path_to_uid.get(clean_path.as_ref()).copied() {
             Some(uid) => {
                 if slice_auth.is_file_authorized(&uid) {
                     Ok(uid)
                 } else {
                     Err(FractalError::UnauthorizedFileMutation {
                         file_uid: uid.to_hex(),
-                        rel_path: clean_path,
+                        rel_path: clean_path.into_owned(),
                         reason: "FileUid not registered in slice authorization allowlist"
                             .to_string(),
                     })
@@ -230,7 +250,8 @@ impl VirtualInodeTable {
                 // Check if there is an active confirmed reservation
                 let mut found_confirmed = None;
                 for token in self.active_reservations.values() {
-                    if token.rel_path == clean_path && token.status == ReservationStatus::Confirmed
+                    if token.rel_path == clean_path.as_ref()
+                        && token.status == ReservationStatus::Confirmed
                     {
                         found_confirmed = Some(token.file_uid);
                         break;
@@ -245,7 +266,7 @@ impl VirtualInodeTable {
 
                 Err(FractalError::UnauthorizedFileMutation {
                     file_uid: "UNTRACKED".to_string(),
-                    rel_path: clean_path,
+                    rel_path: clean_path.into_owned(),
                     reason: "File is not tracked in virtual inode table; must be pre-declared via reserve_file_async".to_string(),
                 })
             }
@@ -366,5 +387,17 @@ mod tests {
             }
             _ => panic!("Expected UnauthorizedFileMutation"),
         }
+    }
+
+    #[test]
+    fn test_normalize_path_borrows_when_already_canonical() {
+        let canonical = VirtualInodeTable::normalize_path("src/models/oid.rs");
+        assert!(matches!(canonical, Cow::Borrowed("src/models/oid.rs")));
+
+        let trimmed = VirtualInodeTable::normalize_path("/src/models/oid.rs/");
+        assert!(matches!(trimmed, Cow::Borrowed("src/models/oid.rs")));
+
+        let windows = VirtualInodeTable::normalize_path("src\\models\\oid.rs");
+        assert!(matches!(windows, Cow::Owned(ref s) if s == "src/models/oid.rs"));
     }
 }

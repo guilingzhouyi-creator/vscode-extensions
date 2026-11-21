@@ -107,11 +107,17 @@ impl IgnoreMatcher {
         let info_exclude = git_dir.join("info").join("exclude");
         load_file(&info_exclude, "", &mut rules)?;
 
-        let mut pending: Vec<PathBuf> = vec![work_root.to_path_buf()];
-        while let Some(directory) = pending.pop() {
-            let relative = relative_directory(work_root, &directory)?;
+        let mut pending: Vec<(PathBuf, String)> = vec![(work_root.to_path_buf(), String::new())];
+        let mut child_rel_buf = String::with_capacity(256);
+        while let Some((directory, relative)) = pending.pop() {
             load_file(&directory.join(".gitignore"), &relative, &mut rules)?;
-            collect_child_directories(&directory, &mut pending)?;
+            collect_child_directories(
+                &directory,
+                &relative,
+                &rules,
+                &mut child_rel_buf,
+                &mut pending,
+            )?;
         }
         Ok(Self { rules })
     }
@@ -218,18 +224,25 @@ impl IgnoreMatcher {
         relative_path: &str,
         is_directory: bool,
     ) -> Option<(&IgnorePattern, bool)> {
-        let mut decided: Option<(&IgnorePattern, bool)> = None;
-        for rule in &self.rules {
-            if rule.directory_only && !is_directory {
-                continue;
-            }
-            if !rule.matches(relative_path) {
-                continue;
-            }
-            decided = Some((rule, !rule.negated));
-        }
-        decided
+        direct_match_rule_in_slice(&self.rules, relative_path, is_directory)
     }
+}
+
+/// Evaluates `rules` in reverse order and exits on the first matching rule (last-match-wins).
+fn direct_match_rule_in_slice<'a>(
+    rules: &'a [IgnorePattern],
+    relative_path: &str,
+    is_directory: bool,
+) -> Option<(&'a IgnorePattern, bool)> {
+    for rule in rules.iter().rev() {
+        if rule.directory_only && !is_directory {
+            continue;
+        }
+        if rule.matches(relative_path) {
+            return Some((rule, !rule.negated));
+        }
+    }
+    None
 }
 
 impl IgnorePattern {
@@ -582,24 +595,14 @@ pub fn parse_line(raw_line: &str, source: &Path, line: usize, base: &str) -> Opt
     })
 }
 
-/// Path of `directory` relative to `work_root`, using `/` separators.
-fn relative_directory(work_root: &Path, directory: &Path) -> FractalResult<String> {
-    let relative = directory.strip_prefix(work_root).map_err(|strip_err| {
-        FractalError::Io(std::io::Error::other(format!(
-            "'{}' is not inside '{}': {strip_err}",
-            directory.display(),
-            work_root.display()
-        )))
-    })?;
-    Ok(relative
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<String>>()
-        .join("/"))
-}
-
-/// Collects subdirectories of `directory`, skipping the repository's own metadata directories.
-fn collect_child_directories(directory: &Path, pending: &mut Vec<PathBuf>) -> FractalResult<()> {
+/// Collects non-ignored subdirectories of `directory`, skipping metadata and already-excluded subtrees.
+fn collect_child_directories(
+    directory: &Path,
+    parent_rel: &str,
+    rules: &[IgnorePattern],
+    child_rel_buf: &mut String,
+    pending: &mut Vec<(PathBuf, String)>,
+) -> FractalResult<()> {
     let entries = match fs::read_dir(directory) {
         Ok(read) => read,
         Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -615,7 +618,18 @@ fn collect_child_directories(directory: &Path, pending: &mut Vec<PathBuf>) -> Fr
         if name == ".git" || name == ".taxis" {
             continue;
         }
-        pending.push(entry.path());
+        child_rel_buf.clear();
+        if !parent_rel.is_empty() {
+            child_rel_buf.push_str(parent_rel);
+            child_rel_buf.push('/');
+        }
+        child_rel_buf.push_str(&name);
+        if direct_match_rule_in_slice(rules, child_rel_buf, true)
+            .is_some_and(|(_, ignored)| ignored)
+        {
+            continue;
+        }
+        pending.push((entry.path(), child_rel_buf.clone()));
     }
     Ok(())
 }
@@ -736,6 +750,43 @@ mod tests {
         assert!(parsed.negated);
         assert!(parsed.anchored);
         assert_eq!(parsed.pattern, "config/*.json");
+    }
+
+    #[test]
+    fn load_prunes_ignored_directories_top_down_and_respects_negation() {
+        let root = std::env::temp_dir().join(format!(
+            "fg_ignore_prune_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let git_dir = root.join(".git");
+        let ignored_dir = root.join("node_modules").join("nested");
+        let kept_dir = root.join("build");
+        std::fs::create_dir_all(&git_dir).expect("create git dir");
+        std::fs::create_dir_all(&ignored_dir).expect("create node_modules");
+        std::fs::create_dir_all(&kept_dir).expect("create build");
+
+        std::fs::write(root.join(".gitignore"), "node_modules/\nbuild/\n!build/\n")
+            .expect("write root gitignore");
+        // Nested .gitignore inside ignored node_modules must never be loaded due to pruning.
+        std::fs::write(ignored_dir.join(".gitignore"), "!unreached.js\n")
+            .expect("write nested ignored gitignore");
+        // Nested .gitignore inside re-included build/ must be loaded.
+        std::fs::write(kept_dir.join(".gitignore"), "*.o\n").expect("write build gitignore");
+
+        let loaded = IgnoreMatcher::load(&git_dir, &root).expect("load matcher");
+        assert_eq!(
+            loaded.rule_count(),
+            4,
+            "ignored node_modules/.gitignore must be pruned while negated !build/ is traversed"
+        );
+        assert!(loaded.is_ignored("node_modules/nested/unreached.js", false));
+        assert!(loaded.is_ignored("build/main.o", false));
+        assert!(!loaded.is_ignored("build/main.c", false));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
