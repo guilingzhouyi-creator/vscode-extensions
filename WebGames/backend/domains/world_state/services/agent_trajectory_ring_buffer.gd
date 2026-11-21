@@ -58,13 +58,14 @@ func get_trajectory_window(steps: int = 8) -> Array[AgentHudTelemetryPacketDTO]:
 		window_packets[offset_index] = _slots[slot_index]
 	return window_packets
 
+## 将单帧遥测包中的有效因果差分条目追加到累积列表
 static func _append_packet_deltas(packet: AgentHudTelemetryPacketDTO, target_deltas: Array[HudCausalDeltaDTO]) -> void:
 	for delta_entry in packet.causal_deltas:
 		if delta_entry != null:
 			target_deltas.append(delta_entry)
 
 
-## 获取自指定序列号（大于等于 from_seq）以来的累积因果突变（直读环形槽位，零临时窗口数组分配）
+## 获取自指定序列号（大于等于 from_seq）以来的累积因果突变（直读环形槽位，无中间窗口数组分配）
 func get_cumulative_deltas(from_sequence: int = 0) -> Array[HudCausalDeltaDTO]:
 	var deltas: Array[HudCausalDeltaDTO] = []
 	if _count <= 0:
@@ -101,6 +102,7 @@ func clear() -> void:
 	_head = 0
 	_count = 0
 
+## 将源遥测包的信封、观测切片、因果差分与行动空间原位同步至环形槽位
 static func _sync_packet_data(
 	source_packet: AgentHudTelemetryPacketDTO,
 	target_packet: AgentHudTelemetryPacketDTO,
@@ -130,6 +132,7 @@ static func _sync_packet_data(
 	# 行动空间原位同步
 	_sync_action_space(source_packet, target_packet, action_pool)
 
+## 复用槽位内差分对象池原位拷贝因果差分条目列表
 static func _sync_causal_deltas(source_packet: AgentHudTelemetryPacketDTO, target_packet: AgentHudTelemetryPacketDTO, delta_pool: Array) -> void:
 	var active_count: int = 0
 	for delta_entry in source_packet.causal_deltas:
@@ -149,6 +152,7 @@ static func _sync_causal_deltas(source_packet: AgentHudTelemetryPacketDTO, targe
 	for delta_index in range(active_count):
 		target_packet.causal_deltas[delta_index] = delta_pool[delta_index]
 
+## 从差分对象池获取或按需扩容指定槽位的 HudCausalDeltaDTO 实例
 static func _acquire_delta_slot(pool: Array, slot_index: int) -> HudCausalDeltaDTO:
 	if slot_index < pool.size() and pool[slot_index] != null:
 		return pool[slot_index] as HudCausalDeltaDTO
@@ -159,6 +163,7 @@ static func _acquire_delta_slot(pool: Array, slot_index: int) -> HudCausalDeltaD
 		pool.append(created)
 	return created
 
+## 复用槽位内指令对象池原位拷贝可执行行动空间条目
 static func _sync_action_space(source_packet: AgentHudTelemetryPacketDTO, target_packet: AgentHudTelemetryPacketDTO, action_pool: Array) -> void:
 	var active_count: int = 0
 	for directive_entry in source_packet.action_space:
@@ -178,6 +183,7 @@ static func _sync_action_space(source_packet: AgentHudTelemetryPacketDTO, target
 	for action_index in range(active_count):
 		target_packet.action_space[action_index] = action_pool[action_index]
 
+## 从行动对象池获取或按需扩容指定槽位的 AgentActionDirectiveDTO 实例
 static func _acquire_action_slot(pool: Array, slot_index: int) -> AgentActionDirectiveDTO:
 	if slot_index < pool.size() and pool[slot_index] != null:
 		return pool[slot_index] as AgentActionDirectiveDTO
@@ -188,6 +194,7 @@ static func _acquire_action_slot(pool: Array, slot_index: int) -> AgentActionDir
 		pool.append(created)
 	return created
 
+## 原位同步 HUD 观测切片全部标量与集合字段至目标环形槽位
 static func _sync_observation(source_slice: AgentHudContextSliceDTO, target_slice: AgentHudContextSliceDTO) -> void:
 	target_slice.reset_state()
 	target_slice.account_id = source_slice.account_id

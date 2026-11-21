@@ -139,6 +139,7 @@ static func _process_single_package_override(package_entry: Variant, accumulator
 		accumulator["applied_files"] = int(accumulator["applied_files"]) + package_applied_files
 		_mark_pack_applied(accumulator["applied_packs"] as Array, pack_identifier)
 
+## 若为官方基础包则登记其 pack_id 以供物品目录重载使用
 static func _record_official_pack_if_applicable(
 	package_record: Dictionary,
 	pack_identifier: String,
@@ -150,10 +151,12 @@ static func _record_official_pack_if_applicable(
 	if profile == "OFFICIAL_BASE" or bool(package_record.get("is_official", false)):
 		accumulator["official_pack_id"] = pack_identifier
 
+## 去重记录已生效的模组 pack_id
 static func _mark_pack_applied(applied_packs: Array, resolved_pack_id: String) -> void:
 	if not resolved_pack_id.is_empty() and not applied_packs.has(resolved_pack_id):
 		applied_packs.append(resolved_pack_id)
 
+## 提取单包的本地化词典层并投射 destinies 规则覆写
 static func _append_package_i18n_and_destiny_overlays(
 	package_record: Dictionary,
 	package_root: String,
@@ -178,6 +181,7 @@ static func _append_package_i18n_and_destiny_overlays(
 	if applied_destinies:
 		_mark_pack_applied(applied_packs, pack_identifier)
 
+## 从工作配置表中提取所有发生变更的表作为覆盖层提交载荷
 static func _build_touched_overlay_tables(working_tables: Dictionary, touched_tables: Dictionary) -> Dictionary:
 	var overlay_tables: Dictionary = {}
 	for touched_table_key in touched_tables.keys():
@@ -186,6 +190,7 @@ static func _build_touched_overlay_tables(working_tables: Dictionary, touched_ta
 			overlay_tables[table_name] = working_tables[table_name]
 	return overlay_tables
 
+## 将传入的包条目统一解析为完整包数据字典
 static func _resolve_package_dictionary(package_entry: Variant, package_root: String) -> Dictionary:
 	if package_entry is Dictionary:
 		var record := package_entry as Dictionary
@@ -202,6 +207,7 @@ static func _resolve_package_dictionary(package_entry: Variant, package_root: St
 		return ModPackageDiscoverySolver.load_full_mod_package_from_dir(package_root)
 	return {}
 
+## 遍历单包内全部差分记录并按覆写模式分派应用
 static func _apply_package_records(
 	content_records: Array[Dictionary],
 	working_tables: Dictionary,
@@ -225,6 +231,7 @@ static func _apply_package_records(
 			domain_counts[category_name] = int(domain_counts.get(category_name, 0)) + 1
 	return applied_count
 
+## 按内容分类域名路由至对应的 Tier 3 覆写应用器
 static func _dispatch_category_override(
 	category_name: String,
 	payload_map: Dictionary,
@@ -258,6 +265,7 @@ static func _dispatch_category_override(
 			return Tier3DomainContentOverrideApplier.apply_cutscenes_override(payload_map, override_mode, working_tables, touched_tables)
 	return false
 
+## 触发游戏引导器重载物品目录及下游领域注册表
 static func _sync_item_catalog(item_catalog: Variant, official_mod_id: String = "") -> Dictionary:
 	var target_catalog: Variant = item_catalog
 	if target_catalog == null and GameBootstrap.is_assembled():
@@ -266,6 +274,7 @@ static func _sync_item_catalog(item_catalog: Variant, official_mod_id: String = 
 	var item_sync: Variant = reload_summary.get("item_catalog_sync", {"skipped": true})
 	return (item_sync as Dictionary) if (item_sync is Dictionary) else {"skipped": true}
 
+## 按优先级从包字典或磁盘目录提取分语言本地化映射
 static func _extract_package_i18n_by_locale(package_record: Dictionary, package_root: String) -> Dictionary:
 	var raw_by_locale: Variant = package_record.get("custom_i18n_by_locale", {})
 	if raw_by_locale is Dictionary and not (raw_by_locale as Dictionary).is_empty():
@@ -283,6 +292,7 @@ static func _extract_package_i18n_by_locale(package_record: Dictionary, package_
 			return {"zh_CN": loaded_flat}
 	return {}
 
+## 将各启用模组的本地化词典合并注入翻译目录与前端镜像
 static func _apply_mod_i18n_layers(i18n_layers: Array, applied_packs: Array) -> Dictionary:
 	var catalog := LocalizationRegistryCatalog.get_shared()
 	catalog.unload_all_mod_translations()
@@ -317,6 +327,7 @@ static func _apply_mod_i18n_layers(i18n_layers: Array, applied_packs: Array) -> 
 	})
 	return {"locales": merged_by_locale.keys(), "key_count": registered_key_count}
 
+## 规范化语言码并将单包词条合入全局注册表与聚合语言桶
 static func _merge_mod_locale_bucket(
 	catalog: Variant,
 	pack_id: String,
@@ -331,6 +342,7 @@ static func _merge_mod_locale_bucket(
 		bucket[String(raw_key)] = String(locale_map[raw_key])
 	return locale_map.size()
 
+## 获取或创建聚合语言字典中的指定语言子桶
 static func _ensure_locale_bucket(merged_by_locale: Dictionary, normalized_locale: String) -> Dictionary:
 	var existing: Variant = merged_by_locale.get(normalized_locale)
 	if existing is Dictionary:
@@ -339,6 +351,7 @@ static func _ensure_locale_bucket(merged_by_locale: Dictionary, normalized_local
 	merged_by_locale[normalized_locale] = created
 	return created
 
+## 卸载全部模组翻译层并清理前端镜像后广播清除事件
 static func _clear_mod_i18n_layers() -> int:
 	var catalog := LocalizationRegistryCatalog.get_shared()
 	var unloaded_count: int = catalog.unload_all_mod_translations()

@@ -63,6 +63,7 @@ static func merge_i18n_payload_for_locale(
                 custom_i18n[flat_key] = bucket[flat_key]
 
 
+## 合并路由配置中的序章路由规则列表
 static func _merge_routing_payload(routing_data: Dictionary, package_payload: Dictionary) -> void:
     if routing_data.get("prologue_routing_rules") is Array:
         var existing_prologue: Array = package_payload.get("prologue_routing_rules", [])
@@ -104,6 +105,7 @@ static func merge_source_entry(entry_path: String, entry_data: Dictionary, packa
         _append_kmod_content_record(normalized_path, entry_data, package_payload)
 
 
+## 按 cutscene_id 登记单条数组格式的过场配置
 static func _register_kmod_cutscene_item(array_map: Dictionary, cutscene_item: Variant) -> void:
     if not (cutscene_item is Dictionary):
         return
@@ -112,6 +114,7 @@ static func _register_kmod_cutscene_item(array_map: Dictionary, cutscene_item: V
         array_map[cutscene_id] = (cutscene_item as Dictionary).duplicate(true)
 
 
+## 合并过场配置条目（registry/hooks）并追加内容记录
 static func _merge_kmod_cutscene_entry(
     entry_path: String,
     cutscene_data: Dictionary,
@@ -140,6 +143,7 @@ static func _merge_kmod_cutscene_entry(
     package_payload["content_records"] = records
 
 
+## 分类并追加单条 Tier 3 内容差分记录到归档载荷
 static func _append_kmod_content_record(
     entry_path: String,
     content_data: Dictionary,
@@ -158,6 +162,7 @@ static func _append_kmod_content_record(
     package_payload["content_records"] = records
 
 
+## 检查 .kmod 归档是否违规包含明文 .json 条目
 static func _has_forbidden_json_entry(reader: ZIPReader, kmod_path: String) -> bool:
     for entry_name in reader.get_files():
         if String(entry_name).to_lower().ends_with(".json"):

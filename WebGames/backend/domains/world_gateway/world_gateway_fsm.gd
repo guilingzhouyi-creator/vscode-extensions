@@ -164,6 +164,7 @@ func verify_and_reconcile_realm_manifest(realm_manifest: Array, custom_roots: Ar
     }
 
 
+## 校验已授权联机包列表的本地内容哈希完整性，返回首个失配项
 func _find_realm_integrity_failure(installed_packages: Array[Dictionary], authorized_ids: Array) -> Dictionary:
     var authorized_set: Dictionary = {}
     for authorized_entry in authorized_ids:
@@ -422,6 +423,7 @@ func enter_world(target_world_id: String = "", should_allow_safe_degrade: bool =
     })
     return {"success": true, "phase": context.current_phase, "context": context.to_dto()}
 
+## 向 HUD 上下文填充已挂载的角色档案、序章、世界实例与账号槽位
 func _populate_existing_character_context(hud_context: Dictionary) -> void:
     var existing_profile: Variant = WorldSessionRuntimeService.get_character_profile()
     if existing_profile != null:
@@ -433,6 +435,7 @@ func _populate_existing_character_context(hud_context: Dictionary) -> void:
     _populate_account_slot_context(hud_context)
 
 
+## 按选中世界 ID 从世界仓储加载 WorldInstance 注入上下文
 func _populate_world_instance_context(hud_context: Dictionary, should_ensure_loaded: bool) -> void:
     if context.selected_world_id.is_empty():
         return
@@ -446,6 +449,7 @@ func _populate_world_instance_context(hud_context: Dictionary, should_ensure_loa
         hud_context["world_instance"] = world_instance
 
 
+## 解析当前选中账号及对应存档槽位摘要对象
 func _resolve_selected_slot_binding() -> Dictionary:
     if context.account_id.is_empty() or context.selected_slot_id.is_empty():
         return {}
@@ -467,6 +471,7 @@ func _resolve_selected_slot_binding() -> Dictionary:
     }
 
 
+## 将选中槽位摘要信息映射注入 HUD 上下文
 func _populate_account_slot_context(hud_context: Dictionary) -> void:
     var slot_binding := _resolve_selected_slot_binding()
     if slot_binding.is_empty():
@@ -475,6 +480,7 @@ func _populate_account_slot_context(hud_context: Dictionary) -> void:
     _apply_slot_summary_to_hud_context(hud_context, slot_summary)
 
 
+## 从存档槽位摘要提取角色名、当前位置及角色档案填充上下文
 func _apply_slot_summary_to_hud_context(hud_context: Dictionary, slot_summary: SaveSlotDTO) -> void:
     if not slot_summary.character_name.is_empty():
         hud_context["character_name"] = slot_summary.character_name
@@ -484,6 +490,7 @@ func _apply_slot_summary_to_hud_context(hud_context: Dictionary, slot_summary: S
         _apply_character_profile_to_hud_context(hud_context, slot_summary.character_profile)
 
 
+## 从角色档案提取属性、金币、等级与种族写入 HUD 上下文
 func _apply_character_profile_to_hud_context(hud_context: Dictionary, character_profile: Variant) -> void:
     hud_context["character_profile"] = character_profile
     if character_profile.attributes is Dictionary:
@@ -495,6 +502,7 @@ func _apply_character_profile_to_hud_context(hud_context: Dictionary, character_
         hud_context["race_id"] = str(character_profile.growth_state.get("race_id", ""))
 
 
+## 判断数组全部元素是否均为字符串类型的包 ID
 func _all_entries_are_strings(entries: Array) -> bool:
     for entry in entries:
         if not (entry is String):
@@ -502,6 +510,7 @@ func _all_entries_are_strings(entries: Array) -> bool:
     return true
 
 
+## 委托界域锁助手校验并复原单机世界档案锁定的 MOD 集合
 func _ensure_single_player_world_mods_ready(effective_world_id: String, should_allow_safe_degrade: bool) -> Dictionary:
     var sync_result := WorldGatewayRealmLockHelper.ensure_single_player_world_mods_ready(
         self, effective_world_id, should_allow_safe_degrade, _selected_mod_pack_ids, _has_explicit_mod_selection
@@ -514,7 +523,7 @@ func _ensure_single_player_world_mods_ready(effective_world_id: String, should_a
         )
     return {"success": true}
 
-## 5. 序章向大地图探索无缝交接（状态装配创角终态，驱动 FSM 跃迁至 WORLD_EXPLORATION 并触发 HUD 初始同步）
+## 5. 序章向大地图探索阶段交接（装配创角终态，驱动 FSM 跃迁至 WORLD_EXPLORATION 并触发 HUD 初始同步）
 func handoff_prologue_to_world_exploration(handoff: PrologueHandoffDTO) -> Dictionary:
     if handoff == null or handoff.character_id.is_empty():
         return _fail(
@@ -578,6 +587,7 @@ func handoff_prologue_to_world_exploration(handoff: PrologueHandoffDTO) -> Dicti
         "handoff": handoff.to_dto()
     }
 
+## 将当前选中账号槽位的序章完成标记持久化写入仓储
 func _mark_selected_slot_prologue_completed() -> void:
     var slot_binding := _resolve_selected_slot_binding()
     if slot_binding.is_empty():
@@ -711,6 +721,7 @@ func switch_gateway_mode(target_mode: int, canary_flags: Dictionary = {}, accoun
     return selection_result
 
 
+## 当联机世界待决时将状态机推进至已选模式并等待界域清单校验
 func _finalize_multiplayer_lobby_switch(target_mode: int, selection_result: Dictionary) -> Dictionary:
     if str(selection_result.get("error_code", "")) != "GATEWAY_ERR_MULTIPLAYER_PENDING":
         return selection_result
@@ -728,6 +739,7 @@ func _finalize_multiplayer_lobby_switch(target_mode: int, selection_result: Dict
     }
 
 
+## 检查自定义模组列表是否包含非官方核心内容包
 func _has_unofficial_custom_mod(custom_mods: Array) -> bool:
     for mod_entry in custom_mods:
         if not AntiBridgeGuard.is_vanilla_pack(mod_entry):
@@ -735,6 +747,7 @@ func _has_unofficial_custom_mod(custom_mods: Array) -> bool:
     return false
 
 
+## 模式切换前复位世界会话、模式闸门与网关选档上下文
 func _reset_gateway_selection_before_switch() -> void:
     WorldSessionRuntimeService.deactivate_world_session()
     RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)
@@ -769,14 +782,17 @@ func list_world_archives() -> Array[Dictionary]:
         archive_entries.append(_format_catalog_archive_entry(world_id, world_entry))
     return archive_entries
 
+## 将静态世界目录项格式化为档案列表摘要字典
 func _format_catalog_archive_entry(world_id: Variant, world_instance: Variant) -> Dictionary:
     if world_instance != null and world_instance.has_method("to_dto"):
         return world_instance.to_dto()
     return {"world_id": world_id}
 
+## 通过全局事件总线广播世界网关领域事件
 func _notify_event(channel: String, payload: Dictionary) -> void:
     EventBusCore.get_instance().emit_domain_event(channel, payload)
 
+## 格式化错误详情、上报错误中心并返回统一失败响应字典
 func _fail(error_code: String, template_message: String, format_parameters: Dictionary = {}) -> Dictionary:
     var formatted_message: String = TemplateFormatter.format(template_message, format_parameters) if not format_parameters.is_empty() else template_message
     var error_context: Dictionary = context.to_dto()

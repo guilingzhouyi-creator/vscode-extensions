@@ -11,7 +11,7 @@
 class_name WorldModArchiveOpsHelper
 extends RefCounted
 
-## 使用 Godot ZIPPacker 将指定 MOD 源目录打包为标准 .kmod 归档包
+## 判断源相对路径是否属于打包时应跳过的伴生或临时文件
 static func _is_skipped_source_file(normalized_rel: String) -> bool:
 	var lower_rel := normalized_rel.to_lower()
 	for suffix in [".uid", ".import", ".tmp", ".swp", ".kmod"]:
@@ -23,6 +23,7 @@ static func _is_skipped_source_file(normalized_rel: String) -> bool:
 	return false
 
 
+## 遍历并合并源目录 JSON 配置文件为标准化的 mod_data 字典
 static func _build_normalized_mod_data(source_directory: String, pack_manifest: Dictionary, relative_files: Array[String]) -> Dictionary:
 	var sanitized_meta := pack_manifest.duplicate(true)
 	sanitized_meta.erase("content_sha256")
@@ -54,6 +55,7 @@ static func _build_normalized_mod_data(source_directory: String, pack_manifest: 
 	return mod_data
 
 
+## 计算单个字节缓冲区的十六进制 SHA-256 摘要
 static func _compute_bytes_sha256(payload: PackedByteArray) -> String:
 	var hasher := HashingContext.new()
 	hasher.start(HashingContext.HASH_SHA256)
@@ -61,6 +63,7 @@ static func _compute_bytes_sha256(payload: PackedByteArray) -> String:
 	return hasher.finish().hex_encode()
 
 
+## 汇总二进制条目哈希表并生成 .kmod manifest 清单字典
 static func _build_archive_manifest_dict(
 	pack_manifest: Dictionary,
 	pack_id: String,
@@ -178,6 +181,7 @@ static func install_mod_pack(request_payload: Dictionary) -> Dictionary:
 		return _install_kmod_file(source_path, target_root)
 	return _install_mod_directory(source_path, target_root)
 
+## 校验 .kmod 清单标识并将其二进制流写入目标 mods 目录
 static func _install_kmod_file(source_path: String, target_root: String) -> Dictionary:
 	if not FileAccess.file_exists(source_path):
 		return {"success": false, "error_code": "ERR_KMOD_NOT_FOUND", "message": "Archive file not found"}
@@ -202,6 +206,7 @@ static func _install_kmod_file(source_path: String, target_root: String) -> Dict
 		"install_kind": "kmod",
 	}
 
+## 校验目录型模组清单并将全部文件安全复制至目标 mods 目录
 static func _install_mod_directory(source_directory: String, target_root: String) -> Dictionary:
 	var pack_manifest := WorldModPackageOpsHelper.read_json_file(source_directory.path_join("pack.json"))
 	if pack_manifest.is_empty():

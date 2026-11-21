@@ -16,6 +16,7 @@ const TABLE_ATTRIBUTE_CORE: String = "domains.attribute.core"
 const TABLE_STARTER_LOADOUT_CORE: String = "domains.starter_loadout.core"
 
 
+## 解析数组格式的单个种族条目并提取属性修正系数
 static func _register_single_race_entry(
     race_candidate: Variant,
     races_catalog_map: Dictionary,
@@ -33,6 +34,7 @@ static func _register_single_race_entry(
         coefficients_by_race[race_identifier] = (race_record["attribute_coefficients"] as Dictionary).duplicate(true)
 
 
+## 解析字典键值对格式的单个种族条目并提取属性系数
 static func _register_single_dict_race_item(
     normalized_race_key: String,
     race_entry: Variant,
@@ -51,6 +53,7 @@ static func _register_single_dict_race_item(
         races_catalog_map[normalized_race_key] = race_entry
 
 
+## 遍历字典格式种族映射并批量注册到工作目录表
 static func _register_dict_race_entries(
     raw_race_table: Dictionary,
     races_catalog_map: Dictionary,
@@ -121,6 +124,7 @@ static func apply_base_package_destinies_projection(
     return changed
 
 
+## 注册单个开局套装条目并建立种族到套装编号映射
 static func _register_single_kit_entry(
     kit_candidate: Variant,
     starter_kits_table: Dictionary,
@@ -139,6 +143,7 @@ static func _register_single_kit_entry(
         race_kit_map[target_race] = kit_identifier
 
 
+## 将字典数组按指定主键字段归集为键值映射表
 static func _collect_keyed_records(raw_entries: Variant, key_field: String) -> Dictionary:
     var collected_table: Dictionary = {}
     if raw_entries is Array:
@@ -146,6 +151,7 @@ static func _collect_keyed_records(raw_entries: Variant, key_field: String) -> D
             _insert_keyed_record(collected_table, candidate_entry, key_field)
     return collected_table
 
+## 提取单条记录主键并深拷贝写入归集映射表
 static func _insert_keyed_record(collected_table: Dictionary, candidate_entry: Variant, key_field: String) -> void:
     if not (candidate_entry is Dictionary):
         return
@@ -155,6 +161,7 @@ static func _insert_keyed_record(collected_table: Dictionary, candidate_entry: V
         collected_table[record_key] = record.duplicate(true)
 
 
+## 校验并标准化单条序章路由规则字典
 static func _normalize_routing_rule_entry(raw_rule: Variant) -> Dictionary:
     if not (raw_rule is Dictionary):
         return {}
@@ -173,6 +180,7 @@ static func _normalize_routing_rule_entry(raw_rule: Variant) -> Dictionary:
     return normalized
 
 
+## 将开局套装、身世、特质、DAG 与路由规则投射到工作配置表
 static func _project_destiny_kits_and_dags(
     package_entry: Dictionary,
     mode: String,

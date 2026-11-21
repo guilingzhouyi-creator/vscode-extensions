@@ -75,6 +75,7 @@ static func classify_relative_content_path(relative_path: String) -> String:
 		return "cutscenes"
 	return ""
 
+## 扫描目录型模组的顶层 JSON 与 content/cutscenes 子目录记录
 static func _collect_directory_content_records(package_root: String) -> Array[Dictionary]:
 	var collected: Array[Dictionary] = []
 	var top_level_files: Array[String] = ["items.json", "skills.json", "game_rules.json", "world.json", "races_catalog.json"]
@@ -94,6 +95,7 @@ static func _collect_directory_content_records(package_root: String) -> Array[Di
 				_append_json_file_record(collected, rel_path, package_root.path_join(rel_path))
 	return collected
 
+## 递归扫描指定目录下所有 .json 文件的相对路径
 static func _scan_json_relative_paths(directory_path: String, relative_prefix: String, collected_paths: Array[String]) -> void:
 	var entries: Dictionary = ModPackageDiscoverySolver.collect_directory_entries(directory_path)
 	for subdirectory_variant in entries.get("dirs", []):
@@ -104,6 +106,7 @@ static func _scan_json_relative_paths(directory_path: String, relative_prefix: S
 		if file_name.ends_with(".json"):
 			collected_paths.append(relative_prefix + "/" + file_name)
 
+## 读取并解析单个 JSON 差分文件并追加到记录列表
 static func _append_json_file_record(target_records: Array[Dictionary], relative_path: String, full_path: String) -> void:
 	var category := classify_relative_content_path(relative_path)
 	if category.is_empty():
@@ -119,6 +122,7 @@ static func _append_json_file_record(target_records: Array[Dictionary], relative
 			"payload": parsed
 		})
 
+## 从 .kmod 归档读取并排序所有 Tier 3 内容差分记录
 static func _collect_kmod_content_records(kmod_path: String) -> Array[Dictionary]:
 	var collected: Array[Dictionary] = []
 	var mod_data := ModPackageArchiveReader.read_kmod_kdat_dict(kmod_path, ModPackageArchiveReader.KMOD_DATA_FILENAME)
@@ -168,6 +172,7 @@ static func apply_dictionary_sections(
 		_assign_section_value(target_table, section_key, source_map[section_key], override_mode)
 	return changed
 
+## 按覆写模式向目标工作表节段写入或深合并载荷
 static func _assign_section_value(target_table: Dictionary, section_key: String, section_payload: Variant, override_mode: String) -> void:
 	if override_mode == MODE_MERGE and (section_payload is Dictionary) and (target_table.get(section_key) is Dictionary):
 		deep_merge_dictionary(target_table[section_key] as Dictionary, section_payload as Dictionary)
@@ -183,6 +188,7 @@ static func deep_merge_dictionary(target_table: Dictionary, patch_table: Diction
 	for raw_key in patch_table.keys():
 		_merge_single_patch_entry(target_table, raw_key, patch_table[raw_key])
 
+## 对单个覆写键值执行嵌套字典深合并或深拷贝赋值
 static func _merge_single_patch_entry(target_table: Dictionary, raw_key: Variant, patch_value: Variant) -> void:
 	if patch_value is Dictionary:
 		if target_table.get(raw_key) is Dictionary:

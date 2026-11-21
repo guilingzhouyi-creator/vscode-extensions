@@ -124,10 +124,12 @@ func load_all() -> Dictionary:
 
 	return {"success": true, "count": _worlds_cache.size(), "error_code": ""}
 
+## 懒加载确保世界目录索引已从磁盘装载
 func _ensure_catalog_loaded() -> void:
 	if not _loaded:
 		load_all()
 
+## 将内存世界摘要目录序列化并原子写落盘至 world_catalog.json
 func _save_catalog_internal() -> Dictionary:
 	var catalog_path := get_catalog_file_path()
 	var catalog_directory := catalog_path.get_base_dir()
@@ -351,6 +353,7 @@ func delete_world(world_id: String) -> bool:
 # 五、底层原子写与目录操作
 # ==============================================================================
 
+## 调用底层原子写入器落盘文本并映射阶段错误码
 func _atomic_write_file(file_path: String, content: String) -> Dictionary:
 	var write_outcome: Dictionary = AtomicFileWriter.write_text_atomic(file_path, content)
 	if bool(write_outcome.get("success", false)):
@@ -361,6 +364,7 @@ func _atomic_write_file(file_path: String, content: String) -> Dictionary:
 		return {"success": false, "error_code": TemplateFormatter.format("TMP_OPEN_FAILED: {error}", {"error": str(error_code)})}
 	return {"success": false, "error_code": TemplateFormatter.format("RENAME_FAILED: {error}", {"error": error_code})}
 
+## 递归清理并移除指定世界档案目录及其内部文件
 func _remove_directory_recursive(directory_path: String) -> void:
 	if not DirAccess.dir_exists_absolute(directory_path):
 		return

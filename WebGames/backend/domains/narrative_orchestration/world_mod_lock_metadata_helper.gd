@@ -85,6 +85,7 @@ static func serialize_pack_record(pack_entry: Variant) -> Dictionary:
     return {}
 
 
+## 扫描已安装 MOD 包并按 pack_id 建立规范记录索引
 static func _index_installed_packs(custom_roots: Array) -> Dictionary:
     var installed_index: Dictionary = {}
     var scanned_manifests := ModPackageDiscoverySolver.scan_installed_packs(custom_roots)
@@ -96,6 +97,7 @@ static func _index_installed_packs(custom_roots: Array) -> Dictionary:
     return installed_index
 
 
+## 从回退清单的 applied_packs 构建按 pack_id 索引的记录表
 static func _index_manifest_fallback_packs(manifest_fallback: Dictionary) -> Dictionary:
     var fallback_index: Dictionary = {}
     var applied_packs: Variant = manifest_fallback.get("applied_packs", [])
@@ -109,6 +111,7 @@ static func _index_manifest_fallback_packs(manifest_fallback: Dictionary) -> Dic
     return fallback_index
 
 
+## 解析并补全单条 MOD 锁条目的版本、摘要、优先级与官方标记
 static func _resolve_single_lock_entry(
     pack_entry: Variant,
     installed_index: Dictionary,
@@ -179,6 +182,7 @@ static func _resolve_single_lock_entry(
     }
 
 
+## 判断原始锁条目是否显式声明了非空目标字段
 static func _has_explicit_field(pack_entry: Variant, field_name: String) -> bool:
     if pack_entry is Dictionary:
         var source_table := pack_entry as Dictionary
@@ -196,6 +200,7 @@ static func _has_explicit_field(pack_entry: Variant, field_name: String) -> bool
     return false
 
 
+## 从候选字符串列表中返回首个非空去空白文本
 static func _first_non_empty(candidates: Array) -> String:
     for candidate_entry in candidates:
         var trimmed_text := String(candidate_entry).strip_edges()
