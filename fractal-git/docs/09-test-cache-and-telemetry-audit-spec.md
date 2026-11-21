@@ -78,25 +78,18 @@ flowchart TD
 | **形参收敛与参数对象** | `FGT-TRN-001` | 扫描函数签名形参列表，排除 `self` 后若参数个数 $\ge 4$，断言强制收敛为单一强类型参数对象 | **Block** |
 | **宿主反破坏性删除** | `FGT-STO-001` | 静态阻断代码中向 `fs::remove_dir_all` 传入系统根路径或未清洗动态变量 | **Block** |
 
-### 3.2 IKCE：实时隐藏探针与微变异击杀率验证
-为防范测试用例退化与规避行为，`crates/fg-gate/src/canary/mod.rs` 引入隐藏探针机制：
-1. **反向内存微变异（Canary Mutation）**：
-   无需将变异代码落盘，在内存中动态合成三类微突变体：
-   - **算子翻转**：`>` $\leftrightarrow$ `<=`, `==` $\leftrightarrow$ `!=`, `<` $\leftrightarrow$ `>=`；
-   - **布尔极性倒转**：`true` $\leftrightarrow$ `false`；
-   - **边界偏移动摇**：`+ 1` $\leftrightarrow$ `- 1`。
-2. **测试穿透击杀断言**：
-   将变异后的代码镜像与智能体提交的单元测试进行交叉校验，断言变异击杀率：
-   $$K = \frac{M_{\text{killed}}}{M_{\text{total}}} \ge 60\%$$
-3. **空断言与违规模式自动识破**：
-   静态识别恒真断言：`assert!(true)`、`assert_eq!(1, 1)`、`assert_eq!(x, x)` 等欺诈模式；若击杀率不足或捕获空断言，判定为无效断言违规。
+### 3.2 IKCE：静态诊断与实测变异
+
+`crates/fg-gate/src/canary/mod.rs` 提议算子翻转、布尔取反和边界偏移等变异候选，并独立诊断 `assert!(true)`、`assert_eq!(1, 1)`、`assert_eq!(x, x)` 等恒真断言。候选数反映可供执行的样本数，只有带样本身份的执行结果可以形成击杀率。
+
+配置了执行适配器时，适配器负责确认基线通过并将样本身份绑定到完成的变异试验。击杀率以实际执行的变异数为分母，现有默认阈值为 60%。缺少执行证据时返回 `unmeasured`，要求执行证据的策略返回 `ReviewUnavailable`。`taxis verify` 生成的静态回执保留门禁结论，质量数值为 `null`，用于提交晋升申请时返回缺少实测证据。
 
 ### 3.3 贝叶斯客观信用流控与弹性检疫区 (`.taxis/quarantine/`)
 `crates/fg-gate/src/credit.rs` 采用 Jeffreys Beta 共轭后验分布计算智能体真实客观信用：
 
 $$\hat{\mu} = \frac{\alpha_0 + s}{\alpha_0 + \beta_0 + n}, \quad \alpha_0 = 0.5, \;\beta_0 = 0.5$$
 
-- **阻断违规并隔离**：一旦触发规避违规或后验均值低于阈值（$0.65$），立即触发 `BLOCK_GAMING_DETECTED` 熔断；
+- **信用和隔离**：零个实测试验时，均值和区间只描述先验。规避违规可触发 `BLOCK_GAMING_DETECTED` 并隔离提交内容。信用检查可独立拒绝低于阈值（$0.65$）的后验均值；
 - **现场保留零丢失**：拒绝代码合入代码树，但完整保留未采纳变更。通过 `assert_credit_or_quarantine` 将未批准代码打包为原子 Patch 存放至 `.taxis/quarantine/`，由主管 Agent 或人类工程师通过 `taxis quarantine` 审计复核。
 
 ---
@@ -162,7 +155,7 @@ flowchart LR
 ### 5.1 分层历史归约器 (`HierarchicalHistoryRollup`)
 为防范海量 SubAgent 高频微提交导致 Git 遥测引用膨胀，`crates/fg-topology/src/history_rollup.rs` 实现了分层树状归约：
 - **$O(N) \to O(1)$ 压缩**：将一次任务卡（Card）周期内数十次 SubAgent 微演化记录，折叠压缩为 1 条 Card 里程碑总结记录；
-- **密码链完整性继承**：里程碑记录继承创世指纹（`genesis_record.prev`）与末端指纹（`tip_record.rev`），累加净质量增量并计算综合贝叶斯信用，重新签署内核 HMAC 印记，体积依然保持 $<350$ 字节。
+- **密码链完整性继承**：里程碑记录继承创世指纹（`genesis_record.prev`）与末端指纹（`tip_record.rev`），累加净质量增量并重新签署内核 HMAC 印记，体积保持 $<350$ 字节。历史记录中的击杀比例继续参与旧签名校验。由于紧凑记录缺少样本身份和分母，汇总中的实测试验数为零，省略 `mut_kill`。
 
 ### 5.2 三位一体复合流形度量模型
 在 `crates/fg-topology/src/manifold.rs` 中，系统综合三维柱石度量代码库演化质量：

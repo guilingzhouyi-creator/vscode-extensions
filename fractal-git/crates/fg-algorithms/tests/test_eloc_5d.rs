@@ -10,8 +10,8 @@ fn test_pure_comments_produce_zero_eloc() {
     let metrics = evaluate_file_5d_eloc(code);
     assert_eq!(metrics.effective_lines_of_code, 0.0);
     assert_eq!(metrics.substance_preservation_ratio, 0.0);
-    assert_eq!(metrics.eloc_5d, 0.0);
-    assert_eq!(metrics.tspr, 0.0);
+    assert_eq!(metrics.effective_lines_of_code, 0.0);
+    assert_eq!(metrics.substance_preservation_ratio, 0.0);
     assert_eq!(metrics.comment_lines, 3);
     assert_eq!(metrics.blank_lines, 1);
 }
@@ -35,8 +35,8 @@ fn test_diff_5d_turnover() {
     assert_eq!(delta.effective_lines_added, 3.0);
     assert_eq!(delta.effective_lines_deleted, 1.0);
     assert!(delta.net_turnover_weighted >= 3.8);
-    assert_eq!(delta.phys_add, 3);
-    assert_eq!(delta.eloc_5d_add, 3.0);
+    assert_eq!(delta.physical_lines_added, 3);
+    assert_eq!(delta.effective_lines_added, 3.0);
 }
 
 #[test]

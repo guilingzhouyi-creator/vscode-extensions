@@ -214,10 +214,6 @@ pub struct File5dElocMetrics {
     pub substantive_line_ratio: f64,
     /// Technical Substance Preservation Ratio over non-comment, non-blank lines.
     pub substance_preservation_ratio: f64,
-    /// Backward-compatible alias for `effective_lines_of_code`.
-    pub eloc_5d: f64,
-    /// Backward-compatible alias for `substance_preservation_ratio`.
-    pub tspr: f64,
 }
 
 /// Evaluates 5D ELOC metrics over a source code string with stateful block comment tracking.
@@ -261,8 +257,6 @@ pub fn evaluate_file_5d_eloc(source_content: &str) -> File5dElocMetrics {
         effective_lines_of_code,
         substantive_line_ratio,
         substance_preservation_ratio,
-        eloc_5d: effective_lines_of_code,
-        tspr: substance_preservation_ratio,
     }
 }
 
@@ -283,30 +277,12 @@ pub struct Diff5dElocDelta {
     pub preservation_ratio_added: f64,
     /// Ratio of non-comment, non-blank additions to physical lines added.
     pub substantive_ratio_added: f64,
-    /// Backward-compatible alias for `physical_lines_added`.
-    pub phys_add: usize,
-    /// Backward-compatible alias for `physical_lines_deleted`.
-    pub phys_del: usize,
-    /// Backward-compatible alias for `effective_lines_added`.
-    pub eloc_5d_add: f64,
-    /// Backward-compatible alias for `effective_lines_deleted`.
-    pub eloc_5d_del: f64,
-    /// Backward-compatible alias for `net_turnover_weighted`.
-    pub net_5d_turnover: f64,
-    /// Backward-compatible alias for `preservation_ratio_added`.
-    pub tspr_add: f64,
-    /// Backward-compatible alias for `substantive_ratio_added`.
-    pub substantive_ratio_add: f64,
 }
 
 /// Extension trait providing deterministic decimal rounding.
 pub trait FloatPrecisionExt: Sized {
     /// Rounds the float to the given number of decimal digits.
     fn round_to_precision(self, decimals: u32) -> f64;
-    /// Backward-compatible alias for `round_to_precision`.
-    fn round_to(self, decimals: u32) -> f64 {
-        self.round_to_precision(decimals)
-    }
 }
 
 impl FloatPrecisionExt for f64 {
@@ -353,13 +329,6 @@ fn assemble_diff_delta(
         net_turnover_weighted,
         preservation_ratio_added,
         substantive_ratio_added,
-        phys_add: physical_lines_added,
-        phys_del: physical_lines_deleted,
-        eloc_5d_add: effective_lines_added,
-        eloc_5d_del: effective_lines_deleted,
-        net_5d_turnover: net_turnover_weighted,
-        tspr_add: preservation_ratio_added,
-        substantive_ratio_add: substantive_ratio_added,
     }
 }
 

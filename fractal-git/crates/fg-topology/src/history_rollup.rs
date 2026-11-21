@@ -89,22 +89,15 @@ impl HierarchicalHistoryRollup {
         let mut total_allocs = 0u32;
         let mut total_viols = 0u32;
         let mut total_tauts = 0u32;
-        let mut min_ci_lo = 1.0f32;
         let mut d_norm_sum = 0.0f32;
         let mut any_quarantined = false;
         let mut all_cfg_passed = true;
-
-        let mut total_mutants = 0usize;
-        let mut killed_mutants = 0usize;
 
         for audit_entry in records {
             net_quality_sum += audit_entry.score.net;
             total_allocs += audit_entry.tkcv.alloc;
             total_viols += audit_entry.tkcv.viol;
             total_tauts += audit_entry.ikce.taut;
-            if audit_entry.score.ci_lo > 0.0 && audit_entry.score.ci_lo < min_ci_lo {
-                min_ci_lo = audit_entry.score.ci_lo;
-            }
             d_norm_sum += audit_entry.score.d_norm;
             if audit_entry.score.quar {
                 any_quarantined = true;
@@ -112,15 +105,10 @@ impl HierarchicalHistoryRollup {
             if !audit_entry.tkcv.cfg {
                 all_cfg_passed = false;
             }
-
-            // Approximate mutant metrics based on ratio and credit
-            let batch_mutants = 10usize;
-            let batch_killed = (audit_entry.ikce.mut_kill * batch_mutants as f32).round() as usize;
-            total_mutants += batch_mutants;
-            killed_mutants += batch_killed;
         }
 
-        let posterior = jeffreys_beta_trials(killed_mutants as u64, total_mutants as u64);
+        // Compact audit records have no execution identities or trial denominators.
+        let posterior = jeffreys_beta_trials(0, 0);
         let credit_posterior_mean = posterior.mean * 100.0;
         let mean_d_norm = d_norm_sum / (records.len() as f32);
 
@@ -139,18 +127,14 @@ impl HierarchicalHistoryRollup {
                 viol: total_viols,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: if total_mutants == 0 {
-                    1.0
-                } else {
-                    killed_mutants as f32 / total_mutants as f32
-                },
-                roundtrip: all_cfg_passed,
+                mut_kill: None,
+                roundtrip: false,
                 taut: total_tauts,
             },
             score: AuditScore {
                 net: net_quality_sum,
                 cred: credit_posterior_mean as f32,
-                ci_lo: if min_ci_lo <= 1.0 { min_ci_lo } else { 0.90 },
+                ci_lo: posterior.ci95_lower as f32,
                 d_norm: mean_d_norm,
                 quar: any_quarantined,
                 turn: total_turn,
@@ -163,8 +147,8 @@ impl HierarchicalHistoryRollup {
         Ok(MilestoneRollupEntry {
             record: milestone_record,
             folded_records_count: records.len(),
-            total_mutants_evaluated: total_mutants,
-            total_mutants_killed: killed_mutants,
+            total_mutants_evaluated: 0,
+            total_mutants_killed: 0,
         })
     }
 
@@ -198,7 +182,7 @@ mod tests {
                 viol: 0,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: 0.9,
+                mut_kill: Some(0.9),
                 roundtrip: true,
                 taut: 0,
             },
@@ -229,6 +213,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(folded.folded_records_count, 3);
+        assert_eq!(folded.total_mutants_evaluated, 0);
+        assert_eq!(folded.total_mutants_killed, 0);
         assert_eq!(folded.record.actor, "card-CARD-042");
         assert_eq!(folded.record.prev, GENESIS_PREV_HASH);
         assert_eq!(folded.record.tkcv.alloc, 1);

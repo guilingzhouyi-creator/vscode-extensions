@@ -236,7 +236,7 @@ mod tests {
                 viol: 0,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: 0.95,
+                mut_kill: Some(0.95),
                 roundtrip: true,
                 taut: 0,
             },
@@ -265,7 +265,7 @@ mod tests {
                 viol: 0,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: 0.90,
+                mut_kill: Some(0.90),
                 roundtrip: true,
                 taut: 0,
             },
