@@ -1,0 +1,139 @@
+# ==============================================================================
+# 模块归属: 跨端协议契约层 (Contracts · 领域扩展错误码常量真源)
+# 文件路径: res://backend/contracts/constants/backend_domain_error_codes.gd
+# 架构定位: Declarative Constants Contract / Domain Error Codes Base
+# 依赖与触发: 上游: BackendErrorCodes 继承复用 | 下游: 无外部依赖 | 配置: config/infrastructure/errors_catalog.json
+# 职责说明: 承载 M-Z 段领域错误码与事件总线/版本状态机错误常量定义，与 errors_catalog.json 保持双向对齐。
+# 退出语义与设计依据: 纯声明式常量契约基类；设计依据: 单一真源常量拆分与体积包络控制规范
+# ==============================================================================
+
+## BackendDomainErrorCodes：领域扩展错误码常量基类（供 BackendErrorCodes 继承聚合）
+class_name BackendDomainErrorCodes
+extends RefCounted
+
+const ERR_MOD_MANIFEST_WRITE_FAILED: String = "ERR_MOD_MANIFEST_WRITE_FAILED" # MOD 清单写入失败
+const ERR_MOD_NOT_FOUND: String = "ERR_MOD_NOT_FOUND" # 目标 MOD 包未找到
+const ERR_MOD_PRECHECK_FAILED: String = "ERR_MOD_PRECHECK_FAILED" # MOD 预检未通过
+const ERR_MOD_SOURCE_EMPTY: String = "ERR_MOD_SOURCE_EMPTY" # MOD 源目录为空
+const ERR_MOD_SOURCE_NOT_FOUND: String = "ERR_MOD_SOURCE_NOT_FOUND" # MOD 源目录不存在
+const ERR_MOD_UI_POLICY_CONFLICT: String = "ERR_MOD_UI_POLICY_CONFLICT" # MOD 界面策略冲突
+const ERR_MOD_WORKBENCH_OP: String = "ERR_MOD_WORKBENCH_OP" # MOD 工坊操作异常
+const ERR_MULTIPLAYER_STUB_RESERVED: String = "ERR_MULTIPLAYER_STUB_RESERVED" # 联机预留接口未启用
+const ERR_NAME_KEY_COLLISION: String = "ERR_NAME_KEY_COLLISION" # 名称键冲突
+const ERR_NAME_UNAVAILABLE: String = "ERR_NAME_UNAVAILABLE" # 名称已被占用或不可用
+const ERR_NONE: String = "ERR_NONE" # 无错误占位标识
+const ERR_NOT_FOUND: String = "ERR_NOT_FOUND" # 目标资源或记录未找到
+const ERR_NO_BASE_CONTENT_MOD: String = "ERR_NO_BASE_CONTENT_MOD" # 缺少基础内容包
+const ERR_NO_DECODER: String = "ERR_NO_DECODER" # 缺少对应资源解码器
+const ERR_NO_POTENTIAL_POINTS: String = "ERR_NO_POTENTIAL_POINTS" # 潜能点不足
+const ERR_NO_PROLOGUE_CONTEXT: String = "ERR_NO_PROLOGUE_CONTEXT" # 缺失序章上下文
+const ERR_NO_UNREAD_MAIL: String = "ERR_NO_UNREAD_MAIL" # 无未读邮件
+const ERR_NULL_ACTION_PACKET: String = "ERR_NULL_ACTION_PACKET" # 动作指令数据包为空
+const ERR_NULL_PERTURBATION: String = "ERR_NULL_PERTURBATION" # 世界扰动事件载荷为空
+const ERR_NULL_REQUEST: String = "ERR_NULL_REQUEST" # 协议请求对象为空
+const ERR_NUMERIC_COLLISION: String = "ERR_NUMERIC_COLLISION" # 数值唯一标识冲突
+const ERR_OFFLINE_STORAGE_ESCAPE: String = "ERR_OFFLINE_STORAGE_ESCAPE" # 离线存储路径越界
+const ERR_ONLINE_AUTHORITY_DISABLED: String = "ERR_ONLINE_AUTHORITY_DISABLED" # 联机权威校验未开启
+const ERR_ONLINE_CACHE_ESCAPE: String = "ERR_ONLINE_CACHE_ESCAPE" # 联机缓存路径越界
+const ERR_PARSE_FAILED: String = "ERR_PARSE_FAILED" # 数据解析失败
+const ERR_PAUSE_TRANSITION: String = "ERR_PAUSE_TRANSITION" # 暂停状态迁移失败
+const ERR_PRECHECK_MODS: String = "ERR_PRECHECK_MODS" # MOD 批量预检失败
+const ERR_PREEMPTED_BY_HUMAN: String = "ERR_PREEMPTED_BY_HUMAN" # 智能体控制权被人类玩家接管
+const ERR_PROLOGUE_ADVANCE_FAILED: String = "ERR_PROLOGUE_ADVANCE_FAILED" # 序章步进失败
+const ERR_PROLOGUE_COMPLETE_FAILED: String = "ERR_PROLOGUE_COMPLETE_FAILED" # 序章完结失败
+const ERR_PROLOGUE_HANDOFF_FAILED: String = "ERR_PROLOGUE_HANDOFF_FAILED" # 序章交接大世界失败
+const ERR_PROLOGUE_INVALID_CHOICE: String = "ERR_PROLOGUE_INVALID_CHOICE" # 非法序章选项
+const ERR_PROLOGUE_NO_ACTIVE_NODE: String = "ERR_PROLOGUE_NO_ACTIVE_NODE" # 当前无活跃序章节点
+const ERR_PROTECTED_BASE_MOD: String = "ERR_PROTECTED_BASE_MOD" # 受保护官方基础 MOD 不可修改
+const ERR_QUEST_NOT_READY: String = "ERR_QUEST_NOT_READY" # 任务条件未就绪
+const ERR_REGISTER_FAILED: String = "ERR_REGISTER_FAILED" # 账号注册流程失败
+const ERR_REGISTRATION_FAILED: String = "ERR_REGISTRATION_FAILED" # 注册提交校验失败
+const ERR_REINCARNATION_FAILED: String = "ERR_REINCARNATION_FAILED" # 轮回创角解算失败
+const ERR_RENAME_FAILED: String = "ERR_RENAME_FAILED" # 角色或存档重命名失败
+const ERR_REQUIRED_MISSING_BOUNDARY: String = "ERR_REQUIRED_MISSING_BOUNDARY" # 缺少必填边界参数
+const ERR_ROLL_FAILED: String = "ERR_ROLL_FAILED" # 随机掷骰预览失败
+const ERR_SAVE_FAILED: String = "ERR_SAVE_FAILED" # 存档写入失败
+const ERR_SAVE_FLUSH_FAILED: String = "ERR_SAVE_FLUSH_FAILED" # 存档刷盘失败
+const ERR_SAVE_GUARD_BLOCKED: String = "ERR_SAVE_GUARD_BLOCKED" # 存档守卫拦截保存
+const ERR_SELECT_MODE: String = "ERR_SELECT_MODE" # 运行模式选择失败
+const ERR_SERVER_MAINTENANCE: String = "ERR_SERVER_MAINTENANCE" # 服务器维护中
+const ERR_SESSION_NOT_BOUND: String = "ERR_SESSION_NOT_BOUND" # 会话未绑定账号或世界
+const ERR_SESSION_REVOKED: String = "ERR_SESSION_REVOKED" # 会话令牌已被撤销
+const ERR_SET_MOD_SELECTION: String = "ERR_SET_MOD_SELECTION" # 更新 MOD 启用集合失败
+const ERR_SHUTDOWN_FAILED: String = "ERR_SHUTDOWN_FAILED" # 优雅停机执行失败
+const ERR_SLOT_MISSING: String = "ERR_SLOT_MISSING" # 目标存档槽位缺失
+const ERR_STEP_MISMATCH: String = "ERR_STEP_MISMATCH" # 执行步骤序号不匹配
+const ERR_STORAGE_SAVE_FAILED: String = "ERR_STORAGE_SAVE_FAILED" # 存储引擎落盘失败
+const ERR_STORAGE_UNSAFE: String = "ERR_STORAGE_UNSAFE" # 存储路径未通过安全检查
+const ERR_SWITCH_GATEWAY: String = "ERR_SWITCH_GATEWAY" # 网关模式切换失败
+const ERR_TASK_CANCELLED: String = "ERR_TASK_CANCELLED" # 异步任务已取消
+const ERR_THREAD_LOAD_FAILED: String = "ERR_THREAD_LOAD_FAILED" # 后台线程加载失败
+const ERR_TIMEOUT: String = "ERR_TIMEOUT" # 操作超时
+const ERR_TMP_FILE_CREATE_FAILED: String = "ERR_TMP_FILE_CREATE_FAILED" # 临时文件创建失败
+const ERR_UNAUTHORIZED: String = "ERR_UNAUTHORIZED" # 未授权或会话凭据无效
+const ERR_UNBOUND_SAVE_SLOT: String = "ERR_UNBOUND_SAVE_SLOT" # 尚未绑定有效存档槽位
+const ERR_UNHANDLED_ACTION: String = "ERR_UNHANDLED_ACTION" # 未处理的协议动作类型
+const ERR_UNHANDLED_DIRECTIVE: String = "ERR_UNHANDLED_DIRECTIVE" # 未处理的智能体指令
+const ERR_UNKNOWN: String = "ERR_UNKNOWN" # 未知内部错误
+const ERR_UNKNOWN_DOMAIN: String = "ERR_UNKNOWN_DOMAIN" # 未知协议领域名称
+const ERR_UNKNOWN_GAME_MODE_STORAGE: String = "ERR_UNKNOWN_GAME_MODE_STORAGE" # 未知模式存储布局
+const ERR_UNKNOWN_GM_COMMAND: String = "ERR_UNKNOWN_GM_COMMAND" # 未知管理员指令
+const ERR_UNKNOWN_OR_UNEXPOSED_DIRECTIVE: String = "ERR_UNKNOWN_OR_UNEXPOSED_DIRECTIVE" # 未公开指令
+const ERR_UNSUPPORTED_GAME_MODE: String = "ERR_UNSUPPORTED_GAME_MODE" # 不支持的游戏模式
+const ERR_UNSUPPORTED_MEDIA_FORMAT: String = "ERR_UNSUPPORTED_MEDIA_FORMAT" # 不支持的媒体格式
+const ERR_WORLD_QUARANTINED: String = "ERR_WORLD_QUARANTINED" # 世界处于死斗隔离状态
+const FILE_NOT_EXIST: String = "FILE_NOT_EXIST" # 目标文件不存在
+const GATEWAY_ERR_DEFAULT_WORLD_NOT_FOUND: String = "GATEWAY_ERR_DEFAULT_WORLD_NOT_FOUND" # 默认世界缺失
+const GATEWAY_ERR_INVALID_UNBOUND_SENTINEL_CONFIG: String = "GATEWAY_ERR_INVALID_UNBOUND_SENTINEL_CONFIG" # 哨兵配置无效
+const GATEWAY_ERR_MULTIPLAYER_DISABLED: String = "GATEWAY_ERR_MULTIPLAYER_DISABLED" # 联机模式已禁用
+const GATEWAY_ERR_MULTIPLAYER_PENDING: String = "GATEWAY_ERR_MULTIPLAYER_PENDING" # 联机通道尚未就绪
+const GATEWAY_ERR_NO_MODE_SELECTED: String = "GATEWAY_ERR_NO_MODE_SELECTED" # 尚未选定运行模式
+const GATEWAY_ERR_SLOT_NOT_FOUND: String = "GATEWAY_ERR_SLOT_NOT_FOUND" # 网关未找到目标槽位
+const GATEWAY_ERR_SLOT_UNBOUND: String = "GATEWAY_ERR_SLOT_UNBOUND" # 网关槽位未绑定角色
+const GATEWAY_ERR_UNKNOWN_MODE: String = "GATEWAY_ERR_UNKNOWN_MODE" # 未知网关模式标识
+const GATEWAY_ERR_WORLD_UNBOUND: String = "GATEWAY_ERR_WORLD_UNBOUND" # 世界实例未绑定
+const GENDER_NOT_ALLOWED: String = "GENDER_NOT_ALLOWED" # 性别选择超出策略限制
+const HOT_RELOAD_BLOCKED_IN_ONLINE: String = "HOT_RELOAD_BLOCKED_IN_ONLINE" # 联机模式禁止热重载
+const HOT_RELOAD_DENIED: String = "HOT_RELOAD_DENIED" # 热重载权限被拒绝
+const INVALID_ACCOUNT: String = "INVALID_ACCOUNT" # 无效账号对象或标识
+const INVALID_ACCOUNT_SLOTS: String = "INVALID_ACCOUNT_SLOTS" # 账号槽位容器结构非法
+const INVALID_ACCOUNT_SLOT_TYPE: String = "INVALID_ACCOUNT_SLOT_TYPE" # 账号槽位数据类型非法
+const INVALID_HANDOFF: String = "INVALID_HANDOFF" # 序章交接数据包非法
+const INVALID_NAME_LENGTH: String = "INVALID_NAME_LENGTH" # 名称长度超出规范范围
+const INVALID_RANGE: String = "INVALID_RANGE" # 数值区间参数非法
+const INVALID_SAVE_NAME: String = "INVALID_SAVE_NAME" # 存档名称包含非法字符
+const INVALID_SLOT_ID: String = "INVALID_SLOT_ID" # 槽位编号格式非法
+const INVALID_TRANSITION: String = "INVALID_TRANSITION" # 状态机非法迁移
+const JSON_PARSE_FAIL: String = "JSON_PARSE_FAIL" # JSON 解析失败
+const MIGRATION_PATH_BROKEN: String = "MIGRATION_PATH_BROKEN" # 存档版本迁移链断裂
+const MIGRATION_VALIDATION_FAIL: String = "MIGRATION_VALIDATION_FAIL" # 迁移后数据校验失败
+const MOD_ERR_CYCLE_DETECTED: String = "MOD_ERR_CYCLE_DETECTED" # MOD 依赖检测到循环引用
+const MOD_ERR_INCOMPATIBLE_VERSION: String = "MOD_ERR_INCOMPATIBLE_VERSION" # MOD 版本不兼容
+const MOD_ERR_INVALID_DAG: String = "MOD_ERR_INVALID_DAG" # MOD 叙事图拓扑结构非法
+const MOD_ERR_MISSING_PROLOGUE_DAG: String = "MOD_ERR_MISSING_PROLOGUE_DAG" # 缺少序章叙事图
+const MOD_ERR_PACK_ID_CONFLICT: String = "MOD_ERR_PACK_ID_CONFLICT" # MOD 包标识冲突
+const MOD_ERR_REALM_DIGEST_MISMATCH: String = "MOD_ERR_REALM_DIGEST_MISMATCH" # 界域摘要校验不匹配
+const NAME_KEY_COLLISION: String = "NAME_KEY_COLLISION" # 本地化名称键碰撞
+const ONLINE_LOAD_RESTRICTED: String = "ONLINE_LOAD_RESTRICTED" # 联机模式限制本地读档
+const ONLINE_SAVE_RESTRICTED: String = "ONLINE_SAVE_RESTRICTED" # 联机模式限制本地存档
+const RACE_CANARY_RESTRICTED: String = "RACE_CANARY_RESTRICTED" # 种族灰度放行受限
+const RACE_NOT_FOUND: String = "RACE_NOT_FOUND" # 目标种族定义未找到
+const REQUIRED_TABLE_MISSING: String = "REQUIRED_TABLE_MISSING" # 必需配置表缺失
+const REQUIRES_RUNTIME_REBUILD: String = "REQUIRES_RUNTIME_REBUILD" # 需执行运行时重建
+const RESTORE_PAYLOAD_MISSING: String = "RESTORE_PAYLOAD_MISSING" # 快照恢复载荷缺失
+const SEAL_KEY_MISSING: String = "SEAL_KEY_MISSING" # 缺失封印校验密钥
+const SECURITY_ERR_TRANSITION_BLOCKED: String = "SECURITY_ERR_TRANSITION_BLOCKED" # 安全守卫阻断状态迁移
+const SLOT_ALREADY_OCCUPIED: String = "SLOT_ALREADY_OCCUPIED" # 目标槽位已被占用
+const STEP_MISMATCH: String = "STEP_MISMATCH" # 状态步骤不匹配
+const TOKEN_ACCOUNT_MISMATCH: String = "TOKEN_ACCOUNT_MISMATCH" # 令牌与账号不匹配
+const TOKEN_EXPIRED: String = "TOKEN_EXPIRED" # 会话或激活令牌已过期
+const TOKEN_FUTURE: String = "TOKEN_FUTURE" # 令牌签发时间超前于系统时钟
+const TOKEN_REVOKED: String = "TOKEN_REVOKED" # 令牌已注销
+const TOKEN_UNKNOWN: String = "TOKEN_UNKNOWN" # 未知令牌格式或记录
+const VERSION_TOO_NEW: String = "VERSION_TOO_NEW" # 存档版本高于当前引擎上限
+const EVENT_BUS2_CORE_STATE_IN_FRAME_QUEUE: String = "event_bus2_core_state_in_frame_queue" # 帧队列状态异常
+const EVENT_BUS2_FRAME_QUEUE_OVERFLOW: String = "event_bus2_frame_queue_overflow" # 帧事件队列溢出
+const EVENT_BUS2_HIGH_FREQUENCY_WARNING: String = "event_bus2_high_frequency_warning" # 高频事件告警
+const EVENT_BUS2_POOL_OVERFLOW: String = "event_bus2_pool_overflow" # 事件池容量溢出
+const EVENT_BUS2_REENTRANCY_GUARD: String = "event_bus2_reentrancy_guard" # 事件总线重入保护触发
+const VERSION_STATE_MACHINE_ILLEGAL_TRANSITION: String = "version_state_machine_illegal_transition" # 版本状态非法迁移
