@@ -12,7 +12,6 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
 use std::fs;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fg_index::quarantine::{
@@ -260,11 +259,18 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
     let reason = find_arg_value(args, &["--reason"]).unwrap_or("Manual quarantine isolation");
 
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
-    let file_to_read = if Path::new(rel_path).is_absolute() {
-        Path::new(rel_path).to_path_buf()
-    } else {
-        work_root.join(rel_path)
-    };
+    let first_comp = rel_path.split(['/', '\\']).next().unwrap_or("");
+    if first_comp == ".git" || first_comp == ".taxis" {
+        reject(
+            CliTag::ERROR,
+            format!("Refusing to isolate repository metadata path '{rel_path}'"),
+        );
+    }
+    if let Err(err) = fg_core::models::quarantine::validate_safe_rel_path(&work_root, rel_path) {
+        reject(CliTag::ERROR, err);
+    }
+    let file_to_read =
+        fg_core::safe_join(&work_root, rel_path).unwrap_or_else(|err| reject(CliTag::ERROR, err));
 
     let content = fs::read_to_string(&file_to_read).unwrap_or_else(|read_error| {
         fail_io(format!("read file {}", file_to_read.display()), read_error)
@@ -299,14 +305,21 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
             };
             if let Ok(view) = super::repo_view::RepoView::open(&dummy_ctx) {
                 if let Ok(blob) = view.blob_payload(&entry.oid) {
-                    let _ = fg_core::write_file_atomic(&file_to_read, &blob, true);
+                    if let Err(err) = fg_core::write_file_atomic(&file_to_read, &blob, true) {
+                        fail_io("restore quarantined file from index", err);
+                    }
                     reverted_from_index = true;
                 }
             }
         }
     }
     if !reverted_from_index && file_to_read.is_file() {
-        let _ = fs::remove_file(&file_to_read);
+        if let Err(err) = fs::remove_file(&file_to_read) {
+            fail_io(
+                format!("remove isolated file {}", file_to_read.display()),
+                err,
+            );
+        }
     }
 
     if ctx.json_mode {
