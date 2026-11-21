@@ -69,6 +69,7 @@ const CODE_TO_PHASE: Dictionary = {
 static var _scratch_encoder: StreamPeerBuffer = null
 static var _scratch_decoder: StreamPeerBuffer = null
 
+## 获取并复用小端序二进制编码器暂存缓冲区
 static func _get_encoder() -> StreamPeerBuffer:
 	if _scratch_encoder == null:
 		_scratch_encoder = StreamPeerBuffer.new()
@@ -77,6 +78,7 @@ static func _get_encoder() -> StreamPeerBuffer:
 	_scratch_encoder.seek(0)
 	return _scratch_encoder
 
+## 获取并复用小端序二进制解码器暂存缓冲区
 static func _get_decoder(bytes: PackedByteArray) -> StreamPeerBuffer:
 	if _scratch_decoder == null:
 		_scratch_decoder = StreamPeerBuffer.new()
@@ -227,6 +229,7 @@ static func decode_from_bytes(
 
 	return packet
 
+## 从二进制流解码单条因果差分条目（支持复用已有 DTO 实例）
 static func _decode_causal_delta_entry(stream_buffer: StreamPeerBuffer, reused_delta: HudCausalDeltaDTO = null) -> HudCausalDeltaDTO:
 	var field_code: int = stream_buffer.get_u8()
 	var delta_amount: float = stream_buffer.get_float()
@@ -235,6 +238,7 @@ static func _decode_causal_delta_entry(stream_buffer: StreamPeerBuffer, reused_d
 	delta.delta_amount = delta_amount
 	return delta
 
+## 从二进制流解码单条可执行行动指令条目（支持复用已有 DTO 实例）
 static func _decode_action_directive_entry(stream_buffer: StreamPeerBuffer, reused_directive: AgentActionDirectiveDTO = null) -> AgentActionDirectiveDTO:
 	var directive_code: int = stream_buffer.get_u8()
 	var executable_marker: int = stream_buffer.get_u8()

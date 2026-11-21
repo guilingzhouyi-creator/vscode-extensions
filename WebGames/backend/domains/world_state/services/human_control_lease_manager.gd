@@ -54,6 +54,7 @@ static func get_lease_holder() -> String:
 static func simulate_time_advance_ms(advance_milliseconds: int) -> void:
 	_mock_time_offset_milliseconds += advance_milliseconds
 
+## 读取当前单调时钟毫秒数（叠加测试期时间偏移量）
 static func _get_current_time_ms() -> int:
 	return Time.get_ticks_msec() + _mock_time_offset_milliseconds
 

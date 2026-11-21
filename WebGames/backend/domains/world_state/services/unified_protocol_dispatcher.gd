@@ -39,10 +39,6 @@ static func has_domain_handler(domain: String) -> bool:
 static func reset_custom_handlers_for_tests() -> void:
 	_custom_handlers.clear()
 
-## 快捷派发门面（对齐 dispatch_request）
-static func dispatch(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM = null) -> UnifiedResponseEnvelopeDTO:
-	return dispatch_request(request, gateway)
-
 ## 核心派发入口：处理一切来自客户端或 Agent 包装的统一请求信封
 static func dispatch_request(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM = null) -> UnifiedResponseEnvelopeDTO:
 	if request == null:
@@ -74,20 +70,20 @@ static func dispatch_request(request: ClientRequestEnvelopeDTO, gateway: WorldGa
 
 	# 4. 按核心 7 域路由分发全 11 环请求
 	match request.domain:
-		"account":
+		AccountProtocol.DOMAIN:
 			return AccountProtocolHandler.dispatch(request, effective_gateway)
-		"world_gateway":
+		WorldGatewayProtocol.DOMAIN:
 			return WorldGatewayProtocolHandler.dispatch(request, effective_gateway)
-		"character_creation":
+		CharacterPrologueProtocol.DOMAIN_CHARACTER_CREATION:
 			return CharacterCreationProtocolHandler.dispatch_creation(request, effective_gateway)
-		"prologue":
+		CharacterPrologueProtocol.DOMAIN_PROLOGUE:
 			return CharacterCreationProtocolHandler.dispatch_prologue(request, effective_gateway)
-		"world_state":
+		HudResidentProtocol.DOMAIN:
 			return _dispatch_world_state_action(request, effective_gateway)
-		"lifecycle":
+		LifecycleProtocol.DOMAIN_LIFECYCLE:
 			return LifecycleProtocolHandler.dispatch(request, effective_gateway)
-		"game_settings":
-			return _dispatch_settings_action(request)
+		LifecycleProtocol.DOMAIN_GAME_SETTINGS:
+			return GameSettingsProtocolHandler.dispatch(request)
 		"combat", "economy", "gacha", "quest", "crafting", "grimoire", "monster_ecology", "world_navigation":
 			return GameplayDomainProtocolHandler.dispatch(request)
 		"mail", "guild", "misc_edge", "system_save", "gm_command":
@@ -107,6 +103,7 @@ static var _cached_unauthorized_error_code: String = "ERR_UNAUTHORIZED"
 static var _cached_anonymous_actions_set: Dictionary = {}
 static var _cached_require_session_auth: bool = true
 
+## 按配置重载版本号同步匿名白名单、未授权错误码与会话鉴权开关缓存
 static func _sync_auth_policy_cache() -> void:
 	var current_version: int = GameConfig.config_reload_version()
 	if _auth_policy_version == current_version:
@@ -119,7 +116,9 @@ static func _sync_auth_policy_cache() -> void:
 		_cached_anonymous_actions_set[str(action_entry)] = true
 	_auth_policy_version = current_version
 
+## 执行协议前置鉴权与权限隔离门禁校验（拦截越权 Agent、匿名放行与会话核验）
 static func _enforce_auth_guard(request: ClientRequestEnvelopeDTO) -> UnifiedResponseEnvelopeDTO:
+	# 1. 同步鉴权策略并拦截 Agent 越权操作高危域或网关动作
 	_sync_auth_policy_cache()
 	var is_anonymous_action := _cached_anonymous_actions_set.has(request.action_type)
 
@@ -131,6 +130,7 @@ static func _enforce_auth_guard(request: ClientRequestEnvelopeDTO) -> UnifiedRes
 	if is_anonymous_action:
 		return null
 
+	# 2. 合并核验会话令牌有效性并按需回填请求 account_id
 	var session_check := AuthService.validate_session_request(request.session_token, request.account_id, _cached_require_session_auth)
 	if bool(session_check.get("revoked_or_expired", false)):
 		return UnifiedProtocolFactory.create_response(
@@ -146,6 +146,7 @@ static func _enforce_auth_guard(request: ClientRequestEnvelopeDTO) -> UnifiedRes
 		request.account_id = String(session_check.get("account_id", ""))
 	return null
 
+## 判断请求是否由 Agent 发起且触及禁止其访问的高权限动作或领域
 static func _is_agent_blocked_request(request: ClientRequestEnvelopeDTO) -> bool:
 	if request.actor_type != ClientRequestEnvelopeDTO.ACTOR_AGENT:
 		return false
@@ -157,32 +158,36 @@ static func _is_agent_blocked_request(request: ClientRequestEnvelopeDTO) -> bool
 # 各领域路由分派实现 (Link 1 ~ Link 11)
 # ==============================================================================
 
+## 路由世界状态域动作（ESC 快捷菜单、HUD 快照拉取、时钟推演与 Agent 指令）
 static func _dispatch_world_state_action(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM) -> UnifiedResponseEnvelopeDTO:
 	if request.action_type.begins_with("ESC_"):
 		return EscMenuBackendService.handle_esc_action(request, gateway)
-	if request.action_type == "PULL_HUD_SNAPSHOT":
+	if request.action_type == HudResidentProtocol.ACTION_PULL_HUD_SNAPSHOT:
 		var authoritative_snapshot := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
 		return UnifiedProtocolFactory.create_response(
 			request.request_id, true, {
-				"hud_snapshot": authoritative_snapshot.to_dto(),
-				"world_active": WorldSessionRuntimeService.has_active_world()
+				HudResidentProtocol.KEY_HUD_SNAPSHOT: authoritative_snapshot.to_dto(),
+				HudResidentProtocol.KEY_WORLD_ACTIVE: WorldSessionRuntimeService.has_active_world()
 			}, "", "Home HUD authoritative snapshot retrieved successfully"
 		)
-	if request.action_type == "TICK_WORLD_CLOCK":
+	if request.action_type == HudResidentProtocol.ACTION_TICK_WORLD_CLOCK:
 		var request_payload: Dictionary = request.payload if request.payload is Dictionary else {}
 		var updated_snapshot := WorldSessionRuntimeService.apply_mutation_and_sync(request_payload, int(request_payload.get("now_ms", -1)), bool(request_payload.get("force_push", true)))
 		return UnifiedProtocolFactory.create_response(
-			request.request_id, true, {"hud_snapshot": updated_snapshot.to_dto()}, "", "World clock and resident HUD synchronized successfully"
+			request.request_id, true, {HudResidentProtocol.KEY_HUD_SNAPSHOT: updated_snapshot.to_dto()}, "", "World clock and resident HUD synchronized successfully"
 		)
 	return _dispatch_agent_action(request)
 
+## 封装并执行 Agent 或人类通用世界指令求解并返回统一响应信封
 static func _dispatch_agent_action(request: ClientRequestEnvelopeDTO) -> UnifiedResponseEnvelopeDTO:
+	# 1. 组装标准化 AgentActionPacketDTO 指令包
 	var agent_packet := AgentActionPacketDTO.new()
 	agent_packet.session_id = request.character_id
 	agent_packet.directive_id = request.action_type
 	agent_packet.params = request.payload
 	agent_packet.client_timestamp_ms = request.client_timestamp_ms
 
+	# 2. 合并活跃世界上下文并拉取权威 HUD 快照
 	var is_active_world := WorldSessionRuntimeService.has_active_world()
 	var hud_context: Dictionary = WorldSessionRuntimeService.build_live_hud_context() if is_active_world else {}
 	if not request.account_id.is_empty():
@@ -193,6 +198,7 @@ static func _dispatch_agent_action(request: ClientRequestEnvelopeDTO) -> Unified
 		for payload_key in request.payload.keys():
 			hud_context[payload_key] = request.payload[payload_key]
 
+	# 3. 结合人类控制租约状态执行指令求解并封装响应
 	var hud_snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(hud_context)
 	var is_human_active: bool = false if request.actor_type == ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI else HumanControlLeaseManager.is_lease_active()
 	var execution_result := AgentActionExecutionSolver.validate_and_execute(agent_packet, hud_snapshot, is_human_active)
@@ -204,6 +210,3 @@ static func _dispatch_agent_action(request: ClientRequestEnvelopeDTO) -> Unified
 		str(execution_result.get("cause", "")),
 		execution_result.get("causal_delta", {}) if execution_result.has("causal_delta") else {}
 	)
-
-static func _dispatch_settings_action(request: ClientRequestEnvelopeDTO) -> UnifiedResponseEnvelopeDTO:
-	return GameSettingsProtocolHandler.dispatch(request)

@@ -51,12 +51,14 @@ func _init(capacity: int = 128, strategy: int = Strategy.DROP_OLDEST) -> void:
 	_task_id = -1
 	_is_worker_running = false
 
+## 处理 Godot 对象析构前通知，等待后台工作线程安全收尾
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
 		if _task_id != -1 and not WorkerThreadPool.is_task_completed(_task_id):
 			WorkerThreadPool.wait_for_task_completion(_task_id)
 			_task_id = -1
 
+## 在持有互斥锁前提下重建只读下沉回调快照数组
 func _rebuild_sink_callables_unlocked() -> void:
 	var updated_snapshot: Array[Callable] = []
 	for sink_callable in _sinks.values():
@@ -124,6 +126,7 @@ func dispatch_telemetry(packet: AgentHudTelemetryPacketDTO) -> bool:
 		_schedule_async_worker()
 	return true
 
+## 若尚无运行中消费任务则向 WorkerThreadPool 提交异步排空任务
 func _schedule_async_worker() -> void:
 	_mutex.lock()
 	if _is_worker_running:
@@ -136,6 +139,7 @@ func _schedule_async_worker() -> void:
 	_task_id = WorkerThreadPool.add_task(Callable(self, "_process_worker_queue"), false, "AgentTelemetryDispatch")
 	_mutex.unlock()
 
+## 后台工作线程循环：逐条出队遥测包并投递至已注册下沉端点
 func _process_worker_queue() -> void:
 	while true:
 		var packet: AgentHudTelemetryPacketDTO = null
@@ -154,6 +158,7 @@ func _process_worker_queue() -> void:
 		if packet != null:
 			_notify_all_sinks(packet)
 
+## 将单个遥测数据包广播至全部有效的下沉回调端点
 func _notify_all_sinks(packet: AgentHudTelemetryPacketDTO) -> void:
 	var sink_callables: Array[Callable]
 	if _is_deterministic_mode:

@@ -32,6 +32,7 @@ static func bind_pool_backend(ensure_callback: Callable, acquire_callback: Calla
 	_backend_release_callback = release_callback
 	_are_pools_registered = false
 
+## 确保指定名称的对象池已在外部后端或本地池字典中初始化
 static func _ensure_pool(pool_name: String, factory: Callable) -> void:
 	if _backend_ensure_callback.is_valid():
 		_backend_ensure_callback.call(pool_name, factory)
@@ -39,6 +40,7 @@ static func _ensure_pool(pool_name: String, factory: Callable) -> void:
 	if not _local_pools.has(pool_name):
 		_local_pools[pool_name] = []
 
+## 从指定对象池借出并重置一个可复用实例（空池时返回 null）
 static func _acquire_from_pool(pool_name: String) -> RefCounted:
 	if _backend_acquire_callback.is_valid():
 		return _backend_acquire_callback.call(pool_name) as RefCounted
@@ -50,6 +52,7 @@ static func _acquire_from_pool(pool_name: String) -> RefCounted:
 		return pooled_object
 	return null
 
+## 重置实例状态并将其归还至指定对象池（受本地容量上限约束）
 static func _release_to_pool(pool_name: String, pooled_object: RefCounted) -> void:
 	if _backend_release_callback.is_valid():
 		_backend_release_callback.call(pool_name, pooled_object)
