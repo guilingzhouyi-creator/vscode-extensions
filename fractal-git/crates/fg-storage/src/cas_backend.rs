@@ -25,9 +25,27 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, ObjectKind, Oid};
 use fg_core::write_file_atomic;
 use fg_pools::ByteLruCache;
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+thread_local! {
+    static CAS_WRITE_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(64 * 1024));
+}
+
+/// Encodes `oid` as lowercase hexadecimal into a stack-allocated 64-byte buffer without heap allocation.
+fn encode_oid_hex_stack<'a>(oid: &Oid, out: &'a mut [u8; 64]) -> &'a str {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let raw = oid.as_slice();
+    let mut pos = 0;
+    for &byte in raw {
+        out[pos] = DIGITS[usize::from(byte >> 4)];
+        out[pos + 1] = DIGITS[usize::from(byte & 0x0f)];
+        pos += 2;
+    }
+    std::str::from_utf8(&out[..pos]).unwrap_or("")
+}
 
 /// Default in-memory block cache capacity for CasBackend (64 MiB).
 pub const DEFAULT_CAS_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -110,9 +128,10 @@ impl CasBackend {
             .unwrap_or(0)
     }
 
-    /// Computes the disk path for a CAS block by its OID.
+    /// Computes the disk path for a CAS block by its OID without heap hex-string allocation.
     pub fn block_path(&self, oid: &Oid) -> PathBuf {
-        let hex = oid.to_hex();
+        let mut hex_buf = [0u8; 64];
+        let hex = encode_oid_hex_stack(oid, &mut hex_buf);
         let (dir, file) = hex.split_at(2);
         let mut path = self.root_dir.clone();
         path.push("blocks");
@@ -121,9 +140,22 @@ impl CasBackend {
         path
     }
 
-    /// Computes the disk path for a prefix-delta compressed CAS block.
+    /// Computes the disk path for a prefix-delta compressed CAS block without heap hex-string allocation.
     pub fn pfx_block_path(&self, oid: &Oid) -> PathBuf {
-        self.block_path(oid).with_extension("pfx")
+        let mut hex_buf = [0u8; 64];
+        let hex = encode_oid_hex_stack(oid, &mut hex_buf);
+        let (dir, file) = hex.split_at(2);
+        let mut pfx_buf = [0u8; 68];
+        let file_bytes = file.as_bytes();
+        let name_len = file_bytes.len();
+        pfx_buf[..name_len].copy_from_slice(file_bytes);
+        pfx_buf[name_len..name_len + 4].copy_from_slice(b".pfx");
+        let pfx_name = std::str::from_utf8(&pfx_buf[..name_len + 4]).unwrap_or("");
+        let mut path = self.root_dir.clone();
+        path.push("blocks");
+        path.push(dir);
+        path.push(pfx_name);
+        path
     }
 
     /// Stores a raw binary block of `kind` into CAS and returns its Git object id.
@@ -131,10 +163,32 @@ impl CasBackend {
         self.put_block_with_base(kind, payload_bytes, None)
     }
 
-    fn resolve_candidate_base(&self, base_oid: Option<&Oid>) -> Option<(Oid, Vec<u8>)> {
+    fn resolve_candidate_base(&self, base_oid: Option<&Oid>) -> Option<(Oid, Arc<[u8]>)> {
         let candidate_base_oid = base_oid?;
+        if let Some(ref cache) = self.cache {
+            if let Some(cached) = cache.get(candidate_base_oid) {
+                return Some((*candidate_base_oid, cached));
+            }
+        }
         let base_bytes = self.get_block(candidate_base_oid).ok()?;
-        Some((*candidate_base_oid, base_bytes))
+        Some((*candidate_base_oid, Arc::from(base_bytes)))
+    }
+
+    fn write_full_block(kind: ObjectKind, path: &Path, payload_bytes: &[u8]) -> FractalResult<()> {
+        CAS_WRITE_SCRATCH.with(|cell| {
+            let mut full_buffer = cell.borrow_mut();
+            full_buffer.clear();
+            full_buffer.reserve(1 + payload_bytes.len());
+            full_buffer.push(kind.as_u8());
+            full_buffer.extend_from_slice(payload_bytes);
+            let write_outcome = write_file_atomic(path, &full_buffer, false);
+            if full_buffer.capacity() > 2 * 1024 * 1024 {
+                full_buffer.clear();
+                full_buffer.shrink_to(64 * 1024);
+            }
+            write_outcome?;
+            Ok(())
+        })
     }
 
     fn write_encoded_block(
@@ -149,25 +203,25 @@ impl CasBackend {
                 base_oid: admitted_base_oid,
                 depth,
                 delta_payload,
-            } => {
-                let mut encoded_buffer = Vec::with_capacity(2 + 20 + 1 + delta_payload.len());
+            } => CAS_WRITE_SCRATCH.with(|cell| {
+                let mut encoded_buffer = cell.borrow_mut();
+                encoded_buffer.clear();
+                encoded_buffer.reserve(2 + 20 + 1 + delta_payload.len());
                 encoded_buffer.push(PFX_TAG);
                 encoded_buffer.push(kind.as_u8());
                 encoded_buffer.extend_from_slice(admitted_base_oid.as_bytes());
                 encoded_buffer.push(depth as u8);
                 encoded_buffer.extend_from_slice(&delta_payload);
-
-                write_file_atomic(pfx_path, &encoded_buffer, false)?;
-            }
-            EncodedBlock::Full { .. } => {
-                let mut full_buffer = Vec::with_capacity(1 + payload_bytes.len());
-                full_buffer.push(kind.as_u8());
-                full_buffer.extend_from_slice(payload_bytes);
-
-                write_file_atomic(path, &full_buffer, false)?;
-            }
+                let write_outcome = write_file_atomic(pfx_path, &encoded_buffer, false);
+                if encoded_buffer.capacity() > 2 * 1024 * 1024 {
+                    encoded_buffer.clear();
+                    encoded_buffer.shrink_to(64 * 1024);
+                }
+                write_outcome?;
+                Ok(())
+            }),
+            EncodedBlock::Full { .. } => Self::write_full_block(kind, path, payload_bytes),
         }
-        Ok(())
     }
 
     /// Stores a binary block into CAS with an optional historical base candidate for
@@ -183,6 +237,12 @@ impl CasBackend {
     ) -> FractalResult<Oid> {
         let oid = compute_object_oid(kind, payload_bytes);
 
+        if let Some(ref cache) = self.cache {
+            if cache.contains(&oid) {
+                return Ok(oid);
+            }
+        }
+
         let path = self.block_path(&oid);
         let pfx_path = self.pfx_block_path(&oid);
 
@@ -197,17 +257,17 @@ impl CasBackend {
             fs::create_dir_all(parent)?;
         }
 
-        let candidate_base = self.resolve_candidate_base(base_oid);
-        let encoding = match candidate_base {
-            Some((ref target_base_oid, ref target_base_bytes)) => {
-                select_block_encoding(Some((target_base_oid, target_base_bytes, 0)), payload_bytes)?
-            }
-            None => EncodedBlock::Full {
-                data: payload_bytes.to_vec(),
-            },
-        };
-
-        Self::write_encoded_block(kind, encoding, &path, &pfx_path, payload_bytes)?;
+        if let Some((ref target_base_oid, ref target_base_bytes)) =
+            self.resolve_candidate_base(base_oid)
+        {
+            let encoding = select_block_encoding(
+                Some((target_base_oid, target_base_bytes.as_ref(), 0)),
+                payload_bytes,
+            )?;
+            Self::write_encoded_block(kind, encoding, &path, &pfx_path, payload_bytes)?;
+        } else {
+            Self::write_full_block(kind, &path, payload_bytes)?;
+        }
 
         if let Some(ref cache) = self.cache {
             cache.insert(oid, Arc::<[u8]>::from(payload_bytes), payload_bytes.len());
@@ -281,14 +341,7 @@ impl CasBackend {
                 split_full_block(oid, &stored).map(|(kind, payload)| (kind, payload.to_vec()))
             }
             Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
-                if pfx_path.exists() {
-                    self.read_delta_block_guarded(oid, &pfx_path, remaining_depth, visited)
-                } else {
-                    Err(FractalError::ObjectCodec(format!(
-                        "CAS block not found: {}",
-                        oid.to_hex()
-                    )))
-                }
+                self.read_delta_block_guarded(oid, &pfx_path, remaining_depth, visited)
             }
             Err(io_err) => Err(FractalError::Io(io_err)),
         };
@@ -324,7 +377,16 @@ impl CasBackend {
         remaining_depth: usize,
         visited: &mut Vec<Oid>,
     ) -> FractalResult<(ObjectKind, Vec<u8>)> {
-        let pfx_bytes = fs::read(pfx_path)?;
+        let pfx_bytes = match fs::read(pfx_path) {
+            Ok(bytes) => bytes,
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(FractalError::ObjectCodec(format!(
+                    "CAS block not found: {}",
+                    oid.to_hex()
+                )));
+            }
+            Err(io_err) => return Err(FractalError::Io(io_err)),
+        };
         if pfx_bytes.len() < PFX_HEADER_LEN || pfx_bytes[0] != PFX_TAG {
             return Err(FractalError::ObjectCodec(format!(
                 "Corrupted prefix block header for {}",
@@ -427,17 +489,27 @@ impl CasBackend {
         prefix: &str,
         oids: &mut Vec<Oid>,
     ) -> FractalResult<()> {
+        let prefix_bytes = prefix.as_bytes();
+        if prefix_bytes.len() != 2 {
+            return Ok(());
+        }
+        let mut hex_buf = [0u8; 64];
+        hex_buf[..2].copy_from_slice(prefix_bytes);
         for file_entry in fs::read_dir(fanout_dir)? {
             let file_entry = file_entry?;
             let file_name = file_entry.file_name();
-            let mut file_str = file_name.to_string_lossy().into_owned();
-            if file_str.ends_with(".pfx") {
-                file_str.truncate(file_str.len() - 4);
-            }
-            if file_str.len() == 38 {
-                let full_hex = format!("{prefix}{file_str}");
-                if let Ok(oid) = Oid::from_hex(&full_hex) {
-                    oids.push(oid);
+            let Some(file_str) = file_name.to_str() else {
+                continue;
+            };
+            let stem = file_str.strip_suffix(".pfx").unwrap_or(file_str);
+            let stem_bytes = stem.as_bytes();
+            if stem_bytes.len() == 38 || stem_bytes.len() == 62 {
+                let total_len = 2 + stem_bytes.len();
+                hex_buf[2..total_len].copy_from_slice(stem_bytes);
+                if let Ok(full_hex) = std::str::from_utf8(&hex_buf[..total_len]) {
+                    if let Ok(oid) = Oid::from_hex(full_hex) {
+                        oids.push(oid);
+                    }
                 }
             }
         }
@@ -473,5 +545,23 @@ mod tests {
             .get_block(&oid_a)
             .expect_err("cyclic .pfx chain must fail cleanly");
         assert!(matches!(err, FractalError::ObjectCodec(_)));
+    }
+
+    #[test]
+    fn put_block_cache_hit_and_full_roundtrip() {
+        let temp_dir = tempfile::tempdir().expect("tempdir");
+        let cas = CasBackend::new(temp_dir.path());
+        let oid = cas
+            .put_block(ObjectKind::Blob, b"hello cas")
+            .expect("put block");
+        assert!(cas.has_block(&oid));
+        assert_eq!(cas.get_block(&oid).expect("get"), b"hello cas");
+        // Cache-hit fast path should deduplicate even without statting again.
+        let oid2 = cas
+            .put_block(ObjectKind::Blob, b"hello cas")
+            .expect("dedup put");
+        assert_eq!(oid2, oid);
+        let listed = cas.list_all_oids().expect("list");
+        assert_eq!(listed, vec![oid]);
     }
 }

@@ -23,9 +23,17 @@
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_native::checksum::crc32c;
+use std::cell::RefCell;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+thread_local! {
+    static WAL_FRAME_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
+}
+
+/// Maximum scratch capacity retained in thread-local WAL frame buffer after large batches.
+const WAL_MAX_RETAINED_SCRATCH: usize = 64 * 1024;
 
 /// Frame magic, ASCII `TAXW`.
 pub const WAL_MAGIC: [u8; 4] = *b"TAXW";
@@ -88,27 +96,26 @@ const KIND_COMMIT_TX: u8 = 3;
 const KIND_ABORT_TX: u8 = 4;
 
 impl WalRecord {
-    /// Renders the record as its canonical byte body.
+    /// Appends the canonical byte body of this record onto `body`.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::CorruptStore`] when a field exceeds the frame ceiling or carries an
     /// interior NUL, both of which the format forbids.
-    fn to_body(&self) -> FractalResult<Vec<u8>> {
-        let mut body = Vec::with_capacity(64);
+    fn encode_body_into(&self, body: &mut Vec<u8>) -> FractalResult<()> {
         match self {
             Self::BeginTx {
                 tx_id,
                 timestamp_ms,
             } => {
                 body.push(KIND_BEGIN_TX);
-                push_string(&mut body, tx_id)?;
+                push_string(body, tx_id)?;
                 body.extend_from_slice(&timestamp_ms.to_le_bytes());
             }
             Self::StageFile { tx_id, path, oid } => {
                 body.push(KIND_STAGE_FILE);
-                push_string(&mut body, tx_id)?;
-                push_string(&mut body, path)?;
+                push_string(body, tx_id)?;
+                push_string(body, path)?;
                 body.extend_from_slice(oid.as_bytes());
             }
             Self::UpdateRef {
@@ -117,22 +124,22 @@ impl WalRecord {
                 new_oid,
             } => {
                 body.push(KIND_UPDATE_REF);
-                push_string(&mut body, tx_id)?;
-                push_string(&mut body, git_ref)?;
+                push_string(body, tx_id)?;
+                push_string(body, git_ref)?;
                 body.extend_from_slice(new_oid.as_bytes());
             }
             Self::CommitTx { tx_id, commit_oid } => {
                 body.push(KIND_COMMIT_TX);
-                push_string(&mut body, tx_id)?;
+                push_string(body, tx_id)?;
                 body.extend_from_slice(commit_oid.as_bytes());
             }
             Self::AbortTx { tx_id, reason } => {
                 body.push(KIND_ABORT_TX);
-                push_string(&mut body, tx_id)?;
-                push_string(&mut body, reason)?;
+                push_string(body, tx_id)?;
+                push_string(body, reason)?;
             }
         }
-        Ok(body)
+        Ok(())
     }
 
     /// Rebuilds a record from its canonical byte body.
@@ -305,41 +312,104 @@ impl WalJournal {
         &self.journal_path
     }
 
+    /// Appends one framed record into `frame_buf`, returning its payload byte length.
+    fn encode_frame_into(record: &WalRecord, frame_buf: &mut Vec<u8>) -> FractalResult<usize> {
+        let frame_start = frame_buf.len();
+        frame_buf.extend_from_slice(&[0u8; WAL_FRAME_HEADER_LEN]);
+        let body_start = frame_start + WAL_FRAME_HEADER_LEN;
+        if let Err(err) = record.encode_body_into(frame_buf) {
+            frame_buf.truncate(frame_start);
+            return Err(err);
+        }
+        let body_len = frame_buf.len() - body_start;
+        if body_len > WAL_MAX_RECORD_LEN {
+            frame_buf.truncate(frame_start);
+            return Err(FractalError::CorruptStore(format!(
+                "WAL record of {body_len} bytes exceeds the {WAL_MAX_RECORD_LEN}-byte ceiling"
+            )));
+        }
+        let crc = crc32c(&frame_buf[body_start..]);
+        frame_buf[frame_start..frame_start + 4].copy_from_slice(&WAL_MAGIC);
+        frame_buf[frame_start + 4..frame_start + 8]
+            .copy_from_slice(&(body_len as u32).to_le_bytes());
+        frame_buf[frame_start + 8..frame_start + 12].copy_from_slice(&crc.to_le_bytes());
+        Ok(body_len)
+    }
+
+    /// Writes assembled frame buffer to the journal in one `write_all` syscall and `sync_all`.
+    fn flush_frame_buffer(&self, frame_buf: &[u8]) -> FractalResult<()> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.journal_path)?;
+
+        file.write_all(frame_buf)?;
+        // The only durable point in the append. Recording the record identity *after* `sync_all`
+        // returns is what makes the log trustworthy after a crash: an entry present in the log is
+        // known to be on disk, and an entry absent was never fsynced. Logging before the sync would
+        // make every record look committed, which is the opposite of what recovery needs.
+        file.sync_all()?;
+        Ok(())
+    }
+
     /// Appends one framed record and flushes it to durable storage.
     ///
     /// # Errors
     ///
     /// Propagates record-encoding and I/O failures.
     pub fn append(&self, record: &WalRecord) -> FractalResult<()> {
-        let body = record.to_body()?;
-        if body.len() > WAL_MAX_RECORD_LEN {
-            return Err(FractalError::CorruptStore(format!(
-                "WAL record of {} bytes exceeds the {WAL_MAX_RECORD_LEN}-byte ceiling",
-                body.len()
-            )));
+        WAL_FRAME_SCRATCH.with(|cell| {
+            let mut frame_buf = cell.borrow_mut();
+            frame_buf.clear();
+            let body_len = Self::encode_frame_into(record, &mut frame_buf)?;
+            self.flush_frame_buffer(&frame_buf)?;
+            if frame_buf.capacity() > WAL_MAX_RETAINED_SCRATCH {
+                frame_buf.clear();
+                frame_buf.shrink_to(WAL_MAX_RETAINED_SCRATCH);
+            }
+            fg_core::diag_trace!(
+                "fg_storage::wal",
+                "wal append fsynced {} bytes at {}",
+                body_len,
+                self.journal_path.display()
+            );
+            Ok(())
+        })
+    }
+
+    /// Appends a batch of framed records in a single contiguous write and `sync_all`.
+    ///
+    /// Every record is encoded and validated before touching the file so an invalid entry never
+    /// leaves a partial batch on disk, while preserving exact per-record torn-tail framing.
+    ///
+    /// # Errors
+    ///
+    /// Propagates record-encoding and I/O failures.
+    pub fn append_batch(&self, records: &[WalRecord]) -> FractalResult<()> {
+        if records.is_empty() {
+            return Ok(());
         }
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.journal_path)?;
-
-        file.write_all(&WAL_MAGIC)?;
-        file.write_all(&(body.len() as u32).to_le_bytes())?;
-        file.write_all(&crc32c(&body).to_le_bytes())?;
-        file.write_all(&body)?;
-        // The only durable point in the append. Recording the record identity *after* `sync_all`
-        // returns is what makes the log trustworthy after a crash: an entry present in the log is
-        // known to be on disk, and an entry absent was never fsynced. Logging before the sync would
-        // make every record look committed, which is the opposite of what recovery needs.
-        file.sync_all()?;
-        fg_core::diag_trace!(
-            "fg_storage::wal",
-            "wal append fsynced {} bytes at {}",
-            body.len(),
-            self.journal_path.display()
-        );
-        Ok(())
+        WAL_FRAME_SCRATCH.with(|cell| {
+            let mut frame_buf = cell.borrow_mut();
+            frame_buf.clear();
+            for record in records {
+                Self::encode_frame_into(record, &mut frame_buf)?;
+            }
+            let total_bytes = frame_buf.len();
+            self.flush_frame_buffer(&frame_buf)?;
+            if frame_buf.capacity() > WAL_MAX_RETAINED_SCRATCH {
+                frame_buf.clear();
+                frame_buf.shrink_to(WAL_MAX_RETAINED_SCRATCH);
+            }
+            fg_core::diag_trace!(
+                "fg_storage::wal",
+                "wal append_batch fsynced {} records ({} bytes) at {}",
+                records.len(),
+                total_bytes,
+                self.journal_path.display()
+            );
+            Ok(())
+        })
     }
 
     /// Replays every intact record in chronological order.
@@ -623,6 +693,47 @@ mod tests {
             })
             .expect_err("interior NUL must fail");
         assert!(error.to_string().contains("NUL"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn append_batch_roundtrips_and_validates_atomically() {
+        let path = scratch_path("batch");
+        let journal = WalJournal::open(&path).expect("open");
+        journal.append_batch(&[]).expect("empty batch succeeds");
+        assert!(!path.exists(), "empty batch must not create journal file");
+
+        let batch = vec![
+            WalRecord::BeginTx {
+                tx_id: "tx-b".to_owned(),
+                timestamp_ms: 42,
+            },
+            WalRecord::StageFile {
+                tx_id: "tx-b".to_owned(),
+                path: "src/main.rs".to_owned(),
+                oid: oid_from(0x44),
+            },
+            WalRecord::CommitTx {
+                tx_id: "tx-b".to_owned(),
+                commit_oid: oid_from(0x55),
+            },
+        ];
+        journal.append_batch(&batch).expect("append batch");
+        assert_eq!(journal.read_all().expect("replay"), batch);
+
+        let invalid_batch = vec![
+            WalRecord::BeginTx {
+                tx_id: "tx-c".to_owned(),
+                timestamp_ms: 43,
+            },
+            WalRecord::AbortTx {
+                tx_id: "tx\0bad".to_owned(),
+                reason: "bad".to_owned(),
+            },
+        ];
+        assert!(journal.append_batch(&invalid_batch).is_err());
+        assert_eq!(journal.read_all().expect("unchanged"), batch);
+
         let _ = std::fs::remove_file(&path);
     }
 }
