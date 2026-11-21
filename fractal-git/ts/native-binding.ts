@@ -511,8 +511,29 @@ export interface TaxisDaemonReceiptDto {
     readonly detail?: string;
 }
 
+/** Maximum IPC frame payload matching `fg_transport::MAX_IPC_FRAME_PAYLOAD_BYTES` (16 MiB). */
+const MAX_IPC_FRAME_PAYLOAD_BYTES = 16 * 1024 * 1024;
+
+/** Encodes a serialized JSON payload into a 4-byte big-endian length-prefixed IPC frame. */
+function encodeIpcFrame(serializedJson: string): Buffer {
+    const payload = Buffer.from(serializedJson, 'utf8');
+    if (payload.length === 0 || payload.length > MAX_IPC_FRAME_PAYLOAD_BYTES) {
+        throw new Error(
+            `[FGT-TRN-001] IPC request payload (${payload.length} bytes) outside (0, ${MAX_IPC_FRAME_PAYLOAD_BYTES}]`,
+        );
+    }
+    const frame = Buffer.allocUnsafe(4 + payload.length);
+    frame.writeUInt32BE(payload.length, 0);
+    payload.copy(frame, 4);
+    return frame;
+}
+
 /**
- * Invokes `taxis daemon --request <json>` when a Taxis binary is configured and available.
+ * Invokes `taxis daemon --once` via stdin length-prefixed framing when a Taxis binary is
+ * configured and available, avoiding Windows 32 KiB argv limits.
+ *
+ * Returns `null` only when no Taxis binary is configured or present on disk; throws on
+ * oversized payloads, spawn errors, non-zero exit status, or malformed daemon responses.
  */
 export function invokeTaxisDaemonRequest(
     gitDir: string,
@@ -523,16 +544,43 @@ export function invokeTaxisDaemonRequest(
     if (!binPath || !fs.existsSync(binPath)) {
         return null;
     }
-    const serialized = JSON.stringify(requestPayload);
-    const out = spawnSync(binPath, ['--git-dir', gitDir, 'daemon', '--request', serialized], {
-        encoding: 'utf8',
+    const frame = encodeIpcFrame(JSON.stringify(requestPayload));
+    const out = spawnSync(binPath, ['--git-dir', gitDir, '--json', 'daemon', '--once'], {
+        input: frame,
         timeout: options.timeoutMs ?? 5000,
+        maxBuffer: MAX_IPC_FRAME_PAYLOAD_BYTES + 1024 * 1024,
+        windowsHide: true,
     });
-    if (out.error || out.status !== 0 || !out.stdout) {
-        return null;
+    if (out.error) {
+        throw new Error(`[FGT-TRN-001] Taxis daemon spawn failed: ${out.error.message}`);
+    }
+    const stderrText = out.stderr ? Buffer.from(out.stderr).toString('utf8').trim() : '';
+    if (out.status !== 0 || out.signal) {
+        const detail = stderrText ? `: ${stderrText}` : '';
+        throw new Error(
+            `[FGT-TRN-001] Taxis daemon exited abnormally (status=${out.status}, signal=${out.signal})${detail}`,
+        );
+    }
+    const stdoutBuf = out.stdout ? Buffer.from(out.stdout) : Buffer.alloc(0);
+    const stdoutText = new TextDecoder('utf-8', { fatal: true }).decode(stdoutBuf).trim();
+    if (!stdoutText) {
+        throw new Error('[FGT-TRN-001] Taxis daemon returned an empty response');
     }
     try {
-        return JSON.parse(out.stdout.trim()) as TaxisDaemonReceiptDto;
+        return JSON.parse(stdoutText) as TaxisDaemonReceiptDto;
+    } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(`[FGT-TRN-001] Failed to parse Taxis daemon JSON response: ${reason}`);
+    }
+}
+
+/** Decodes UTF-8 strictly when lossless; otherwise returns `null` so binary blobs stay intact. */
+function tryDecodeStrictUtf8(content: Uint8Array | string): string | null {
+    if (typeof content === 'string') {
+        return content;
+    }
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(content);
     } catch {
         return null;
     }
@@ -550,11 +598,14 @@ export function materializeCommitViaTaxisBridge(
     const startMs = Date.now();
     if (!req.agentMeta && !req.committerSignature) {
         const sig = resolveSignatures(req).author;
-        const entries = req.files.map((file) => ({
-            path: file.path,
-            mode: file.mode,
-            content: typeof file.content === 'string' ? file.content : Buffer.from(file.content).toString('utf8'),
-        }));
+        const entries = req.files.map((file) => {
+            const utf8 = tryDecodeStrictUtf8(file.content);
+            if (utf8 !== null) {
+                return { path: file.path, mode: file.mode, content: utf8 };
+            }
+            const blobOid = writeLooseObjectToDisk(gitDir, 'blob', toPayloadBuffer(file.content)).oid;
+            return { path: file.path, mode: file.mode, oid: blobOid };
+        });
         const payload = {
             target_ref: req.targetRef.gitRef,
             parent_oids: req.parentCommitOids,

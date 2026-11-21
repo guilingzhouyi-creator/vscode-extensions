@@ -25,6 +25,11 @@ const path = require('path');
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const CRATES_DIR = path.join(PROJECT_ROOT, 'crates');
 const BIN_DIR = path.join(PROJECT_ROOT, 'src', 'bin');
+const AUDIT_RUNNER_DIR = path.join(PROJECT_ROOT, 'src', 'audit_runner');
+const BENCH_DIR = path.join(PROJECT_ROOT, 'src', 'bench');
+const ROOT_LIB_RS = path.join(PROJECT_ROOT, 'src', 'lib.rs');
+const ROOT_PATHSPEC_RS = path.join(PROJECT_ROOT, 'src', 'pathspec.rs');
+const ROOT_BENCH_RS = path.join(PROJECT_ROOT, 'src', 'bench.rs');
 
 const RE_LOOP_START = /^\s*(?:for\b|while\b|loop\b)/;
 const RE_TRANSIENT_ALLOC =
@@ -272,6 +277,48 @@ function checkForbiddenJargon(trimmed, ctx, violations) {
 }
 
 /**
+ * Tracks multi-line Rust raw string literals (`r#"..."#`) so embedded fixture text is not
+ * scanned as production Rust declarations.
+ *
+ * @param {string} trimmed - Trimmed source line.
+ * @param {{ rawHashes: number | null }} state - Mutable raw string state.
+ * @returns {boolean} True when this line is inside a raw string literal body.
+ */
+function advanceRawStringState(trimmed, state) {
+  if (state.rawHashes !== null) {
+    const closeToken = '"' + '#'.repeat(state.rawHashes);
+    if (trimmed.includes(closeToken)) {
+      state.rawHashes = null;
+    }
+    return true;
+  }
+  if (trimmed.startsWith('//')) return false;
+  const openMatch = trimmed.match(/\br(#+)"/);
+  if (!openMatch) return false;
+  const hashes = openMatch[1].length;
+  const afterOpen = trimmed.slice(openMatch.index + openMatch[0].length);
+  const closeToken = '"' + '#'.repeat(hashes);
+  if (!afterOpen.includes(closeToken)) {
+    state.rawHashes = hashes;
+  }
+  return false;
+}
+
+/**
+ * Returns true when a file is a dedicated test-module file (`unit_tests.rs`, `*_tests.rs`, or
+ * declared via `#[cfg(test)] mod <name>;`).
+ *
+ * @param {string} filePath - Candidate Rust source path.
+ * @param {Set<string>} externalTestModules - Resolved external test module paths.
+ * @returns {boolean} True if prod-only checks should skip this file.
+ */
+function isTestModuleFile(filePath, externalTestModules) {
+  if (externalTestModules.has(path.resolve(filePath))) return true;
+  const baseName = path.basename(filePath);
+  return baseName === 'unit_tests.rs' || baseName.endsWith('_tests.rs');
+}
+
+/**
  * Scans a single Rust file for safety, allocation, and error propagation violations.
  *
  * @param {string} filePath - Path to the Rust file.
@@ -283,10 +330,12 @@ function scanRustFile(filePath, violations) {
   const loopState = { inLoopBlock: false, loopBraceDepth: 0 };
   const testState = { pendingTestAttr: false, inTestModule: false, testDepth: 0 };
   const docState = { hasPendingDoc: false };
+  const rawState = { rawHashes: null };
   let safetyProofPending = false;
 
   lines.forEach((line, index) => {
     const trimmed = line.trim();
+    if (advanceRawStringState(trimmed, rawState)) return;
     const isComment =
       trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*');
     advanceTestModuleState(testState, trimmed);
@@ -338,16 +387,20 @@ function runZeroAllocBoundaryCheck() {
   const rustFiles = [];
 
   collectRustSources(CRATES_DIR, rustFiles);
-  // The package binary is production code as well. Scanning only `crates/` meant every contract
-  // this gate enforces — zero loop allocation, typed errors, safety proofs, Rustdoc — stopped at
-  // the crate boundary, while `src/bin/` ships in the same binary and carries far more imperative
-  // control flow than most crates do.
+  // The package binary and root support modules are production code as well. Scanning only `crates/`
+  // meant every contract this gate enforces — zero loop allocation, typed errors, safety proofs,
+  // Rustdoc — stopped at the crate boundary, while `src/` ships in the same binary.
   collectRustSources(BIN_DIR, rustFiles);
+  collectRustSources(AUDIT_RUNNER_DIR, rustFiles);
+  collectRustSources(BENCH_DIR, rustFiles);
+  for (const rootFile of [ROOT_LIB_RS, ROOT_PATHSPEC_RS, ROOT_BENCH_RS]) {
+    if (fs.existsSync(rootFile)) rustFiles.push(rootFile);
+  }
   console.log(`Auditing ${rustFiles.length} production Rust source files across kernel subsystems...`);
 
   const externalTestModules = collectExternalTestModules(rustFiles);
   for (const file of rustFiles) {
-    if (externalTestModules.has(path.resolve(file))) continue;
+    if (isTestModuleFile(file, externalTestModules)) continue;
     scanRustFile(file, violations);
   }
 
