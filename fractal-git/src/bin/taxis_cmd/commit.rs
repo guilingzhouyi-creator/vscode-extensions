@@ -17,16 +17,13 @@ use std::fs;
 use std::path::Path;
 
 use fg_core::models::{
-    current_unix_seconds, AuthoritySecret, BranchEnforcementTier, FileMode, IndexStage, Oid,
+    current_unix_seconds, AuthoritySecret, BranchEnforcementTier, FileMode, Oid,
 };
 use fg_core::OdbStore;
 use fg_gate::authority::verify_human_authority;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::RepoDocument;
-use fg_object::borrowed::GitCommitRef;
-use fg_storage::commit_materializer::{
-    write_commit_objects_with_parents, write_index_commit_objects_with_parents, IndexCommitRequest,
-};
+use fg_storage::commit_materializer::write_commit_objects_with_parents;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
 use fractal_git::{
@@ -66,12 +63,27 @@ pub fn handle_commit(ctx: &CliContext) {
     let card_id = card_id_owned.as_str();
     let agent_id = coords.agent_id.as_str();
 
-    let (git_native_default, target_ref, mut policy) =
-        resolve_commit_target_and_policy(ctx, cell_id, &branch_floor);
+    let repo_view = super::repo_view::RepoView::open(ctx).ok();
+    let staged_snapshot = collect_staged_snapshot(ctx, repo_view.as_ref());
+    let staged_files = staged_snapshot.files;
+    let cached_index = staged_snapshot.git_index;
+    let mut cached_doc = staged_snapshot.native_doc;
+    let active_head = staged_snapshot
+        .active_head
+        .or_else(|| resolve_active_head_ref(&ctx.git_dir, cached_doc.as_ref()));
+
+    let (git_native_default, target_ref, mut policy) = resolve_commit_target_and_policy(
+        ctx,
+        cell_id,
+        &branch_floor,
+        active_head.as_deref(),
+        cached_doc.is_some(),
+    );
     let actor = authorize_commit_actor(
         ctx,
         (git_native_default, cell_id, agent_id),
         (&target_ref, &mut policy, &branch_floor),
+        repo_view.as_ref(),
     );
     let amend_state = if flags.amend {
         Some(load_amend_state(ctx, &target_ref))
@@ -96,13 +108,13 @@ pub fn handle_commit(ctx: &CliContext) {
             human_author.as_deref(),
             agent_id,
             cell_id,
+            repo_view.as_ref(),
         );
         append_signoff_trailer(&raw_message, &signer.name, &signer.email)
     } else {
         raw_message
     };
 
-    let staged_files = collect_staged_files(ctx);
     fg_core::diag_debug!(
         "commit",
         "policy={} tier={} staged={} target={} native={}",
@@ -113,8 +125,9 @@ pub fn handle_commit(ctx: &CliContext) {
         git_native_default
     );
     let hook_runner = super::git_hooks::discover(&ctx.git_dir, &work_root);
-    let source_ref =
-        resolve_active_head_ref(&ctx.git_dir).unwrap_or_else(|| target_ref.to_git_ref());
+    let source_ref = active_head
+        .clone()
+        .unwrap_or_else(|| target_ref.to_git_ref());
 
     let token_arg = find_arg_value(&ctx.args, &["--token"]);
     let strict_vault = branch_floor.tier == BranchEnforcementTier::Strict;
@@ -186,7 +199,7 @@ pub fn handle_commit(ctx: &CliContext) {
         witness.commit_type,
         witness.scope
     );
-    verify_project_lease_authorization(&ctx.git_dir, &staged_files);
+    let affected_projects = verify_project_lease_authorization_cached(&ctx.git_dir, &staged_files);
 
     let tx_id = format!("tx-{}-{}", agent_id, current_unix_seconds());
     let wal = open_and_begin_commit_wal(&ctx.git_dir, &tx_id);
@@ -198,6 +211,11 @@ pub fn handle_commit(ctx: &CliContext) {
         human_author.as_deref(),
         (agent_id, cell_id, flags.reset_author),
         (&target_ref, amend_state.as_ref()),
+        (
+            repo_view.as_ref(),
+            cached_index.as_ref(),
+            active_head.as_deref(),
+        ),
     );
     if let Some(ref grant) = bypass {
         persist_commit_bypass_audit_ref(
@@ -210,7 +228,7 @@ pub fn handle_commit(ctx: &CliContext) {
     }
 
     let sync_ctx = strip_message_file_flags(ctx);
-    sync_committed_index_and_container(
+    sync_committed_index_and_container_cached(
         &sync_ctx,
         (&tx_id, wal.as_ref(), &target_ref),
         (
@@ -219,6 +237,8 @@ pub fn handle_commit(ctx: &CliContext) {
             &materialized.blob_oids,
             &materialized.modes,
         ),
+        cached_index.as_ref(),
+        cached_doc.take(),
     );
     if amend_state
         .as_ref()
@@ -242,7 +262,7 @@ pub fn handle_commit(ctx: &CliContext) {
     }
     record_commit_in_operation_graph(ctx, &materialized.commit_oid, &target_ref, &actor, &witness);
     record_block_provenance(ctx, &materialized, &staged_files, agent_id, cell_id);
-    touch_affected_project_leases(&ctx.git_dir, &staged_files);
+    touch_affected_project_ids(&ctx.git_dir, &affected_projects);
     super::daemon::daemon_transport::notify_daemon_async_audit(
         &ctx.git_dir,
         Some(&target_ref.to_git_ref()),
@@ -303,8 +323,10 @@ fn resolve_commit_target_and_policy(
     ctx: &CliContext,
     cell_id: &str,
     branch_floor: &fg_gate::BranchGovernanceFloor,
+    active_head: Option<&str>,
+    has_container: bool,
 ) -> (bool, FractalRef, TaxisPolicy) {
-    let git_native_default = !fg_native::container_path(&ctx.git_dir).is_file()
+    let git_native_default = !has_container
         && !has_taxis_governance_flags(&ctx.args)
         && branch_floor.tier != fg_core::models::BranchEnforcementTier::Strict;
     let policy_name = find_arg_value(&ctx.args, &["--policy"]).unwrap_or(if git_native_default {
@@ -313,12 +335,12 @@ fn resolve_commit_target_and_policy(
         "workspace-strict"
     });
     let explicit_target = find_arg_value(&ctx.args, &["--target"]);
-    let active_head = resolve_active_head_ref(&ctx.git_dir);
     let target_ref_str = match explicit_target {
         Some(t) => t.to_string(),
         None => {
-            let head_ref =
-                active_head.unwrap_or_else(|| format!("refs/fractal/cell/{cell_id}/main"));
+            let head_ref = active_head
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("refs/fractal/cell/{cell_id}/main"));
             engineering_default_target(head_ref, cell_id, !git_native_default)
         }
     };
@@ -390,6 +412,7 @@ fn authorize_commit_actor(
         &mut TaxisPolicy,
         &fg_gate::BranchGovernanceFloor,
     ),
+    repo_view: Option<&super::repo_view::RepoView>,
 ) -> ActorIdentity {
     let (git_native_default, cell_id, agent_id) = actor_meta;
     let (target_ref, policy, branch_floor) = target_and_policy;
@@ -404,7 +427,7 @@ fn authorize_commit_actor(
         policy.authority_secret = Some(secret.clone());
     }
     let actor = if git_native_default {
-        let sig = resolve_git_native_signature(ctx);
+        let sig = resolve_git_native_signature(ctx, repo_view);
         ActorIdentity::human(sig.name, sig.email, "git-native")
     } else {
         resolve_actor_identity(
@@ -706,9 +729,18 @@ fn resolve_commit_committer(
     human_author: Option<&str>,
     agent_id: &str,
     cell_id: &str,
+    repo_view: Option<&super::repo_view::RepoView>,
 ) -> GitSignature {
     let timestamp_sec = chrono::Utc::now().timestamp();
     if git_native_default {
+        if let Some(view) = repo_view {
+            return super::index_plumbing::resolve_git_signature(
+                view,
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "GIT_COMMITTER_DATE",
+            );
+        }
         if let Ok(view) = super::repo_view::RepoView::open(ctx) {
             return super::index_plumbing::resolve_git_signature(
                 &view,
@@ -717,7 +749,7 @@ fn resolve_commit_committer(
                 "GIT_COMMITTER_DATE",
             );
         }
-        return resolve_git_native_signature(ctx);
+        return resolve_git_native_signature(ctx, repo_view);
     }
     match human_author {
         Some(human_name) => GitSignature::new(human_name, human_email(human_name), timestamp_sec),
@@ -726,7 +758,18 @@ fn resolve_commit_committer(
 }
 
 /// Resolves author signature from Git environment variables or `.git/config`.
-fn resolve_git_native_signature(ctx: &CliContext) -> GitSignature {
+fn resolve_git_native_signature(
+    ctx: &CliContext,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> GitSignature {
+    if let Some(view) = repo_view {
+        return super::index_plumbing::resolve_git_signature(
+            view,
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+        );
+    }
     if let Ok(view) = super::repo_view::RepoView::open(ctx) {
         return super::index_plumbing::resolve_git_signature(
             &view,
@@ -738,8 +781,23 @@ fn resolve_git_native_signature(ctx: &CliContext) -> GitSignature {
     GitSignature::new("Taxis User", "taxis@local", current_unix_seconds())
 }
 
+struct StagedSnapshot {
+    files: Vec<String>,
+    git_index: Option<fg_index::GitIndex>,
+    native_doc: Option<RepoDocument>,
+    active_head: Option<String>,
+}
+
 /// Collects every path the caller declares as part of this commit, or reads changed paths from index.
+#[allow(dead_code)]
 pub(crate) fn collect_staged_files(ctx: &CliContext) -> Vec<String> {
+    collect_staged_snapshot(ctx, None).files
+}
+
+fn collect_staged_snapshot(
+    ctx: &CliContext,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> StagedSnapshot {
     let declared = find_all_arg_values(&ctx.args, &["--add"]);
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
     let mut files = std::collections::BTreeSet::new();
@@ -747,7 +805,8 @@ pub(crate) fn collect_staged_files(ctx: &CliContext) -> Vec<String> {
         std::collections::BTreeMap::new();
 
     let index_file = ctx.git_dir.join("index");
-    if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
+    let loaded_index = fg_index::GitIndex::load(&index_file).ok();
+    if let Some(ref git_index) = loaded_index {
         for e in git_index.entries() {
             if work_root.join(&e.path).exists() {
                 files.insert(e.path.clone());
@@ -757,7 +816,8 @@ pub(crate) fn collect_staged_files(ctx: &CliContext) -> Vec<String> {
     }
 
     let container_path = fg_native::container_path(&ctx.git_dir);
-    if let Ok(doc) = RepoDocument::load(&container_path) {
+    let loaded_doc = RepoDocument::load(&container_path).ok();
+    if let Some(ref doc) = loaded_doc {
         for e in doc.indx.entries() {
             if work_root.join(&e.path).exists() {
                 files.insert(e.path.clone());
@@ -768,17 +828,32 @@ pub(crate) fn collect_staged_files(ctx: &CliContext) -> Vec<String> {
         }
     }
 
+    let active_head = resolve_active_head_ref(&ctx.git_dir, loaded_doc.as_ref());
+
     if !declared.is_empty() {
         for path in declared {
             files.insert(path.to_string());
         }
-        return files.into_iter().collect();
+        return StagedSnapshot {
+            files: files.into_iter().collect(),
+            git_index: loaded_index,
+            native_doc: loaded_doc,
+            active_head,
+        };
     }
 
     if !index_entries.is_empty() {
-        if let Ok(view) = super::repo_view::RepoView::open(ctx) {
+        let owned_view;
+        let view_ref = match repo_view {
+            Some(v) => Some(v),
+            None => {
+                owned_view = super::repo_view::RepoView::open(ctx).ok();
+                owned_view.as_ref()
+            }
+        };
+        if let Some(view) = view_ref {
             if let Ok(Some((_, head_oid))) = view.effective_head_commit() {
-                if let Ok(head_tree) = super::tree_view::flatten_commit_tree(&view, &head_oid) {
+                if let Ok(head_tree) = super::tree_view::flatten_commit_tree(view, &head_oid) {
                     let changed: Vec<String> = index_entries
                         .iter()
                         .filter_map(|(path, (oid, mode))| match head_tree.get(path) {
@@ -787,28 +862,45 @@ pub(crate) fn collect_staged_files(ctx: &CliContext) -> Vec<String> {
                         })
                         .collect();
                     if !changed.is_empty() {
-                        return changed;
+                        return StagedSnapshot {
+                            files: changed,
+                            git_index: loaded_index,
+                            native_doc: loaded_doc,
+                            active_head,
+                        };
                     }
                 }
             }
         }
     }
 
-    if !files.is_empty() {
-        return files.into_iter().collect();
+    let resolved_files = if !files.is_empty() {
+        files.into_iter().collect()
+    } else {
+        vec![DEFAULT_COMMIT_FILE.to_string()]
+    };
+    StagedSnapshot {
+        files: resolved_files,
+        git_index: loaded_index,
+        native_doc: loaded_doc,
+        active_head,
     }
-
-    vec![DEFAULT_COMMIT_FILE.to_string()]
 }
 
 /// Resolves the symbolic reference currently pointed to by HEAD.
-fn resolve_active_head_ref(git_dir: &Path) -> Option<String> {
+fn resolve_active_head_ref(git_dir: &Path, cached_doc: Option<&RepoDocument>) -> Option<String> {
     let head_file = git_dir.join("HEAD");
     if let Ok(content) = fs::read_to_string(&head_file) {
         let trimmed = content.trim();
         if let Some(target) = trimmed.strip_prefix("ref:") {
             return Some(target.trim().to_string());
         }
+    }
+    if let Some(doc) = cached_doc {
+        if let NativeHeadState::Symbolic { ref target } = doc.head {
+            return Some(target.clone());
+        }
+        return None;
     }
     let container_path = fg_native::container_path(git_dir);
     if let Ok(doc) = RepoDocument::load(&container_path) {
@@ -908,14 +1000,20 @@ fn materialize_staged_files(
     human_author: Option<&str>,
     actor_meta: (&str, &str, bool),
     target_and_amend: (&FractalRef, Option<&AmendState>),
+    cached: (
+        Option<&super::repo_view::RepoView>,
+        Option<&fg_index::GitIndex>,
+        Option<&str>,
+    ),
 ) -> fractal_git::MaterializedCommit {
     let (agent_id, cell_id, reset_author) = actor_meta;
     let (target_ref, amend_state) = target_and_amend;
+    let (repo_view, cached_index, active_head) = cached;
     let timestamp_sec = chrono::Utc::now().timestamp();
     let git_native_default = !fg_native::container_path(&ctx.git_dir).is_file()
         && !has_taxis_governance_flags(&ctx.args);
     let author = if git_native_default {
-        resolve_git_native_signature(ctx)
+        resolve_git_native_signature(ctx, repo_view)
     } else {
         match human_author {
             Some(human_name) => {
@@ -925,16 +1023,25 @@ fn materialize_staged_files(
         }
     };
     let committer = if git_native_default {
-        super::repo_view::RepoView::open(ctx)
-            .map(|view| {
-                super::index_plumbing::resolve_git_signature(
-                    &view,
-                    "GIT_COMMITTER_NAME",
-                    "GIT_COMMITTER_EMAIL",
-                    "GIT_COMMITTER_DATE",
-                )
-            })
-            .unwrap_or_else(|_| author.clone())
+        if let Some(view) = repo_view {
+            super::index_plumbing::resolve_git_signature(
+                view,
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "GIT_COMMITTER_DATE",
+            )
+        } else {
+            super::repo_view::RepoView::open(ctx)
+                .map(|view| {
+                    super::index_plumbing::resolve_git_signature(
+                        &view,
+                        "GIT_COMMITTER_NAME",
+                        "GIT_COMMITTER_EMAIL",
+                        "GIT_COMMITTER_DATE",
+                    )
+                })
+                .unwrap_or_else(|_| author.clone())
+        }
     } else {
         author.clone()
     };
@@ -944,11 +1051,10 @@ fn materialize_staged_files(
     let odb = LooseOdb::new(&ctx.git_dir);
     let ref_store = DiskRefStore::new(&ctx.git_dir);
     let hook_runner = super::git_hooks::discover(&ctx.git_dir, &work_root);
-    let active_head = resolve_active_head_ref(&ctx.git_dir);
     if target_ref_name.starts_with("refs/fractal/cell/")
         && ref_store.get_ref(&target_ref_name).ok().flatten().is_none()
     {
-        if let Some(ref head_ref) = active_head {
+        if let Some(head_ref) = active_head {
             if let Ok(Some(trunk_oid)) = ref_store.get_ref(head_ref) {
                 if let Err(seed_err) = ref_store.update_ref(&target_ref_name, &trunk_oid, None) {
                     fail_io("seed cell ref from active HEAD", seed_err);
@@ -976,6 +1082,8 @@ fn materialize_staged_files(
             &GitIndexCommitParams {
                 ref_store: &ref_store,
                 index_file: &index_file,
+                cached_index,
+                repo_view,
                 message,
                 author: &author,
                 committer: &committer,
@@ -1029,7 +1137,7 @@ fn materialize_staged_files(
         name: target_ref_name.clone(),
     };
     let mut head_update: Vec<super::git_hooks::ReferenceUpdate> = Vec::new();
-    if active_head.as_deref() == Some(target_ref_name.as_str()) {
+    if active_head == Some(target_ref_name.as_str()) {
         head_update.push(super::git_hooks::ReferenceUpdate {
             previous: previous_head,
             next: materialized.commit_oid.to_hex(),
@@ -1060,8 +1168,8 @@ fn materialize_staged_files(
         fail_io("advance commit reference", update_err);
     }
     if find_arg_value(&ctx.args, &["--target"]).is_none() {
-        if let Some(ref head_ref) = active_head {
-            if head_ref != &target_ref_name && !is_protected_trunk(head_ref) {
+        if let Some(head_ref) = active_head {
+            if head_ref != target_ref_name && !is_protected_trunk(head_ref) {
                 if let Err(update_err) =
                     ref_store.update_ref(head_ref, &materialized.commit_oid, None)
                 {
@@ -1073,86 +1181,4 @@ fn materialize_staged_files(
     let _ = super::git_hooks::run_reference_transaction(&hook_runner, "committed", branch_rows);
     clear_merge_state(&ctx.git_dir, !merge_heads.is_empty());
     materialized
-}
-
-/// Parameter bundle for materializing a commit directly from `.git/index`.
-struct GitIndexCommitParams<'a> {
-    ref_store: &'a DiskRefStore,
-    index_file: &'a Path,
-    message: &'a str,
-    author: &'a GitSignature,
-    committer: &'a GitSignature,
-    target_ref: &'a str,
-    merge_heads: &'a [Oid],
-}
-
-/// Materializes a commit directly from `.git/index` entries (`write_index_commit_objects_with_parents`).
-fn materialize_from_git_index(
-    ctx: &CliContext,
-    odb: &LooseOdb,
-    params: &GitIndexCommitParams<'_>,
-) -> fractal_git::MaterializedCommit {
-    let loaded = match fg_index::GitIndex::load(params.index_file) {
-        Ok(idx) => idx,
-        Err(err) => fail_io("load git index", err),
-    };
-    let entries: Vec<(String, FileMode, Oid)> = loaded
-        .entries()
-        .iter()
-        .filter(|entry| entry.stage == IndexStage::Normal)
-        .map(|entry| (entry.path.clone(), entry.mode, entry.oid))
-        .collect();
-    let allow_empty = ctx.args.iter().any(|arg| arg == "--allow-empty");
-    let request = IndexCommitRequest {
-        entries: entries.clone(),
-        message: params.message.to_string(),
-        author: params.author.clone(),
-        committer: params.committer.clone(),
-        target_ref: params.target_ref.to_string(),
-    };
-    let written = match write_index_commit_objects_with_parents(
-        odb,
-        params.ref_store,
-        &request,
-        params.merge_heads,
-    ) {
-        Ok(materialized) => materialized,
-        Err(err) => fail_io("materialize index commit", err),
-    };
-    if !allow_empty
-        && params.merge_heads.is_empty()
-        && is_unchanged_commit(ctx, &written, entries.is_empty())
-    {
-        reject(CliTag::ERROR, "nothing to commit, working tree clean");
-    }
-    written
-}
-
-/// Reports whether the newly built tree is identical to the parent commit's tree.
-fn is_unchanged_commit(
-    ctx: &CliContext,
-    materialized: &fractal_git::MaterializedCommit,
-    index_is_empty: bool,
-) -> bool {
-    let Some(parent_oid) = materialized.parent_oid else {
-        return index_is_empty;
-    };
-    if let Ok(view) = super::repo_view::RepoView::open(ctx) {
-        if let Ok(parent_obj) = view.object(&parent_oid) {
-            if let Ok(commit_ref) = GitCommitRef::parse(&parent_obj.payload) {
-                return *commit_ref.tree_oid() == materialized.tree_oid;
-            }
-        }
-    }
-    false
-}
-
-/// Reads every pending `MERGE_HEAD` parent recorded by the three-way merge path.
-fn read_merge_heads(git_dir: &Path) -> Vec<Oid> {
-    super::commit_ops::read_merge_heads(git_dir)
-}
-
-/// Removes the merge bookkeeping files once a merge commit is final.
-fn clear_merge_state(git_dir: &Path, had_merge_head: bool) {
-    super::commit_ops::clear_merge_state(git_dir, had_merge_head);
 }

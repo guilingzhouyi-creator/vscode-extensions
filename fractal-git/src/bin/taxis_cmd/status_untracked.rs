@@ -27,7 +27,6 @@ pub fn find_untracked(
     matcher: &IgnoreMatcher,
 ) -> FractalResult<BTreeMap<String, StatusEntry>> {
     let mut untracked = BTreeMap::new();
-    let tracked_prefixes = build_tracked_prefixes(tracked);
     let mut recorded = BTreeSet::new();
 
     let mut pending = vec![(view.work_root().to_path_buf(), String::new())];
@@ -45,7 +44,6 @@ pub fn find_untracked(
         filter_untracked_children(
             &mut child_dirs,
             tracked,
-            &tracked_prefixes,
             matcher,
             &mut pending,
             &mut recorded,
@@ -62,13 +60,6 @@ pub fn find_untracked(
     untracked.extend(recorded_entries);
 
     Ok(untracked)
-}
-
-fn build_tracked_prefixes(tracked: &BTreeSet<String>) -> BTreeSet<String> {
-    tracked
-        .iter()
-        .filter_map(|path| path.rfind('/').map(|idx| path[..idx].to_string()))
-        .collect()
 }
 
 fn scan_directory_entries(
@@ -129,22 +120,27 @@ fn step_process_entry(
 fn filter_untracked_children(
     child_dirs: &mut Vec<(PathBuf, String)>,
     tracked: &BTreeSet<String>,
-    tracked_prefixes: &BTreeSet<String>,
     matcher: &IgnoreMatcher,
     pending: &mut Vec<(PathBuf, String)>,
     recorded: &mut BTreeSet<String>,
 ) -> FractalResult<()> {
+    let mut prefix_with_slash = String::new();
     for (absolute, path) in child_dirs.drain(..) {
-        let prefix_with_slash = format!("{path}/");
-        let holds_tracked = tracked_prefixes.contains(&path)
-            || tracked
-                .iter()
-                .any(|staged| staged.starts_with(&prefix_with_slash));
+        prefix_with_slash.clear();
+        prefix_with_slash.push_str(&path);
+        prefix_with_slash.push('/');
+        let holds_tracked = tracked
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix_with_slash.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|first| first.starts_with(&prefix_with_slash));
 
         if holds_tracked {
             pending.push((absolute, path));
         } else if contains_untracked_file(&absolute, &path, matcher)? {
-            recorded.insert(prefix_with_slash);
+            recorded.insert(prefix_with_slash.clone());
         }
     }
     Ok(())

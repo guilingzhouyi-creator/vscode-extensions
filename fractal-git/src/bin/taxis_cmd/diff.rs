@@ -392,52 +392,51 @@ pub(crate) fn collect_comparisons(
         None => empty_index()?,
     };
     let attributes = view.attributes()?;
-    let index_map = index_object_map(&index);
     let revision = request.revisions.first().map(String::as_str);
-    let (old, new) = match request.scope {
-        DiffScope::Worktree => (
-            Snapshot::objects(view, index_map),
-            worktree_snapshot(view, &index, &attributes)?,
-        ),
-        DiffScope::Staged => (head_snapshot(view)?, Snapshot::objects(view, index_map)),
-        DiffScope::CommitToWorktree => (
-            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?),
-            worktree_snapshot(view, &index, &attributes)?,
-        ),
-        DiffScope::CommitToIndex => (
-            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?),
-            Snapshot::objects(view, index_map),
-        ),
+    let mut old = match request.scope {
+        DiffScope::Worktree => Snapshot::objects(view, index_object_map(&index)),
+        DiffScope::Staged => head_snapshot(view)?,
+        DiffScope::CommitToWorktree => {
+            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?)
+        }
+        DiffScope::CommitToIndex => {
+            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?)
+        }
         DiffScope::Revisions => {
             let left = request
                 .revisions
                 .first()
                 .map(String::as_str)
                 .unwrap_or("HEAD");
+            Snapshot::objects(view, resolve_tree_map(view, left)?)
+        }
+    };
+    let mut new = match request.scope {
+        DiffScope::Worktree | DiffScope::CommitToWorktree => {
+            worktree_snapshot(view, &index, &attributes, &request.pathspecs)?
+        }
+        DiffScope::Staged | DiffScope::CommitToIndex => {
+            Snapshot::objects(view, index_object_map(&index))
+        }
+        DiffScope::Revisions => {
             let right = request
                 .revisions
                 .get(1)
                 .map(String::as_str)
                 .unwrap_or("HEAD");
-            (
-                Snapshot::objects(view, resolve_tree_map(view, left)?),
-                Snapshot::objects(view, resolve_tree_map(view, right)?),
-            )
+            Snapshot::objects(view, resolve_tree_map(view, right)?)
         }
     };
-    let mut comparisons = compare_snapshots(&old, &new)?;
+    if !request.pathspecs.is_empty() {
+        old.entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+        new.entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+    }
+    let mut comparisons = compare_snapshots(&mut old, &mut new)?;
     if let Some(slice) = request.slice.as_ref() {
         comparisons.retain(|comparison| {
             slice.admits(&comparison.new_path) || slice.admits(&comparison.old_path)
-        });
-    }
-    if !request.pathspecs.is_empty() {
-        comparisons.retain(|comparison| {
-            super::path_filter::matches_any_pathspec(&comparison.new_path, &request.pathspecs)
-                || super::path_filter::matches_any_pathspec(
-                    &comparison.old_path,
-                    &request.pathspecs,
-                )
         });
     }
     Ok(comparisons)
@@ -446,6 +445,7 @@ pub(crate) fn collect_comparisons(
 /// One side of a comparison: the paths it holds, and where their bytes come from.
 struct Snapshot<'a> {
     entries: BTreeMap<String, TreeEntry>,
+    cached_payloads: BTreeMap<String, Vec<u8>>,
     source: PayloadSource<'a>,
 }
 
@@ -466,24 +466,20 @@ impl<'a> Snapshot<'a> {
     fn objects(view: &'a RepoView, entries: BTreeMap<String, TreeEntry>) -> Self {
         Self {
             entries,
+            cached_payloads: BTreeMap::new(),
             source: PayloadSource::Objects(view),
         }
     }
 
-    /// Reads the payload one entry contributes.
-    ///
-    /// The two sources read differently on purpose: an object is addressed by its id, which the
-    /// entry already carries, while a worktree file is addressed by its path and has no id until it
-    /// is hashed. Sharing one accessor keeps the comparison from having to know which side it holds.
-    ///
-    /// The worktree side is *converted*, not read raw. Git diffs the normalised bytes, so a `.ps1`
-    /// declared `text eol=crlf` whose worktree copy uses CRLF has to render as no change at all when
-    /// its content matches; reading raw bytes would render it as a full rewrite of every line.
+    /// Reads the payload one entry contributes, reusing any cached worktree bytes from hashing.
     ///
     /// # Errors
     ///
     /// Propagates object reads and worktree I/O.
-    fn payload(&self, path: &str, entry: &TreeEntry) -> FractalResult<Vec<u8>> {
+    fn payload(&mut self, path: &str, entry: &TreeEntry) -> FractalResult<Vec<u8>> {
+        if let Some(cached) = self.cached_payloads.remove(path) {
+            return Ok(cached);
+        }
         match self.source {
             PayloadSource::Objects(view) => view.payload_for(entry.mode, &entry.oid),
             PayloadSource::Worktree { view, attributes } => {
@@ -524,11 +520,19 @@ fn worktree_snapshot<'a>(
     view: &'a RepoView,
     index: &GitIndex,
     attributes: &'a AttributeSet,
+    pathspecs: &[String],
 ) -> FractalResult<Snapshot<'a>> {
     let mut entries = BTreeMap::new();
+    let mut cached_payloads = BTreeMap::new();
     let index_timestamp = view.index_file_timestamp();
+    let trust_exec = view.config().trust_executable_bit();
     for staged in index.entries_at_stage(IndexStage::Normal) {
         if staged.mode == FileMode::Gitlink {
+            continue;
+        }
+        if !pathspecs.is_empty()
+            && !super::path_filter::matches_any_pathspec(&staged.path, pathspecs)
+        {
             continue;
         }
         let absolute = match plan_worktree_path(view.work_root(), &staged.path) {
@@ -540,10 +544,7 @@ fn worktree_snapshot<'a>(
             Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(io_err) => return Err(FractalError::Io(io_err)),
         };
-        let mode = match worktree_mode(view, &staged.path, staged.mode)? {
-            Some(found) => found,
-            None => continue,
-        };
+        let mode = super::tree_view::worktree_mode(&metadata, staged.mode, trust_exec);
         let oid = match stat_cache_trusted(staged, &metadata, index_timestamp) {
             true => staged.oid,
             false => {
@@ -551,13 +552,18 @@ fn worktree_snapshot<'a>(
                 // only difference is line endings keeps the recorded id and drops out of the patch.
                 let payload =
                     view.worktree_payload(&staged.path, mode, Some(&staged.oid), attributes)?;
-                compute_object_oid(ObjectKind::Blob, &payload)
+                let computed = compute_object_oid(ObjectKind::Blob, &payload);
+                if computed != staged.oid {
+                    cached_payloads.insert(staged.path.clone(), payload);
+                }
+                computed
             }
         };
         entries.insert(staged.path.clone(), TreeEntry { mode, oid });
     }
     Ok(Snapshot {
         entries,
+        cached_payloads,
         source: PayloadSource::Worktree { view, attributes },
     })
 }
@@ -572,36 +578,44 @@ fn worktree_snapshot<'a>(
 /// # Errors
 ///
 /// Propagates payload reads for every path that differs.
-fn compare_snapshots(old: &Snapshot<'_>, new: &Snapshot<'_>) -> FractalResult<Vec<FileComparison>> {
+fn compare_snapshots(
+    old: &mut Snapshot<'_>,
+    new: &mut Snapshot<'_>,
+) -> FractalResult<Vec<FileComparison>> {
     let mut comparisons: Vec<FileComparison> = Vec::new();
     let mut deleted: Vec<SideBlob> = Vec::new();
     let mut created: Vec<SideBlob> = Vec::new();
-    let mut paths: Vec<&String> = old.entries.keys().chain(new.entries.keys()).collect();
+    let mut paths: Vec<String> = old
+        .entries
+        .keys()
+        .chain(new.entries.keys())
+        .cloned()
+        .collect();
     paths.sort();
     paths.dedup();
 
-    for path in paths {
-        let old_entry = old.entries.get(path);
-        let new_entry = new.entries.get(path);
+    for path in &paths {
+        let old_entry = old.entries.get(path).copied();
+        let new_entry = new.entries.get(path).copied();
         if old_entry == new_entry {
             continue;
         }
         match (old_entry, new_entry) {
             (Some(entry), None) => deleted.push(SideBlob {
                 path: path.clone(),
-                entry: *entry,
-                payload: old.payload(path, entry)?,
+                entry,
+                payload: old.payload(path, &entry)?,
             }),
             (None, Some(entry)) => created.push(SideBlob {
                 path: path.clone(),
-                entry: *entry,
-                payload: new.payload(path, entry)?,
+                entry,
+                payload: new.payload(path, &entry)?,
             }),
             (Some(left), Some(right)) => comparisons.push(FileComparison {
                 old_path: path.clone(),
                 new_path: path.clone(),
-                old_text: Some(old.payload(path, left)?),
-                new_text: Some(new.payload(path, right)?),
+                old_text: Some(old.payload(path, &left)?),
+                new_text: Some(new.payload(path, &right)?),
                 old_mode: Some(left.mode),
                 new_mode: Some(right.mode),
                 score: None,
@@ -682,31 +696,6 @@ fn compare_snapshots(old: &Snapshot<'_>, new: &Snapshot<'_>) -> FractalResult<Ve
     // would look for it.
     comparisons.sort_by(|left, right| left.new_path.cmp(&right.new_path));
     Ok(comparisons)
-}
-
-/// Reads the mode the worktree currently reports for `path`, or `None` when the path is gone.
-///
-/// A path that is gone has no mode, which is what makes a deletion distinguishable from an empty
-/// file. The classification itself is [`super::tree_view::worktree_mode`]: `status` and `diff` must
-/// agree on whether a file's mode changed, and two implementations would drift on the first
-/// `core.filemode` or platform-specific rule either of them learned.
-///
-/// # Errors
-///
-/// Returns [`FractalError::PolicyViolation`] for a staged path that escapes the worktree. Reporting
-/// it as `None` would render the entry as a deletion, which is exactly the silent skip a path
-/// escape relies on to stay unnoticed.
-fn worktree_mode(view: &RepoView, path: &str, staged: FileMode) -> FractalResult<Option<FileMode>> {
-    let absolute =
-        plan_worktree_path(view.work_root(), path).map_err(FractalError::PolicyViolation)?;
-    let Ok(metadata) = fs::symlink_metadata(absolute) else {
-        return Ok(None);
-    };
-    Ok(Some(super::tree_view::worktree_mode(
-        &metadata,
-        staged,
-        view.config().trust_executable_bit(),
-    )))
 }
 
 /// Maps every staged path to the tree entry it records.

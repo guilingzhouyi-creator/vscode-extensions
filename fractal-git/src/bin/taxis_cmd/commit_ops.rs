@@ -20,15 +20,19 @@ use fg_index::{write_dirc_v2, IndexEntry};
 use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, StatCache};
 use fg_native::sections::refs::RefRecord;
 use fg_native::RepoDocument;
+use fg_object::borrowed::GitCommitRef;
+use fg_storage::commit_materializer::{
+    write_index_commit_objects_with_parents, IndexCommitRequest,
+};
 use fg_topology::project_store::DiskProjectStore;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
     ActorIdentity, BlockProvenanceEntry, BlockProvenanceParams, DiskProvenanceStore, DiskRefStore,
-    FractalRef, TaxisPolicy, ValidatedCommitWitness, WalJournal, WalRecord,
+    FractalRef, GitSignature, LooseOdb, TaxisPolicy, ValidatedCommitWitness, WalJournal, WalRecord,
 };
 
 use super::checkout::worktree_stat;
-use super::common::{find_all_arg_values, find_arg_value, print_json, reject, CliContext};
+use super::common::{fail_io, find_all_arg_values, find_arg_value, print_json, reject, CliContext};
 use super::operation::{record_head_operation, HeadOperationSpec};
 
 /// Path handed to the tree builder when the caller supplies no `--file` flag.
@@ -54,10 +58,23 @@ pub(crate) fn open_and_begin_commit_wal(git_dir: &Path, tx_id: &str) -> Option<W
 }
 
 /// Synchronizes `.taxis/index`, native container `doc.indx`/`doc.refs`, and WAL records.
+#[allow(dead_code)]
 pub(crate) fn sync_committed_index_and_container(
     ctx: &CliContext,
     tx: (&str, Option<&WalJournal>, &FractalRef),
     materialized: (&[String], Oid, &[Oid], &[FileMode]),
+) {
+    sync_committed_index_and_container_cached(ctx, tx, materialized, None, None);
+}
+
+/// Synchronizes `.taxis/index`, native container `doc.indx`/`doc.refs`, and WAL records,
+/// reusing already-loaded index and container snapshots when provided.
+pub(crate) fn sync_committed_index_and_container_cached(
+    ctx: &CliContext,
+    tx: (&str, Option<&WalJournal>, &FractalRef),
+    materialized: (&[String], Oid, &[Oid], &[FileMode]),
+    cached_index: Option<&fg_index::GitIndex>,
+    cached_doc: Option<RepoDocument>,
 ) {
     let (tx_id, wal, target_ref) = tx;
     let (staged_files, commit_oid, blob_oids, modes) = materialized;
@@ -67,22 +84,30 @@ pub(crate) fn sync_committed_index_and_container(
     let used_direct_index = declared_files.is_empty() && index_file.is_file();
 
     let mut index_entry_map = std::collections::BTreeMap::new();
-    if index_file.is_file() {
-        match fg_index::GitIndex::load(&index_file) {
-            Ok(existing_index) => {
-                for entry in existing_index.entries() {
-                    index_entry_map.insert(entry.path.clone(), entry.clone());
-                }
+    if !used_direct_index && index_file.is_file() {
+        if let Some(existing_index) = cached_index {
+            for entry in existing_index.entries() {
+                index_entry_map.insert(entry.path.clone(), entry.clone());
             }
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("load index '{}': {err}", index_file.display()),
-            ),
+        } else {
+            match fg_index::GitIndex::load(&index_file) {
+                Ok(existing_index) => {
+                    for entry in existing_index.entries() {
+                        index_entry_map.insert(entry.path.clone(), entry.clone());
+                    }
+                }
+                Err(err) => reject(
+                    CliTag::ERROR,
+                    format!("load index '{}': {err}", index_file.display()),
+                ),
+            }
         }
     }
 
     let container_path = fg_native::container_path(&ctx.git_dir);
-    let native_doc = if container_path.is_file() {
+    let native_doc = if let Some(doc) = cached_doc {
+        Some(doc)
+    } else if container_path.is_file() {
         match RepoDocument::load(&container_path) {
             Ok(doc) => Some(doc),
             Err(err) => reject(
@@ -404,6 +429,14 @@ pub(crate) fn record_block_provenance(
 
 /// Asserts that all staged files belong to active controlled projects and no TTL lease has expired.
 pub(crate) fn verify_project_lease_authorization(git_dir: &Path, staged_files: &[String]) {
+    let _ = verify_project_lease_authorization_cached(git_dir, staged_files);
+}
+
+/// Verifies project lease authorization and returns the resolved affected project IDs for reuse.
+pub(crate) fn verify_project_lease_authorization_cached(
+    git_dir: &Path,
+    staged_files: &[String],
+) -> Vec<String> {
     let now_secs = current_unix_seconds() as u64;
     let store = DiskProjectStore::new(git_dir);
     let work_root = git_dir.parent().unwrap_or_else(|| Path::new("."));
@@ -436,9 +469,23 @@ pub(crate) fn verify_project_lease_authorization(git_dir: &Path, staged_files: &
             }
         }
     }
+    affected_projects
+}
+
+/// Touches already-resolved project leases without re-scanning the workspace.
+pub(crate) fn touch_affected_project_ids(git_dir: &Path, affected_projects: &[String]) {
+    if affected_projects.is_empty() {
+        return;
+    }
+    let now_secs = current_unix_seconds() as u64;
+    let store = DiskProjectStore::new(git_dir);
+    for project_id in affected_projects {
+        let _ = store.touch_project(project_id, now_secs);
+    }
 }
 
 /// Touches affected project leases to record commit activity and reset dormant counter.
+#[allow(dead_code)]
 pub(crate) fn touch_affected_project_leases(git_dir: &Path, staged_files: &[String]) {
     let now_secs = current_unix_seconds() as u64;
     let store = DiskProjectStore::new(git_dir);
@@ -462,4 +509,94 @@ pub(crate) fn touch_affected_project_leases(git_dir: &Path, staged_files: &[Stri
     for project_id in affected_projects {
         let _ = store.touch_project(&project_id, now_secs);
     }
+}
+
+/// Parameter bundle for materializing a commit directly from `.git/index`.
+pub(crate) struct GitIndexCommitParams<'a> {
+    pub(crate) ref_store: &'a DiskRefStore,
+    pub(crate) index_file: &'a Path,
+    pub(crate) cached_index: Option<&'a fg_index::GitIndex>,
+    pub(crate) repo_view: Option<&'a super::repo_view::RepoView>,
+    pub(crate) message: &'a str,
+    pub(crate) author: &'a GitSignature,
+    pub(crate) committer: &'a GitSignature,
+    pub(crate) target_ref: &'a str,
+    pub(crate) merge_heads: &'a [Oid],
+}
+
+/// Materializes a commit directly from `.git/index` entries (`write_index_commit_objects_with_parents`).
+pub(crate) fn materialize_from_git_index(
+    ctx: &CliContext,
+    odb: &LooseOdb,
+    params: &GitIndexCommitParams<'_>,
+) -> fractal_git::MaterializedCommit {
+    let owned_index;
+    let loaded = match params.cached_index {
+        Some(idx) => idx,
+        None => {
+            owned_index = match fg_index::GitIndex::load(params.index_file) {
+                Ok(idx) => idx,
+                Err(err) => fail_io("load git index", err),
+            };
+            &owned_index
+        }
+    };
+    let entries: Vec<(String, FileMode, Oid)> = loaded
+        .entries()
+        .iter()
+        .filter(|entry| entry.stage == IndexStage::Normal)
+        .map(|entry| (entry.path.clone(), entry.mode, entry.oid))
+        .collect();
+    let allow_empty = ctx.args.iter().any(|arg| arg == "--allow-empty");
+    let request = IndexCommitRequest {
+        entries: entries.clone(),
+        message: params.message.to_string(),
+        author: params.author.clone(),
+        committer: params.committer.clone(),
+        target_ref: params.target_ref.to_string(),
+    };
+    let written = match write_index_commit_objects_with_parents(
+        odb,
+        params.ref_store,
+        &request,
+        params.merge_heads,
+    ) {
+        Ok(materialized) => materialized,
+        Err(err) => fail_io("materialize index commit", err),
+    };
+    if !allow_empty
+        && params.merge_heads.is_empty()
+        && is_unchanged_commit(ctx, params.repo_view, &written, entries.is_empty())
+    {
+        reject(CliTag::ERROR, "nothing to commit, working tree clean");
+    }
+    written
+}
+
+/// Reports whether the newly built tree is identical to the parent commit's tree.
+fn is_unchanged_commit(
+    ctx: &CliContext,
+    repo_view: Option<&super::repo_view::RepoView>,
+    materialized: &fractal_git::MaterializedCommit,
+    index_is_empty: bool,
+) -> bool {
+    let Some(parent_oid) = materialized.parent_oid else {
+        return index_is_empty;
+    };
+    let owned_view;
+    let view_ref = match repo_view {
+        Some(v) => Some(v),
+        None => {
+            owned_view = super::repo_view::RepoView::open(ctx).ok();
+            owned_view.as_ref()
+        }
+    };
+    if let Some(view) = view_ref {
+        if let Ok(parent_obj) = view.object(&parent_oid) {
+            if let Ok(commit_ref) = GitCommitRef::parse(&parent_obj.payload) {
+                return *commit_ref.tree_oid() == materialized.tree_oid;
+            }
+        }
+    }
+    false
 }

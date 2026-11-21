@@ -186,10 +186,16 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
-    update_dirc_index(view.git_dir(), &index_entries);
-    update_references(
+    write_dirc_index_file(view.git_dir(), &index_entries);
+    write_references_with_hooks(
         view.git_dir(),
         view.work_root(),
+        target_commit,
+        effective_branch.as_deref(),
+    );
+    sync_container_index_and_refs(
+        view.git_dir(),
+        &index_entries,
         target_commit,
         effective_branch.as_deref(),
     );
@@ -341,37 +347,39 @@ pub(crate) fn check_switch_conflicts(
     new_files: &BTreeMap<String, TreeEntry>,
     force: bool,
 ) -> BTreeSet<String> {
-    let changed: BTreeSet<String> = current_files
-        .iter()
-        .filter_map(|(path, head)| match new_files.get(path) {
-            Some(target) if same_tree_entry(head, target) => None,
-            _ => Some(path.clone()),
-        })
-        .chain(
-            new_files
-                .keys()
-                .filter(|path| !current_files.contains_key(*path))
-                .cloned(),
-        )
-        .collect();
-    let status = collect_status(view).unwrap_or_default();
-    let mut collisions = Vec::new();
-    for entry in &status {
-        if entry.is_untracked() && new_files.contains_key(&entry.path) {
-            collisions.push(DirtyCollision::new(
-                entry.path.as_str(),
-                DirtyCollisionKind::UntrackedOverwritten,
-            ));
-        } else if !entry.is_untracked() && changed.contains(&entry.path) {
-            collisions.push(DirtyCollision::new(
-                entry.path.as_str(),
-                DirtyCollisionKind::UnstagedModified,
-            ));
+    if !force {
+        let changed: BTreeSet<String> = current_files
+            .iter()
+            .filter_map(|(path, head)| match new_files.get(path) {
+                Some(target) if same_tree_entry(head, target) => None,
+                _ => Some(path.clone()),
+            })
+            .chain(
+                new_files
+                    .keys()
+                    .filter(|path| !current_files.contains_key(*path))
+                    .cloned(),
+            )
+            .collect();
+        let status = collect_status(view).unwrap_or_default();
+        let mut collisions = Vec::new();
+        for entry in &status {
+            if entry.is_untracked() && new_files.contains_key(&entry.path) {
+                collisions.push(DirtyCollision::new(
+                    entry.path.as_str(),
+                    DirtyCollisionKind::UntrackedOverwritten,
+                ));
+            } else if !entry.is_untracked() && changed.contains(&entry.path) {
+                collisions.push(DirtyCollision::new(
+                    entry.path.as_str(),
+                    DirtyCollisionKind::UnstagedModified,
+                ));
+            }
         }
-    }
-    if !force && !collisions.is_empty() {
-        let msg = DirtyWorktreeGuard::format_rejection(&collisions, "checkout");
-        reject(CliTag::ERROR, msg);
+        if !collisions.is_empty() {
+            let msg = DirtyWorktreeGuard::format_rejection(&collisions, "checkout");
+            reject(CliTag::ERROR, msg);
+        }
     }
     new_files
         .keys()
@@ -538,7 +546,7 @@ pub(crate) fn materialize_files(
 }
 
 /// Materializes files while leaving carried paths and their recorded index entries untouched.
-fn materialize_files_preserving(
+pub(crate) fn materialize_files_preserving(
     view: &RepoView,
     new_files: &BTreeMap<String, TreeEntry>,
     carried: &BTreeSet<String>,
@@ -673,12 +681,16 @@ pub(crate) fn build_native_index_section(entries: &[IndexEntry]) -> fg_native::I
     native_indx
 }
 
-/// Persists the materialized entries into the binary DIRC index file and native container `indx` section.
-pub(crate) fn update_dirc_index(git_dir: &Path, entries: &[IndexEntry]) {
+fn write_dirc_index_file(git_dir: &Path, entries: &[IndexEntry]) {
     let index_path = git_dir.join("index");
     if let Err(err) = write_dirc_v2(&index_path, entries) {
         fail_io(format!("write index '{}'", index_path.display()), err);
     }
+}
+
+/// Persists the materialized entries into the binary DIRC index file and native container `indx` section.
+pub(crate) fn update_dirc_index(git_dir: &Path, entries: &[IndexEntry]) {
+    write_dirc_index_file(git_dir, entries);
     let container_path = fg_native::container_path(git_dir);
     if container_path.is_file() {
         if let Ok(mut doc) = RepoDocument::load(&container_path) {
@@ -817,7 +829,7 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
 /// A reference-transaction hook may veto the update, so the preparing and prepared
 /// phases run before anything durable changes; a veto records the aborted phase and
 /// fails the command, while I/O errors do the same after the fact.
-pub(crate) fn update_references(
+fn write_references_with_hooks(
     git_dir: &Path,
     work_root: &Path,
     target_commit: Oid,
@@ -878,49 +890,83 @@ pub(crate) fn update_references(
     }
     let _ =
         super::git_hooks::run_reference_transaction(&hook_runner, "committed", &prepared_updates);
+}
+
+fn apply_container_refs(
+    doc: &mut RepoDocument,
+    git_dir: &Path,
+    target_commit: Oid,
+    branch_name: Option<&str>,
+) {
+    if let Some(branch) = branch_name {
+        let target_ref = if branch.starts_with("refs/") {
+            branch.to_string()
+        } else {
+            format!("refs/heads/{branch}")
+        };
+        let cell_ref = legacy_compat_cell_ref(git_dir, branch);
+        let head_in_doc = doc.refs.get(&target_ref).is_some();
+        let cell_in_doc = cell_ref.as_deref().and_then(|c| doc.refs.get(c)).is_some();
+
+        if !head_in_doc && cell_in_doc {
+            if let Some(c_ref) = cell_ref {
+                let _ = doc.refs.upsert(RefRecord {
+                    name: c_ref,
+                    oid: target_commit,
+                    peeled: None,
+                });
+            }
+        } else {
+            let _ = doc.refs.upsert(RefRecord {
+                name: target_ref.clone(),
+                oid: target_commit,
+                peeled: None,
+            });
+            if cell_in_doc {
+                if let Some(c_ref) = cell_ref {
+                    let _ = doc.refs.upsert(RefRecord {
+                        name: c_ref,
+                        oid: target_commit,
+                        peeled: None,
+                    });
+                }
+            }
+        }
+        doc.head = NativeHeadState::Symbolic { target: target_ref };
+    } else {
+        doc.head = NativeHeadState::Detached { oid: target_commit };
+    }
+}
+
+fn sync_container_index_and_refs(
+    git_dir: &Path,
+    entries: &[IndexEntry],
+    target_commit: Oid,
+    branch_name: Option<&str>,
+) {
+    let container_path = fg_native::container_path(git_dir);
+    if container_path.is_file() {
+        if let Ok(mut doc) = RepoDocument::load(&container_path) {
+            doc.indx = build_native_index_section(entries);
+            apply_container_refs(&mut doc, git_dir, target_commit, branch_name);
+            let _ = doc.save_atomic(&container_path);
+        }
+    }
+}
+
+pub(crate) fn update_references(
+    git_dir: &Path,
+    work_root: &Path,
+    target_commit: Oid,
+    branch_name: Option<&str>,
+) {
+    write_references_with_hooks(git_dir, work_root, target_commit, branch_name);
 
     // 2. Synchronize native container (repo.txc) if present
     let container_path = fg_native::container_path(git_dir);
     if container_path.is_file() {
         if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            if let Some(branch) = branch_name {
-                let target_ref = if branch.starts_with("refs/") {
-                    branch.to_string()
-                } else {
-                    format!("refs/heads/{branch}")
-                };
-                let cell_ref = legacy_compat_cell_ref(git_dir, branch);
-                let head_in_doc = doc.refs.get(&target_ref).is_some();
-                let cell_in_doc = cell_ref.as_deref().and_then(|c| doc.refs.get(c)).is_some();
-
-                if !head_in_doc && cell_in_doc {
-                    if let Some(c_ref) = cell_ref {
-                        let _ = doc.refs.upsert(RefRecord {
-                            name: c_ref,
-                            oid: target_commit,
-                            peeled: None,
-                        });
-                    }
-                } else {
-                    let _ = doc.refs.upsert(RefRecord {
-                        name: target_ref.clone(),
-                        oid: target_commit,
-                        peeled: None,
-                    });
-                    if cell_in_doc {
-                        if let Some(c_ref) = cell_ref {
-                            let _ = doc.refs.upsert(RefRecord {
-                                name: c_ref,
-                                oid: target_commit,
-                                peeled: None,
-                            });
-                        }
-                    }
-                }
-                doc.head = NativeHeadState::Symbolic { target: target_ref };
-            } else {
-                doc.head = NativeHeadState::Detached { oid: target_commit };
-            }
+            apply_container_refs(&mut doc, git_dir, target_commit, branch_name);
             let _ = doc.save_atomic(&container_path);
         }
     }

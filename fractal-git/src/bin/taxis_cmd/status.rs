@@ -246,21 +246,37 @@ fn render_porcelain_v2(
     show_branch: bool,
 ) {
     let mut sink = std::io::stdout();
-    let effective = view.effective_head_commit().ok().flatten();
+    let needs_entry_details = entries.iter().any(|entry| !entry.is_untracked());
+    let effective = if show_branch || needs_entry_details {
+        view.effective_head_commit().ok().flatten()
+    } else {
+        None
+    };
     if show_branch {
         render_porcelain_v2_branch_headers(view, effective.as_ref(), nul_terminated, &mut sink);
     }
+    if entries.is_empty() {
+        return;
+    }
 
-    let head_tree = effective
-        .as_ref()
-        .and_then(|(_, oid)| super::tree_view::flatten_commit_tree(view, oid).ok())
-        .unwrap_or_default();
-    let index_map = view
-        .index()
-        .ok()
-        .flatten()
-        .map(|idx| super::status_collect::stage_zero_map(&idx))
-        .unwrap_or_default();
+    let (head_tree, index_map) = if needs_entry_details {
+        let tree = effective
+            .as_ref()
+            .and_then(|(_, oid)| super::tree_view::flatten_commit_tree(view, oid).ok())
+            .unwrap_or_default();
+        let idx_map = view
+            .index()
+            .ok()
+            .flatten()
+            .map(|idx| super::status_collect::stage_zero_map(&idx))
+            .unwrap_or_default();
+        (tree, idx_map)
+    } else {
+        (
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
+        )
+    };
 
     for entry in entries {
         render_porcelain_v2_entry(entry, &head_tree, &index_map, nul_terminated, &mut sink);
