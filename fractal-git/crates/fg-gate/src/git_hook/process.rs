@@ -10,15 +10,19 @@
 //!
 //! Domain Governance Rules: FGT-GAT-001 (hook contracts), FGT-COR-001.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::{hook_argument_path, HOOK_POLL_INTERVAL};
 
 /// Maximum number of characters retained from each captured hook output stream.
 const OUTPUT_TAIL_LIMIT: usize = 4096;
+
+/// Maximum raw bytes retained per stream in memory while draining pipes to EOF.
+const MAX_STREAM_CAPTURE_BYTES: usize = 64 * 1024;
 
 /// Captured result of one spawned interpreter attempt.
 pub(super) enum SpawnOutcome {
@@ -40,25 +44,83 @@ pub(super) fn build_command(shell: Option<&str>, hook_path: &Path) -> Command {
     }
 }
 
+/// Drains a child pipe completely until EOF so the child never blocks on a full 64 KiB OS pipe,
+/// retaining only the trailing [`MAX_STREAM_CAPTURE_BYTES`] window.
+fn spawn_stream_reader<R: Read + Send + 'static>(mut reader: R) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        let mut collected = Vec::new();
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    collected.extend_from_slice(&buf[..n]);
+                    if collected.len() > MAX_STREAM_CAPTURE_BYTES * 2 {
+                        let keep_from = collected.len() - MAX_STREAM_CAPTURE_BYTES;
+                        collected.drain(..keep_from);
+                    }
+                }
+            }
+        }
+        if collected.len() > MAX_STREAM_CAPTURE_BYTES {
+            let keep_from = collected.len() - MAX_STREAM_CAPTURE_BYTES;
+            collected.drain(..keep_from);
+        }
+        collected
+    })
+}
+
 /// Feeds optional stdin into the hook process and collects its captured output.
 ///
-/// A hook that exceeds the budget is killed and reported without draining its inherited pipes,
-/// because grandchildren may keep those handles open after their parent was terminated.
+/// Stdout and stderr are drained concurrently on dedicated reader threads while polling
+/// `try_wait()` so hooks emitting more than the OS pipe buffer never deadlock. A hook that
+/// exceeds the budget is killed and reported without joining reader threads, because
+/// grandchildren may keep inherited pipe descriptors open after their parent was terminated.
 pub(super) fn capture_child_output(
     mut child: Child,
     stdin: Option<&str>,
     timeout: Duration,
 ) -> std::io::Result<SpawnOutcome> {
-    if let Some(input) = stdin {
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(input.as_bytes())?;
-        }
-    }
+    let stdout_handle = child.stdout.take().map(spawn_stream_reader);
+    let stderr_handle = child.stderr.take().map(spawn_stream_reader);
+
+    let stdin_handle = if let Some(input) = stdin {
+        child.stdin.take().map(|mut pipe| {
+            let bytes = input.as_bytes().to_vec();
+            std::thread::spawn(move || {
+                let write_outcome = pipe.write_all(&bytes);
+                drop(pipe);
+                match write_outcome {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                    Err(err) => Err(err),
+                }
+            })
+        })
+    } else {
+        drop(child.stdin.take());
+        None
+    };
 
     let deadline = Instant::now() + timeout;
     loop {
-        if child.try_wait()?.is_some() {
-            return child.wait_with_output().map(SpawnOutcome::Completed);
+        if let Some(status) = child.try_wait()? {
+            if let Some(handle) = stdin_handle {
+                if let Ok(Err(io_err)) = handle.join() {
+                    return Err(io_err);
+                }
+            }
+            let stdout = stdout_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            return Ok(SpawnOutcome::Completed(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();

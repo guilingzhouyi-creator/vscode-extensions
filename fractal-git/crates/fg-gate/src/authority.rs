@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use fg_core::error::FractalResult;
+use fg_core::error::{FractalError, FractalResult};
 
 pub use fg_core::models::authority::{
     current_unix_seconds, AuthorityClaims, AuthoritySecret, AUTHORITY_REMEDIATION,
@@ -21,12 +21,157 @@ pub use fg_core::models::authority::{
 
 use crate::git_hook::read_core_authority_secret;
 
+/// Environment variable carrying a signed human authority token (`taxis1.<subject>...`).
+pub const AUTHORITY_TOKEN_ENV: &str = "TAXIS_AUTHORITY_TOKEN";
+
 /// Resolves the authority secret for a repository's git directory.
 ///
-/// Precedence: `TAXIS_AUTHORITY_SECRET` environment variable, then
-/// `core.authoritysecret` from `<git-dir>/config`. Absence is a hard error.
+/// Precedence: `core.authoritysecret` from `<git-dir>/config` is authoritative
+/// when configured; `TAXIS_AUTHORITY_SECRET` is accepted when it matches the
+/// pinned config secret in constant time or when no config secret is pinned.
+/// Absence or mismatch is a hard error.
 pub fn resolve_authority_secret(git_dir: &Path) -> FractalResult<AuthoritySecret> {
     let env_value = std::env::var(AUTHORITY_SECRET_ENV).ok();
     let config_value = read_core_authority_secret(&git_dir.join("config"));
     AuthoritySecret::from_env_or_config(env_value.as_deref(), config_value.as_deref())
+}
+
+/// Verifies genuine human authority proof against the repository's resolved secret.
+///
+/// Mere presence of `core.authoritysecret` in `<git-dir>/config` does NOT grant
+/// human authority. The caller must present either:
+/// - a valid, non-expired signed `AuthorityClaims` token via `token_arg` (`--token`)
+///   or `TAXIS_AUTHORITY_TOKEN`, OR
+/// - `TAXIS_AUTHORITY_SECRET` explicitly supplied in the environment (matching any
+///   pinned `core.authoritysecret` in constant time).
+///
+/// # Errors
+///
+/// Returns [`FractalError::PolicyViolation`] or [`FractalError::AuthProofInvalid`]
+/// when no secret is configured, env conflicts with pinned config, token verification
+/// fails, or only config-file presence exists without caller proof.
+pub fn verify_human_authority(
+    git_dir: &Path,
+    token_arg: Option<&str>,
+) -> FractalResult<AuthoritySecret> {
+    let secret = resolve_authority_secret(git_dir)?;
+
+    let presented_token = match token_arg {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(FractalError::AuthProofInvalid(format!(
+                    "[AUTHORITY_BREACH] empty authority token supplied; {AUTHORITY_REMEDIATION}"
+                )));
+            }
+            Some(trimmed.to_string())
+        }
+        None => std::env::var(AUTHORITY_TOKEN_ENV)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
+    };
+
+    if let Some(token) = presented_token {
+        secret.verify(&token, current_unix_seconds())?;
+        return Ok(secret);
+    }
+
+    if let Some(env_raw) = std::env::var(AUTHORITY_SECRET_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        let env_secret = AuthoritySecret::from_env_or_config(Some(&env_raw), None)?;
+        if env_secret == secret {
+            return Ok(secret);
+        }
+        return Err(FractalError::AuthProofInvalid(format!(
+            "[AUTHORITY_BREACH] {AUTHORITY_SECRET_ENV} verification failed; {AUTHORITY_REMEDIATION}"
+        )));
+    }
+
+    Err(FractalError::AuthProofInvalid(format!(
+        "[AUTHORITY_BREACH] human authority proof required (core.authoritysecret alone is not a credential): supply --token, {AUTHORITY_TOKEN_ENV}, or {AUTHORITY_SECRET_ENV}; {AUTHORITY_REMEDIATION}"
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct EnvRestore {
+        secret: Option<String>,
+        token: Option<String>,
+    }
+
+    impl EnvRestore {
+        fn capture() -> Self {
+            Self {
+                secret: std::env::var(AUTHORITY_SECRET_ENV).ok(),
+                token: std::env::var(AUTHORITY_TOKEN_ENV).ok(),
+            }
+        }
+    }
+
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            match &self.secret {
+                Some(val) => std::env::set_var(AUTHORITY_SECRET_ENV, val),
+                None => std::env::remove_var(AUTHORITY_SECRET_ENV),
+            }
+            match &self.token {
+                Some(val) => std::env::set_var(AUTHORITY_TOKEN_ENV, val),
+                None => std::env::remove_var(AUTHORITY_TOKEN_ENV),
+            }
+        }
+    }
+
+    #[test]
+    fn config_pinned_secret_blocks_env_override_and_requires_proof() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = EnvRestore::capture();
+        std::env::remove_var(AUTHORITY_SECRET_ENV);
+        std::env::remove_var(AUTHORITY_TOKEN_ENV);
+
+        let dir = TempDir::new().expect("temp dir");
+        let hex_a = "11".repeat(32);
+        let hex_b = "22".repeat(32);
+        std::fs::write(
+            dir.path().join("config"),
+            format!("[core]\n\tauthoritysecret = {hex_a}\n"),
+        )
+        .expect("write config");
+
+        // Config alone resolves secret for verification, but does NOT satisfy human proof.
+        let resolved = resolve_authority_secret(dir.path()).expect("config resolves");
+        assert!(verify_human_authority(dir.path(), None).is_err());
+
+        // Mismatched env secret must fail closed on both helpers.
+        std::env::set_var(AUTHORITY_SECRET_ENV, &hex_b);
+        assert!(resolve_authority_secret(dir.path()).is_err());
+        assert!(verify_human_authority(dir.path(), None).is_err());
+
+        // Matching env secret succeeds.
+        std::env::set_var(AUTHORITY_SECRET_ENV, &hex_a);
+        assert!(resolve_authority_secret(dir.path()).is_ok());
+        assert!(verify_human_authority(dir.path(), None).is_ok());
+
+        // Valid token succeeds even when env secret is absent.
+        std::env::remove_var(AUTHORITY_SECRET_ENV);
+        let token = resolved
+            .issue("Lead-Architect", 3600, current_unix_seconds())
+            .expect("issue token");
+        assert!(verify_human_authority(dir.path(), Some(&token)).is_ok());
+
+        // Expired token fails closed.
+        let expired = resolved
+            .issue("Lead-Architect", 0, current_unix_seconds() - 10)
+            .expect("issue expired");
+        assert!(verify_human_authority(dir.path(), Some(&expired)).is_err());
+    }
 }

@@ -143,7 +143,8 @@ impl BranchGuard {
     ///
     /// # Errors
     ///
-    /// Returns [`FractalError`] when forging arbitrary branches under `Strict` or deleting trunks.
+    /// Returns [`FractalError`] when forging arbitrary branches under `Strict`, mutating protected
+    /// trunks without verified human authority, or deleting trunks/append-only telemetry refs.
     pub fn check_ref_mutation(
         floor: &BranchGovernanceFloor,
         ref_name: &str,
@@ -151,19 +152,37 @@ impl BranchGuard {
         human_authorized: bool,
     ) -> FractalResult<()> {
         Self::assert_vault_healthy(floor)?;
-        if is_exempt_auxiliary_ref(ref_name) {
-            return Ok(());
-        }
         if is_delete {
+            if ref_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX)
+                || ref_name.starts_with("refs/fractal/audit/")
+            {
+                return Err(FractalError::TopologyBreach {
+                    source_ref: ref_name.to_owned(),
+                    target_ref: "delete".to_owned(),
+                    reason: "FGT-TOP-001: telemetry and audit references are append-only and cannot be deleted".to_owned(),
+                });
+            }
             if let Some(target_ref) = FractalRef::parse(ref_name) {
                 return TopologyVerifier::assert_legal_delete(&target_ref, true, human_authorized);
             }
             return Ok(());
         }
-        if floor.tier != BranchEnforcementTier::Strict
-            || ref_name == "HEAD"
-            || ref_name == "refs/fractal/trunk"
-        {
+        if is_exempt_auxiliary_ref(ref_name) {
+            return Ok(());
+        }
+        if floor.tier != BranchEnforcementTier::Strict || ref_name == "HEAD" {
+            return Ok(());
+        }
+        if is_protected_trunk_ref(ref_name) {
+            if !human_authorized {
+                return Err(FractalError::TopologyBreach {
+                    source_ref: ref_name.to_owned(),
+                    target_ref: "trunk-mutation".to_owned(),
+                    reason: format!(
+                        "FGT-TOP-001: mutating protected trunk '{ref_name}' requires verified human authority"
+                    ),
+                });
+            }
             return Ok(());
         }
         if ref_name.starts_with("refs/heads/") || ref_name.starts_with("refs/fractal/cell/") {
@@ -178,6 +197,25 @@ impl BranchGuard {
             ),
         })
     }
+}
+
+fn is_protected_trunk_ref(ref_name: &str) -> bool {
+    matches!(
+        ref_name,
+        "refs/fractal/trunk"
+            | "refs/fractal/integration"
+            | "refs/heads/main"
+            | "refs/heads/master"
+            | "refs/heads/trunk"
+            | "refs/heads/integration"
+            | "main"
+            | "master"
+            | "trunk"
+            | "integration"
+    ) || matches!(
+        FractalRef::parse(ref_name),
+        Some(FractalRef::Trunk) | Some(FractalRef::SystemTrunk { .. })
+    )
 }
 
 fn is_exempt_auxiliary_ref(ref_name: &str) -> bool {

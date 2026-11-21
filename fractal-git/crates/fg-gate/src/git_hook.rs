@@ -35,8 +35,15 @@ use std::time::Duration;
 /// Exit code reported when a hook exists but no shell interpreter can execute it.
 const EXIT_INTERPRETER_UNAVAILABLE: i32 = 126;
 
+/// Exit code reported when a hook exceeds its wall-clock budget and is terminated.
+const EXIT_TIMED_OUT: i32 = 124;
+
 /// Default wall-clock budget for one hook invocation, matching a conservative CI ceiling.
 const DEFAULT_HOOK_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Safe minimum timeout floor for repository-configured hooks so `core.taxishooktimeout=1`
+/// cannot silently disable governance hooks.
+pub const MIN_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Polling interval used while waiting for a hook process to finish.
 pub(super) const HOOK_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -50,7 +57,7 @@ pub enum GitHookStatus {
     Passed,
     /// The hook exited non-zero and therefore blocks the calling operation.
     Blocked { exit_code: i32 },
-    /// The hook exceeded its wall-clock budget and was killed without blocking the operation.
+    /// The hook exceeded its wall-clock budget, was killed, and blocks the operation (fail-closed).
     TimedOut { timeout_millis: u64 },
 }
 
@@ -68,15 +75,19 @@ pub struct GitHookOutcome {
 }
 
 impl GitHookOutcome {
-    /// Returns true when the hook rejected the operation.
+    /// Returns true when the hook rejected or timed out (fail-closed).
     pub fn is_blocked(&self) -> bool {
-        matches!(self.status, GitHookStatus::Blocked { .. })
+        matches!(
+            self.status,
+            GitHookStatus::Blocked { .. } | GitHookStatus::TimedOut { .. }
+        )
     }
 
     /// Returns the observed exit code, or zero for passing and missing hooks.
     pub fn exit_code(&self) -> i32 {
         match self.status {
             GitHookStatus::Blocked { exit_code } => exit_code,
+            GitHookStatus::TimedOut { .. } => EXIT_TIMED_OUT,
             _ => 0,
         }
     }
@@ -151,7 +162,7 @@ impl HookConfig {
             });
         }
         if let Some(millis) = settings.timeout_millis.filter(|value| *value > 0) {
-            config.timeout = Duration::from_millis(millis);
+            config.timeout = Duration::from_millis(millis).max(MIN_HOOK_TIMEOUT);
         }
         config
     }
@@ -164,6 +175,7 @@ pub struct GitHookRunner {
     git_dir: PathBuf,
     hooks_dir: PathBuf,
     config: HookConfig,
+    human_authorized: bool,
 }
 
 impl GitHookRunner {
@@ -182,6 +194,7 @@ impl GitHookRunner {
             git_dir,
             hooks_dir,
             config,
+            human_authorized: false,
         }
     }
 
@@ -196,12 +209,19 @@ impl GitHookRunner {
             git_dir: absolutize(git_dir.into()),
             hooks_dir: absolutize(hooks_dir.into()),
             config: HookConfig::default(),
+            human_authorized: false,
         }
     }
 
     /// Replaces the runtime policy, used by focused tests and future configuration plumbing.
     pub fn with_config(mut self, config: HookConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// Records verified human authority on this runner for Strict policy vault hook overrides.
+    pub fn with_human_authorized(mut self, authorized: bool) -> Self {
+        self.human_authorized = authorized;
         self
     }
 
@@ -256,6 +276,39 @@ impl GitHookRunner {
         envs: &BTreeMap<String, String>,
     ) -> GitHookOutcome {
         if !self.config.enabled {
+            let policy_floor = crate::PolicyFloor::resolve(&self.git_dir);
+            let branch_floor = crate::BranchGovernanceFloor::resolve(&self.git_dir);
+            if let Err(vault_err) = policy_floor
+                .assert_healthy()
+                .and_then(|()| crate::BranchGuard::assert_vault_healthy(&branch_floor))
+            {
+                return GitHookOutcome {
+                    hook: name.to_string(),
+                    status: GitHookStatus::Blocked { exit_code: 1 },
+                    stdout: String::new(),
+                    stderr: format!("FGT-GAT-001: {vault_err}"),
+                };
+            }
+            let strict_vault = branch_floor.tier == fg_core::models::BranchEnforcementTier::Strict
+                || matches!(
+                    policy_floor.vault_health,
+                    crate::policy_floor::PolicyVaultHealth::Verified {
+                        locked_by_authority: true,
+                        ..
+                    }
+                );
+            if strict_vault {
+                let authorized = self.human_authorized
+                    || crate::authority::verify_human_authority(&self.git_dir, None).is_ok();
+                if !authorized {
+                    return GitHookOutcome {
+                        hook: name.to_string(),
+                        status: GitHookStatus::Blocked { exit_code: 1 },
+                        stdout: String::new(),
+                        stderr: "FGT-GAT-001: core.taxishooks=false cannot bypass hooks in Strict policy vault mode without verified human authority".to_string(),
+                    };
+                }
+            }
             return GitHookOutcome {
                 hook: name.to_string(),
                 status: GitHookStatus::Missing,

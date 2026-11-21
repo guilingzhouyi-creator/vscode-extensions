@@ -26,7 +26,7 @@ use std::sync::Arc;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::quality_contracts::TrialMeasurement;
 use fg_core::models::{
-    current_unix_seconds, AuditIkceVerdict, AuditRecord, AuditScore, AuditTkcvVerdict,
+    ct_eq_bytes, current_unix_seconds, AuditIkceVerdict, AuditRecord, AuditScore, AuditTkcvVerdict,
     AuthoritySecret, EnforcementTier, UnsignedAuditRecordParams,
 };
 use fg_topology::refs::DiskRefStore;
@@ -59,10 +59,11 @@ impl AutoAuditReceipt {
         (self.record, self.credit)
     }
 
-    /// Verifies that `receipt_digest` matches the SM3 digest of `record.canonical_payload()`.
+    /// Verifies that `receipt_digest` matches the SM3 digest of `record.canonical_payload()` in constant time.
     #[must_use]
     pub fn verify_digest(&self) -> bool {
-        compute_payload_sm3_hex(&self.record.canonical_payload()) == self.receipt_digest
+        let expected = compute_payload_sm3_hex(&self.record.canonical_payload());
+        ct_eq_bytes(expected.as_bytes(), self.receipt_digest.as_bytes())
     }
 }
 
@@ -76,6 +77,7 @@ pub struct AutoAuditHook {
     telemetry_store: Option<Arc<DiskRefStore>>,
     authority_secret: Option<AuthoritySecret>,
     require_external_runner: bool,
+    enforce_credit_threshold: bool,
 }
 
 impl AutoAuditHook {
@@ -90,7 +92,24 @@ impl AutoAuditHook {
             telemetry_store: None,
             authority_secret: None,
             require_external_runner: false,
+            enforce_credit_threshold: false,
         }
+    }
+
+    /// Configures a custom [`AgentCreditController`] and enforces its `min_credit_threshold`.
+    #[must_use]
+    pub fn with_credit_controller(mut self, credit_controller: AgentCreditController) -> Self {
+        self.credit_controller = credit_controller;
+        self.enforce_credit_threshold = true;
+        self
+    }
+
+    /// Configures the minimum Jeffreys posterior credit threshold and enforces it during audits.
+    #[must_use]
+    pub fn with_min_credit_threshold(mut self, min_credit_threshold: f64) -> Self {
+        self.credit_controller = AgentCreditController::new(min_credit_threshold);
+        self.enforce_credit_threshold = true;
+        self
     }
 
     /// Configures whether an external test runner is strictly required when probe kill rate is absent.
@@ -181,6 +200,24 @@ impl AutoAuditHook {
         let credit =
             self.credit_controller
                 .compute_credit(passed_trials, total_trials, gaming_detected);
+
+        if self.enforce_credit_threshold || self.require_external_runner {
+            let fallback_dir = self
+                .quarantine_dir
+                .as_deref()
+                .unwrap_or_else(|| Path::new("."));
+            self.credit_controller.assert_credit_or_quarantine(
+                crate::credit::QuarantineRequestParams {
+                    credit: &credit,
+                    quarantine_dir: fallback_dir,
+                    agent_id: actor_name,
+                    project_id: "taxis",
+                    rel_path,
+                    patch_or_content: source_code,
+                    now_secs: current_unix_seconds().max(0) as u64,
+                },
+            )?;
+        }
 
         let record = self.build_signed_record(
             (rel_path, actor_name),
@@ -275,18 +312,50 @@ impl AutoAuditHook {
                 jail_violation.rule_id, jail_violation.message
             ));
         }
-        if !enforce_source {
+        if !enforce_source || !is_source_slice_path(path) {
             return None;
         }
         let file_path = Path::new(path);
-        if !file_path.is_file() {
-            return None;
+        if !file_path.exists() {
+            return Some(format!(
+                "[FGT-GAT-001] Staged path '{path}' does not exist on disk"
+            ));
         }
-        let source_code = std::fs::read_to_string(file_path).ok()?;
-        let violations = self.verifier.verify_source_slice(path, &source_code);
+        if !file_path.is_file() {
+            return Some(format!(
+                "[FGT-GAT-001] Staged path '{path}' is not a regular file"
+            ));
+        }
+        let raw_bytes = match std::fs::read(file_path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return Some(format!(
+                    "[FGT-GAT-001] Failed to read staged file '{path}': {err}"
+                ));
+            }
+        };
+        let Ok(source_code) = std::str::from_utf8(&raw_bytes) else {
+            return Some(format!(
+                "[FGT-GAT-001] Staged file '{path}' contains invalid UTF-8"
+            ));
+        };
+        let violations = self.verifier.verify_source_slice(path, source_code);
         let (blocks, _) = collect_verifier_blocks(&violations);
         (!blocks.is_empty()).then(|| blocks.join("; "))
     }
+}
+
+/// Returns true when `path` carries a source-code extension subject to TKCV slice verification.
+fn is_source_slice_path(path: &str) -> bool {
+    const SOURCE_EXTS: &[&str] = &[
+        "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "gd", "py", "go", "sh", "ps1",
+    ];
+    let Some(ext) = Path::new(path).extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    SOURCE_EXTS
+        .iter()
+        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
 /// Collects blocking TKCV violations and counts loop allocation violations without loop heap formatting.
@@ -449,5 +518,47 @@ mod tests {
             }
             _ => panic!("Expected PolicyViolation"),
         }
+    }
+
+    #[test]
+    fn staged_path_fails_closed_on_missing_and_non_utf8_files() {
+        let dir = crate::test_support::TempDir::new().expect("temp dir");
+        let missing = dir.path().join("missing.rs");
+        let invalid_utf8 = dir.path().join("binary.rs");
+        std::fs::write(&invalid_utf8, [0xffu8, 0xfe, 0x00]).expect("write invalid utf8");
+
+        let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
+        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let hook = AutoAuditHook::new(HookTier::SubToCard);
+
+        let missing_files = vec![missing.to_string_lossy().into_owned()];
+        let ctx_missing = HookContext {
+            tier: HookTier::SubToCard,
+            source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
+            target_ref: "refs/fractal/cell/c1/card/k1/main",
+            actor: &actor,
+            policy: &policy,
+            staged_files: &missing_files,
+            commit_message: None,
+        };
+        assert!(!hook.evaluate(&ctx_missing).expect("eval").is_passing());
+
+        let bad_utf8_files = vec![invalid_utf8.to_string_lossy().into_owned()];
+        let ctx_utf8 = HookContext {
+            staged_files: &bad_utf8_files,
+            ..ctx_missing
+        };
+        assert!(!hook.evaluate(&ctx_utf8).expect("eval").is_passing());
+    }
+
+    #[test]
+    fn min_credit_threshold_is_enforced_when_configured() {
+        let hook = AutoAuditHook::new(HookTier::SubToCard).with_min_credit_threshold(0.80);
+        let source = "pub fn safe_calc(val: u32) -> u32 {\n    val * 2\n}\n";
+        let tests = "#[test]\nfn test_safe_calc() {\n    assert_eq!(safe_calc(10), 20);\n}\n";
+        let err = hook
+            .audit_source_and_test("crates/fg-gate/calc.rs", source, tests, "agent-01")
+            .expect_err("0 trials yields posterior mean 0.50 < 0.80");
+        assert!(matches!(err, FractalError::GateRejection { .. }));
     }
 }

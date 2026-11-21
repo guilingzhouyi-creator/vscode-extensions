@@ -119,7 +119,11 @@ impl PreReceiveGuard {
                 });
             }
             FractalRef::SystemTrunk { .. } => {
-                return Ok(());
+                return Err(FractalError::TopologyBreach {
+                    source_ref,
+                    target_ref: target_ref.to_git_ref(),
+                    reason: "Direct agent push to unguarded refs/heads/* branch is forbidden under 5-tier taxonomy; use a cell/card/subagent branch".into(),
+                });
             }
             FractalRef::Trunk => {
                 return Err(FractalError::TopologyBreach {
