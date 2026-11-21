@@ -1090,6 +1090,39 @@
       "deferred_phase": "M137_UI_WIRING"
     },
     {
+      "domain": "misc_edge",
+      "action_type": "PICKUP_ALL",
+      "link_id": "LINK_SOCIAL_SAVE_GM",
+      "auth_policy": "REQUIRED",
+      "actor_policy": "HUMAN_AND_AGENT",
+      "boundary_service": "misc_edge",
+      "boundary_method": "dispatch_misc_action",
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
+    },
+    {
+      "domain": "misc_edge",
+      "action_type": "APPLY_DISGUISE",
+      "link_id": "LINK_SOCIAL_SAVE_GM",
+      "auth_policy": "REQUIRED",
+      "actor_policy": "HUMAN_AND_AGENT",
+      "boundary_service": "misc_edge",
+      "boundary_method": "dispatch_misc_action",
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
+    },
+    {
+      "domain": "misc_edge",
+      "action_type": "SEARCH_ITEMS",
+      "link_id": "LINK_SOCIAL_SAVE_GM",
+      "auth_policy": "REQUIRED",
+      "actor_policy": "HUMAN_AND_AGENT",
+      "boundary_service": "misc_edge",
+      "boundary_method": "dispatch_misc_action",
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
+    },
+    {
       "domain": "system_save",
       "action_type": "SAVE_TO_SLOT",
       "link_id": "LINK_SOCIAL_SAVE_GM",

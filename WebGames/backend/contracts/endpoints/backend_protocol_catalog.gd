@@ -244,6 +244,9 @@ static func _append_gameplay_and_social_endpoints(target_list: Array[ProtocolEnd
 
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_CHECK_NAME, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_DEF, "M137_UI_WIRING")
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_REGISTER_NAME, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_PICKUP_ALL, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_APPLY_DISGUISE, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_SEARCH_ITEMS, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
 
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_SYSTEM_SAVE, GameplaySocialProtocol.ACTION_SAVE_TO_SLOT, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "save", "dispatch_save_action", UI_DEF, "M137_UI_WIRING")
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_SYSTEM_SAVE, GameplaySocialProtocol.ACTION_EXPORT_SLOT, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "save", "dispatch_save_action", UI_REQ)

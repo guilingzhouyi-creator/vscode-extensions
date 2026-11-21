@@ -237,10 +237,15 @@ def extract_handler_actions(root: Path, symbols: dict[str, str]) -> dict[str, se
 
 
 def collect_wildcard_handler_domains(root: Path) -> set[str]:
-    """检测对整域统一响应、未按单动作字符串分支的处理器域集合。"""
+    """检测对整域统一响应或含无条件成功回退、未严格拒绝未知动作的处理器域集合。"""
     wildcard_domains: set[str] = set()
     domain_handler_funcs = (
         ("backend/domains/world_state/services/gameplay_domain_protocol_handler.gd", "monster_ecology", "_handle_ecology"),
+        ("backend/domains/world_state/services/gameplay_domain_protocol_handler.gd", "world_navigation", "_handle_navigation"),
+        ("backend/domains/world_state/services/gameplay_social_protocol_handler.gd", "mail", "_handle_mail"),
+        ("backend/domains/world_state/services/gameplay_social_protocol_handler.gd", "guild", "_handle_guild"),
+        ("backend/domains/world_state/services/gameplay_social_protocol_handler.gd", "misc_edge", "_handle_misc_edge"),
+        ("backend/domains/world_state/services/gameplay_social_protocol_handler.gd", "system_save", "_handle_system_save"),
         ("backend/domains/world_state/services/gameplay_social_protocol_handler.gd", "gm_command", "_handle_gm_command"),
     )
     for rel_path, domain_name, func_name in domain_handler_funcs:

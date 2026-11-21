@@ -154,3 +154,41 @@ func to_save_snapshot() -> Dictionary:
 			"travel_hours": travel_hours
 		}
 	}
+
+## 将多域存盘快照字典回填至当前运行时会话容器
+func apply_save_snapshot(snapshot: Dictionary) -> void:
+	if snapshot.is_empty():
+		return
+	if not String(snapshot.get("account_id", "")).is_empty():
+		account_id = String(snapshot.get("account_id", account_id))
+	if not String(snapshot.get("world_id", "")).is_empty():
+		world_id = String(snapshot.get("world_id", world_id))
+	if not String(snapshot.get("slot_id", "")).is_empty():
+		slot_id = String(snapshot.get("slot_id", slot_id))
+	if not String(snapshot.get("character_id", "")).is_empty():
+		character_id = String(snapshot.get("character_id", character_id))
+	if not String(snapshot.get("character_name", "")).is_empty():
+		character_name = String(snapshot.get("character_name", character_name))
+	race_id = String(snapshot.get("race_id", race_id))
+	current_location_id = String(snapshot.get("current_location_id", current_location_id))
+	game_mode = int(snapshot.get("game_mode", game_mode))
+	level = maxi(1, int(snapshot.get("level", level)))
+	hp_max = maxf(1.0, float(snapshot.get("hp_max", hp_max)))
+	hp_current = clampf(float(snapshot.get("hp_current", hp_current)), 0.0, hp_max)
+	ap_max = maxf(1.0, float(snapshot.get("ap_max", ap_max)))
+	ap_current = clampf(float(snapshot.get("ap_current", ap_current)), 0.0, ap_max)
+	wallet_gold = maxi(0, int(snapshot.get("wallet_gold", wallet_gold)))
+	wallet_mana_monocrystals = maxi(0, int(snapshot.get("wallet_mana_monocrystals", wallet_mana_monocrystals)))
+	var saved_attrs: Variant = snapshot.get("attribute_values", null)
+	if saved_attrs is Dictionary:
+		attribute_values = (saved_attrs as Dictionary).duplicate(true)
+	var saved_levels: Variant = snapshot.get("attribute_levels", null)
+	if saved_levels is Dictionary:
+		attribute_levels = (saved_levels as Dictionary).duplicate(true)
+	var saved_calendar: Variant = snapshot.get("calendar", null)
+	if saved_calendar is Dictionary:
+		var calendar_payload := saved_calendar as Dictionary
+		calendar_years = maxi(1, int(calendar_payload.get("years", calendar_years)))
+		calendar_months = clampi(int(calendar_payload.get("months", calendar_months)), 1, 12)
+		calendar_days = clampi(int(calendar_payload.get("days", calendar_days)), 1, 30)
+		travel_hours = clampi(int(calendar_payload.get("travel_hours", travel_hours)), 0, 23)

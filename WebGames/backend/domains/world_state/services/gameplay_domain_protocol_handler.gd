@@ -221,13 +221,82 @@ static func _handle_grimoire(request_id: String, action_type: String, payload_ma
 
 ## 处理魔物生态兽潮风险评估动作
 static func _handle_ecology(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
-	var risk_score := MapAndEcologySolver.evaluate_beast_swarm_risk(float(payload_map.get("mana_density", 1.2)), float(payload_map.get("public_order", 80.0)))
-	return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type, "swarm_risk": risk_score}, "protocol.gameplay.ecology_ok")
+	if action_type == GameplaySocialProtocol.ACTION_EVALUATE_ECOLOGY:
+		var risk_score := MapAndEcologySolver.evaluate_beast_swarm_risk(float(payload_map.get("mana_density", 1.2)), float(payload_map.get("public_order", 80.0)))
+		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type, "swarm_risk": risk_score}, "protocol.gameplay.ecology_ok")
+	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
 
 ## 处理大地图行军时钟推演动作
 static func _handle_navigation(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
-	if action_type == "ADVANCE_MARCH":
+	if action_type == GameplaySocialProtocol.ACTION_ADVANCE_MARCH:
 		var hours := maxi(1, int(payload_map.get("hours", 1)))
 		if WorldSessionRuntimeService.has_active_world():
 			WorldSessionRuntimeService.apply_mutation_and_sync({"clock_hours_delta": hours}, -1, false)
-	return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type}, "protocol.gameplay.navigation_ok")
+		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type, "hours": hours}, "protocol.gameplay.navigation_ok")
+	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
+
+## 将单个世界首领遭遇聚合序列化为纯值快照字典
+static func _serialize_boss_encounter(boss_entity: WorldBossAggregate) -> Dictionary:
+	return {
+		"boss_uid": boss_entity.boss_uid,
+		"boss_title": boss_entity.boss_title,
+		"total_phases": boss_entity.total_phases,
+		"current_phase_index": boss_entity.current_phase_index,
+		"phase_max_hp": boss_entity.phase_max_hp,
+		"phase_current_hp": boss_entity.phase_current_hp,
+		"mechanism_shield_hp": boss_entity.mechanism_shield_hp,
+		"is_invulnerable": boss_entity.is_invulnerable,
+		"is_channeling_wipe_spell": boss_entity.is_channeling_wipe_spell,
+		"is_defeated": boss_entity.is_defeated
+	}
+
+## 依据快照字典重建世界首领遭遇聚合实例
+static func _deserialize_boss_encounter(boss_key: String, raw_boss: Dictionary) -> WorldBossAggregate:
+	var boss_entity := WorldBossAggregate.new()
+	boss_entity.boss_uid = String(raw_boss.get("boss_uid", boss_key))
+	boss_entity.boss_title = String(raw_boss.get("boss_title", boss_entity.boss_title))
+	boss_entity.total_phases = maxi(1, int(raw_boss.get("total_phases", boss_entity.total_phases)))
+	boss_entity.current_phase_index = maxi(1, int(raw_boss.get("current_phase_index", boss_entity.current_phase_index)))
+	boss_entity.phase_max_hp = maxf(1.0, float(raw_boss.get("phase_max_hp", boss_entity.phase_max_hp)))
+	boss_entity.phase_current_hp = maxf(0.0, float(raw_boss.get("phase_current_hp", boss_entity.phase_current_hp)))
+	boss_entity.mechanism_shield_hp = maxf(0.0, float(raw_boss.get("mechanism_shield_hp", boss_entity.mechanism_shield_hp)))
+	boss_entity.is_invulnerable = bool(raw_boss.get("is_invulnerable", false))
+	boss_entity.is_channeling_wipe_spell = bool(raw_boss.get("is_channeling_wipe_spell", false))
+	boss_entity.is_defeated = bool(raw_boss.get("is_defeated", false))
+	return boss_entity
+
+## 导出核心玩法域运行时状态快照（首领遭遇、悬赏进度与已着魔导书）供世界存档持久化
+static func export_runtime_domain_state() -> Dictionary:
+	var boss_snapshots: Dictionary = {}
+	for boss_key in _boss_encounters.keys():
+		var boss_entity: WorldBossAggregate = _boss_encounters[boss_key] as WorldBossAggregate
+		if boss_entity != null:
+			boss_snapshots[String(boss_key)] = _serialize_boss_encounter(boss_entity)
+	return {
+		"boss_encounters": boss_snapshots,
+		"quest_records": _quest_records.duplicate(true),
+		"authored_books": _authored_books.duplicate(true)
+	}
+
+## 从世界存档快照恢复核心玩法域运行时状态
+static func restore_runtime_domain_state(snapshot: Dictionary) -> void:
+	clear_runtime_state()
+	var saved_quests: Variant = snapshot.get("quest_records", null)
+	if saved_quests is Dictionary:
+		_quest_records = (saved_quests as Dictionary).duplicate(true)
+	var saved_books: Variant = snapshot.get("authored_books", null)
+	if saved_books is Array:
+		_authored_books = (saved_books as Array).duplicate(true)
+	var saved_bosses: Variant = snapshot.get("boss_encounters", null)
+	if saved_bosses is Dictionary:
+		for boss_key in (saved_bosses as Dictionary).keys():
+			var raw_boss: Variant = (saved_bosses as Dictionary)[boss_key]
+			if raw_boss is Dictionary:
+				_boss_encounters[String(boss_key)] = _deserialize_boss_encounter(String(boss_key), raw_boss as Dictionary)
+
+## 清空核心玩法域进程级运行时缓存（供退出世界与测试隔离复用）
+static func clear_runtime_state() -> void:
+	_boss_encounters.clear()
+	_quest_records.clear()
+	_authored_books.clear()
+	_combat_config_version = -1

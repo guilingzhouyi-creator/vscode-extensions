@@ -19,14 +19,17 @@ class RuntimeWorldSaveProvider extends RefCounted:
 		if owner_state != null:
 			_state_weak_reference = weakref(owner_state)
 
-	## 序列化当前运行时会话状态为多域存盘快照
+	## 序列化当前运行时会话状态及协议瞬态记录为多域存盘快照
 	func serialize() -> Dictionary:
 		if _state_weak_reference == null:
 			return {}
 		var resolved_state: Variant = _state_weak_reference.get_ref()
 		if resolved_state == null or not resolved_state.has_method("to_save_snapshot"):
 			return {}
-		return resolved_state.call("to_save_snapshot")
+		var snapshot: Dictionary = resolved_state.call("to_save_snapshot")
+		snapshot["gameplay_domain"] = GameplayDomainProtocolHandler.export_runtime_domain_state()
+		snapshot["gameplay_social"] = GameplaySocialProtocolHandler.export_runtime_social_state()
+		return snapshot
 
 const DEFAULT_HUD_MINIMUM_INTERVAL_MILLISECONDS: int = 50
 
@@ -168,6 +171,7 @@ static func get_adapted_mod_manifest() -> Dictionary:
 
 ## 激活世界探索态，绑定实况上下文、挂载多域存盘提供者并推流首帧 HUD 快照
 static func activate_world_session(session_parameters: Dictionary, should_push_initial_hud: bool = true, current_time_milliseconds: int = -1) -> AuthoritativeHudSnapshotDTO:
+	# 1. 注销既有存盘提供者并初始化账号、世界与模组上下文
 	_unregister_runtime_save_providers()
 	if session_parameters.has("account_id") and not String(session_parameters.get("account_id", "")).is_empty():
 		_state.account_id = String(session_parameters.get("account_id", ""))
@@ -192,6 +196,7 @@ static func activate_world_session(session_parameters: Dictionary, should_push_i
 	_state.game_mode = int(session_parameters.get("game_mode", WorldGatewayModel.GameMode.SINGLE_PLAYER))
 	_state.level = maxi(1, int(session_parameters.get("level", 1)))
 
+	# 2. 装载生理池、钱包账本、历法、属性与外部领域引用
 	var default_max_health_points := AuthoritativeHudSyncService.get_authoritative_snapshot({}).hp_max
 	var default_max_action_points := maxf(1.0, GameConfig.get_float("domains.world_state", "hud_defaults/ap_max", 10.0))
 	_state.hp_max = maxf(1.0, float(session_parameters.get("hp_max", default_max_health_points)))
@@ -229,6 +234,7 @@ static func activate_world_session(session_parameters: Dictionary, should_push_i
 	_state.character_profile = session_parameters.get("character_profile", null)
 	_state.prologue_context = session_parameters.get("prologue_context", null)
 
+	# 3. 置位运行态标志、注册多域存盘提供者并发布首帧权威 HUD 快照
 	var raw_providers: Variant = session_parameters.get("providers", {})
 	_state.extra_providers = (raw_providers as Dictionary).duplicate() if raw_providers is Dictionary else {}
 	_state.world_active = true
@@ -282,7 +288,9 @@ static func apply_mutation_and_sync(mutations: Dictionary, current_time_millisec
 		mark_hud_dirty(true)
 	return flush_hud_sync_if_dirty(current_time_milliseconds, should_force_push)
 
+## 应用钱包余额与生理池（HP/MP/AP）增量变更并发布突变事件
 static func _apply_wallet_and_vital_mutations(mutations: Dictionary) -> bool:
+	# 1. 处理金币与魔力单晶余额增量并递增强一致账本序号
 	var has_changed := false
 	var reason := String(mutations.get("reason", "runtime_mutation"))
 	var cause := String(mutations.get("cause", "runtime_mutation"))
@@ -298,6 +306,7 @@ static func _apply_wallet_and_vital_mutations(mutations: Dictionary) -> bool:
 		_state.ledger_nonce += 1
 		AuthoritativeHudSyncService.publish_wallet_mutation(_state.account_id, "mana_monocrystals", previous_crystals, _state.wallet_mana_monocrystals, reason)
 		has_changed = true
+	# 2. 钳制并更新 HP/MP/AP 当前值并发布属性突变通知
 	if mutations.has("hp_delta"):
 		var previous_health_points := _state.hp_current
 		_state.hp_current = clampf(_state.hp_current + float(mutations.get("hp_delta", 0.0)), 0.0, _state.hp_max)
@@ -315,7 +324,9 @@ static func _apply_wallet_and_vital_mutations(mutations: Dictionary) -> bool:
 		has_changed = true
 	return has_changed
 
+## 应用角色属性增量、坐标位置、等级、潜能点、邮件计数与红点路径变更
 static func _apply_progression_and_meta_mutations(mutations: Dictionary) -> bool:
+	# 1. 累加基础属性字典增量并发布属性变更事件
 	var has_changed := false
 	var cause := String(mutations.get("cause", "runtime_mutation"))
 	if mutations.has("stat_deltas") and mutations.get("stat_deltas") is Dictionary:
@@ -326,6 +337,7 @@ static func _apply_progression_and_meta_mutations(mutations: Dictionary) -> bool
 			_state.attribute_values[stat_key] = updated_stat_value
 			AuthoritativeHudSyncService.publish_stat_mutation(_state.character_id, String(stat_key), previous_stat_value, updated_stat_value, cause)
 			has_changed = true
+	# 2. 更新位置、等级、潜能点、未读邮件与界面红点列表
 	if mutations.has("location_id") or mutations.has("current_location_id"):
 		_state.current_location_id = String(mutations.get("current_location_id", mutations.get("location_id", _state.current_location_id)))
 		has_changed = true
@@ -348,6 +360,7 @@ static func _apply_progression_and_meta_mutations(mutations: Dictionary) -> bool
 		has_changed = true
 	return has_changed
 
+## 推进世界行军小时并进位更新日、月、年历法与环境推流
 static func _advance_calendar_hours(delta_hours: int) -> bool:
 	if delta_hours <= 0:
 		return false
@@ -371,6 +384,7 @@ static func _advance_calendar_hours(delta_hours: int) -> bool:
 	AuthoritativeHudSyncService.publish_clock_tick(environment)
 	return true
 
+## 按配置重载版本号读取并缓存 HUD 最小推流间隔（毫秒）
 static func _resolve_hud_min_interval_ms() -> int:
 	var config_version: int = GameConfig.config_reload_version()
 	if _hud_config_version != config_version:
@@ -402,6 +416,7 @@ static func flush_hud_sync_if_dirty(current_time_milliseconds: int = -1, should_
 
 ## 构造当前活跃会话的真实 HUD 聚合上下文字典（完全由运行时状态驱动）
 static func build_live_hud_context() -> Dictionary:
+	# 汇总身份、生理池、钱包、属性、历法、运营公告与任务追踪字段
 	return {
 		"account_id": _state.account_id,
 		"character_id": _state.character_id,
@@ -465,12 +480,16 @@ static func clear_world_dirty() -> void:
 static func deactivate_world_session() -> void:
 	_unregister_runtime_save_providers()
 	_state.reset_world_fields()
+	GameplayDomainProtocolHandler.clear_runtime_state()
+	GameplaySocialProtocolHandler.clear_runtime_state()
 	_cached_hud_snapshot = null
 
 ## 注销账号级运行时上下文与网关引用
 static func revoke_account_session() -> void:
 	_unregister_runtime_save_providers()
 	_state.reset_all()
+	GameplayDomainProtocolHandler.clear_runtime_state()
+	GameplaySocialProtocolHandler.clear_runtime_state()
 	_runtime_save_provider = null
 	_masked_token = PackedByteArray()
 	_cached_hud_snapshot = null
@@ -479,6 +498,22 @@ static func revoke_account_session() -> void:
 static func reset_for_tests() -> void:
 	revoke_account_session()
 
+## 从多域存盘快照还原世界会话及玩法/社交协议运行时状态
+static func restore_runtime_save_snapshot(raw_snapshot: Variant) -> Dictionary:
+	if not (raw_snapshot is Dictionary):
+		return {}
+	var snapshot: Dictionary = raw_snapshot as Dictionary
+	_state.apply_save_snapshot(snapshot)
+	var domain_state: Variant = snapshot.get("gameplay_domain", null)
+	if domain_state is Dictionary:
+		GameplayDomainProtocolHandler.restore_runtime_domain_state(domain_state as Dictionary)
+	var social_state: Variant = snapshot.get("gameplay_social", null)
+	if social_state is Dictionary:
+		GameplaySocialProtocolHandler.restore_runtime_social_state(social_state as Dictionary)
+	_cached_hud_snapshot = null
+	return snapshot
+
+## 向 SaveDataAccessLayer 注册当前世界会话关联的多域存盘提供者与恢复消费者
 static func _register_runtime_save_providers() -> void:
 	if _runtime_save_provider == null:
 		_runtime_save_provider = RuntimeWorldSaveProvider.new(_state)
@@ -493,6 +528,7 @@ static func _register_runtime_save_providers() -> void:
 		SaveDataAccessLayer.register_provider("world_navigation", _state.world_instance)
 		keys_to_track.append("world_navigation")
 	SaveDataAccessLayer.register_provider("world_state", _runtime_save_provider)
+	SaveDataAccessLayer.register_consumer("world_state", Callable(WorldSessionRuntimeService, "restore_runtime_save_snapshot"))
 	keys_to_track.append("world_state")
 	for extra_key in _state.extra_providers.keys():
 		var domain_key := String(extra_key)
@@ -501,6 +537,7 @@ static func _register_runtime_save_providers() -> void:
 			keys_to_track.append(domain_key)
 	_state.registered_provider_keys = keys_to_track
 
+## 从 SaveDataAccessLayer 注销本次会话已登记的所有多域存盘提供者
 static func _unregister_runtime_save_providers() -> void:
 	for provider_key in _state.registered_provider_keys:
 		SaveDataAccessLayer.unregister_provider(provider_key)

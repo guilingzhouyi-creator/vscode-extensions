@@ -18,6 +18,8 @@ static func run_all_tests() -> Dictionary:
 	test_results.append(test_deferred_descriptor_requires_target_stage())
 	test_results.append(test_contracts_json_endpoint_parity())
 	test_results.append(test_migrated_envelopes_and_event_contracts())
+	test_results.append(test_strict_action_rejection_no_wildcard_pass())
+	test_results.append(test_world_state_protocol_snapshot_roundtrip())
 
 	var all_passed: bool = true
 	for outcome in test_results:
@@ -139,3 +141,82 @@ static func test_migrated_envelopes_and_event_contracts() -> Dictionary:
 	if HudEventContract.channel_hud_snapshot().is_empty() or LifecycleEventContract.CHANNEL_SHUTDOWN_COMPLETED.is_empty():
 		violations.append("Event contracts must expose non-empty domain channel identifiers")
 	return _make_outcome("TC-BPC-04: 迁移信封对象池借还守恒与事件通道契约校验", violations)
+
+## TC-BPC-05: 验证各玩法与社交处理器严格拦截未登记动作，禁止通配默认放行
+static func test_strict_action_rejection_no_wildcard_pass() -> Dictionary:
+	var violations: Array[String] = []
+	var domain_probes: Array[Array] = [
+		["GameplayDomainProtocolHandler", "monster_ecology"],
+		["GameplayDomainProtocolHandler", "world_navigation"],
+		["GameplaySocialProtocolHandler", "mail"],
+		["GameplaySocialProtocolHandler", "guild"],
+		["GameplaySocialProtocolHandler", "misc_edge"],
+		["GameplaySocialProtocolHandler", "system_save"],
+		["GameplaySocialProtocolHandler", "gm_command"]
+	]
+	for probe in domain_probes:
+		var handler_kind := String(probe[0])
+		var domain_name := String(probe[1])
+		var req := UnifiedProtocolFactory.create_human_request(domain_name, "PROBE_UNKNOWN_ACTION", {})
+		var resp: UnifiedResponseEnvelopeDTO = GameplayDomainProtocolHandler.dispatch(req) if handler_kind == "GameplayDomainProtocolHandler" else GameplaySocialProtocolHandler.dispatch(req)
+		if resp.success or resp.error_code != BackendErrorCodes.ERR_UNHANDLED_ACTION:
+			violations.append("%s:%s accepted unknown action (%s/%s)" % [domain_name, req.action_type, str(resp.success), resp.error_code])
+	return _make_outcome("TC-BPC-05: 全玩法与社交协议域严拒未注册动作（零通配放行）", violations)
+
+## TC-BPC-06: 验证邮件/悬赏/魔导书/称谓名录/首领遭遇随 world_state 快照持久化往返及退世界清零
+static func test_world_state_protocol_snapshot_roundtrip() -> Dictionary:
+	var violations: Array[String] = []
+	WorldSessionRuntimeService.reset_for_tests()
+	SaveDataAccessLayer.reset_for_tests()
+	WorldSessionRuntimeService.activate_world_session({
+		"account_id": "ACC_RT_01",
+		"world_id": "WORLD_RT_01",
+		"slot_id": "SLOT_RT_01",
+		"character_id": "CHAR_RT_01",
+		"character_name": "PersistTester"
+	}, false)
+
+	var req_quest := UnifiedProtocolFactory.create_human_request("quest", "ACCEPT_BOUNTY", {"quest_id": "Q_RT_1", "next_status": "ACTIVE"})
+	GameplayDomainProtocolHandler.dispatch(req_quest)
+	var req_book := UnifiedProtocolFactory.create_human_request("grimoire", "PUBLISH_GRIMOIRE", {"book_id": "BOOK_RT_1"})
+	GameplayDomainProtocolHandler.dispatch(req_book)
+	var req_combat := UnifiedProtocolFactory.create_human_request("combat", "CAST_SKILL", {"target_id": "BOSS_RT_1", "skill_multiplier": 2.0})
+	GameplayDomainProtocolHandler.dispatch(req_combat)
+	var req_mail := UnifiedProtocolFactory.create_human_request("mail", "SEND_MAIL", {"recipient": "ally", "subject": "Hi", "body": "Body"})
+	GameplaySocialProtocolHandler.dispatch(req_mail)
+	var req_name := UnifiedProtocolFactory.create_human_request("misc_edge", "REGISTER_NAME", {"candidate_name": "UniqueHeroRT", "fee": 0})
+	GameplaySocialProtocolHandler.dispatch(req_name)
+
+	var save_built := WorldSessionRuntimeService.assemble_runtime_save_payload()
+	var domains_data: Dictionary = save_built.get("data", {})
+	if not domains_data.has("world_state"):
+		violations.append("assemble_runtime_save_payload omitted world_state domain")
+
+	WorldSessionRuntimeService.deactivate_world_session()
+	var name_check_cleared := GameplaySocialProtocolHandler.dispatch(
+		UnifiedProtocolFactory.create_human_request("misc_edge", "CHECK_NAME", {"candidate_name": "UniqueHeroRT"})
+	)
+	if not bool(name_check_cleared.data.get("available", false)):
+		violations.append("Registered disguise names leaked across deactivate_world_session()")
+
+	var restore_res := SaveDataAccessLayer.apply_save_data(domains_data, ["world_state"])
+	var restored_map: Dictionary = restore_res.get("restored", {})
+	if not restored_map.has("world_state"):
+		violations.append("SaveDataAccessLayer.apply_save_data failed to restore world_state: %s" % str(restore_res))
+
+	var quest_after := GameplayDomainProtocolHandler.dispatch(UnifiedProtocolFactory.create_human_request("quest", "GET_QUESTS", {}))
+	var quest_states: Dictionary = quest_after.data.get("quest_states", {})
+	if String(quest_states.get("Q_RT_1", "")) != "ACTIVE":
+		violations.append("Quest state lost after snapshot restore")
+	var name_check_restored := GameplaySocialProtocolHandler.dispatch(
+		UnifiedProtocolFactory.create_human_request("misc_edge", "CHECK_NAME", {"candidate_name": "UniqueHeroRT"})
+	)
+	if bool(name_check_restored.data.get("available", true)):
+		violations.append("Registered name lost after snapshot restore")
+	var social_after := GameplaySocialProtocolHandler.export_runtime_social_state()
+	if (social_after.get("sent_mails", []) as Array).size() != 1:
+		violations.append("Sent mails count mismatch after snapshot restore")
+
+	WorldSessionRuntimeService.reset_for_tests()
+	SaveDataAccessLayer.reset_for_tests()
+	return _make_outcome("TC-BPC-06: 玩法与社交运行时状态随 world_state 存盘往返及离世清理校验", violations)
