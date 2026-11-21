@@ -25,7 +25,7 @@ use fg_algorithms::pack::{
     find_pack_deltas, PackDeltaChain, PackDeltaItem, DEFAULT_DELTA_WINDOW, MAX_DELTA_DEPTH,
 };
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, parse_loose_header, ObjectKind, Oid};
+use fg_core::models::{parse_loose_header, ObjectKind, Oid};
 
 use crate::backends::idx_file::PackIndex;
 use crate::backends::idx_writer::IdxWriter;
@@ -141,11 +141,11 @@ impl DeltaBaseSource for PackOnlyBase {
     }
 }
 
-/// Verifies pack and index SHA-1 trailers and cross-file pack-sha linkage, returning `(pack_bytes, pack_payload_end)`.
+/// Verifies pack and index SHA-1 trailers and cross-file pack-sha linkage, returning `(pack_bytes, pack_payload_end, idx_bytes)`.
 fn verify_pack_and_idx_trailers(
     pack_path: &Path,
     idx_path: &Path,
-) -> FractalResult<(Vec<u8>, usize)> {
+) -> FractalResult<(Vec<u8>, usize, Vec<u8>)> {
     let pack_bytes = fs::read(pack_path)?;
     if pack_bytes.len() < PACK_HEADER_LEN + SHA1_LEN {
         return Err(blocked_repack(format!(
@@ -189,18 +189,20 @@ fn verify_pack_and_idx_trailers(
         )));
     }
 
-    Ok((pack_bytes, pack_payload_end))
+    Ok((pack_bytes, pack_payload_end, idx_bytes))
 }
 
-/// Verifies contiguous entry offsets, index lookup fidelity, and per-entry IEEE CRC32 records.
-fn verify_pack_extent_contiguity(
+/// Verifies contiguous entry offsets, index lookup fidelity, and per-entry IEEE CRC32 records,
+/// returning entries sorted in pack-offset order.
+fn verify_pack_extent_contiguity<'a>(
     pack_path: &Path,
     idx_path: &Path,
+    idx_bytes: Vec<u8>,
     pack_bytes: &[u8],
     pack_payload_end: usize,
-    entries: &[PackEntryMeta],
-) -> FractalResult<()> {
-    let index = PackIndex::load(idx_path)?;
+    entries: &'a [PackEntryMeta],
+) -> FractalResult<Vec<&'a PackEntryMeta>> {
+    let index = PackIndex::parse(idx_path.to_path_buf(), idx_bytes)?;
     if index.object_count() != entries.len() {
         return Err(blocked_repack(format!(
             "index '{}' lists {} objects but the pack contains {}",
@@ -255,10 +257,10 @@ fn verify_pack_extent_contiguity(
         )));
     }
 
-    Ok(())
+    Ok(ordered)
 }
 
-/// Verifies a freshly written pack and index by replaying every object.
+/// Verifies a freshly written pack and index by replaying every object once with cached delta bases.
 ///
 /// # Errors
 ///
@@ -271,8 +273,16 @@ pub fn verify_written_pack(
     idx_path: &Path,
     entries: &[PackEntryMeta],
 ) -> FractalResult<PackReplayReport> {
-    let (pack_bytes, pack_payload_end) = verify_pack_and_idx_trailers(pack_path, idx_path)?;
-    verify_pack_extent_contiguity(pack_path, idx_path, &pack_bytes, pack_payload_end, entries)?;
+    let (pack_bytes, pack_payload_end, idx_bytes) =
+        verify_pack_and_idx_trailers(pack_path, idx_path)?;
+    let ordered = verify_pack_extent_contiguity(
+        pack_path,
+        idx_path,
+        idx_bytes,
+        &pack_bytes,
+        pack_payload_end,
+        entries,
+    )?;
 
     let pack = PackFile::parse(pack_path.to_path_buf(), pack_bytes)?;
     if pack.object_count() as usize != entries.len() {
@@ -283,18 +293,31 @@ pub fn verify_written_pack(
             "verify pack header: pack '{path}' header declares {declared} objects but the writer reported {actual}"
         )));
     }
-    for entry in entries {
-        let packed = pack.read_at(entry.offset, &PackOnlyBase).map_err(|error| {
-            let oid_hex = entry.oid.to_hex();
-            blocked_repack(format!(
-                "verify pack replay: pack entry {oid_hex} cannot be replayed: {error}"
-            ))
-        })?;
-        let actual = compute_object_oid(packed.kind, &packed.payload);
-        if actual != entry.oid {
-            let offset = entry.offset;
-            let actual_hex = actual.to_hex();
-            let expected_hex = entry.oid.to_hex();
+
+    let (_, indexed_entries) = pack.index_objects(&PackOnlyBase).map_err(|error| {
+        blocked_repack(format!(
+            "verify pack replay: pack '{}' cannot be replayed: {error}",
+            pack_path.display()
+        ))
+    })?;
+    if indexed_entries.len() != ordered.len() {
+        return Err(blocked_repack(format!(
+            "verify pack replay: indexed {} entries, expected {}",
+            indexed_entries.len(),
+            ordered.len()
+        )));
+    }
+    for (actual, expected) in indexed_entries.iter().zip(ordered.iter()) {
+        if actual.offset != expected.offset || actual.crc32 != expected.crc32 {
+            return Err(blocked_repack(format!(
+                "verify pack replay: layout mismatch at offset {} vs expected {}",
+                actual.offset, expected.offset
+            )));
+        }
+        if actual.oid != expected.oid {
+            let offset = expected.offset;
+            let actual_hex = actual.oid.to_hex();
+            let expected_hex = expected.oid.to_hex();
             return Err(blocked_repack(format!(
                 "verify pack payload: pack entry at offset {offset} decodes to {actual_hex} instead of expected {expected_hex}"
             )));
