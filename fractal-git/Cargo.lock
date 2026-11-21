@@ -41,20 +41,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "auto-refactor-engine"
-version = "0.4.0"
-dependencies = [
- "ops-clone",
- "ops-diff",
- "ops-graph",
- "ops-mask",
- "ops-math",
- "ops-pattern",
- "ops-scope",
- "ops-vector",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -302,10 +288,11 @@ dependencies = [
 name = "fg-gate"
 version = "0.1.0"
 dependencies = [
- "auto-refactor-engine",
  "fg-core",
  "fg-object",
  "fg-topology",
+ "ops-graph",
+ "ops-math",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
@@ -898,38 +885,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
-name = "ops-clone"
-version = "0.4.0"
-
-[[package]]
-name = "ops-diff"
-version = "0.4.0"
-
-[[package]]
 name = "ops-graph"
 version = "0.4.0"
 
 [[package]]
-name = "ops-mask"
-version = "0.4.0"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "ops-math"
-version = "0.4.0"
-
-[[package]]
-name = "ops-pattern"
-version = "0.4.0"
-
-[[package]]
-name = "ops-scope"
-version = "0.4.0"
-
-[[package]]
-name = "ops-vector"
 version = "0.4.0"
 
 [[package]]

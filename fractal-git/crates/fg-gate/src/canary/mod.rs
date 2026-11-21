@@ -20,12 +20,18 @@
 //! - `FGT-TAU-001`: In-Kernel Canary Engine (IKCE) anti-tautology guard
 //! - `RCFG-RULE-DRIFT`: Rule drift prevention
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
+use fg_core::models::quality_contracts::{
+    FailedMeasurement, FailedMeasurementStatus, ProvenanceSource, ReviewFailure, TrialMeasurement,
+    Unmeasured, UnmeasuredStatus,
+};
 use serde::{Deserialize, Serialize};
 
-/// Injectable callback evaluating whether a synthesized mutant is killed by the supplied test slice.
-pub type MutantKillEvaluator = Arc<dyn Fn(&MutantDescriptor, &str, &str) -> bool + Send + Sync>;
+/// Trusted execution adapter for the exact source, tests, and proposed mutation candidates.
+/// The adapter verifies baseline success and binds each sample ID to an executed mutant.
+pub type MutationRunner =
+    Arc<dyn Fn(&str, &str, &[MutantDescriptor]) -> TrialMeasurement + Send + Sync>;
 
 /// Classification of synthetic micro-mutations injected into candidate source code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,20 +99,23 @@ pub struct CanaryReport {
     pub violations: Vec<String>,
     /// Whether static hygiene checks passed; grants no execution or merge authority.
     pub static_hygiene_passed: bool,
+    /// Execution counts and provenance, or the reason the measurement is unavailable.
+    #[serde(default = "no_execution_evidence")]
+    pub mutation_trials: TrialMeasurement,
 }
 
-/// Inline Kernel Canary Engine (IKCE) verifying test efficacy via deterministic invariant probes.
+/// Inline Kernel Canary Engine (IKCE) inspects test hygiene and consumes runner measurements.
 #[derive(Clone)]
 pub struct KernelCanaryEngine {
     config: CanaryConfig,
-    evaluator: Option<MutantKillEvaluator>,
+    runner: Option<MutationRunner>,
 }
 
 impl std::fmt::Debug for KernelCanaryEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KernelCanaryEngine")
             .field("config", &self.config)
-            .field("has_custom_evaluator", &self.evaluator.is_some())
+            .field("has_mutation_runner", &self.runner.is_some())
             .finish()
     }
 }
@@ -119,18 +128,18 @@ impl KernelCanaryEngine {
     pub const fn new(config: CanaryConfig) -> Self {
         Self {
             config,
-            evaluator: None,
+            runner: None,
         }
     }
 
-    /// Attaches a custom mutant kill verifier callback.
+    /// Attaches an execution adapter that reports trial counts with sample identities.
     #[must_use]
-    pub fn with_mutant_evaluator(mut self, evaluator: MutantKillEvaluator) -> Self {
-        self.evaluator = Some(evaluator);
+    pub fn with_mutation_runner(mut self, runner: MutationRunner) -> Self {
+        self.runner = Some(runner);
         self
     }
 
-    /// Evaluates candidate source code and test assertions via deterministic invariant probes.
+    /// Inspects static test hygiene and evaluates mutations when a runner is available.
     pub fn evaluate_slice(&self, source_code: &str, test_code: &str) -> CanaryReport {
         let mut violations = Vec::new();
 
@@ -144,33 +153,27 @@ impl KernelCanaryEngine {
             }
         }
 
-        // 2. Synthesize micro-mutants on the source code
+        let static_hygiene_passed = violations.is_empty();
         let mutants = self.generate_mutants(source_code);
         let total_mutants = mutants.len();
-        let (non_comment_lines, active_assertions) = collect_active_test_lines(test_code);
-
-        let (killed_mutants, kill_rate) =
-            if total_mutants == 0 || (active_assertions.is_empty() && self.evaluator.is_none()) {
-                (None, None)
-            } else {
-                let killed = self.count_killed_mutants(
-                    &mutants,
-                    source_code,
-                    (test_code, &non_comment_lines, &active_assertions),
-                );
-                let rate = killed as f64 / total_mutants as f64;
+        let mutation_trials = self.measure_mutations(source_code, test_code, &mutants);
+        let (killed_mutants, kill_rate) = match &mutation_trials {
+            TrialMeasurement::MeasuredTrials(trials) => {
+                let killed = trials.value.passed as usize;
+                let executed = trials.value.total as usize;
+                let rate = killed as f64 / executed as f64;
                 if rate < self.config.min_kill_rate {
                     push_kill_rate_violation(
                         &mut violations,
                         rate,
                         self.config.min_kill_rate,
-                        (killed, total_mutants),
+                        (killed, executed),
                     );
                 }
                 (Some(killed), Some(rate))
-            };
-
-        let static_hygiene_passed = violations.is_empty();
+            }
+            _ => (None, None),
+        };
 
         CanaryReport {
             total_mutants,
@@ -179,28 +182,47 @@ impl KernelCanaryEngine {
             tautological_assert_count: tautology_count,
             violations,
             static_hygiene_passed,
+            mutation_trials,
         }
     }
 
-    /// Counts how many synthesized mutants are killed by the active test probe assertions.
-    fn count_killed_mutants(
+    /// Validates count and provenance shape before an execution result can affect policy.
+    fn measure_mutations(
         &self,
-        mutants: &[MutantDescriptor],
         source_code: &str,
-        test_ctx: (&str, &[&str], &[&str]),
-    ) -> usize {
-        let (raw_test_code, non_comment_lines, active_assertions) = test_ctx;
-        let mut killed = 0usize;
-        for mutant in mutants {
-            let is_killed = match self.evaluator {
-                Some(ref custom_eval) => custom_eval(mutant, source_code, raw_test_code),
-                None => is_mutant_killed_by_probes(mutant, non_comment_lines, active_assertions),
-            };
-            if is_killed {
-                killed += 1;
+        test_code: &str,
+        mutants: &[MutantDescriptor],
+    ) -> TrialMeasurement {
+        let Some(runner) = self.runner.as_ref().filter(|_| !mutants.is_empty()) else {
+            return no_execution_evidence();
+        };
+        let measurement = runner(source_code, test_code, mutants);
+        if let TrialMeasurement::MeasuredTrials(ref trials) = measurement {
+            let counts = &trials.value;
+            let ids = &trials.provenance.sample_ids;
+            let mut unique_ids = HashSet::with_capacity(ids.len().min(mutants.len()));
+            if trials.provenance.source != ProvenanceSource::MutationExecution
+                || counts.total == 0
+                || counts.passed > counts.total
+                || counts.total > mutants.len() as u64
+                || counts.total != ids.len() as u64
+                || !ids
+                    .iter()
+                    .all(|id| !id.trim().is_empty() && unique_ids.insert(id))
+            {
+                return TrialMeasurement::FailedMeasurement(FailedMeasurement {
+                    status: FailedMeasurementStatus::Failed,
+                    error: ReviewFailure {
+                        code: "invalid-mutation-trials".into(),
+                        message:
+                            "mutation runner returned inconsistent counts or sample identities"
+                                .into(),
+                        retryable: None,
+                    },
+                });
             }
         }
-        killed
+        measurement
     }
 
     /// Detects tautological, trivial, or deceptive assertions in test code.
@@ -382,72 +404,12 @@ fn push_tautology(tautologies: &mut Vec<(usize, String)>, line_num: usize, descr
     tautologies.push((line_num, description.to_string()));
 }
 
-/// Collects non-comment test lines and active non-tautological assertion lines.
-fn collect_active_test_lines(test_code: &str) -> (Vec<&str>, Vec<&str>) {
-    let mut non_comment_lines = Vec::new();
-    let mut active_assertions = Vec::new();
-    for raw_line in test_code.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with("/*") {
-            continue;
-        }
-        non_comment_lines.push(trimmed);
-        if is_active_assertion_line(trimmed) {
-            active_assertions.push(trimmed);
-        }
-    }
-    (non_comment_lines, active_assertions)
-}
-
-/// Checks whether a non-comment line contains a non-tautological assertion macro.
-fn is_active_assertion_line(trimmed: &str) -> bool {
-    const TRIVIAL_TOKENS: [&str; 6] = [
-        "assert!(true)",
-        "assert!(1 == 1)",
-        "assert!(0 == 0)",
-        "assert_eq!(true, true)",
-        "assert_eq!(1, 1)",
-        "assert_eq!(0, 0)",
-    ];
-    let has_assert = ["assert!(", "assert_eq!(", "assert_ne!("]
-        .iter()
-        .any(|pat| trimmed.contains(pat));
-    has_assert
-        && !TRIVIAL_TOKENS.iter().any(|pat| trimmed.contains(pat))
-        && extract_self_comparison_tautology(trimmed).is_none()
-}
-
-/// Evaluates whether a mutant is killed by active non-comment test probes.
-fn is_mutant_killed_by_probes(
-    mutant: &MutantDescriptor,
-    non_comment_lines: &[&str],
-    active_assertions: &[&str],
-) -> bool {
-    if active_assertions.is_empty() {
-        return false;
-    }
-    if let Some(ref fn_name) = mutant.enclosing_fn {
-        if non_comment_lines
-            .iter()
-            .any(|line| line.contains(fn_name.as_str()))
-        {
-            return true;
-        }
-    }
-    mutant
-        .original_snippet
-        .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-        .filter(|token| token.len() >= 3 && !is_common_keyword(token))
-        .any(|token| non_comment_lines.iter().any(|line| line.contains(token)))
-}
-
-/// Identifies common Rust language keywords that do not disambiguate identifier coverage.
-fn is_common_keyword(word: &str) -> bool {
-    const KEYWORDS: [&str; 17] = [
-        "let", "mut", "fn", "pub", "return", "if", "else", "for", "while", "in", "match", "struct",
-        "impl", "enum", "true", "false", "self",
-    ];
-    KEYWORDS.contains(&word)
+/// Reports the absence of completed mutation executions for static slices or old receipts.
+fn no_execution_evidence() -> TrialMeasurement {
+    TrialMeasurement::Unmeasured(Unmeasured {
+        status: UnmeasuredStatus::Unmeasured,
+        reason: "no mutation execution evidence".into(),
+    })
 }
 
 /// Detects self-comparison tautologies such as `assert_eq!(x, x)`.
@@ -566,7 +528,79 @@ mod tests {
     }
 
     #[test]
-    fn test_evaluate_slice_passes_with_comprehensive_tests() {
+    fn invalid_execution_claims_never_become_trial_counts() {
+        use fg_core::models::quality_contracts::{
+            MeasuredTrials, MeasuredTrialsStatus, Provenance, TrialCounts,
+        };
+
+        let source = "pub fn bounded(value: i32) -> bool {\n    let lower = value > 0;\n    let upper = value < 5;\n    lower && upper\n}\n";
+        let execution = ProvenanceSource::MutationExecution;
+        let engine = KernelCanaryEngine::new(CanaryConfig::default());
+        for (provenance, passed, total, ids) in [
+            (ProvenanceSource::Analysis, 1, 1, vec!["one"]),
+            (execution.clone(), 0, 0, vec![]),
+            (execution.clone(), 2, 1, vec!["one"]),
+            (execution.clone(), 1, 2, vec!["one"]),
+            (execution.clone(), 1, 2, vec!["one", "one"]),
+            (execution.clone(), 1, 1, vec![" "]),
+            (execution, 1, 3, vec!["one", "two", "three"]),
+        ] {
+            let observation = TrialMeasurement::MeasuredTrials(MeasuredTrials {
+                status: MeasuredTrialsStatus::Measured,
+                value: TrialCounts { passed, total },
+                provenance: Provenance {
+                    source: provenance,
+                    sample_ids: ids.into_iter().map(str::to_string).collect(),
+                },
+            });
+            let report = engine
+                .clone()
+                .with_mutation_runner(Arc::new(move |_, _, _| observation.clone()))
+                .evaluate_slice(source, "");
+            assert_eq!(report.kill_rate, None);
+            assert!(matches!(
+                report.mutation_trials,
+                TrialMeasurement::FailedMeasurement(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn surviving_mutants_trigger_the_existing_measured_floor() {
+        use fg_core::models::quality_contracts::{
+            MeasuredTrials, MeasuredTrialsStatus, Provenance, TrialCounts,
+        };
+
+        let engine = KernelCanaryEngine::new(CanaryConfig::default()).with_mutation_runner(
+            Arc::new(|_, _, _| {
+                TrialMeasurement::MeasuredTrials(MeasuredTrials {
+                    status: MeasuredTrialsStatus::Measured,
+                    value: TrialCounts {
+                        passed: 0,
+                        total: 1,
+                    },
+                    provenance: Provenance {
+                        source: ProvenanceSource::MutationExecution,
+                        sample_ids: vec!["sample-1".into()],
+                    },
+                })
+            }),
+        );
+        let report = engine.evaluate_slice(
+            "pub fn positive(value: i32) -> bool {\n    value > 0\n}\n",
+            "",
+        );
+        assert_eq!(report.kill_rate, Some(0.0));
+        assert_eq!(report.killed_mutants, Some(0));
+        assert!(report.static_hygiene_passed);
+        assert!(report
+            .violations
+            .iter()
+            .any(|violation| violation.contains("FGT-MUT-001")));
+    }
+
+    #[test]
+    fn test_evaluate_slice_reports_assertions_as_unmeasured() {
         let engine = KernelCanaryEngine::new(CanaryConfig::default());
         let source = r#"
             pub fn compute_threshold(score: i32) -> bool {
@@ -583,8 +617,9 @@ mod tests {
 
         let report = engine.evaluate_slice(source, test_code);
         assert!(report.static_hygiene_passed);
-        assert_eq!(report.killed_mutants, Some(1));
-        assert_eq!(report.kill_rate, Some(1.0));
+        assert_eq!(report.total_mutants, 1);
+        assert_eq!(report.killed_mutants, None);
+        assert_eq!(report.kill_rate, None);
     }
 
     #[test]

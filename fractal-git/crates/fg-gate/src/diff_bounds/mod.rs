@@ -47,19 +47,10 @@ pub struct DiffBoundsVerdict {
     pub admission_threshold: f64,
     /// True when all file, batch, and admission checks succeeded.
     pub is_admitted: bool,
-    /// Backward-compatible alias for `file_violations`.
-    pub micro_violations: Vec<MicroEnvelopeViolation>,
-    /// Backward-compatible alias for `admission_threshold`.
-    pub admitted_threshold: f64,
-    /// Backward-compatible alias for `is_admitted`.
-    pub is_passed: bool,
 }
 
 /// Unified governor evaluating two-tier decoupled clamping and empirical admission.
 pub struct DiffBoundsGovernor;
-
-/// Architectural alias for `DiffBoundsGovernor`.
-pub type DifferentialEnvelopeGovernor = DiffBoundsGovernor;
 
 impl DiffBoundsGovernor {
     /// Evaluates staged files with per-file refactor witnesses and structured Jeffreys samples.
@@ -120,36 +111,12 @@ impl DiffBoundsGovernor {
             && admission_violation.is_none();
 
         DiffBoundsVerdict {
-            micro_violations: file_violations.clone(),
             file_violations,
             batch_violation,
             admission_violation,
-            admitted_threshold: admission_threshold,
             admission_threshold,
-            is_passed: is_admitted,
             is_admitted,
         }
-    }
-
-    /// Evaluates all staged files and batch totals against the two-tier envelopes.
-    pub fn evaluate(
-        staged_files: &[(&str, SingleFile5dBounds)],
-        batch_totals: &CommitBatchTotals,
-        recent_turnovers: &[f64],
-        has_refactor_witness: bool,
-    ) -> DiffBoundsVerdict {
-        let mut file_witnesses = Vec::with_capacity(staged_files.len());
-        for (file_path, file_envelope) in staged_files {
-            file_witnesses.push((*file_path, *file_envelope, has_refactor_witness));
-        }
-        let mut samples = Vec::with_capacity(recent_turnovers.len());
-        for &turnover_val in recent_turnovers {
-            samples.push(AdmissionSample::new(
-                turnover_val,
-                turnover_val >= ADMISSION_TURNOVER_FLOOR,
-            ));
-        }
-        Self::evaluate_with_witnesses(&file_witnesses, batch_totals, &samples)
     }
 }
 
@@ -162,11 +129,16 @@ mod tests {
         let files = [(
             "src/lib.rs",
             SingleFile5dBounds::new(false, 50, 10, 45.0, 8.0, 0.9, 0.8),
+            false,
         )];
         let totals = CommitBatchTotals::new(50, 10, 45.0, 8.0, 51.4);
-        let verdict = DiffBoundsGovernor::evaluate(&files, &totals, &[10.0, 15.0, 12.0], false);
+        let samples = [
+            AdmissionSample::new(10.0, true),
+            AdmissionSample::new(15.0, true),
+            AdmissionSample::new(12.0, true),
+        ];
+        let verdict = DiffBoundsGovernor::evaluate_with_witnesses(&files, &totals, &samples);
         assert!(verdict.is_admitted);
-        assert!(verdict.is_passed);
         assert_eq!(verdict.file_violations.len(), 0);
     }
 
@@ -175,9 +147,10 @@ mod tests {
         let files = [(
             "src/big.rs",
             SingleFile5dBounds::new(true, 270, 0, 250.0, 0.0, 0.9, 0.8),
+            false,
         )];
         let totals = CommitBatchTotals::new(270, 0, 250.0, 0.0, 250.0);
-        let verdict = DiffBoundsGovernor::evaluate(&files, &totals, &[], false);
+        let verdict = DiffBoundsGovernor::evaluate_with_witnesses(&files, &totals, &[]);
         assert!(!verdict.is_admitted);
         assert_eq!(verdict.file_violations.len(), 1);
         assert_eq!(
@@ -192,20 +165,26 @@ mod tests {
             (
                 "src/a.rs",
                 SingleFile5dBounds::new(true, 200, 0, 190.0, 0.0, 0.9, 0.85),
+                false,
             ),
             (
                 "src/b.rs",
                 SingleFile5dBounds::new(true, 200, 0, 190.0, 0.0, 0.9, 0.85),
+                false,
             ),
             (
                 "tests/rust/test_a.rs",
                 SingleFile5dBounds::new(true, 340, 0, 320.0, 0.0, 0.9, 0.85),
+                false,
             ),
         ];
         // Raw add = 700, weighted add = 190 + 190 + 320 * 0.5 = 540 <= 540
         let weighted_totals = CommitBatchTotals::new(740, 0, 700.0, 0.0, 700.0);
-        let weighted_verdict =
-            DiffBoundsGovernor::evaluate(&weighted_test_files, &weighted_totals, &[], false);
+        let weighted_verdict = DiffBoundsGovernor::evaluate_with_witnesses(
+            &weighted_test_files,
+            &weighted_totals,
+            &[],
+        );
         assert!(weighted_verdict.is_admitted);
 
         // Cross-file refactor: split file (250 <= 260) + deleted monolith (360 >= 0.6 * 600)
@@ -213,24 +192,22 @@ mod tests {
             (
                 "src/split_a.rs",
                 SingleFile5dBounds::new(true, 260, 0, 250.0, 0.0, 0.9, 0.85),
+                false,
             ),
             (
                 "src/split_b.rs",
                 SingleFile5dBounds::new(true, 260, 0, 250.0, 0.0, 0.9, 0.85),
+                false,
             ),
             (
                 "src/old_monolith.rs",
                 SingleFile5dBounds::new(false, 110, 360, 100.0, 360.0, 0.9, 0.85),
+                true,
             ),
         ];
         let refactor_totals = CommitBatchTotals::new(630, 360, 600.0, 360.0, 888.0);
-        let refactor_inputs = [
-            (refactor_files[0].0, refactor_files[0].1, false),
-            (refactor_files[1].0, refactor_files[1].1, false),
-            (refactor_files[2].0, refactor_files[2].1, true),
-        ];
         let refactor_verdict =
-            DiffBoundsGovernor::evaluate_with_witnesses(&refactor_inputs, &refactor_totals, &[]);
+            DiffBoundsGovernor::evaluate_with_witnesses(&refactor_files, &refactor_totals, &[]);
         assert!(refactor_verdict.is_admitted);
     }
 }

@@ -2,14 +2,14 @@
 //! File Path: crates/fg-gate/src/audit_engine/oxc_ts_experts/cycles.rs
 //! Architecture Role: Resolves relative ES/TS import paths across snapshot files and invokes
 //!   `ops_graph::run_analyze_dependency_graph` to emit verified `import-cycle` findings.
-//! Dependencies & Triggers: Uses `auto_refactor_engine::ops_graph::run_analyze_dependency_graph`.
+//! Dependencies & Triggers: Uses `ops_graph::run_analyze_dependency_graph`.
 //! Responsibilities: Group TS internal imports cleanly and detect circular dependency SCCs.
 //! Exit Semantics & Design Rationale: Operates strictly over immutable snapshot maps in memory.
 
 use std::collections::{BTreeMap, HashSet};
 
-use auto_refactor_engine::ops_graph::run_analyze_dependency_graph;
 use fg_core::error::FractalResult;
+use ops_graph::run_analyze_dependency_graph;
 
 use crate::audit_engine::rule_registry::{
     build_registered_finding, AuditFinding, AuditSeverity, FileAuditOutcome, SourceLanguage,

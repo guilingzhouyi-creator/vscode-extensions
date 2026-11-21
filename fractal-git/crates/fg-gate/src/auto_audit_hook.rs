@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fg_core::error::{FractalError, FractalResult};
+use fg_core::models::quality_contracts::TrialMeasurement;
 use fg_core::models::{
     current_unix_seconds, AuditIkceVerdict, AuditRecord, AuditScore, AuditTkcvVerdict,
     AuthoritySecret, EnforcementTier, UnsignedAuditRecordParams,
@@ -99,7 +100,7 @@ impl AutoAuditHook {
         self
     }
 
-    /// Replaces the canary engine instance (e.g., with a custom mutant evaluator).
+    /// Replaces the canary engine instance (e.g., with an execution adapter).
     #[must_use]
     pub fn with_canary_engine(mut self, canary: KernelCanaryEngine) -> Self {
         self.canary = canary;
@@ -161,19 +162,26 @@ impl AutoAuditHook {
             return Err(FractalError::PolicyViolation(block_violations.join("; ")));
         }
 
-        if self.require_external_runner && canary_report.kill_rate.is_none() {
-            return Err(FractalError::ReviewUnavailable {
-                reason: "static inspection cannot produce test or mutation execution evidence"
-                    .into(),
-            });
-        }
-
-        let killed_count = canary_report.killed_mutants.unwrap_or(1);
-        let total_trials = verifier_violations.len().max(1) + canary_report.total_mutants.max(1);
-        let passed_trials = verifier_violations.len().max(1) + killed_count.max(1);
+        let (passed_trials, total_trials) = match &canary_report.mutation_trials {
+            TrialMeasurement::MeasuredTrials(trials) => {
+                (trials.value.passed as usize, trials.value.total as usize)
+            }
+            TrialMeasurement::FailedMeasurement(failure) => {
+                return Err(FractalError::ReviewUnavailable {
+                    reason: format!("{}: {}", failure.error.code, failure.error.message),
+                });
+            }
+            _ if self.require_external_runner => {
+                return Err(FractalError::ReviewUnavailable {
+                    reason: "mutation execution evidence is required".into(),
+                });
+            }
+            _ => (0, 0),
+        };
         let credit =
             self.credit_controller
                 .compute_credit(passed_trials, total_trials, gaming_detected);
+
         let record = self.build_signed_record(
             (rel_path, actor_name),
             (transient_allocs, verifier_violations.len()),
@@ -213,12 +221,12 @@ impl AutoAuditHook {
                 viol: total_violations as u32,
             },
             ikce: AuditIkceVerdict {
-                mut_kill: canary_report.kill_rate.unwrap_or(1.0) as f32,
-                roundtrip: canary_report.static_hygiene_passed,
+                mut_kill: canary_report.kill_rate.map(|rate| rate as f32),
+                roundtrip: false,
                 taut: canary_report.tautological_assert_count as u32,
             },
             score: AuditScore {
-                net: 1.0,
+                net: 0.0,
                 cred: (credit.posterior_mean * 100.0) as f32,
                 ci_lo: credit.credible_interval_lower as f32,
                 d_norm: 0.0,
@@ -353,13 +361,56 @@ mod tests {
 
         let receipt = hook
             .audit_source_and_test("crates/fg-gate/calc.rs", source, tests, "agent-01")
-            .expect("clean source and test probes should produce a verifiable receipt");
+            .expect("clean static inspection should produce a verifiable receipt");
         assert!(receipt.verify_digest());
         assert_eq!(receipt.record.actor, "agent-01");
         assert_eq!(receipt.record.mod_id, "fg-gate");
         assert!(receipt.record.verify_signature(&secret));
-        assert!(receipt.credit.posterior_mean > 0.80);
-        assert_eq!(receipt.canary_report.kill_rate, Some(1.0));
+        assert_eq!(receipt.credit.total_trials, 0);
+        assert_eq!(receipt.credit.passed_trials, 0);
+        assert_eq!(receipt.credit.posterior_mean, 0.5);
+        assert_eq!(receipt.canary_report.kill_rate, None);
+        let strict = hook.with_require_external_runner(true);
+        assert!(matches!(
+            strict.audit_source_and_test("crates/fg-gate/calc.rs", source, tests, "agent-01"),
+            Err(FractalError::ReviewUnavailable { .. })
+        ));
+    }
+
+    #[test]
+    fn verified_runner_trials_use_the_observed_denominator() {
+        use fg_core::models::quality_contracts::{
+            MeasuredTrials, MeasuredTrialsStatus, Provenance, ProvenanceSource, TrialCounts,
+        };
+
+        let source = "pub fn bounded(value: i32) -> bool {\n    let lower = value > 0;\n    let upper = value < 5;\n    lower && upper\n}\n";
+        let hook = AutoAuditHook::new(HookTier::SubToCard)
+            .with_canary_engine(
+                KernelCanaryEngine::new(CanaryConfig::default()).with_mutation_runner(Arc::new(
+                    |_, _, candidates| {
+                        assert!(candidates.len() > 1);
+                        TrialMeasurement::MeasuredTrials(MeasuredTrials {
+                            status: MeasuredTrialsStatus::Measured,
+                            value: TrialCounts {
+                                passed: 1,
+                                total: 1,
+                            },
+                            provenance: Provenance {
+                                source: ProvenanceSource::MutationExecution,
+                                sample_ids: vec![format!("mutation-{}", candidates[0].id)],
+                            },
+                        })
+                    },
+                )),
+            )
+            .with_require_external_runner(true);
+        let receipt = hook
+            .audit_source_and_test("src/bounded.rs", source, "", "agent-01")
+            .expect("a single observed trial is sufficient for this policy");
+        assert_eq!(receipt.credit.total_trials, 1);
+        assert_eq!(receipt.credit.passed_trials, 1);
+        assert_eq!(receipt.credit.posterior_mean, 0.75);
+        assert_eq!(receipt.record.ikce.mut_kill, Some(1.0));
     }
 
     #[test]
