@@ -214,11 +214,30 @@ async function scanFixture(root, files, config) {
     );
     assert.ok(projected.occurrences > 0, 'the projection path must feed the literal store');
     assert.ok(projected.crossFileValues >= 1, 'the projection path must see cross-file values');
-    assert.ok(projected.multiMeaningValues >= 1, 'the projection path must keep the meaning split');
+    assert.deepStrictEqual(
+      { ...projected, builtFrom: materialized.builtFrom },
+      materialized,
+      'the projection path must preserve roles, counts, and the meaning split',
+    );
     console.log(
       `  ✔ projection path feeds the same store (${projected.occurrences} occurrences, ` +
         `${projected.values} values, ${projected.byRole.algorithm ?? 0} algorithm)`,
     );
+    const cacheOptions = {
+      root: projectedRoot,
+      configFile: path.join(projectedRoot, 'auto-refactor.config.json'),
+      cacheDir: path.join(projectedRoot, 'cache'),
+      cache: true,
+      daemon: 'off',
+      workers: 1,
+      logLevel: 'silent',
+    };
+    const cold = await scan(cacheOptions);
+    assert.deepStrictEqual(cold.summary.literalIndex, projected, 'cold cache must keep literals');
+    const warm = await scan(cacheOptions);
+    assert.deepStrictEqual(warm.summary.literalIndex, projected, 'L2 hits must keep literal roles');
+    console.log('  ✔ cold and warm cache scans preserve literal summaries');
+
     // ---- 4. The store is consumed: one finding for the shared multi-meaning value ----
     const findings = materializedReport.issues.filter((issue) =>
       issue.id.startsWith('literal-clusters:'),

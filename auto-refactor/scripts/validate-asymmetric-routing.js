@@ -93,6 +93,8 @@ async function main() {
   assert.strictEqual(tsClass.language, 'typescript', 'Should infer typescript from .ts');
   assert.strictEqual(tsClass.confidenceTier, 'HIGH', 'Literal change should be HIGH confidence');
 
+  assert.equal(classifyDiff('', 'name: demo\n', 'config.YAML').language, 'yaml');
+  assert.equal(classifyDiff('', 'export const v = 1;', 'src/demo.mts').language, 'typescript');
   const pyClass = classifyDiff('x = 1', 'import os\nx = 2', 'app/main.py');
   assert.strictEqual(pyClass.language, 'python', 'Should infer python from .py');
   assert.strictEqual(pyClass.confidenceTier, 'LOW', 'Import change should be LOW confidence');
@@ -217,6 +219,26 @@ async function main() {
       'dependency-graph': { enabled: true },
     },
   });
+
+  let deepYields = 0;
+  const deferred = await executeDualTrack(
+    scanner,
+    [{ filePath: 'config.yaml', oldContent: '', newContent: 'name: demo\n' }],
+    {
+      deferDeep: true,
+      loadGovernor: {
+        yieldEventLoop: async () => {
+          deepYields++;
+        },
+      },
+    },
+  );
+  assert(deferred.fastVerdict.sparseRouting['config.yaml']);
+  assert.equal(deepYields, 0, 'Prefill must not schedule deep work');
+  const deferredDeep = deferred.deepPromise;
+  assert.equal(deferred.deepPromise, deferredDeep, 'Deep work starts once');
+  await deferredDeep;
+  assert(deepYields > 0, 'Reading the deferred promise starts deep work');
 
   const testFile = 'src/test_sample.ts';
   const initialContent = 'export function calculate(a: number): number {\n  return a * 2;\n}\n';

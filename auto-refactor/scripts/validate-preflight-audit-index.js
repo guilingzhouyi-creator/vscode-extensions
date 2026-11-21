@@ -566,6 +566,16 @@ async function testPreflightControllerEndToEnd() {
     assert(plan.partitionResult.slices.length > 0);
     assert(Object.isFrozen(plan));
 
+    const planOptions = { ledgerDir: isolatedDir, fileContents, availableAnalyzers: analyzers };
+    await assert.rejects(
+      executePreflightPlan({ ...planOptions, activationThreshold: NaN }),
+      /activationThreshold must be finite/,
+    );
+    await assert.rejects(
+      executePreflightPlan({ ...planOptions, maxWorkers: 1.5 }),
+      /maxWorkers must be an integer/,
+    );
+
     // 2. Finalize audit session with clean findings
     const cleanScores = {
       security: 99,
