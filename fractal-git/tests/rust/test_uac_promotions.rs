@@ -6,8 +6,8 @@
 
 use fractal_git::server::{IpcCodec, IpcMessage};
 use fractal_git::{
-    AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, LooseOdb, OdbStore, Oid,
-    PromotionStagingLedger, RefStore, StagedPromotionRequest, StagedPromotionStatus,
+    AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, ElevationAuthorizer, LooseOdb,
+    OdbStore, Oid, PromotionStagingLedger, RefStore, StagedPromotionRequest, StagedPromotionStatus,
     StandardNonceAuthorizer, TaxisPolicy,
 };
 use std::path::{Path, PathBuf};
@@ -302,7 +302,10 @@ fn test_scenario_5_cryptographic_nonce_verification_and_atomic_cas_merge() {
     let ref_store = DiskRefStore::new(&git_dir);
     let authorizer = StandardNonceAuthorizer::new();
     let policy = TaxisPolicy::default();
-    let t0 = 1_700_000_000_000;
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
 
     let candidate_oid = publish_candidate(&git_dir, 0x42);
     let req_id = ledger
@@ -381,6 +384,30 @@ fn test_scenario_5_cryptographic_nonce_verification_and_atomic_cas_merge() {
     assert!(audits[0].contains("SYSTEM_TRUNK_PROMOTION_APPROVED"));
     assert!(audits[0].contains("Human Architect (GUI Click)"));
 
+    // C. HMAC-SM3 secret-bound authorizer rejects raw nonce and accepts HMAC-SM3 proof
+    let secret = fg_core::models::AuthoritySecret::from_bytes(&[0x66; 32]).unwrap();
+    let hmac_authorizer = StandardNonceAuthorizer::new().with_authority_secret(secret.clone());
+    let mut active_hmac = active.clone();
+    active_hmac.expires_at_ms = t0 + 3_600_000;
+    let raw_attempt = hmac_authorizer
+        .verify_elevation_proof(&active_hmac, &valid_proof)
+        .unwrap_err();
+    assert!(raw_attempt.to_string().contains("HMAC-SM3 proof mismatch"));
+    let mac = StandardNonceAuthorizer::sign_elevation_proof(
+        &secret,
+        &active_hmac,
+        &valid_proof.operator_name,
+        &valid_proof.approval_session_token,
+        valid_proof.timestamp_ms,
+    );
+    let hmac_proof = ElevationAttestation {
+        signed_nonce: mac,
+        ..valid_proof
+    };
+    assert!(hmac_authorizer
+        .verify_elevation_proof(&active_hmac, &hmac_proof)
+        .unwrap());
+
     drop(ledger);
     drop(ref_store);
 }
@@ -437,10 +464,19 @@ fn test_scenario_7_ipc_message_roundtrip_codec() {
     };
 
     let frame = IpcCodec::encode(&msg).expect("IPC encode should succeed");
+    assert!(
+        !String::from_utf8_lossy(&frame).contains("challenge_nonce"),
+        "serialized JSON frame must redact challenge_nonce"
+    );
     let (decoded, consumed) = IpcCodec::decode(&frame)
         .expect("IPC decode should succeed")
         .expect("Complete frame expected");
 
     assert_eq!(consumed, frame.len());
-    assert_eq!(decoded, msg);
+    let mut expected = candidate;
+    expected.challenge_nonce = [0u8; 32];
+    assert_eq!(
+        decoded,
+        IpcMessage::RequestSystemPromotion { request: expected }
+    );
 }

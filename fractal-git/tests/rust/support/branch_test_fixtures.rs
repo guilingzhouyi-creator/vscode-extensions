@@ -85,7 +85,11 @@ pub fn init_strict_repo_with_main_seed(repo: &Path) {
         String::from_utf8_lossy(&commit.stderr)
     );
     let sha = run_taxis_ok(repo, &["rev-parse", "refs/fractal/cell/governance/main"]);
-    let upd = run_taxis(repo, &["update-ref", "refs/heads/main", &sha]);
+    let upd = run_taxis_with_auth(
+        repo,
+        &["update-ref", "refs/heads/main", &sha],
+        Some(TEST_AUTHORITY_HEX),
+    );
     assert!(
         upd.status.success(),
         "seed main ref failed: {}",

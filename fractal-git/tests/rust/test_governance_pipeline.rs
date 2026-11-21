@@ -686,8 +686,9 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
 
     let git_dir = root.join(".taxis");
     let candidate_oid = "1111111111111111111111111111111111111111";
+    let auth_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-    // 1. Bare high-score promotion without receipt or --cai/--ci-lower must be blocked
+    // 1. Bare high-score promotion (even with --cai, --ci-lower, and dummy literal --report) must be blocked
     let unverified_promo = std::process::Command::new(taxis_bin)
         .args([
             "promotion",
@@ -698,16 +699,23 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
             candidate_oid,
             "--score",
             "95.0",
+            "--cai",
+            "95.0",
+            "--ci-lower",
+            "90.0",
+            "--report",
+            "fake inline report",
         ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
         .output()
         .expect("run unverified promotion");
     assert!(
         !unverified_promo.status.success(),
-        "unverified high-score promotion without receipt or attested envelope must fail"
+        "unverified high-score promotion without signed receipt must fail"
     );
 
-    // 2. Run `taxis verify` on real workspace file -> produces signed `.taxis/verify-receipt.json`
-    let verify_out = std::process::Command::new(taxis_bin)
+    // 1b. `taxis verify` without a configured authority secret must fail closed
+    let verify_no_secret = std::process::Command::new(taxis_bin)
         .args([
             "verify",
             "--git-dir",
@@ -715,11 +723,32 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
             "--file",
             &src_file.to_string_lossy(),
         ])
+        .env_remove("TAXIS_AUTHORITY_SECRET")
+        .output()
+        .expect("run taxis verify without secret");
+    assert!(
+        !verify_no_secret.status.success(),
+        "taxis verify must fail closed when no authority secret is configured"
+    );
+
+    // 2. Run `taxis verify` with authority secret -> produces signed `.taxis/verify-receipt.json`
+    let verify_out = std::process::Command::new(taxis_bin)
+        .args([
+            "verify",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--file",
+            &src_file.to_string_lossy(),
+            "--candidate",
+            candidate_oid,
+        ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
         .output()
         .expect("run taxis verify");
     assert!(
         verify_out.status.success(),
-        "taxis verify should pass on clean_mod.rs"
+        "taxis verify should pass on clean_mod.rs: {}",
+        String::from_utf8_lossy(&verify_out.stderr)
     );
     let receipt_path = git_dir.join("verify-receipt.json");
     assert!(
@@ -747,6 +776,7 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
             "--receipt",
             &receipt_path.to_string_lossy(),
         ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
         .output()
         .expect("run verified promotion");
     assert!(
@@ -772,6 +802,7 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
             "--receipt",
             &tampered_path.to_string_lossy(),
         ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
         .output()
         .expect("run tampered promotion");
     assert!(
@@ -780,6 +811,223 @@ fn test_verify_and_promotion_receipt_evidence_closure() {
     );
     assert!(String::from_utf8_lossy(&tampered_promo.stderr)
         .contains("verification receipt digest mismatch"));
+
+    // 5. Measured signed receipt enforces candidate_oid binding, ignores outer JSON lies, and
+    //    `promotion list --json` redacts `challenge_nonce`.
+    let secret = AuthoritySecret::from_hex(auth_hex).expect("secret");
+    let mut measured_record: fg_core::models::AuditRecord =
+        serde_json::from_value(receipt_json["audit_record"].clone()).expect("audit_record");
+    measured_record.ikce.mut_kill = Some(0.95);
+    measured_record.score.cred = 86.0;
+    measured_record.score.ci_lo = 0.80;
+    measured_record.sign(&secret);
+    let measured_digest = {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let d = fg_core::crypto::sm3_hash(measured_record.canonical_payload().as_bytes());
+        let mut s = String::with_capacity(64);
+        for b in &d {
+            s.push(HEX[(b >> 4) as usize] as char);
+            s.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        s
+    };
+    let measured_path = git_dir.join("measured-receipt.json");
+    let measured_payload = serde_json::json!({
+        "schema": "taxis-verify-receipt-v1",
+        "all_gates_passed": true,
+        "anti_gaming_passed": true,
+        "composite_score": 99.9,
+        "cai_index": 99.9,
+        "credible_interval_lower": 99.0,
+        "receipt_digest": measured_digest,
+        "audit_record": measured_record,
+    });
+    fs::write(
+        &measured_path,
+        serde_json::to_vec(&measured_payload).unwrap(),
+    )
+    .unwrap();
+
+    let other_candidate = "2222222222222222222222222222222222222222";
+    let wrong_oid_promo = std::process::Command::new(taxis_bin)
+        .args([
+            "promotion",
+            "request",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--candidate",
+            other_candidate,
+            "--receipt",
+            &measured_path.to_string_lossy(),
+        ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
+        .output()
+        .expect("run wrong candidate promotion");
+    assert!(
+        !wrong_oid_promo.status.success(),
+        "receipt bound to candidate A must not promote candidate B"
+    );
+
+    let nonexistent_ref_promo = std::process::Command::new(taxis_bin)
+        .args([
+            "promotion",
+            "request",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--candidate",
+            candidate_oid,
+            "--receipt",
+            &measured_path.to_string_lossy(),
+            "--ref",
+            "refs/fractal/cell/nonexistent/main",
+        ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
+        .output()
+        .expect("run nonexistent ref promotion");
+    assert!(
+        !nonexistent_ref_promo.status.success(),
+        "--ref pointing to nonexistent audit ref must fail closed"
+    );
+
+    let valid_measured_promo = std::process::Command::new(taxis_bin)
+        .args([
+            "--json",
+            "promotion",
+            "request",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--candidate",
+            candidate_oid,
+            "--receipt",
+            &measured_path.to_string_lossy(),
+        ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
+        .output()
+        .expect("run valid measured promotion");
+    assert!(
+        valid_measured_promo.status.success(),
+        "valid measured receipt promotion failed: {}",
+        String::from_utf8_lossy(&valid_measured_promo.stderr)
+    );
+    let promo_json: serde_json::Value =
+        serde_json::from_slice(&valid_measured_promo.stdout).expect("promo json");
+    assert_eq!(promo_json["composite_score"], serde_json::json!(86.0));
+
+    let list_out = std::process::Command::new(taxis_bin)
+        .args([
+            "--json",
+            "promotion",
+            "list",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+        ])
+        .output()
+        .expect("run promotion list");
+    assert!(list_out.status.success());
+    let list_text = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        !list_text.contains("challenge_nonce"),
+        "promotion list --json must never leak challenge_nonce: {list_text}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_policy_vault_requires_human_proof_and_guards_missing_after_init() {
+    let root = test_temp_path("taxis_policy_auth_hardening");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create root");
+    let taxis_bin = env!("CARGO_BIN_EXE_taxis");
+
+    let init_out = std::process::Command::new(taxis_bin)
+        .args(["init", "--dev", "--strict", "--lock-policy", "--workspace"])
+        .arg(&root)
+        .output()
+        .expect("run taxis init");
+    assert!(init_out.status.success());
+
+    let git_dir = root.join(".taxis");
+    let auth_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let wrong_hex = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+    fs::write(
+        git_dir.join("config"),
+        format!("[core]\n\tauthoritysecret = {auth_hex}\n"),
+    )
+    .expect("write config");
+
+    // 1. Config-only secret must NOT satisfy `taxis policy unlock`
+    let config_only_unlock = std::process::Command::new(taxis_bin)
+        .args(["policy", "unlock", "--git-dir", &git_dir.to_string_lossy()])
+        .env_remove("TAXIS_AUTHORITY_SECRET")
+        .env_remove("TAXIS_AUTHORITY_TOKEN")
+        .output()
+        .expect("run unlock without proof");
+    assert!(
+        !config_only_unlock.status.success(),
+        "core.authoritysecret alone must not unlock policy vault"
+    );
+
+    // 2. Mismatched env secret must fail closed
+    let mismatch_unlock = std::process::Command::new(taxis_bin)
+        .args(["policy", "unlock", "--git-dir", &git_dir.to_string_lossy()])
+        .env("TAXIS_AUTHORITY_SECRET", wrong_hex)
+        .env_remove("TAXIS_AUTHORITY_TOKEN")
+        .output()
+        .expect("run unlock with wrong secret");
+    assert!(
+        !mismatch_unlock.status.success(),
+        "mismatched TAXIS_AUTHORITY_SECRET must not override pinned config"
+    );
+
+    // 3. Delete .taxis-policy.txp (MissingAfterInit) -> `policy init` without proof must fail
+    let vault_path = fg_topology::PolicyVaultStore::vault_path(&git_dir);
+    fs::remove_file(&vault_path).expect("remove vault");
+    let unauth_reinit = std::process::Command::new(taxis_bin)
+        .args([
+            "policy",
+            "init",
+            "--branch-tier",
+            "native",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+        ])
+        .env_remove("TAXIS_AUTHORITY_SECRET")
+        .env_remove("TAXIS_AUTHORITY_TOKEN")
+        .output()
+        .expect("run unauth reinit");
+    assert!(
+        !unauth_reinit.status.success(),
+        "MissingAfterInit must require verified human authority to re-init"
+    );
+
+    // 4. Signed --token minted from pinned secret allows recovery
+    let secret = AuthoritySecret::from_hex(auth_hex).expect("secret");
+    let token = secret
+        .issue("Lead-Architect", 3600, current_unix_seconds())
+        .expect("issue token");
+    let token_reinit = std::process::Command::new(taxis_bin)
+        .args([
+            "policy",
+            "init",
+            "--branch-tier",
+            "strict",
+            "--commit-tier",
+            "strict",
+            "--token",
+            &token,
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+        ])
+        .env_remove("TAXIS_AUTHORITY_SECRET")
+        .env_remove("TAXIS_AUTHORITY_TOKEN")
+        .output()
+        .expect("run token reinit");
+    assert!(
+        token_reinit.status.success(),
+        "valid --token should authorize MissingAfterInit recovery: {}",
+        String::from_utf8_lossy(&token_reinit.stderr)
+    );
 
     let _ = fs::remove_dir_all(&root);
 }

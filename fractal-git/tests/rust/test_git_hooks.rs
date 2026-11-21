@@ -248,7 +248,7 @@ fn core_taxishooks_false_disables_hook_execution() {
 }
 
 #[test]
-fn hook_timeout_is_read_from_config_and_never_blocks() {
+fn hook_timeout_floor_is_enforced_and_timeout_fails_closed() {
     if !GitHookRunner::has_working_shell() {
         return;
     }
@@ -262,10 +262,19 @@ fn hook_timeout_is_read_from_config_and_never_blocks() {
         &git_dir.join("hooks").join("pre-commit"),
         "#!/bin/sh\nsleep 2\n",
     );
-    let runner = GitHookRunner::discover(repository.path(), &git_dir);
-    assert_eq!(runner.config().timeout, Duration::from_millis(120));
-    assert!(runner.config().enabled);
+    let discovered = GitHookRunner::discover(repository.path(), &git_dir);
+    assert_eq!(
+        discovered.config().timeout,
+        fg_gate::git_hook::MIN_HOOK_TIMEOUT
+    );
+    assert!(discovered.config().enabled);
 
+    let runner =
+        GitHookRunner::discover(repository.path(), &git_dir).with_config(fractal_git::HookConfig {
+            enabled: true,
+            timeout: Duration::from_millis(120),
+            hooks_path_override: None,
+        });
     let started = Instant::now();
     let outcome = runner.run("pre-commit", &[], None, &BTreeMap::new());
     let elapsed = started.elapsed();
@@ -275,11 +284,78 @@ fn hook_timeout_is_read_from_config_and_never_blocks() {
         "an over-budget hook must report TimedOut, got {:?}",
         outcome.status
     );
-    assert!(!outcome.is_blocked());
-    assert_eq!(outcome.exit_code(), 0);
+    assert!(outcome.is_blocked(), "TimedOut must fail closed");
+    assert_eq!(outcome.exit_code(), 124);
     assert!(
         elapsed < Duration::from_millis(2500),
         "the budget must terminate the hook promptly, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn hook_large_output_over_64kib_does_not_deadlock() {
+    if !GitHookRunner::has_working_shell() {
+        return;
+    }
+    let (repository, git_dir) = bootstrap_repo();
+    write_hook(
+        &git_dir.join("hooks").join("pre-commit"),
+        "#!/bin/sh\n\
+         i=0\n\
+         while [ \"$i\" -lt 1500 ]; do\n\
+           echo \"stdout-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n\
+           echo \"stderr-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\" >&2\n\
+           i=$((i + 1))\n\
+         done\n\
+         exit 0\n",
+    );
+    let runner = GitHookRunner::discover(repository.path(), &git_dir);
+    let outcome = runner.run("pre-commit", &[], None, &BTreeMap::new());
+    assert!(
+        !outcome.is_blocked(),
+        "draining >64KiB stdout+stderr must succeed without deadlock: {:?}",
+        outcome.status
+    );
+    assert_eq!(outcome.exit_code(), 0);
+}
+
+#[test]
+fn strict_policy_vault_rejects_taxishooks_false_without_authority() {
+    let fixture_root =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("git-hook-runner");
+    fs::create_dir_all(&fixture_root).expect("create fixture root");
+    let repo = tempfile::Builder::new()
+        .prefix("hook-strict-bypass-")
+        .tempdir_in(&fixture_root)
+        .expect("create strict repo");
+    let init = run_taxis(repo.path(), &["init", "--dev", "--strict", "--lock-policy"]);
+    assert!(
+        init.status.success(),
+        "init --dev --strict --lock-policy failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let git_dir = repo.path().join(".taxis");
+    let config_path = git_dir.join("config");
+    let mut cfg = fs::read_to_string(&config_path).unwrap_or_default();
+    cfg.push_str("\n[core]\n\ttaxishooks = false\n");
+    fs::write(&config_path, cfg).expect("disable taxishooks in config");
+
+    let runner = GitHookRunner::discover(repo.path(), &git_dir);
+    let outcome = runner.run("pre-commit", &[], None, &BTreeMap::new());
+    assert!(
+        outcome.is_blocked(),
+        "Strict policy vault must reject core.taxishooks=false without authority: {:?}",
+        outcome.status
+    );
+
+    let authorized_outcome =
+        runner
+            .with_human_authorized(true)
+            .run("pre-commit", &[], None, &BTreeMap::new());
+    assert!(
+        !authorized_outcome.is_blocked(),
+        "Human-authorized disable should succeed: {:?}",
+        authorized_outcome.status
     );
 }
 

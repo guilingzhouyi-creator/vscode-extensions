@@ -225,12 +225,24 @@ fn test_human_control_boundary() {
     // Agent actor pushing to its own Cell Main is allowed
     assert!(PreReceiveGuard::assert_actor_authorized(&cell_main, &agent_actor, &policy).is_ok());
 
-    // Agent actor pushing to non-trunk feature branch is allowed
+    // Agent actor pushing to unguarded refs/heads/* feature branch is blocked under 5-tier taxonomy;
+    // human actor with valid token is allowed, and agent pushing to its own subagent worktree is allowed.
     let feature_branch = FractalRef::SystemTrunk {
         branch: "feature/auth-v2".into(),
     };
     assert!(
-        PreReceiveGuard::assert_actor_authorized(&feature_branch, &agent_actor, &policy).is_ok()
+        PreReceiveGuard::assert_actor_authorized(&feature_branch, &agent_actor, &policy).is_err()
+    );
+    assert!(
+        PreReceiveGuard::assert_actor_authorized(&feature_branch, &human_actor, &policy).is_ok()
+    );
+    let subagent_worktree = FractalRef::SubAgentWorktree {
+        cell_id: "cell-core".into(),
+        card_id: "card-01".into(),
+        subagent_id: "agent-007".into(),
+    };
+    assert!(
+        PreReceiveGuard::assert_actor_authorized(&subagent_worktree, &agent_actor, &policy).is_ok()
     );
 }
 #[test]
