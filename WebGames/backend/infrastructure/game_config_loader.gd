@@ -56,7 +56,7 @@ static func load_bundle_tables_snapshot() -> Dictionary:
 	return BinaryConfigReader.load_monolithic_bundle(bundle_path)
 
 
-## 获取统一资源目录实例（动态解耦，杜绝跨层静态强引用）
+## 获取统一资源目录实例（动态解耦，避免跨层静态强引用）
 static func get_catalog() -> Variant:
 	if ResourceLoader.exists(PATH_STORAGE_CATALOG_SCRIPT):
 		var catalog_script: Variant = load(PATH_STORAGE_CATALOG_SCRIPT)
@@ -234,6 +234,7 @@ static func ensure_table_loaded_jit(
 		tables[resolved_bundle_key] = bundle_tables[resolved_bundle_key]
 
 
+## 在单体 config.kdat 解包字典中按原名、.core 后缀及路由别名匹配表键
 static func _resolve_bundle_table_key(bundle_tables: Dictionary, table_name: String) -> String:
 	if bundle_tables.has(table_name) and bundle_tables[table_name] is Dictionary:
 		return table_name
@@ -246,7 +247,7 @@ static func _resolve_bundle_table_key(bundle_tables: Dictionary, table_name: Str
 	return ""
 
 
-## 同步极速加载 L0 核心基础配置表（发行态当 res://config/ 被剔除时整包从 config.kdat 装入）
+## 同步加载 L0 核心基础配置表（发行态当 res://config/ 被剔除时整包从 config.kdat 装入）
 static func load_l0_entries_into(tables: Dictionary, scan_failures: Array, scan_warnings: Array = []) -> int:
 	var catalog: Variant = get_catalog()
 	var loaded_count: int = 0
@@ -397,6 +398,7 @@ static func load_single_table_into(
 		scan_warnings.append(parsed_result["warning"])
 
 
+## 解析单张 .kdat 或 .json 配置表文件并返回状态字典
 static func _parse_single_table_entry(file_path: String, table_name: String) -> Dictionary:
 	if file_path.ends_with(EXT_KDAT):
 		var kdat_payload: Variant = BinaryConfigReader.load_kdat_file(file_path)

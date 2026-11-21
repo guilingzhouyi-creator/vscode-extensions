@@ -25,17 +25,17 @@ var _router: CompanionIPCRouter = CompanionIPCRouter.new()
 var _dispatched_count: int = 0
 
 
-## 绑定长程推演会话实例（委托至路由器）
+## facade: 绑定长程推演会话实例（隐藏内部私有路由器 _router 对外暴露稳定装配契约）
 func bind_session(session_instance: RefCounted) -> void:
 	_router.bind_session(session_instance)
 
 
-## 绑定 MOD 现场热重载求解器实例（委托至路由器）
+## facade: 绑定 MOD 现场热重载求解器实例（隐藏内部私有路由器 _router 对外暴露稳定装配契约）
 func bind_hot_reload_solver(reload_solver: RefCounted) -> void:
 	_router.bind_hot_reload_solver(reload_solver)
 
 
-## 绑定伴侣观测事件只读拉取回调（委托至路由器）
+## facade: 绑定伴侣观测事件只读拉取回调（隐藏内部私有路由器 _router 对外暴露稳定装配契约）
 func bind_event_source(event_source_callback: Callable) -> void:
 	_router.bind_event_source(event_source_callback)
 
@@ -109,6 +109,7 @@ func teardown() -> void:
 	_router.reset_bindings()
 
 
+## 停止 TCP 监听并关闭全部活跃连接（保留路由器外部绑定供重连复用）
 func _stop_network_only() -> void:
 	for peer_slot in _peers:
 		_close_peer_slot(peer_slot)
@@ -120,6 +121,7 @@ func _stop_network_only() -> void:
 	_session_passphrase = ""
 
 
+## 接收待接入的回环连接，超过 MAX_PEERS 上限则立即拒收断连
 func _accept_pending_connections() -> void:
 	while _server != null and _server.is_connection_available():
 		var incoming_peer: StreamPeerTCP = _server.take_connection()
@@ -132,6 +134,7 @@ func _accept_pending_connections() -> void:
 		_peers.append(_create_peer_slot(incoming_peer))
 
 
+## 构造客户端连接状态槽（含半包缓冲与空口令免密标记）
 func _create_peer_slot(incoming_peer: StreamPeerTCP) -> Dictionary:
 	return {
 		"socket": incoming_peer,
@@ -140,6 +143,7 @@ func _create_peer_slot(incoming_peer: StreamPeerTCP) -> Dictionary:
 	}
 
 
+## 轮询并判断对端 TCP 套接字是否仍处于连接中或已建立状态
 func _is_peer_alive(peer_socket: StreamPeerTCP) -> bool:
 	if peer_socket == null:
 		return false
@@ -148,12 +152,14 @@ func _is_peer_alive(peer_socket: StreamPeerTCP) -> bool:
 	return socket_status == StreamPeerTCP.STATUS_CONNECTED or socket_status == StreamPeerTCP.STATUS_CONNECTING
 
 
+## 断开并清理单个连接槽中的 TCP 句柄
 func _close_peer_slot(peer_slot: Dictionary) -> void:
 	var peer_socket: StreamPeerTCP = peer_slot.get("socket") as StreamPeerTCP
 	if peer_socket != null:
 		peer_socket.disconnect_from_host()
 
 
+## 读取对端增量字节并按换行符切片派发最多 remaining_budget 条 JSON 帧
 func _drain_peer_lines(peer_slot: Dictionary, remaining_budget: int) -> int:
 	var peer_socket: StreamPeerTCP = peer_slot.get("socket") as StreamPeerTCP
 	_append_available_socket_bytes(peer_slot, peer_socket)
@@ -182,6 +188,7 @@ func _drain_peer_lines(peer_slot: Dictionary, remaining_budget: int) -> int:
 	return handled_lines
 
 
+## 拉取套接字可读字节并追加至连接半包缓冲，超限即清空并回报错误
 func _append_available_socket_bytes(peer_slot: Dictionary, peer_socket: StreamPeerTCP) -> void:
 	var available_bytes: int = peer_socket.get_available_bytes()
 	if available_bytes <= 0:
@@ -199,6 +206,7 @@ func _append_available_socket_bytes(peer_slot: Dictionary, peer_socket: StreamPe
 	peer_slot["pending_bytes"] = pending_bytes
 
 
+## 将响应字典序列化为以换行结尾的 UTF-8 字节流并写入套接字
 func _write_peer_response(peer_socket: StreamPeerTCP, response_packet: Dictionary) -> void:
 	if peer_socket == null:
 		return

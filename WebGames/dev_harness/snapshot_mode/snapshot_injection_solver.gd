@@ -1,11 +1,12 @@
 # ==============================================================================
 # 模块归属: 测试与工程化工具层 (Dev Harness · 快照测试工程模式)
 # 文件路径: res://dev_harness/snapshot_mode/snapshot_injection_solver.gd
-# 架构定位: State Hydration Engine / Multi-Anchor Injector
-# 跨域依赖: 上游: 测试用例 / 开发者控制台 | 下游: DAL, Lifecycle, WorldState, Bootstrap
-# 职责说明: 提供测试快照全域状态水化与生命周期多锚点插桩流转，并在测试完成后实施对称反装配
-# 设计依据: 业务域第一性原理 / 快照测试工程化规范
+# 架构定位: State Injection Engine / Multi-Anchor Injector
+# 依赖与触发: 触发方: 测试用例 / 开发者控制台 | 下游: DAL, Lifecycle, WorldState, Bootstrap
+# 职责说明: 提供测试快照全域状态装配注入与生命周期多锚点插桩流转，并在测试完成后执行对称清理。
+# 退出语义与设计依据: 返回 { success, error_code, ... } | 设计依据: 快照注入与对称释放契约
 # ==============================================================================
+## SnapshotInjectionSolver：测试快照状态装配注入与对称重置引擎
 class_name SnapshotInjectionSolver
 extends RefCounted
 
@@ -18,22 +19,27 @@ static var _active_physiology: CharacterPhysiologySheet = null
 static var _injected_account_id: String = ""
 static var _injected_mod_adaptation: Dictionary = {}
 
+## 获取当前已注入的会话流上下文 DTO
 static func get_active_context() -> SessionFlowContextDTO:
     return _active_context
 
+## 获取当前已注入的角色钱包实体
 static func get_active_wallet() -> CharacterWalletEntity:
     return _active_wallet
 
+## 获取当前已注入的角色生理属性表
 static func get_active_physiology() -> CharacterPhysiologySheet:
     return _active_physiology
 
+## 获取当前快照注入生成的测试账号 ID
 static func get_injected_account_id() -> String:
     return _injected_account_id
 
+## 获取当前快照适配后的虚拟命途 MOD 结果字典
 static func get_injected_mod_adaptation() -> Dictionary:
     return _injected_mod_adaptation
 
-## 全域注入与状态水化入口（支持传入 TestSnapshotBundleDTO 或 Dictionary）
+## 全域注入与状态装载入口（支持传入 TestSnapshotBundleDTO 或 Dictionary）
 static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "") -> Dictionary:
     # 1. 环境安全守卫判定（生产构建绝对熔断）
     var env_check := SnapshotEnvironmentGuard.validate_injection_environment()
@@ -52,7 +58,6 @@ static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "")
             "message": SystemBaseMessages.MSG_NULL_REQUEST
         }
 
-    # 2. 基础系统装配就绪与虚拟命途MOD预检合并水化
     GameBootstrap.assemble()
     _hydrate_virtual_destiny_mods(snapshot, bundle)
 
@@ -149,7 +154,7 @@ static func _normalize_snapshot_bundle(snapshot: Variant) -> TestSnapshotBundleD
         return TestSnapshotBundleDTO.from_dict(snapshot as Dictionary) as TestSnapshotBundleDTO
     return null
 
-## 解析并水化内存虚拟命途 MOD 清单
+## 解析并装载内存虚拟命途 MOD 清单
 static func _hydrate_virtual_destiny_mods(raw_snapshot: Variant, bundle: TestSnapshotBundleDTO) -> void:
     _injected_mod_adaptation.clear()
     var virtual_mods: Array = []
@@ -264,7 +269,7 @@ static func _acquire_and_populate_context(snapshot: TestSnapshotBundleDTO) -> Se
     ctx.current_world_id = snapshot.world_id
     return ctx
 
-## 将快照账号实体水化注入 AccountRepository 仓储索引
+## 将快照账号实体装配注入 AccountRepository 仓储索引
 static func _hydrate_account_to_repository(snapshot: TestSnapshotBundleDTO) -> String:
     if snapshot.account_id.is_empty() and snapshot.username.is_empty():
         return ""

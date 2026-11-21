@@ -2,13 +2,9 @@
 # 模块归属: 测试体系 (Tests · Integration Pipelines)
 # 文件路径: res://tests/integration/pipelines/test_mod_runtime_async_and_assets_pipeline.gd
 # 架构定位: Integration Test Pipeline / End-to-End Runtime, Async UI & KMOD Pipeline
-# 依赖与触发: 上游: TestRegistry | 下游: Tier3ContentOverrideLoader, UIIntermediary,
-#           PrologueExecutionKernel, CombatHandGenerator, MapAndEcologySolver,
-#           RewardDispatchPipeline, AssetPathResolver, CutsceneAsyncLoader
-# 职责说明: 端到端验证 MOD 多语言分桶热切换还原、序章 DAG Hook 与路由优先级、
-#           .kmod 内嵌 skill_cards/cdkeys/mod_world_topology 运行时消费、真异步延迟回调时序、
-#           以及 .kmod PNG ImageTexture 异步加载与防编码穿越阻断。
-# 设计依据: 阶段验收矩阵 (TC-MRAA-01 ~ TC-MRAA-05)
+# 依赖与触发: 上游: TestRegistry | 下游: Tier3ContentOverrideLoader, UIIntermediary, PrologueExecutionKernel, CombatHandGenerator, MapAndEcologySolver, RewardDispatchPipeline, AssetPathResolver, CutsceneAsyncLoader
+# 职责说明: 端到端验证 MOD 多语言分桶热切换还原、序章 DAG Hook 与路由优先级、 .kmod 内嵌 skill_cards/cdkeys/mod_world_topology 运行时消费、真异步延迟回调时序、 以及 .kmod PNG ImageTexture 异步加载与防编码穿越阻断。
+# 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 阶段验收矩阵 (TC-MRAA-01 ~ TC-MRAA-05)
 # ==============================================================================
 
 ## TestModRuntimeAsyncAndAssetsPipeline：MOD 运行时全消费、真异步 UI 与 .kmod 资产验收流水线
@@ -28,6 +24,7 @@ class DelayedAsyncWorldService extends "res://frontend/domain_boundary/interface
 	var queue: Array[Dictionary] = []
 	var last_op: String = ""
 
+	## 返回当前异步排队请求数量
 	func pending_count() -> int:
 		return queue.size()
 
@@ -45,21 +42,26 @@ class DelayedAsyncWorldService extends "res://frontend/domain_boundary/interface
 		last_op = op_name
 		queue.append({"cb": cb, "reply": reply})
 
+	## 模拟异步进入世界网关
 	func enter_gateway_async(account_id: String, _token: String, result_callback: Callable) -> void:
 		_enqueue("enter_gateway", result_callback, {"success": true, "account_id": account_id, "worlds": []})
 
+	## 模拟异步探测运行模式
 	func probe_modes_async(_account_id: String, _token: String, result_callback: Callable) -> void:
 		_enqueue("probe_modes", result_callback, {"success": true, "probe_reports": {"1": {"ready": true}}})
 
+	## 模拟异步获取世界存档列表
 	func list_worlds_async(_account_id: String, _token: String, result_callback: Callable) -> void:
 		_enqueue("list_worlds", result_callback, {
 			"success": true,
 			"worlds": [ {"world_id": "WORLD_MOD_ASYNC", "mode": 1, "active_mod_pack_ids": ["mod_async_base"]}]
 		})
 
+	## 模拟异步获取联机域列表
 	func list_remote_realms_async(_account_id: String, _token: String, result_callback: Callable) -> void:
 		_enqueue("list_remote_realms", result_callback, {"success": true, "data": {"realms": []}})
 
+	## 模拟异步查询世界 MOD 诊断信息
 	func get_world_mod_diagnostics_async(_account_id: String, _token: String, world_id: String, result_callback: Callable) -> void:
 		_enqueue("get_world_mod_diagnostics", result_callback, {
 			"success": true,
@@ -72,6 +74,7 @@ class DelayedAsyncWorldService extends "res://frontend/domain_boundary/interface
 			}
 		})
 
+	## 模拟异步枚举已安装 MOD 清单
 	func list_installed_mods_async(_account_id: String, _token: String, _custom_roots: Array, result_callback: Callable) -> void:
 		_enqueue("list_installed_mods", result_callback, {
 			"success": true,
@@ -89,9 +92,11 @@ class DelayedAsyncWorldService extends "res://frontend/domain_boundary/interface
 			}
 		})
 
+	## 模拟异步更新 MOD 启用选择状态
 	func set_mod_selection_async(_account_id: String, _token: String, selected_pack_ids: Array, result_callback: Callable, _custom_roots: Array = []) -> void:
 		_enqueue("set_mod_selection", result_callback, {"success": true, "data": {"selected_pack_ids": selected_pack_ids.duplicate()}})
 
+	## 模拟异步执行 MOD 栈预检
 	func precheck_mod_stack_async(_account_id: String, _token: String, enabled_pack_ids: Array, result_callback: Callable, _custom_roots: Array = []) -> void:
 		_enqueue("precheck_mod_stack", result_callback, {
 			"success": true,
@@ -109,9 +114,11 @@ class DelayedAsyncPrologueService extends "res://frontend/domain_boundary/interf
 	var queue: Array[Dictionary] = []
 	var last_op: String = ""
 
+	## 返回当前异步排队请求数量
 	func pending_count() -> int:
 		return queue.size()
 
+	## 刷新并执行当前一批排队异步回调
 	func flush_one_batch() -> int:
 		var batch := queue.duplicate()
 		queue.clear()
@@ -125,15 +132,18 @@ class DelayedAsyncPrologueService extends "res://frontend/domain_boundary/interf
 		last_op = op_name
 		queue.append({"cb": cb, "reply": reply})
 
+	## 模拟异步进入世界网关
 	func enter_gateway_async(account_id: String, _token: String, result_callback: Callable) -> void:
 		_enqueue("enter_gateway", result_callback, {"success": true, "account_id": account_id, "worlds": []})
 
+	## 模拟异步读取序章 DAG 状态
 	func get_prologue_state_async(_account_id: String, _token: String, result_callback: Callable) -> void:
 		_enqueue("get_prologue_state", result_callback, {
 			"success": true,
 			"data": {"dag_id": "", "node_id": "", "is_completed": false}
 		})
 
+	## 模拟异步启动序章剧情推演
 	func start_prologue_async(_account_id: String, _token: String, _request_payload: Dictionary, result_callback: Callable) -> void:
 		_enqueue("start_prologue", result_callback, {
 			"success": true,

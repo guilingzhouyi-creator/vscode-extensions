@@ -7,7 +7,7 @@
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
-## LogRingBuffer：Log Collector & Stream Processor
+## LogRingBuffer：有界内存结构化日志环形缓冲区
 class_name LogRingBuffer extends RefCounted
 
 # ==============================================================================
@@ -119,6 +119,7 @@ static func query(from_utc: int = 0, levels: Array = [], channels: Array = []) -
 		)
 	return matched_records
 
+## 判断记录日志级别是否在过滤目标级别集合内（大小写不敏感）
 static func _matches_level(record_level: String, levels: Array) -> bool:
 	for target_level in levels:
 		if record_level.nocasecmp_to(str(target_level)) == 0:

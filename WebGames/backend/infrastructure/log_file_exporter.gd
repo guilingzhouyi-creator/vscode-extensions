@@ -7,7 +7,7 @@
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
-## LogFileExporter：Log Collector & Stream Processor
+## LogFileExporter：结构化日志旁路文件导出与轮转器
 class_name LogFileExporter extends RefCounted
 
 # ==============================================================================
@@ -154,7 +154,7 @@ static func _emit_encryption_fail_closed_alert(code: String, detail: String) -> 
 	ErrorReporter.emit_error(LogConstants.CHANNEL_SYSTEM, code, detail)
 	_is_emitting_encryption_error = false
 
-## 高效流式追加写：Fail-Closed 加密前检与有界重试队列（密封延迟到轮转之后，杜绝跨轮转断链）
+## 高效流式追加写：Fail-Closed 加密前检与有界重试队列（密封延迟到轮转之后，避免跨轮转断链）
 static func _append_to_file(record: LogRecordDTO) -> bool:
 	var export_directory := _config.directory
 	if export_directory.is_empty():
@@ -184,6 +184,7 @@ static func flush() -> int:
 	_file_mutex.unlock()
 	return count
 
+## 按加密配置生成待写盘行文本（启用加密时串联链尾哈希并密封 AES-HMAC 信封）
 static func _prepare_write_line(plain_line: String, sequence_number: int, main_path: String) -> Dictionary:
 	if not _config.encryption_enabled:
 		return {"ok": true, "line": plain_line, "chain_hash": _last_chain_hash}
@@ -228,6 +229,7 @@ static func _flush_unlocked() -> int:
 		_pending_sequences.clear()
 	return int(state.get("flushed", 0))
 
+## 刷出单条待写日志行：先处理容量轮转并关闭旧句柄，再准备密文/明文并追加写入
 static func _flush_single_pending_line(batch_index: int, base: String, main_path: String, state: Dictionary) -> bool:
 	var plain_line: String = _pending_batch[batch_index]
 	var sequence_number: int = _pending_sequences[batch_index] if batch_index < _pending_sequences.size() else 0
@@ -261,6 +263,7 @@ static func _flush_single_pending_line(batch_index: int, base: String, main_path
 		_cached_file_size += line.to_utf8_buffer().size() + 1
 	return true
 
+## 打开或创建日志文件并定位至文件末尾以追加写入
 static func _open_append_handle(target: String) -> FileAccess:
 	if FileAccess.file_exists(target):
 		var file_handle := FileAccess.open(target, FileAccess.READ_WRITE)
@@ -269,6 +272,7 @@ static func _open_append_handle(target: String) -> FileAccess:
 		return file_handle
 	return FileAccess.open(target, FileAccess.WRITE)
 
+## 检查主日志文件当前字节数是否已达到配置的轮转阈值 max_bytes
 static func _needs_rotation(main_path: String) -> bool:
 	if _config.max_bytes <= 0:
 		return false
@@ -298,6 +302,7 @@ static func _rotate_target_if_needed(base: String) -> String:
 
 	return main_path
 
+## 从轮转归档文件名提取 [时间戳, 同秒序号] 二元组用于数值排序
 static func _archive_sort_key(filename: String, prefix: String) -> Array[int]:
 	var without_prefix := filename.substr(prefix.length() + 1)
 	if without_prefix.ends_with(LogConstants.LOG_FILE_EXTENSION):

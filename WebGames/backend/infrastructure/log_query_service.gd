@@ -7,7 +7,7 @@
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
-## LogQueryService：Log Collector & Stream Processor
+## LogQueryService：跨介质结构化日志多维检索与加密审计服务
 class_name LogQueryService extends RefCounted
 
 # ==============================================================================
@@ -255,6 +255,7 @@ static func verify_encrypted_log_file(file_path: String, key_32: PackedByteArray
 		return {"ok": false, "verified_count": verified_count, "tampered_at_seq": 0, "error_code": LogConstants.LOG_ERR_SCAN_LIMIT}
 	return {"ok": true, "verified_count": verified_count, "tampered_at_seq": 0, "error_code": ""}
 
+## 检测文件句柄当前位置之后是否仍存在非空日志行（用于判断是否触发扫描上限）
 static func _has_more_nonempty_lines(file_handle: FileAccess) -> bool:
 	while not file_handle.eof_reached():
 		if not file_handle.get_line().strip_edges().is_empty():

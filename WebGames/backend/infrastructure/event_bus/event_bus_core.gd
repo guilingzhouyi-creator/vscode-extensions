@@ -43,7 +43,6 @@ var _peak_dispatch_depth: int = 0
 var _current_window_operations: int = 0
 var _is_warning_high_frequency: bool = false
 
-# ---- 叙事表缓存（自旧总线迁正：域 id → 文案表名，按配置重载版本失效） ----
 static var _record_sequence_number: int = 0
 static var _narrative_table_cache: Dictionary = {}
 static var _narrative_cache_version: int = -1
@@ -79,6 +78,7 @@ static func _category_name_to_mask(category_name: String) -> int:
 		_:
 			return EventCategoryMask.NARRATIVE_TEXT
 
+## 登记单条静态信道名称、编码、分类掩码与叙事标识到内存路由映射表
 func _register_static_channel_entry(
 	channel_id: int,
 	registry_code: String,
@@ -217,7 +217,7 @@ func borrow_packet(channel_id: int, category_mask: int, payload: Variant = null)
 	packet.payload_data = payload
 	return packet
 
-## 回收事件包至对象池，杜绝堆碎片产生
+## 回收事件包至对象池，避免堆碎片产生
 func recycle_packet(packet: EventPacket) -> void:
 	if packet == null:
 		return
@@ -256,6 +256,7 @@ func on_spatial_2d(position_2d: Vector2, radius: float, callback: Callable, is_i
 	_spatial_grid.register_listener_2d(token_id, position_2d, radius, callback, is_isometric_xz)
 	return EventBusSubscriptionToken.new(self, 0, 0, callback, true, token_id)
 
+## 从对应频道或空间哈希网格注销订阅令牌
 func _unregister_token(token: EventBusSubscriptionToken) -> void:
 	if token.is_spatial:
 		_spatial_grid.unregister_listener(token.token_id)
@@ -293,6 +294,7 @@ func _collect_channel_subscribers(channel_id: int, packet: EventPacket, seen: Di
 			seen[token] = true
 			targets.append(token)
 
+## 单订阅者零分配快路径：无通配/泛化监听时直接同步回调
 func _try_dispatch_sole_subscriber(packet: EventPacket) -> bool:
 	if _channel_routes.has(0) or _channel_routes.has(EventChannelDefinition.DOMAIN_EVENT_GENERIC):
 		return false
@@ -424,11 +426,11 @@ func dispatch_spatial_2d(packet: EventPacket, origin_2d: Vector2, radius: float,
 # 配置 Getters（供测试断言与遥测监控）
 # ==============================================================================
 
-## 获取空间网格单元大小（facade: 供测试断言与遥测监控）
+## facade: EventBusCore 获取空间网格单元大小（暴露私有空间网格只读指标）
 func get_spatial_cell_size() -> float:
 	return _spatial_grid.get_cell_size()
 
-## 获取帧缓冲容量（facade: 供测试断言与遥测监控）
+## facade: EventBusCore 获取帧缓冲容量（暴露私有环形缓冲只读容量）
 func get_frame_buffer_capacity() -> int:
 	return _ring_buffer.capacity()
 
@@ -441,7 +443,6 @@ func get_pool() -> EventPool:
 	return _pool
 
 # ==============================================================================
-# 叙事/领域/日志迁正 API（自旧版 EventBus 同签名迁入，旧类退役后唯一真源）
 # ==============================================================================
 
 const MAX_NARRATIVE_TEMPLATE_CACHE: int = 1024
@@ -635,6 +636,7 @@ func emit_domain_event(channel: String, payload: Dictionary = {}) -> void:
 func emit_log_record(record: LogRecordDTO) -> void:
 	_emit_log_record_internal(record, false)
 
+## 内部日志广播管线：签发单调序号、补全 trace_id 并扇出至总线/磁盘/环形缓冲/遥测/控制台
 func _emit_log_record_internal(record: LogRecordDTO, is_owned_record: bool) -> void:
 	if record == null:
 		return
@@ -681,6 +683,7 @@ static var _console_config_version: int = -1
 static var _is_console_enabled_cached: bool = true
 static var _console_min_rank_cached: int = 2
 
+## 按配置重载版本刷新控制台日志开关与最低输出级别阈值缓存
 static func _ensure_console_log_cache() -> void:
 	# 按配置重载版本缓存控制台阈值，避免每次发射日志均穿透读取 GameConfig 字典
 	var config_version: int = GameConfig.config_reload_version()

@@ -1,16 +1,23 @@
 # ==============================================================================
-# 单元测试子集：日志加密防篡改、跨重启链续接、嵌套脱敏与损坏备份拒止
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/log_adversarial_security_cases.gd
-# 职责: 承担 TC-RM-44 ~ TC-RM-47 对抗性安全边界用例，隔离日志加解密主测试套件体积
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 承担 TC-RM-44 ~ TC-RM-47 对抗性安全边界用例，隔离日志加解密主测试套件体积
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试子集：日志加密防篡改、跨重启链续接、嵌套脱敏与损坏备份拒止
 # ==============================================================================
+
+## LogAdversarialSecurityCases：承担 TC-RM-44 ~ TC-RM-47 对抗性安全边界用例，隔离日志加解密主测试套件体积
 class_name LogAdversarialSecurityCases
 extends RefCounted
 
 class _MockRingBuffer extends RefCounted:
 	var records: Array = []
+	## 压入一条测试日志记录供安全审计
 	func push_record(dto: Dictionary) -> void:
 		records.append(dto)
 
+## 执行全部对抗性安全测试用例集
 static func run_all_cases() -> Array:
 	return [
 		test_template_formatter_single_pass_and_encryption_fail_closed(),

@@ -1,13 +1,17 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 统一名称注册表单元测试
+# 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_name_registry.gd
-# 覆盖: 阶段1~4 验收矩阵（TC-NAM-01~06）
-#       —— 既有键盘点 / 键规范唯一 / 英文 fallback 必达 / 未登记告警 /
-#          跨域冲突拦截 / 存量迁移批次 1
+# 架构定位: Backend Infrastructure Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - 统一名称注册表单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_name_registry 测试契约
 # ==============================================================================
+
+## TestNameRegistryDomain：卡拉尔世界引擎 (Kalar World Engine) - 统一名称注册表单元测试
 class_name TestNameRegistryDomain
 extends RefCounted
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
 	var domain_name = "统一名称注册表"
@@ -101,7 +105,7 @@ static func _test_cross_domain_collision() -> Dictionary:
 		"passed": passed
 	}
 
-## TC-NAM-06: 存量迁移批次 1（九处后端 fallback 英文化落地 + 魔法键中文解析无 [key]）
+## TC-NAM-06: 后端默认值英文化落地与魔法键中文解析无 [key]
 static func _test_migration_batch_one_done() -> Dictionary:
 	var guest_prefix: String = GameConfig.get_string("domains.account", "auth/guest_name_prefix", "")
 	var title_prefix: String = GameConfig.get_string("domains.account", "save_slot/defaults/title_prefix", "")

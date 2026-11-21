@@ -212,6 +212,7 @@ static func resolve_mod_asset_path(mod_id: String, relative_asset_path: String) 
 		return ROOT_MODS_TIER0_DEV.path_join(clean_mod_id).path_join(inner_asset_rel)
 	return ROOT_MODS_TIER2_USER_SANDBOX.path_join(clean_mod_id).path_join(inner_asset_rel)
 
+## 在指定根目录扫描并按版本逆序定位包含目标内嵌资产的 .kmod 包路径
 static func _find_matching_kmod_in_root(root_directory: String, clean_mod_id: String, inner_asset_rel: String) -> String:
 	var exact_kmod := root_directory.path_join(clean_mod_id + ".kmod")
 	if FileAccess.file_exists(exact_kmod) and _kmod_has_asset(exact_kmod, inner_asset_rel):
@@ -237,6 +238,7 @@ static func _find_matching_kmod_in_root(root_directory: String, clean_mod_id: St
 			return archive_path
 	return ""
 
+## 读取 .kmod 内 manifest.kdat，校验其声明的 pack_id 是否与期望模组一致
 static func _kmod_declares_pack_id(kmod_path: String, expected_pack_id: String) -> bool:
 	var reader := ZIPReader.new()
 	if reader.open(kmod_path) != OK:
@@ -250,6 +252,7 @@ static func _kmod_declares_pack_id(kmod_path: String, expected_pack_id: String) 
 	reader.close()
 	return declared_id == expected_pack_id
 
+## 判断候选标识符对应的模组目录或 .kmod 包是否已安装
 static func _has_installed_mod_named(mod_id_candidate: String) -> bool:
 	var clean_id := sanitize_identifier(mod_id_candidate)
 	if clean_id.is_empty() or clean_id != mod_id_candidate.strip_edges():
@@ -263,6 +266,7 @@ static func _has_installed_mod_named(mod_id_candidate: String) -> bool:
 			return true
 	return false
 
+## 打开 .kmod 压缩包并检查指定相对路径的资产是否存在
 static func _kmod_has_asset(kmod_path: String, inner_rel_path: String) -> bool:
 	var reader := ZIPReader.new()
 	if reader.open(kmod_path) != OK:
@@ -314,7 +318,6 @@ static func resolve_unified_uri(uri_or_path: String, fallback_mod_id: String = "
 			return ""
 		return resolve_official_asset_path("", relative_subpath)
 
-	# 2. 模组资产协议：mod://my_mod/assets/video.ogv 或 mod://assets/video.ogv 或 mod://textures/a.png (需 fallback_mod_id)
 	if trimmed.begins_with(SCHEME_MOD):
 		return _resolve_mod_scheme_uri(trimmed, fallback_mod_id)
 
@@ -332,6 +335,7 @@ static func resolve_unified_uri(uri_or_path: String, fallback_mod_id: String = "
 		clean_relative_path = clean_relative_path.trim_prefix(PREFIX_ASSETS)
 	return ROOT_OFFICIAL_ASSETS.path_join(clean_relative_path)
 
+## 解析 mod:// 协议 URI，结合 fallback_mod_id 与资产分类段映射为物理路径
 static func _resolve_mod_scheme_uri(uri: String, fallback_mod_id: String) -> String:
 	var after_scheme := uri.trim_prefix(SCHEME_MOD)
 	if after_scheme.begins_with("//") or after_scheme.begins_with("\\\\"):
@@ -360,6 +364,7 @@ static func _resolve_mod_scheme_uri(uri: String, fallback_mod_id: String) -> Str
 # 六、沙盒安全护栏（防路径穿越与非法字符）
 # ==============================================================================
 
+## 将 ASCII 十六进制字符码转换为 0..15 数值，非法字符返回 -1
 static func _hex_nibble_value(byte_code: int) -> int:
 	if byte_code >= 48 and byte_code <= 57:
 		return byte_code - 48
@@ -369,6 +374,7 @@ static func _hex_nibble_value(byte_code: int) -> int:
 		return byte_code - 87
 	return -1
 
+## 执行单轮百分号解码并在检测到明文或编码后的空字节时标记为不安全
 static func _percent_decode_once_checked(raw_text: String) -> Dictionary:
 	var source_bytes := raw_text.to_utf8_buffer()
 	var decoded_bytes := PackedByteArray()
@@ -392,6 +398,7 @@ static func _percent_decode_once_checked(raw_text: String) -> Dictionary:
 		byte_cursor += 1
 	return {"unsafe": false, "decoded": decoded_bytes.get_string_from_utf8()}
 
+## 最多执行三轮解码与控制字符拦截，输出归一化后的路径与安全状态
 static func _decode_and_check_unsafe_payload(raw_path: String) -> Dictionary:
 	var candidate := raw_path
 	for _pass in range(3):

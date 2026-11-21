@@ -1,8 +1,12 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - 统一测试基类 (TestCase)
+# 模块归属: 测试体系 (Tests · Test Infrastructure & Runners)
 # 文件路径: res://tests/support/test_case.gd
-# 职责: 为全域测试套件提供标准化生命周期管理、强类型断言器与自动化测试结果打包
+# 架构定位: Test Base Class & Execution Support Utility
+# 依赖与触发: 触发方: test_runner, tests/**/*.gd | 下游: tests/reports/
+# 职责说明: 为全域测试套件提供标准化生命周期管理、强类型断言器与自动化测试结果打包
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 卡拉尔世界引擎 (Kalar World Engine) - 统一测试基类 (TestCase)
 # ==============================================================================
+## TestCase：为全域测试套件提供标准化生命周期管理、强类型断言器与自动化测试结果打包
 class_name TestCase
 extends RefCounted
 
@@ -12,6 +16,7 @@ extends RefCounted
 static func setup() -> void:
 	pass
 
+## 测试套件后置清理钩子
 static func teardown() -> void:
 	pass
 
@@ -21,36 +26,47 @@ static func teardown() -> void:
 static func assert_eq(actual, expected, _msg: String = "") -> bool:
 	return actual == expected
 
+## 断言两值不等
 static func assert_ne(actual, expected, _msg: String = "") -> bool:
 	return actual != expected
 
+## 断言布尔条件为真
 static func assert_true(condition: bool, _msg: String = "") -> bool:
 	return condition == true
 
+## 断言布尔条件为假
 static func assert_false(condition: bool, _msg: String = "") -> bool:
 	return condition == false
 
+## 断言目标值为 null
 static func assert_null(val, _msg: String = "") -> bool:
 	return val == null
 
+## 断言目标值非 null
 static func assert_not_null(val, _msg: String = "") -> bool:
 	return val != null
 
+## 断言 actual 大于 threshold
 static func assert_gt(val, threshold, _msg: String = "") -> bool:
 	return val > threshold
 
+## 断言 actual 大于等于 threshold
 static func assert_gte(val, threshold, _msg: String = "") -> bool:
 	return val >= threshold
 
+## 断言 actual 小于 threshold
 static func assert_lt(val, threshold, _msg: String = "") -> bool:
 	return val < threshold
 
+## 断言 actual 小于等于 threshold
 static func assert_lte(val, threshold, _msg: String = "") -> bool:
 	return val <= threshold
 
+## 断言浮点数在容差范围内相等
 static func assert_almost_eq(a: float, b: float, epsilon: float = 0.0001, _msg: String = "") -> bool:
 	return abs(a - b) <= epsilon
 
+## 断言字典包含指定键
 static func assert_has_key(d: Dictionary, key, _msg: String = "") -> bool:
 	return d.has(key)
 
@@ -63,6 +79,7 @@ static func make_result(test_name: String, passed: bool, extra: Dictionary = {})
 		d[k] = extra[k]
 	return d
 
+## 汇总测试断言数组并计算全套件通过状态
 static func pack_results(domain_name: String, results: Array[Dictionary]) -> Dictionary:
 	var all_ok := true
 	var passed_cnt := 0
@@ -99,6 +116,7 @@ static func mount_official_kalar_for_test(item_catalog: Variant = null) -> Dicti
 		"override_summary": override_summary
 	}
 
+## 卸载测试期间挂载的 MOD 覆盖层恢复基础配置
 static func unmount_mod_overlay_for_test(item_catalog: Variant = null) -> void:
 	Tier3ContentOverrideLoader.revert_all_overrides(item_catalog)
 	GameConfig.clear_mod_overlay_tables()

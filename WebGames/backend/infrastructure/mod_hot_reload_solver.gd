@@ -125,6 +125,7 @@ func get_status() -> Dictionary:
 	}
 
 
+## 预检失败时恢复上一次有效快照，记录回滚报告并输出警告日志
 func _rollback_on_failure(changed_paths: Array[String], failure_outcome: Dictionary, previous_snapshot: Dictionary) -> Dictionary:
 	_last_valid_snapshot = previous_snapshot.duplicate(true)
 	var error_code: String = str(failure_outcome.get("error_code", "ERR_MOD_HOT_RELOAD_VALIDATION_FAILED"))
@@ -136,6 +137,7 @@ func _rollback_on_failure(changed_paths: Array[String], failure_outcome: Diction
 	return report
 
 
+## 调用注入的领域预检回调（未绑定时默认放行）
 func _run_injected_validation(changed_paths: Array[String], latest_files: Dictionary) -> Dictionary:
 	if not _validate_callback.is_valid():
 		return {"valid": true}
@@ -145,6 +147,7 @@ func _run_injected_validation(changed_paths: Array[String], latest_files: Dictio
 	return {"valid": bool(outcome)}
 
 
+## 将本轮变更文件的最新指纹或删除状态提交到基线追踪表
 func _commit_baseline_updates(changed_paths: Array[String], latest_files: Dictionary) -> void:
 	for path_entry in changed_paths:
 		if latest_files.has(path_entry):
@@ -153,6 +156,7 @@ func _commit_baseline_updates(changed_paths: Array[String], latest_files: Dictio
 			_tracked_files.erase(path_entry)
 
 
+## 从外部快照读取回调同步刷新最近一次合法状态备份
 func _refresh_valid_snapshot_from_getter() -> void:
 	if not _snapshot_callback.is_valid():
 		return
@@ -161,6 +165,7 @@ func _refresh_valid_snapshot_from_getter() -> void:
 		_last_valid_snapshot = (captured_snapshot as Dictionary).duplicate(true)
 
 
+## 获取当前实时快照副本（无快照回调时回退本地缓存的上一次合法快照）
 func _capture_live_or_cached_snapshot() -> Dictionary:
 	if _snapshot_callback.is_valid():
 		var live_snapshot: Variant = _snapshot_callback.call()
@@ -169,6 +174,7 @@ func _capture_live_or_cached_snapshot() -> Dictionary:
 	return _last_valid_snapshot.duplicate(true)
 
 
+## 构造无文件变更时的空转标准状态报告
 func _build_idle_report() -> Dictionary:
 	return {
 		"success": true,
@@ -179,6 +185,7 @@ func _build_idle_report() -> Dictionary:
 	}
 
 
+## 构造热重载执行或回滚后的标准化结果报告字典
 func _build_reload_report(
 	succeeded: bool,
 	rolled_back: bool,
@@ -197,6 +204,7 @@ func _build_reload_report(
 	}
 
 
+## 追加热重载报告至有界历史队列（超出 MAX_HISTORY_ENTRIES 淘汰最旧项）
 func _record_history(report_entry: Dictionary) -> void:
 	_last_report = report_entry.duplicate(true)
 	_reload_history.append(_last_report)

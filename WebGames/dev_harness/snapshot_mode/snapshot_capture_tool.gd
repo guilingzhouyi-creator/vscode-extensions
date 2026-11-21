@@ -1,11 +1,13 @@
 # ==============================================================================
 # 模块归属: 测试与工程化工具层 (Dev Harness · 快照测试工程模式)
 # 文件路径: res://dev_harness/snapshot_mode/snapshot_capture_tool.gd
-# 架构定位: Runtime State Freezer / Snapshot Serializer
-# 跨域依赖: 上游: 测试用例 / 开发者指令 | 下游: DAL, TestSnapshotBundleDTO
-# 职责说明: 提供运行时全域内存状态现场一键冻结与抓取，序列化为持久化测试快照
-# 设计依据: 业务域第一性原理 / 快照测试工程化规范
+# 架构定位: Runtime Snapshot Extractor & Serializer
+# 依赖与触发: 触发方: 测试用例 / 开发者指令 | 上游: GameBootstrap, DAL | 下游: TestSnapshotBundleDTO, JSON
+# 职责说明: 提供运行时全域内存状态抓取能力，封装为标准化 DTO 并支持 JSON 文件导出与导入。
+# 退出语义与设计依据: 导出返回布尔值，导入失败返回 null | 设计依据: 业务域第一性原理与快照测试规范
 # ==============================================================================
+
+## SnapshotCaptureTool：运行时权威状态抓取与 JSON 导出工具
 class_name SnapshotCaptureTool
 extends RefCounted
 

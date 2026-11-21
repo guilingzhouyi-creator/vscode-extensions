@@ -11,15 +11,18 @@
 class_name GameBootstrap
 extends RefCounted
 
+## 若指定遥测对象池尚未登记，则初始化管理器并注册该对象池
 static func _ensure_telemetry_pool(pool_name: String, factory: Callable) -> void:
 	ObjectPoolManager.initialize()
 	if ObjectPoolManager.get_pool(pool_name) == null:
 		ObjectPoolManager.register_pool(pool_name, factory)
 
+## 从指定名称的遥测对象池借出实例（池未注册时返回 null）
 static func _acquire_telemetry_pool(pool_name: String) -> RefCounted:
 	var pool := ObjectPoolManager.get_pool(pool_name)
 	return pool.acquire() if pool != null else null
 
+## 将遥测对象实例归还至指定名称的对象池
 static func _release_telemetry_pool(pool_name: String, pooled_object: RefCounted) -> void:
 	var pool := ObjectPoolManager.get_pool(pool_name)
 	if pool != null:
@@ -182,7 +185,7 @@ static func ground_loot_listener() -> GroundLootEventListener:
 	return _ground_loot_listener
 
 ## 访问装配后的品质登记注册表单例（懒装配 + 幂等，装配失败不阻断）。
-## ItemInstanceFactory 发放热路径经此取单例，杜绝「每实例 new()+reload_configuration()」
+## ItemInstanceFactory 发放热路径经此取单例，避免「每实例 new()+reload_configuration()」
 ## 整表重建（原 item_instance_factory.gd 反模式）；就绪失败返回 null 由调用方安全回退。
 static func quality_tier_registry() -> QualityTierRegistry:
 	if _quality_registry != null:
@@ -281,6 +284,7 @@ static func teardown() -> Dictionary:
 		"teared_down_subsystems": teared_down
 	}
 
+## 按生命周期拆卸键名释放或重置单个后端子系统及其对象池绑定
 static func _teardown_single_subsystem(subsystem_key: String) -> void:
 	match subsystem_key:
 		"world_session_runtime":
@@ -329,6 +333,7 @@ static func _run_prologue_cutscene_hook(cutscene_id: String, is_skip_requested: 
 		"is_placeholder": bool(play_result.get("is_placeholder", false))
 	}
 
+# facade: 引导层门面封装 CutsceneHookRegistry 清理（遵守领域不直引基础设施媒体注册表隔离）
 ## 清空过场 Hook 的单档已播记录（由 Tier3ContentOverrideLoader.revert_all_overrides 与生命周期退回调用）
 static func clear_cutscene_viewed_records() -> void:
 	CutsceneHookRegistry.get_instance().clear_viewed_records()

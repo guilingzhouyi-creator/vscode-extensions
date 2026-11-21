@@ -7,7 +7,7 @@
 # 退出语义与设计依据: 性能治理与基准审计架构
 # ==============================================================================
 
-## TelemetryAggregate：Telemetry Probe / Metric Collector
+## TelemetryAggregate：结构化日志单向遥测滑动窗口聚合器
 class_name TelemetryAggregate extends RefCounted
 
 # ==============================================================================
@@ -60,7 +60,6 @@ static var _window_seconds: int = LogConstants.DEFAULT_TELEMETRY_WINDOW_SEC
 static var _is_enabled: bool = true
 static var _cached_version: int = -2
 
-## 测试复位：清空全部槽位并恢复默认配置（避免跨用例状态残留）
 static var _last_slot_domain: String = ""
 static var _last_slot_category: String = ""
 static var _last_slot: SlotMetric = null

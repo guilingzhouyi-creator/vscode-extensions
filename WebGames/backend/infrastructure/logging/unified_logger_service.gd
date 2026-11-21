@@ -7,7 +7,7 @@
 # 退出语义与设计依据: 统一结构化日志规范 / 性能基准审计
 # ==============================================================================
 
-## UnifiedLoggerService：Log Collector & Stream Processor
+## UnifiedLoggerService：全域统一结构化日志与模板渲染服务
 class_name UnifiedLoggerService extends RefCounted
 
 # ==============================================================================
@@ -164,7 +164,6 @@ func _dispatch_record(log_record: LogRecord) -> void:
 	if _ring_buffer != null and _ring_buffer.has_method("push_record"):
 		_ring_buffer.call("push_record", structured_record.to_dto())
 	else:
-		# 收敛：委托至 EventBusCore 统一广播中枢（签发单调 sequence 并扇出至 LogRingBuffer、LogFileExporter 与 TelemetryAggregate）
 		if _is_console_muted:
 			structured_record.context[LogConstants.KEY_MUTE_CONSOLE] = true
 		var event_bus := EventBusCore.get_instance()
@@ -196,6 +195,7 @@ func _dispatch_record(log_record: LogRecord) -> void:
 		else:
 			print_rich(formatted_line)
 
+## 将内部 LogRecord 转换为已脱敏的 StructuredLogRecord 供总线与磁盘链路消费
 func _to_structured_record(log_record: LogRecord) -> StructuredLogRecord:
 	var structured_record := StructuredLogRecord.new()
 	structured_record.level = _map_severity_to_level(log_record.severity)
@@ -208,6 +208,7 @@ func _to_structured_record(log_record: LogRecord) -> StructuredLogRecord:
 	RedactionRule.apply_to_record(structured_record, log_record.context)
 	return structured_record
 
+## 将 Severity 枚举值映射为小写标准日志级别键名
 func _map_severity_to_level(severity_level: Severity) -> String:
 	match severity_level:
 		Severity.TRACE: return LogConstants.LEVEL_DEBUG
@@ -218,6 +219,7 @@ func _map_severity_to_level(severity_level: Severity) -> String:
 		Severity.CRITICAL: return LogConstants.LEVEL_ERROR
 		_: return LogConstants.LEVEL_INFO
 
+## 将 Severity 枚举值映射为大写控制台展示级别标签
 func _get_severity_name(severity_level: Severity) -> String:
 	match severity_level:
 		Severity.TRACE: return LogConstants.LEVEL_TRACE

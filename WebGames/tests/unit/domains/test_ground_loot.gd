@@ -1,12 +1,16 @@
 # ==============================================================================
-# 卡拉尔世界引擎 (Kalar World Engine) - Vol 33 地面掉落物系统单元测试
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_ground_loot.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 卡拉尔世界引擎 (Kalar World Engine) - Vol 33 地面掉落物系统单元测试
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_ground_loot 测试契约
 # ==============================================================================
+## TestGroundLootDomain：卡拉尔世界引擎 (Kalar World Engine) - Vol 33 地面掉落物系统单元测试
 class_name TestGroundLootDomain
 extends RefCounted
 
 static func _test_pickup_add_item_and_statistics() -> Dictionary:
-	# 地面掉落验收（TC-GAP-S2-01~03 / TC-FINAL-LOOT-01/02）
 	var canonical := "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
 	var item := ItemEntity.new()
 	item.template_id = canonical
@@ -29,7 +33,6 @@ static func _test_pickup_add_item_and_statistics() -> Dictionary:
 	if res.success and stats.found:
 		stats_ok = int(stats.stats["current_quantity"]) == 1 and int(stats.stats["total_gained"]) == 1
 
-	# 不传 library 向后兼容（TC-GAP-S2-03）：拾取仍成功且不崩溃
 	var item2 := ItemEntity.new()
 	item2.template_id = canonical
 	item2.mass_kg = 2.0
@@ -41,7 +44,6 @@ static func _test_pickup_add_item_and_statistics() -> Dictionary:
 	return {"test": "TC-GL-01: 拾取 add_item 对齐 + 统计台账接入（含可选 library 缺省路径）", "passed": passed}
 
 static func _test_ground_loot_event_listener() -> Dictionary:
-	# 掉落表生成验收（TC-GAP-S3-05/06 + TC-FINAL-DROP-01~04）
 	var catalog := ItemLoaderPipeline.build_catalog_from_config()
 	var listener := GroundLootEventListener.new(catalog)
 	var valid_id := "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
@@ -70,6 +72,7 @@ static func _test_ground_loot_event_listener() -> Dictionary:
 	var passed = ok_declared and cleaned and linked
 	return {"test": "TC-GAP-S3-05/06+TC-FINAL-DROP-01~04: 掉落声明监听生成/无效跳过/衰变清理/拾取联动", "passed": passed}
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

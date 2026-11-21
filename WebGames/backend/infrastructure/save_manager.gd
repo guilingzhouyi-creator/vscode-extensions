@@ -37,6 +37,7 @@ static var _cached_orphan_cleanup: bool = true
 static var _initialized_save_dirs: Dictionary = {}
 static var _save_mutation_sequence: int = 0
 
+## 按配置重载版本同步持久化目录、后缀、版本门禁与原子写策略缓存
 static func _sync_persistence_config() -> void:
 	var current_version: int = GameConfig.config_reload_version()
 	if _cached_config_version == current_version:
@@ -67,13 +68,14 @@ static func ensure_save_directory() -> void:
 	_cleanup_orphan_tmp_files(_cached_save_directory)
 	_initialized_save_dirs[_cached_save_directory] = true
 
+## 仅在当前存档目录尚未初始化时执行目录创建与孤儿临时文件清理
 static func _ensure_save_directory_once() -> void:
 	_sync_persistence_config()
 	if _initialized_save_dirs.has(_cached_save_directory):
 		return
 	ensure_save_directory()
 
-## 孤儿临时文件清理（存档韧性契约）：原子写在 rename 前被中断会遗留 *{tmp_suffix}
+## 孤儿临时文件清理（存档韧性契约）：原子写在 rename 前被中断会残留 *{tmp_suffix}
 ## 文件，既不参与校验也不被任何流程回收，长期累积占用存档目录。启动/写档入口按配置清理并留痕。
 static func _cleanup_orphan_tmp_files(save_directory: String) -> void:
 	_sync_persistence_config()
@@ -199,7 +201,6 @@ static func load_game(save_name: String) -> Dictionary:
 	if not CryptoIntegrityLib.constant_time_equals(calculated_hash, recorded_hash):
 		return _fail_or_recover("load", "CHECKSUM_MISMATCH", _msg("checksum_mismatch"), save_name, {"recorded": recorded_hash, "calculated": calculated_hash})
 
-	# 从已被校验的字节序列反序列化，杜绝 data / data_json 不一致
 	var payload_json_parser := JSON.new()
 	if payload_json_parser.parse(raw_data_json) != OK:
 		return _fail_or_recover("load", "JSON_PARSE_FAIL", _msg("json_parse_fail", {"line": payload_json_parser.get_error_line(), "error": payload_json_parser.get_error_message()}), save_name)
@@ -286,9 +287,11 @@ static func _fail(stage: String, error_code: String, error_text: String) -> Dict
 ## ③ 恢复或重读任一不成功，一律回退原始失败结果，绝不美化失败语义。
 static var _is_recovering: bool = false
 
+## 读取持久化配置判断是否允许正档损坏时自动从 .bak 备份恢复
 static func _auto_restore_enabled() -> bool:
 	return GameConfig.get_bool("infrastructure.persistence", "recovery/auto_restore_enabled", true)
 
+## 正档损坏类读取失败的受控恢复入口：在单层重入守卫下尝试由 .bak 恢复并重读一次
 static func _fail_or_recover(
 	stage: String,
 	error_code: String,

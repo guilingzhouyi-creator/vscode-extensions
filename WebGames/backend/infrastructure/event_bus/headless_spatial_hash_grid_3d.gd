@@ -8,7 +8,7 @@
 # 退出语义与设计依据: 事件总线空间裁剪解耦规范 / 前后端通信隔离契约
 # ==============================================================================
 
-## HeadlessSpatialHashGrid3D：Event Broker / Decoupling Foundation
+## HeadlessSpatialHashGrid3D：无头三维空间哈希格网
 class_name HeadlessSpatialHashGrid3D
 extends RefCounted
 
@@ -40,9 +40,11 @@ func _init(cell_size: float = DEFAULT_CELL_SIZE, max_dispatch_radius: float = DE
 	_cell_size = maxf(MIN_SPATIAL_VALUE, cell_size)
 	_max_dispatch_radius = maxf(MIN_SPATIAL_VALUE, max_dispatch_radius)
 
+## 将离散三维格网索引散列为单整型哈希桶键
 func _hash_cell_indices(cell_x: int, cell_y: int, cell_z: int) -> int:
 	return (cell_x * HASH_PRIME_X) ^ (cell_y * HASH_PRIME_Y) ^ (cell_z * HASH_PRIME_Z)
 
+## 计算中心点偏移后的三维空间格网边界索引
 func _compute_cell_bound(center: Vector3, signed_offset: float) -> Vector3i:
 	return Vector3i(
 		int(floor((center.x + signed_offset) / _cell_size)),
@@ -50,6 +52,7 @@ func _compute_cell_bound(center: Vector3, signed_offset: float) -> Vector3i:
 		int(floor((center.z + signed_offset) / _cell_size))
 	)
 
+## 从池中借出并清空空闲单元格令牌数组
 func _acquire_cell_bucket() -> Array[int]:
 	if _free_cell_buckets.is_empty():
 		var created: Array[int] = []
@@ -58,6 +61,7 @@ func _acquire_cell_bucket() -> Array[int]:
 	bucket.clear()
 	return bucket
 
+## 沿 Z 轴区间把监听器令牌登记到对应格网桶
 func _insert_token_z_column(cell_x: int, cell_y: int, z_bounds: Vector2i, token_id: int) -> void:
 	for cell_z in range(z_bounds.x, z_bounds.y + 1):
 		var cell_hash: int = _hash_cell_indices(cell_x, cell_y, cell_z)
@@ -65,6 +69,7 @@ func _insert_token_z_column(cell_x: int, cell_y: int, z_bounds: Vector2i, token_
 			_grid[cell_hash] = _acquire_cell_bucket()
 		(_grid[cell_hash] as Array[int]).append(token_id)
 
+## 沿 Y 轴区间展开并填充单个 X 切片内的所有 Z 柱格网桶
 func _insert_token_y_column(cell_x: int, min_cell: Vector3i, max_cell: Vector3i, token_id: int) -> void:
 	var z_bounds := Vector2i(min_cell.z, max_cell.z)
 	for cell_y in range(min_cell.y, max_cell.y + 1):
@@ -97,6 +102,7 @@ func update_listener_position(token_id: int, new_center: Vector3, radius: float,
 	unregister_listener(token_id)
 	register_listener(token_id, new_center, radius, callback)
 
+## 从单个格网桶移除令牌，桶空则擦除并回收到空闲数组池
 func _remove_token_from_cell(cell_hash: int, token_id: int) -> void:
 	if not _grid.has(cell_hash):
 		return
@@ -109,15 +115,18 @@ func _remove_token_from_cell(cell_hash: int, token_id: int) -> void:
 		if _free_cell_buckets.size() < MAX_POOLED_CELL_BUCKETS:
 			_free_cell_buckets.append(cell_tokens)
 
+## 从指定 (x, y) 的 Z 轴区间格网桶中批量移除令牌
 func _remove_token_z_column(cell_x: int, cell_y: int, z_bounds: Vector2i, token_id: int) -> void:
 	for cell_z in range(z_bounds.x, z_bounds.y + 1):
 		_remove_token_from_cell(_hash_cell_indices(cell_x, cell_y, cell_z), token_id)
 
+## 从指定 X 切片覆盖的 Y-Z 区域格网桶中移除令牌
 func _remove_token_y_column(cell_x: int, min_cell: Vector3i, max_cell: Vector3i, token_id: int) -> void:
 	var z_bounds := Vector2i(min_cell.z, max_cell.z)
 	for cell_y in range(min_cell.y, max_cell.y + 1):
 		_remove_token_z_column(cell_x, cell_y, z_bounds, token_id)
 
+## 以 swap-and-pop 方式从 SoA 稠密数组中 O(1) 删除指定槽位
 func _swap_remove_dense_slot(dense_index: int, token_id: int) -> void:
 	var last_index: int = _dense_tokens.size() - 1
 	if dense_index != last_index:
@@ -146,6 +155,7 @@ func unregister_listener(token_id: int) -> void:
 	for cell_x in range(min_cell.x, max_cell.x + 1):
 		_remove_token_y_column(cell_x, min_cell, max_cell, token_id)
 
+## 小基数快路径：线性遍历稠密 SoA 数组收集距离命中目标与失效令牌
 func _collect_linear_targets(
 	origin: Vector3,
 	query_radius: float,
@@ -162,6 +172,7 @@ func _collect_linear_targets(
 			else:
 				dead_tokens.append(_dense_tokens[dense_index])
 
+## 扫描单个格网桶内的监听器令牌，去重并按欧氏距离平方筛选命中目标
 func _collect_cell_targets(
 	cell_hash: int,
 	origin: Vector3,
@@ -190,6 +201,7 @@ func _collect_cell_targets(
 		if origin.distance_squared_to(_dense_positions[dense_index]) <= combined_radius * combined_radius:
 			targets.append(callback)
 
+## 遍历查询包围盒覆盖的全部空间格网桶并收集命中目标
 func _collect_grid_box_targets(
 	origin: Vector3,
 	query_radius: float,
@@ -211,6 +223,7 @@ func _collect_grid_box_targets(
 					dead_tokens
 				)
 
+## 逐一调用已筛选的空间目标回调并返回实际触发数量
 func _invoke_spatial_targets(targets: Array, packet: EventPacket) -> int:
 	var dispatched: int = 0
 	for raw_callback in targets:
@@ -220,7 +233,7 @@ func _invoke_spatial_targets(targets: Array, packet: EventPacket) -> int:
 			dispatched += 1
 	return dispatched
 
-## 空间事件派发：小基数连续数组直扫 / 大基数单元格粗裁剪 → 欧氏距离平方精确过滤（Inv-EB2-2）→ token_id 去重与死亡自愈
+## 空间事件派发：小基数连续数组直扫 / 大基数单元格粗裁剪 → 欧氏距离平方精确过滤（Inv-EB2-2）→ token_id 去重与失效监听器清理
 func dispatch_spatial(spatial_position: Vector3, radius: float, packet: EventPacket) -> int:
 	if _dense_tokens.is_empty():
 		return 0
@@ -247,7 +260,6 @@ func dispatch_spatial(spatial_position: Vector3, radius: float, packet: EventPac
 	# 派发快照已在独立 targets 中，回调内增删订阅不影响本轮遍历（Inv-EB2-7 契约对齐）
 	var dispatched: int = _invoke_spatial_targets(targets, packet)
 
-	# 死亡监听器惰性自愈剔除（防幽灵残留与内存泄漏）
 	if not dead_tokens.is_empty():
 		for dead_id in dead_tokens:
 			unregister_listener(dead_id)

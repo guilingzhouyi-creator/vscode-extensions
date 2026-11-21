@@ -143,6 +143,7 @@ func request_load(resource_path: String, priority: int = 1, on_loaded: Callable 
 
 	return _create_and_dispatch_task(canonical_path, priority, on_loaded)
 
+## 若资源已在 LRU 缓存就绪，刷新热点顺序并立即同步回调返回 true
 func _try_serve_cached(path: String, on_loaded: Callable) -> bool:
 	if not _lru_cache.has(path):
 		return false
@@ -151,6 +152,7 @@ func _try_serve_cached(path: String, on_loaded: Callable) -> bool:
 	_invoke_callback(on_loaded, cached_resource)
 	return true
 
+## 若同路径加载任务仍在进行中，串联新回调并返回已有 task_id 复用任务
 func _try_merge_existing(path: String, on_loaded: Callable) -> int:
 	if not _path_to_task_id.has(path):
 		return -1
@@ -168,6 +170,7 @@ func _try_merge_existing(path: String, on_loaded: Callable) -> int:
 			on_loaded.call(loaded_resource)
 	return existing_id
 
+## 创建新异步装载任务并按确定性模式、外部二进制 MOD 资产或线程加载器分派执行
 func _create_and_dispatch_task(path: String, priority: int, on_loaded: Callable) -> int:
 	_task_counter += 1
 	var task_id: int = _task_counter
@@ -208,6 +211,7 @@ func _create_and_dispatch_task(path: String, priority: int, on_loaded: Callable)
 
 	return task_id
 
+## 判断路径是否为需经字节流解码的外部或 .kmod 图片资源
 func _is_external_binary_image_path(path: String) -> bool:
 	var lower := path.to_lower()
 	var is_image := lower.ends_with(".png") or lower.ends_with(".webp") or lower.ends_with(".jpg") or lower.ends_with(".jpeg") or lower.ends_with(".bmp") or lower.ends_with(".tga")
@@ -215,6 +219,7 @@ func _is_external_binary_image_path(path: String) -> bool:
 		return false
 	return path.contains(".kmod!/") or path.begins_with("user://") or not ResourceLoader.exists(path)
 
+## 判断路径是否为需经字节流解码的外部或 .kmod 音频资源（OGG/WAV）
 func _is_external_binary_audio_path(path: String) -> bool:
 	var lower := path.to_lower()
 	var is_audio := lower.ends_with(".ogg") or lower.ends_with(".wav")
@@ -222,6 +227,7 @@ func _is_external_binary_audio_path(path: String) -> bool:
 		return false
 	return path.contains(".kmod!/") or path.begins_with("user://") or not ResourceLoader.exists(path)
 
+## 判断外部 MOD 或 user:// 路径扩展名是否超出支持的资源格式白名单
 func _is_external_unsupported_mod_path(path: String) -> bool:
 	if path.contains(".kmod!/"):
 		return true
@@ -230,6 +236,7 @@ func _is_external_unsupported_mod_path(path: String) -> bool:
 	var file_extension := path.get_extension().to_lower()
 	return not (file_extension in ["tres", "res", "tscn", "scn", "ogv"])
 
+## 从 MOD 字节流解码外部图片并生成 ImageTexture 触发完成回调
 func _load_external_image_from_bytes(task: AsyncMediaTask, path: String, on_loaded: Callable) -> void:
 	var raw_bytes := AssetPathResolverClass.read_mod_asset_bytes(path)
 	if raw_bytes.is_empty():
@@ -254,6 +261,7 @@ func _load_external_image_from_bytes(task: AsyncMediaTask, path: String, on_load
 	var texture := ImageTexture.create_from_image(image)
 	_mark_task_succeeded(task, path, texture, on_loaded)
 
+## 从 MOD 字节流解码外部 OGG/WAV 音频流并触发完成回调
 func _load_external_audio_from_bytes(task: AsyncMediaTask, path: String, on_loaded: Callable) -> void:
 	var raw_bytes := AssetPathResolverClass.read_mod_asset_bytes(path)
 	if raw_bytes.is_empty():
@@ -270,6 +278,7 @@ func _load_external_audio_from_bytes(task: AsyncMediaTask, path: String, on_load
 		return
 	_mark_task_succeeded(task, path, audio_stream, on_loaded)
 
+## 解析 RIFF/WAVE 字节头并构造 AudioStreamWAV 实例
 func _decode_wav_audio_stream(raw_bytes: PackedByteArray) -> AudioStreamWAV:
 	if raw_bytes.size() < 44:
 		return null
@@ -292,6 +301,7 @@ func _decode_wav_audio_stream(raw_bytes: PackedByteArray) -> AudioStreamWAV:
 	stream.data = converted
 	return stream
 
+## 扫描 WAV RIFF 块，提取 PCM fmt 参数与音频数据切片
 func _parse_wav_chunks(raw_bytes: PackedByteArray) -> Dictionary:
 	var offset: int = 12
 	var total_size: int = raw_bytes.size()
@@ -325,6 +335,7 @@ func _parse_wav_chunks(raw_bytes: PackedByteArray) -> Dictionary:
 		"data": pcm_data
 	}
 
+## 将 WAV 原始 PCM 字节转换为 Godot AudioStreamWAV 所需有符号格式
 func _convert_wav_pcm_bytes(pcm_data: PackedByteArray, bits_per_sample: int) -> PackedByteArray:
 	if pcm_data.is_empty():
 		return PackedByteArray()
@@ -338,9 +349,11 @@ func _convert_wav_pcm_bytes(pcm_data: PackedByteArray, bits_per_sample: int) -> 
 		signed_bytes[sample_index] = (pcm_data[sample_index] - 128) & 0xFF
 	return signed_bytes
 
+## 无头确定性模式下立即以占位 Resource 完成加载任务
 func _complete_deterministic(task: AsyncMediaTask, path: String, on_loaded: Callable) -> void:
 	_mark_task_succeeded(task, path, Resource.new(), on_loaded)
 
+## 将任务标记为已加载，写入 LRU 缓存并触发完成回调
 func _mark_task_succeeded(
 	task: AsyncMediaTask,
 	path: String,
@@ -361,6 +374,7 @@ func _mark_task_succeeded(
 	_cache_loaded_resource(path, loaded_resource)
 	_invoke_callback(on_loaded, loaded_resource)
 
+## 将任务标记为失败，记录错误码并 emit load_failed 信号
 func _fail_media_load(
 	task: AsyncMediaTask,
 	path: String,
@@ -381,6 +395,7 @@ func _fail_media_load(
 	load_failed.emit(task.task_id, path, failure_code)
 	_invoke_callback(on_loaded, null)
 
+## 安全触发资源加载完成回调（校验 Callable 有效性）
 func _invoke_callback(callback: Callable, loaded_resource: Resource) -> void:
 	if callback.is_valid():
 		callback.call(loaded_resource)
@@ -448,6 +463,7 @@ func get_loaded_resource(resource_path: String) -> Resource:
 # 四、定容 LRU 缓存淘汰
 # ==============================================================================
 
+## 写入 LRU 缓存并触发超容淘汰
 func _cache_loaded_resource(path: String, loaded_resource: Resource) -> void:
 	if loaded_resource == null:
 		return
@@ -455,10 +471,12 @@ func _cache_loaded_resource(path: String, loaded_resource: Resource) -> void:
 	_touch_lru(path)
 	_trim_lru_cache()
 
+## 将资源路径移至 LRU 访问队列尾部（标记为最近使用）
 func _touch_lru(path: String) -> void:
 	_lru_keys.erase(path)
 	_lru_keys.append(path)
 
+## 按 _max_cache_capacity 上限从 LRU 队列头部逐出最久未使用的媒体资源
 func _trim_lru_cache() -> void:
 	while _lru_keys.size() > _max_cache_capacity:
 		var oldest_path: String = _lru_keys.pop_front()

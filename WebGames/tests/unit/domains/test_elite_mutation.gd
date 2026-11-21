@@ -1,15 +1,18 @@
 # ==============================================================================
-# 单元测试：领域 22 精英变异与地牢狂暴 (Elite Mutation Tests)
+# 模块归属: 测试体系 (Tests · Backend Domain Unit Tests)
 # 文件路径: res://tests/unit/domains/test_elite_mutation.gd
+# 架构定位: Backend Domain Unit Test Suite
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/domains/ | 下游: tests/reports/
+# 职责说明: 单元测试：领域 22 精英变异与地牢狂暴 (Elite Mutation Tests)
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_elite_mutation 测试契约
 # ==============================================================================
+## TestEliteMutationDomain：单元测试：领域 22 精英变异与地牢狂暴 (Elite Mutation Tests)
 class_name TestEliteMutationDomain extends RefCounted
 
 static func test_backend_affix_roll() -> Dictionary:
-	# 算法主权（TC-GAP-S2-04/05 + TC-FINAL-AFFIX-01/03）
 	var first = GenericAffixSolver.roll_random_affixes(3, 2, DeterministicRNG.from_seed(20260902))
 	var second = GenericAffixSolver.roll_random_affixes(3, 2, DeterministicRNG.from_seed(20260902))
 	var det_ok := first.size() == 2 and second.size() == 2 and first == second
-	# 无 tier_99 池 → 回退 global 池且非空（TC-GAP-S2-05）
 	var fallback = GenericAffixSolver.roll_random_affixes(99, 2, DeterministicRNG.from_seed(1))
 	var fallback_ok := fallback.size() == 2
 	# count 超池容量 → 截断为池大小，不崩溃
@@ -35,6 +38,7 @@ static func test_pick_weighted_zero_safe() -> Dictionary:
 	var passed := only_b and degrade_ok and empty_ok
 	return {"test": "TC-EM-04: pick_weighted 零权重排除/退化/空池安全", "passed": passed}
 
+## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var had_overlay := GameConfig.has_active_mod_overlay()
 	if not had_overlay:

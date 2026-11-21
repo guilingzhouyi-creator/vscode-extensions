@@ -5,7 +5,7 @@
 # 依赖与触发: 上游: GameConfig, AuxiliaryWorkerPool | 下游: FileAccess, StreamPeerBuffer | 配置: 无 | 信号: 无
 # 职责说明: 高性能流式解析 .kdat 高纯度紧凑二进制流；
 #           负责魔数拦截、CRC32 完整性校验、DEFLATE 解压、字符串驻留池还原与 TLV 装配；
-#           支持单表极速读取与全库单包融合模式 (Monolithic Bundle) 的 TOC 索引解析。
+#           支持单表快速读取与全库单包融合模式 (Monolithic Bundle) 的 TOC 索引解析。
 # 退出语义与设计依据: 生产级二进制容器规约 (Inv-KDAT-MAGIC-PARITY-1 / Inv-ZERO-HEAP-DECODE-2)
 # ==============================================================================
 
