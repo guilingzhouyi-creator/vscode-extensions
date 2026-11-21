@@ -362,7 +362,7 @@ fn split_into_hunks<'a>(aligned: &[AlignedLine<'a>], context: usize) -> Vec<Patc
             hunks.push(build_hunk(
                 aligned,
                 first.0.saturating_sub(context),
-                last.1 + context,
+                last.1.saturating_add(context),
             ));
             first = run;
         }
@@ -371,14 +371,16 @@ fn split_into_hunks<'a>(aligned: &[AlignedLine<'a>], context: usize) -> Vec<Patc
     hunks.push(build_hunk(
         aligned,
         first.0.saturating_sub(context),
-        last.1 + context,
+        last.1.saturating_add(context),
     ));
     hunks
 }
 
 /// Builds one hunk from `start..=end` of the aligned stream.
 fn build_hunk<'a>(aligned: &[AlignedLine<'a>], start: usize, end: usize) -> PatchHunkRef<'a> {
-    let end = end.min(aligned.len().saturating_sub(1));
+    let max_idx = aligned.len().saturating_sub(1);
+    let start = start.min(max_idx);
+    let end = end.min(max_idx).max(start);
     let slice = &aligned[start..=end];
     let first = &slice[0];
     let old_count = slice
@@ -536,5 +538,18 @@ mod tests {
                 PatchLineRef::Addition("new_diff"),
             ]
         );
+    }
+
+    #[test]
+    fn huge_hunk_context_saturates_without_overflow_panic() {
+        let patch = PatchGenerator::generate_patch_ref_with_context(
+            "f.txt",
+            "a\nb\n",
+            "a\nc\n",
+            usize::MAX,
+        );
+        assert_eq!(patch.hunks.len(), 1);
+        assert_eq!(patch.hunks[0].old_count, 2);
+        assert_eq!(patch.hunks[0].new_count, 2);
     }
 }

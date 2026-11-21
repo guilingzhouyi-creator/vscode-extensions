@@ -309,9 +309,17 @@ impl EliasFano {
         }
 
         let low_bit_width = bytes[6];
-        let count = u64::from_be_bytes([
+        if low_bit_width > 64 {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFano invalid low_bit_width {low_bit_width} (must be <= 64)"
+            )));
+        }
+        let count_u64 = u64::from_be_bytes([
             bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-        ]) as usize;
+        ]);
+        let count = usize::try_from(count_u64).map_err(|_| {
+            FractalError::ObjectCodec("EliasFano element count overflows usize".into())
+        })?;
         let universe = u64::from_be_bytes([
             bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
         ]);
@@ -322,8 +330,24 @@ impl EliasFano {
         let inventory_len =
             u32::from_be_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]) as usize;
 
-        let expected_payload = (low_words_len + high_words_len + inventory_len) * 8;
-        if trailer_start - 36 < expected_payload {
+        let required_low_bits = count
+            .checked_mul(usize::from(low_bit_width))
+            .ok_or_else(|| FractalError::ObjectCodec("EliasFano low-bit span overflow".into()))?;
+        let required_low_words = required_low_bits.div_ceil(64);
+        if low_words_len < required_low_words {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFano low_words_len {low_words_len} is smaller than required {required_low_words}"
+            )));
+        }
+
+        let total_words = low_words_len
+            .checked_add(high_words_len)
+            .and_then(|sum| sum.checked_add(inventory_len))
+            .ok_or_else(|| FractalError::ObjectCodec("EliasFano word count overflow".into()))?;
+        let expected_payload = total_words
+            .checked_mul(8)
+            .ok_or_else(|| FractalError::ObjectCodec("EliasFano payload size overflow".into()))?;
+        if trailer_start.saturating_sub(36) < expected_payload {
             return Err(FractalError::ObjectCodec(
                 "EliasFano payload truncated".into(),
             ));
@@ -334,8 +358,11 @@ impl EliasFano {
         let high_words = read_le_u64_vec(bytes, &mut cursor, high_words_len);
         let high_inventory = read_le_u64_vec(bytes, &mut cursor, inventory_len)
             .into_iter()
-            .map(|word| word as usize)
-            .collect();
+            .map(usize::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                FractalError::ObjectCodec("EliasFano inventory offset overflows usize".into())
+            })?;
 
         let (rank_before_word, fine_inventory) = Self::derive_rank_index(&high_words);
         Ok(Self {
@@ -358,7 +385,9 @@ impl EliasFano {
             return 0;
         }
 
-        let bit_offset = index * width;
+        let Some(bit_offset) = index.checked_mul(width) else {
+            return 0;
+        };
         let word_idx = bit_offset >> 6;
         let bit_in_word = bit_offset & 63;
 
@@ -491,22 +520,25 @@ pub struct EliasFanoBuilder {
 impl EliasFanoBuilder {
     /// Initializes builder allocating estimated word capacities.
     pub fn new(count: usize, universe: u64, low_bit_width: u8) -> Self {
-        let total_low_bits = count * low_bit_width as usize;
+        let clamped_width = low_bit_width.min(64);
+        let total_low_bits = count.saturating_mul(clamped_width as usize);
         let low_words_cap = total_low_bits.div_ceil(64);
 
-        let max_high_bucket = if low_bit_width >= 64 {
+        let max_high_bucket = if clamped_width >= 64 {
             0
         } else {
-            universe >> low_bit_width
+            universe >> clamped_width
         };
-        let total_high_bits = count + max_high_bucket as usize + 1;
+        let total_high_bits = count
+            .saturating_add(max_high_bucket as usize)
+            .saturating_add(1);
         let high_words_cap = total_high_bits.div_ceil(64);
         let inv_cap = count.div_ceil(INVENTORY_INTERVAL);
 
         Self {
             count,
             universe,
-            low_bit_width,
+            low_bit_width: clamped_width,
             low_words: vec![0u64; low_words_cap.max(1)],
             high_words: vec![0u64; high_words_cap.max(1)],
             high_inventory: Vec::with_capacity(inv_cap.max(1)),
@@ -746,5 +778,19 @@ mod tests {
         let mut corrupted = bytes.clone();
         corrupted[10] ^= 0x55;
         assert!(EliasFano::from_bytes(&corrupted).is_err());
+    }
+
+    #[test]
+    fn test_elias_fano_rejects_invalid_low_bit_width() {
+        let original = EliasFano::from_slice(&[1, 2, 3]).expect("from_slice");
+        let mut bytes = original.to_bytes();
+        bytes[6] = 65; // > 64 is invalid
+        let payload_end = bytes.len() - 20;
+        let mut hasher = Sha1::new();
+        hasher.update(&bytes[..payload_end]);
+        let checksum: [u8; 20] = hasher.finalize().into();
+        bytes[payload_end..].copy_from_slice(&checksum);
+
+        assert!(EliasFano::from_bytes(&bytes).is_err());
     }
 }
