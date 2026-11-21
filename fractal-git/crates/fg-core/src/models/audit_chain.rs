@@ -158,17 +158,8 @@ impl AuditRecord {
     /// Creates an unsigned audit record instance from a structured parameter object.
     #[must_use]
     pub fn new_unsigned(params: UnsignedAuditRecordParams) -> Self {
-        let rev_bounded = if params.rev.len() > 8 {
-            params.rev[..8].to_string()
-        } else {
-            params.rev
-        };
-
-        let prev_bounded = if params.prev.len() > HASH_FINGERPRINT_LEN {
-            params.prev[..HASH_FINGERPRINT_LEN].to_string()
-        } else {
-            params.prev
-        };
+        let rev_bounded: String = params.rev.chars().take(HASH_FINGERPRINT_LEN).collect();
+        let prev_bounded: String = params.prev.chars().take(HASH_FINGERPRINT_LEN).collect();
 
         Self {
             t: params.t,
@@ -343,15 +334,13 @@ impl AuditHashChain {
         }
     }
 
-    /// Appends a new signed record into the chain, enforcing hash link and monotonic clock invariants.
+    /// Appends a new signed record into the chain, enforcing hash link, monotonic clock,
+    /// and cryptographic signature invariants.
     ///
     /// # Errors
-    /// Returns [`FractalError::AuditIntegrityViolation`] if chaining or clock invariants are broken.
-    pub fn append(
-        &mut self,
-        mut record: AuditRecord,
-        secret: &AuthoritySecret,
-    ) -> FractalResult<()> {
+    /// Returns [`FractalError::AuditIntegrityViolation`] if chaining, clock, or signature
+    /// invariants are broken.
+    pub fn append(&mut self, record: AuditRecord, secret: &AuthoritySecret) -> FractalResult<()> {
         let expected_prev = self.next_expected_prev(secret);
         if record.prev != expected_prev {
             return Err(FractalError::AuditIntegrityViolation(format!(
@@ -370,7 +359,10 @@ impl AuditHashChain {
         }
 
         if !record.verify_signature(secret) {
-            record.sign(secret);
+            return Err(FractalError::AuditIntegrityViolation(format!(
+                "invalid signature at rev '{}': HMAC signature verification failed",
+                record.rev
+            )));
         }
 
         self.records.push(record);
@@ -638,5 +630,47 @@ mod tests {
         assert_eq!(merged.records()[0].clk, 1);
         assert_eq!(merged.records()[1].clk, 2);
         assert_eq!(merged.records()[2].clk, 3);
+    }
+
+    #[test]
+    fn append_rejects_unsigned_and_forged_records_without_resigning() {
+        let secret = test_secret();
+        let mut chain = AuditHashChain::new();
+
+        let unsigned = make_test_record(1, "rev00001", GENESIS_PREV_HASH, "agent-a", 0.2, 90.0);
+        let err_unsigned = chain
+            .append(unsigned, &secret)
+            .expect_err("unsigned record must fail closed");
+        assert!(matches!(
+            err_unsigned,
+            FractalError::AuditIntegrityViolation(_)
+        ));
+        assert!(chain.is_empty());
+
+        let mut forged = make_test_record(1, "rev00001", GENESIS_PREV_HASH, "agent-a", 0.2, 90.0);
+        forged.sign(&secret);
+        forged.score.cred = 100.0;
+        let err_forged = chain
+            .append(forged, &secret)
+            .expect_err("forged record must fail closed");
+        assert!(matches!(
+            err_forged,
+            FractalError::AuditIntegrityViolation(_)
+        ));
+        assert!(chain.is_empty());
+    }
+
+    #[test]
+    fn new_unsigned_truncates_multibyte_utf8_safely() {
+        let rec = make_test_record(
+            1,
+            "测试提交版本编号",
+            "前置哈希指纹记录",
+            "agent-a",
+            0.1,
+            85.0,
+        );
+        assert_eq!(rec.rev.chars().count(), HASH_FINGERPRINT_LEN);
+        assert_eq!(rec.prev.chars().count(), HASH_FINGERPRINT_LEN);
     }
 }

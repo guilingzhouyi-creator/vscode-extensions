@@ -37,9 +37,26 @@ const BREACH_TAG: &str = "[AUTHORITY_BREACH]";
 /// A 32-byte HMAC key used to issue and verify human authority tokens.
 ///
 /// The `Debug` implementation is redacted so a secret can never leak through a
-/// `{:?}` diagnostic or a panic message.
-#[derive(Clone, PartialEq, Eq)]
+/// `{:?}` diagnostic or a panic message. Equality uses constant-time comparison
+/// (`ct_eq_bytes`) and `Drop` zeroizes the raw key bytes.
+#[derive(Clone)]
 pub struct AuthoritySecret([u8; MIN_SECRET_BYTES]);
+
+impl PartialEq for AuthoritySecret {
+    fn eq(&self, other: &Self) -> bool {
+        ct_eq_bytes(&self.0, &other.0)
+    }
+}
+
+impl Eq for AuthoritySecret {}
+
+impl Drop for AuthoritySecret {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        core::hint::black_box(&mut self.0);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl std::fmt::Debug for AuthoritySecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -91,28 +108,46 @@ impl AuthoritySecret {
         Ok(Self(key))
     }
 
+    fn parse_secret(candidate: &str) -> FractalResult<Self> {
+        let trimmed = candidate.trim();
+        if trimmed.len() == MIN_SECRET_BYTES * 2 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Self::from_hex(trimmed);
+        }
+        Self::from_bytes(trimmed.as_bytes())
+    }
+
     /// Resolves the secret from an environment value and a config value.
     ///
-    /// Precedence is environment first, then configuration. A missing secret is a
-    /// hard failure (fail-closed): callers may never interpret absence as
-    /// "verification disabled".
+    /// When `config` (`core.authoritysecret`) is configured, an `env` override
+    /// MUST match the repository-pinned secret in constant time; a mismatched or
+    /// malformed `env` value is rejected rather than silently overriding config.
+    /// A missing secret is a hard failure (fail-closed): callers may never
+    /// interpret absence as "verification disabled".
     pub fn from_env_or_config(env: Option<&str>, config: Option<&str>) -> FractalResult<Self> {
-        let candidate = [env, config]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .find(|value| !value.is_empty())
-            .ok_or_else(|| {
-                FractalError::PolicyViolation(format!(
-                    "{BREACH_TAG} no authority secret configured; {AUTHORITY_REMEDIATION}"
-                ))
-            })?;
-        if candidate.len() == MIN_SECRET_BYTES * 2
-            && candidate.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Self::from_hex(candidate);
+        let env_trimmed = env.map(str::trim).filter(|value| !value.is_empty());
+        let cfg_trimmed = config.map(str::trim).filter(|value| !value.is_empty());
+
+        match (env_trimmed, cfg_trimmed) {
+            (None, None) => Err(FractalError::PolicyViolation(format!(
+                "{BREACH_TAG} no authority secret configured; {AUTHORITY_REMEDIATION}"
+            ))),
+            (Some(env_raw), None) => Self::parse_secret(env_raw),
+            (None, Some(cfg_raw)) => Self::parse_secret(cfg_raw),
+            (Some(env_raw), Some(cfg_raw)) => {
+                let cfg_secret = Self::parse_secret(cfg_raw)?;
+                let Ok(env_secret) = Self::parse_secret(env_raw) else {
+                    return Err(FractalError::AuthProofInvalid(format!(
+                        "{BREACH_TAG} {AUTHORITY_SECRET_ENV} does not match repository-pinned core.authoritysecret; {AUTHORITY_REMEDIATION}"
+                    )));
+                };
+                if !ct_eq_bytes(&env_secret.0, &cfg_secret.0) {
+                    return Err(FractalError::AuthProofInvalid(format!(
+                        "{BREACH_TAG} {AUTHORITY_SECRET_ENV} does not match repository-pinned core.authoritysecret; {AUTHORITY_REMEDIATION}"
+                    )));
+                }
+                Ok(cfg_secret)
+            }
         }
-        Self::from_bytes(candidate.as_bytes())
     }
 
     /// Issues a signed token for `subject` valid for `ttl_secs` seconds.
@@ -320,9 +355,9 @@ pub fn ct_eq_bytes(left: &[u8], right: &[u8]) -> bool {
     }
     let mut difference = 0u8;
     for (a, b) in left.iter().zip(right.iter()) {
-        difference |= a ^ b;
+        difference |= core::hint::black_box(*a ^ *b);
     }
-    difference == 0
+    core::hint::black_box(difference) == 0
 }
 
 fn invalid_token(reason: &str) -> FractalError {
@@ -402,10 +437,36 @@ mod tests {
     }
 
     #[test]
-    fn env_hex_secret_is_decoded_and_takes_precedence() {
+    fn env_hex_secret_is_decoded_when_config_absent_and_matches_when_pinned() {
         let hex = "ab".repeat(32);
-        let secret = AuthoritySecret::from_env_or_config(Some(&hex), Some("ignored")).expect("hex");
+        let secret = AuthoritySecret::from_env_or_config(Some(&hex), None).expect("hex");
         assert_eq!(secret.0, [0xabu8; 32]);
+
+        let pinned = AuthoritySecret::from_env_or_config(Some(&hex), Some(&hex.to_uppercase()))
+            .expect("matching pinned secret");
+        assert_eq!(pinned, secret);
+
+        let other_hex = "cd".repeat(32);
+        let mismatch = AuthoritySecret::from_env_or_config(Some(&other_hex), Some(&hex))
+            .expect_err("mismatched env must not override pinned config");
+        assert!(format!("{mismatch}").contains("[AUTHORITY_BREACH]"));
+
+        let short_override =
+            AuthoritySecret::from_env_or_config(Some("short-override"), Some(&hex))
+                .expect_err("malformed env must not override pinned config");
+        assert!(format!("{short_override}").contains("[AUTHORITY_BREACH]"));
+    }
+
+    #[test]
+    fn constant_time_secret_eq_and_ct_eq_bytes() {
+        let a = AuthoritySecret::from_bytes(&[0x11; 32]).expect("a");
+        let b = AuthoritySecret::from_bytes(&[0x11; 32]).expect("b");
+        let c = AuthoritySecret::from_bytes(&[0x12; 32]).expect("c");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(ct_eq_bytes(b"hello", b"hello"));
+        assert!(!ct_eq_bytes(b"hello", b"world"));
+        assert!(!ct_eq_bytes(b"hello", b"hell"));
     }
 
     #[test]
