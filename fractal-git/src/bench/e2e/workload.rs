@@ -110,18 +110,18 @@ pub fn inspect_workload_bundle(bundle_path: &Path) -> FractalResult<(usize, usiz
 
     // Defensive resolution: Peel annotated tag if head_oid points to a tag
     let mut commit_oid = head_oid;
-    let mut obj = odb
+    let mut head_obj = odb
         .read(&commit_oid)?
         .ok_or_else(|| FractalError::CorruptStore(format!("Object {commit_oid} missing")))?;
-    if obj.kind == ObjectKind::Tag {
-        if let Ok(tag_text) = std::str::from_utf8(&obj.payload) {
+    if head_obj.kind == ObjectKind::Tag {
+        if let Ok(tag_text) = std::str::from_utf8(&head_obj.payload) {
             if let Some(target_hex) = tag_text
                 .strip_prefix("object ")
                 .and_then(|s| s.lines().next())
             {
                 if let Ok(peeled) = Oid::from_hex(target_hex) {
                     commit_oid = peeled;
-                    obj = odb.read(&commit_oid)?.ok_or_else(|| {
+                    head_obj = odb.read(&commit_oid)?.ok_or_else(|| {
                         FractalError::CorruptStore(format!("Commit {commit_oid} missing"))
                     })?;
                 }
@@ -129,7 +129,7 @@ pub fn inspect_workload_bundle(bundle_path: &Path) -> FractalResult<(usize, usiz
         }
     }
 
-    let commit_ref = GitCommitRef::parse(&obj.payload)?;
+    let commit_ref = GitCommitRef::parse(&head_obj.payload)?;
     let root_tree_oid = *commit_ref.tree_oid();
 
     let total_files = count_files_in_tree(&odb, root_tree_oid)?;

@@ -170,6 +170,56 @@
       "sample_count": 3,
       "observed_min_ns": 140,
       "observed_max_ns": 210
+    },
+    {
+      "name": "pack_window_reader_64k_lru",
+      "iterations": 1000,
+      "total_duration_us": 371,
+      "avg_latency_ns": 371,
+      "ops_per_sec": 2695417.7897574124,
+      "sample_count": 3,
+      "observed_min_ns": 371,
+      "observed_max_ns": 565
+    },
+    {
+      "name": "odb_router_packed_cold_read",
+      "iterations": 500,
+      "total_duration_us": 369,
+      "avg_latency_ns": 739,
+      "ops_per_sec": 1353179.9729364007,
+      "sample_count": 3,
+      "observed_min_ns": 739,
+      "observed_max_ns": 798
+    },
+    {
+      "name": "dag_walker_merge_base_deep_history",
+      "iterations": 500,
+      "total_duration_us": 1771,
+      "avg_latency_ns": 3543,
+      "ops_per_sec": 282198.89378033637,
+      "sample_count": 3,
+      "observed_min_ns": 3543,
+      "observed_max_ns": 3592
+    },
+    {
+      "name": "ignore_matcher_reverse_eval",
+      "iterations": 2500,
+      "total_duration_us": 139,
+      "avg_latency_ns": 55,
+      "ops_per_sec": 17869907.0764832,
+      "sample_count": 3,
+      "observed_min_ns": 55,
+      "observed_max_ns": 56
+    },
+    {
+      "name": "repo_path_validate_batch",
+      "iterations": 5000,
+      "total_duration_us": 824,
+      "avg_latency_ns": 164,
+      "ops_per_sec": 6065016.982047549,
+      "sample_count": 3,
+      "observed_min_ns": 164,
+      "observed_max_ns": 165
     }
   ]
 }
