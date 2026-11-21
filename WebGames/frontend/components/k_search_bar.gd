@@ -101,10 +101,6 @@ func _emit_debounced() -> void:
 	else:
 		search_changed.emit(_pending_query)
 
-## 获取当前去空白并小写归一化后的搜索关键词
-func get_query() -> String:
-	return _line_edit.text.strip_edges().to_lower()
-
 ## 更新输入框提示文本的 i18n 键并立即解析刷新
 func set_placeholder(i18n_key: String) -> void:
 	placeholder_key = i18n_key

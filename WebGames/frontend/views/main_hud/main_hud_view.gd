@@ -448,12 +448,6 @@ func apply_chat_completion() -> Dictionary:
 		if _chat_input: _chat_input.text = chat_input_text; _chat_input.caret_column = chat_input_text.length()
 	return completion_result
 
-## 返回本地化聊天输入框默认提示文本。
-func chat_input_placeholder() -> String: return UIIntermediary.text("ui.fe02.chat.input_placeholder")
-
-## 返回命令补全无匹配结果时的本地化提示文本。
-func completion_no_match_text() -> String: return _get_subpanels().completion_no_match_text()
-
 ## 返回命令补全当前页码与总页数提示文本。
 func completion_page_hint() -> String: return UIIntermediary.text("ui.fe02.chat.completion_page_hint", {"cur": completion_page_index + 1, "total": completion_total_pages})
 
@@ -468,5 +462,6 @@ static func _command_prefix(input_text: String) -> String:
 	var space_index := text.find(" ")
 	return text.substr(0, space_index) if space_index >= 0 else text
 
+# facade: MainHUDView 面向 HudEventBridge 隐藏私有子面板控制器并暴露战报日志追加入口
 ## 按分类向战报日志终端追加一条战报消息。
 func append_battle_log(category: String, text: String) -> void: _get_subpanels().append_battle_log(category, text)

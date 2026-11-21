@@ -37,7 +37,7 @@ func login_async(username: String, password_plain: String, result_callback: Call
         _emit_error_callback(result_callback, "ERR_EMPTY_USERNAME")
         return
 
-    var service_response := RealProtocolBridge.dispatch_human("account", "LOGIN_LOCAL", {
+    var service_response := RealProtocolBridge.dispatch_human(AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_LOCAL, {
         "username": trimmed_username,
         "password_plain": password_plain
     }, "", "")
@@ -62,7 +62,7 @@ func login_async(username: String, password_plain: String, result_callback: Call
 ## 异步注册契约实现（经统一协议分发，支持可选自动登录并返回会话令牌）
 func register_async(username: String, password_plain: String, result_callback: Callable, auto_login: bool = false) -> void:
     var trimmed_username: String = username.strip_edges()
-    var service_response := RealProtocolBridge.dispatch_human("account", "REGISTER_ACCOUNT", {
+    var service_response := RealProtocolBridge.dispatch_human(AccountProtocol.DOMAIN, AccountProtocol.ACTION_REGISTER_ACCOUNT, {
         "username": trimmed_username,
         "password_plain": password_plain,
         "auto_login": auto_login
@@ -90,7 +90,7 @@ func register_async(username: String, password_plain: String, result_callback: C
 
 ## 异步游客免密快捷登录契约实现（对齐 LOGIN_GUEST）
 func login_guest_async(device_fingerprint: String = "", result_callback: Callable = Callable()) -> void:
-    var service_response := RealProtocolBridge.dispatch_human("account", "LOGIN_GUEST", {
+    var service_response := RealProtocolBridge.dispatch_human(AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_GUEST, {
         "device_fingerprint": device_fingerprint
     }, "", "")
     if not result_callback.is_valid():
@@ -109,7 +109,7 @@ func login_guest_async(device_fingerprint: String = "", result_callback: Callabl
 
 ## 异步清除指定角色槽位契约实现（对齐 CLEAR_SLOT）
 func clear_slot_async(account_id: String, token: String, slot_id: String, result_callback: Callable = Callable()) -> void:
-    RealProtocolBridge.dispatch_and_reply("account", "CLEAR_SLOT", {"account_id": account_id, "slot_id": slot_id}, account_id, token, result_callback)
+    RealProtocolBridge.dispatch_and_reply(AccountProtocol.DOMAIN, AccountProtocol.ACTION_CLEAR_SLOT, {"account_id": account_id, "slot_id": slot_id}, account_id, token, result_callback)
 
 ## 获取服务器列表契约实现（配置驱动）
 func get_servers_async(result_callback: Callable) -> void:
@@ -122,7 +122,7 @@ func get_servers_async(result_callback: Callable) -> void:
 
 ## 获取指定账号的角色槽位列表（严格经统一协议检索）
 func get_characters_async(account_id: String, result_callback: Callable) -> void:
-    var protocol_outcome := RealProtocolBridge.dispatch_flat("account", "LIST_CHARACTERS", {"account_id": account_id})
+    var protocol_outcome := RealProtocolBridge.dispatch_flat(AccountProtocol.DOMAIN, AccountProtocol.ACTION_LIST_CHARACTERS, {"account_id": account_id})
     if not bool(protocol_outcome.get("success", false)):
         _emit_error_callback(
             result_callback,
@@ -209,7 +209,7 @@ func logout_async(account_id: String, token: String, result_callback: Callable =
     )
 
 func _dispatch_logout(account_id: String, token: String, request_payload: Dictionary, result_callback: Callable) -> void:
-    var service_response := RealProtocolBridge.dispatch_human("account", "LOGOUT_ACCOUNT", request_payload, account_id, token)
+    var service_response := RealProtocolBridge.dispatch_human(AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGOUT_ACCOUNT, request_payload, account_id, token)
     if result_callback.is_valid():
         result_callback.call({
             "success": service_response.success,
@@ -223,7 +223,7 @@ func get_account_home_async(account_id: String, token: String, result_callback: 
     var request_payload := {"account_id": account_id}
     if not locale.is_empty():
         request_payload["locale"] = locale
-    var service_response := RealProtocolBridge.dispatch_human("account", "GET_ACCOUNT_HOME_VIEW_MODEL", request_payload, account_id, token)
+    var service_response := RealProtocolBridge.dispatch_human(AccountProtocol.DOMAIN, AccountProtocol.ACTION_GET_ACCOUNT_HOME_VIEW_MODEL, request_payload, account_id, token)
     if result_callback.is_valid():
         result_callback.call({
             "success": service_response.success,

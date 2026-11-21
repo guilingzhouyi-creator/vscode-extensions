@@ -42,7 +42,7 @@ func _build_creation_payload(request_payload: Dictionary) -> Dictionary:
 
 ## 异步创建权威角色契约实现（对齐 CREATE_AUTHORITATIVE_CHARACTER）
 func create_character_async(account_id: String, token: String, request_payload: Dictionary, result_callback: Callable) -> void:
-	RealProtocolBridge.dispatch_and_reply("character_creation", "CREATE_AUTHORITATIVE_CHARACTER", _build_creation_payload(request_payload), account_id, token, result_callback)
+	RealProtocolBridge.dispatch_and_reply(CharacterPrologueProtocol.DOMAIN_CHARACTER_CREATION, CharacterPrologueProtocol.ACTION_CREATE_AUTHORITATIVE_CHARACTER, _build_creation_payload(request_payload), account_id, token, result_callback)
 
 ## 异步资质骰点契约实现（兼容前端 8~18 预览点分布）
 func roll_attributes_async(result_callback: Callable) -> void:
@@ -51,8 +51,8 @@ func roll_attributes_async(result_callback: Callable) -> void:
 
 ## 异步后端权威命途轮盘预览契约实现（对齐 ROLL_CHARACTER_PREVIEW）
 func roll_destiny_preview_async(account_id: String, token: String, request_payload: Dictionary, result_callback: Callable) -> void:
-	RealProtocolBridge.dispatch_and_reply("character_creation", "ROLL_CHARACTER_PREVIEW", _build_creation_payload(request_payload), account_id, token, result_callback)
+	RealProtocolBridge.dispatch_and_reply(CharacterPrologueProtocol.DOMAIN_CHARACTER_CREATION, CharacterPrologueProtocol.ACTION_ROLL_CHARACTER_PREVIEW, _build_creation_payload(request_payload), account_id, token, result_callback)
 
 ## 异步获取创角只读 UI 适配快照（对齐 GET_CREATION_UI_SNAPSHOT）
 func get_creation_ui_snapshot_async(account_id: String, token: String, result_callback: Callable) -> void:
-	RealProtocolBridge.dispatch_and_reply("character_creation", "GET_CREATION_UI_SNAPSHOT", {}, account_id, token, result_callback)
+	RealProtocolBridge.dispatch_and_reply(CharacterPrologueProtocol.DOMAIN_CHARACTER_CREATION, CharacterPrologueProtocol.ACTION_GET_CREATION_UI_SNAPSHOT, {}, account_id, token, result_callback)

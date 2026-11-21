@@ -150,13 +150,13 @@ func _ready() -> void:
 	_init_disguise()
 
 	# 3. 初始化精英突变
-	_init_mutation()
+	_get_tabs().init_mutation()
 
 	# 4. 初始化地面掉落
 	_init_ground_drop()
 
 	# 5. 初始化命名注册
-	_init_name_registry()
+	_get_tabs().init_name_registry()
 
 	# 6. 初始化静态文案（i18n 注入）
 	_init_static_text()
@@ -262,15 +262,6 @@ func _refresh_disguise_detail() -> void:
 	UIIntermediary.resolve(_disguise_detail_description_label, "ui.fe17.disguise.detail_desc", {"desc": mask_description})
 
 # ==============================================================================
-# Tab 1: MUTATION 精英突变委托
-# ==============================================================================
-func _init_mutation() -> void: _get_tabs().init_mutation()
-func _refresh_mutation_list() -> void: _get_tabs().refresh_mutation_list()
-func _refresh_mutation_detail() -> void: _get_tabs().refresh_mutation_detail()
-func _refresh_mutation_combo_preview() -> void: _get_tabs().refresh_mutation_combo_preview()
-func _quality_name(quality: int) -> String: return _get_tabs().quality_name(quality)
-
-# ==============================================================================
 # Tab 2: GROUND_DROP 地面掉落
 # ==============================================================================
 
@@ -308,13 +299,6 @@ func _refresh_ground_status() -> void:
 	var visible_count := _ground_loot_list.item_count
 	var total_count := ground_nearby_loot.size()
 	UIIntermediary.resolve(_ground_item_count_label, "ui.fe17.ground_drop.item_count_label", {"visible": visible_count, "total": total_count})
-
-# ==============================================================================
-# Tab 3: NAME_REGISTRY 命名注册委托
-# ==============================================================================
-func _init_name_registry() -> void: _get_tabs().init_name_registry()
-func _refresh_name_fee() -> void: _get_tabs().refresh_name_fee()
-func _refresh_name_history() -> void: _get_tabs().refresh_name_history()
 
 # ==============================================================================
 # 信号绑定
@@ -376,12 +360,6 @@ func _on_disguise_cancel_pressed() -> void:
 	var default_name: String = UIIntermediary.text("ui.fe17.mock.char.real_name")
 	displayed_character_name = default_name
 	_refresh_disguise_current()
-
-# --- 精英突变委托 ---
-func _on_mutation_filter_changed(tab_index: int) -> void: _get_tabs()._on_mutation_filter_changed(tab_index)
-func _on_mutation_selected(mutation_index: int) -> void: _get_tabs()._on_mutation_selected(mutation_index)
-func _on_mutation_activate_pressed() -> void: _get_tabs()._on_mutation_activate_pressed()
-func _on_mutation_replace_pressed() -> void: _get_tabs()._on_mutation_replace_pressed()
 
 # --- 地面掉落 ---
 

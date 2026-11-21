@@ -128,7 +128,3 @@ func set_loading_text(i18n_key: String) -> void:
 	_loading_key = i18n_key
 	if _current_state == State.LOADING and _title_label != null:
 		_title_label.text = UIIntermediary.text(i18n_key)
-
-## 绑定重试按钮点击后的外部回调
-func bind_retry(retry_callback: Callable) -> void:
-	retry_requested.connect(retry_callback)

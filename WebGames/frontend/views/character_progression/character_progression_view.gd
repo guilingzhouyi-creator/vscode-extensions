@@ -137,9 +137,6 @@ var _equipment_slot_buttons: Array[Button] = []
 
 var _tabs: CharacterProgressionTabsClass = null
 
-func _create_tabs_controller() -> CharacterProgressionTabsClass:
-	return CharacterProgressionTabsClass.new()
-
 # ==============================================================================
 # 角色快照数据
 # ==============================================================================
@@ -217,7 +214,7 @@ func _ready() -> void:
 	_potential_preview_labels = [_potential_strength_preview_label, _potential_agility_preview_label, _potential_constitution_preview_label, _potential_intelligence_preview_label, _potential_wisdom_preview_label, _potential_charisma_preview_label]
 	_equipment_slot_buttons = [_equipment_main_hand_button, _equipment_off_hand_button, _equipment_head_button, _equipment_chest_button, _equipment_legs_button, _equipment_feet_button, _equipment_neck_button, _equipment_ring_left_button, _equipment_ring_right_button]
 
-	_tabs = _register_owned_subcontroller(_create_tabs_controller()) as CharacterProgressionTabsClass
+	_tabs = _register_owned_subcontroller(CharacterProgressionTabsClass.new()) as CharacterProgressionTabsClass
 	_tabs.setup(self)
 
 	_load_character_snapshot()

@@ -55,7 +55,7 @@ func _ready() -> void:
 	var theme_manager := ThemeManager.get_instance()
 	if theme_manager.theme != null:
 		theme = theme_manager.theme
-	_ensure_studio_view_mounted()
+	get_studio_view()
 	_get_tabs().init_static_text()
 	_connect_signals()
 	UIIntermediary.adapt_view(self)
@@ -66,11 +66,8 @@ func on_screen_exit() -> void:
 		_studio_view.call("teardown")
 	super.on_screen_exit()
 
-## 获取内嵌的全功能创作者工作室视图实例
+## 获取（或按需挂载）内嵌的全功能创作者工作室视图实例
 func get_studio_view() -> Control:
-	return _ensure_studio_view_mounted()
-
-func _ensure_studio_view_mounted() -> Control:
 	if _studio_view != null:
 		return _studio_view
 	_studio_view = StudioViewClass.new()

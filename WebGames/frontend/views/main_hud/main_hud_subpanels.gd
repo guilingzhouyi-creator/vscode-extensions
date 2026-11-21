@@ -360,7 +360,7 @@ func refresh_completion_panel() -> void:
 		return
 	_view.completion_rich_text_label.clear()
 	if _view.completion_entries.is_empty():
-		_view.completion_rich_text_label.append_text(completion_no_match_text())
+		_view.completion_rich_text_label.append_text(UIIntermediary.text("ui.fe02.chat.completion_no_match"))
 	else:
 		var theme_manager := ThemeManager.get_instance()
 		var color_tag := theme_manager.get_bbcode_color_tag("SYSTEM")
@@ -370,10 +370,6 @@ func refresh_completion_panel() -> void:
 		UIIntermediary.resolve(_view.completion_page_label, "ui.fe02.chat.completion_page_hint", {
 			"cur": _view.completion_page_index + 1, "total": _view.completion_total_pages
 		})
-
-## 返回无匹配补全命令时的提示文本。
-func completion_no_match_text() -> String:
-	return UIIntermediary.text("ui.fe02.chat.completion_no_match")
 
 ## 同步命令补全页快照到主 HUD 视图状态（循环外浅拷贝分页条目）。
 func apply_completion_page(page_result: Dictionary) -> void:

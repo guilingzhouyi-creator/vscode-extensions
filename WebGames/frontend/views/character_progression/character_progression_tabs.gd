@@ -211,10 +211,6 @@ func _init_skill_tree_tab() -> void:
 		UIIntermediary.resolve_item(_view.skill_node_list, status_text_key, {"name": skill_name, "level": skill_level})
 	UIIntermediary.resolve(_view.skill_detail_label, "ui.fe03.skill.detail_placeholder")
 
-## 刷新技能树 Tab：重新填充节点列表
-func _refresh_skill_tree_tab() -> void:
-	_init_skill_tree_tab()
-
 ## 技能节点选中：渲染名称/等级/状态/描述详情
 func _on_skill_node_selected(skill_index: int) -> void:
 	if _view == null or _view.skill_detail_label == null or skill_index < 0 or skill_index >= _view.skill_nodes.size():
@@ -250,10 +246,6 @@ func _init_titles_tab() -> void:
 		var display_key := "ui.fe03.title.list_equipped" if is_equipped else "ui.fe03.title.list_display"
 		UIIntermediary.resolve_item(_view.title_list, display_key, {"name": title_name, "rank": title_rank_text})
 
-## 刷新称号 Tab：重绘已装备/位格与列表
-func _refresh_titles_tab() -> void:
-	_init_titles_tab()
-
 ## 称号条目选中：更新装备态/位格并重绘称号面板
 func _on_title_selected(title_index: int) -> void:
 	if _view == null or title_index < 0 or title_index >= _view.title_list_data.size():
@@ -263,7 +255,7 @@ func _on_title_selected(title_index: int) -> void:
 		title_entry["equipped"] = (title_entry == selected_title)
 	_view.title_equipped = selected_title.get("name", "")
 	_view.title_rank = selected_title.get("rank", "ui.fe03.title.rank.mortal")
-	_refresh_titles_tab()
+	_init_titles_tab()
 
 # --- Tab 7: LORE 传记 ---
 
@@ -294,6 +286,6 @@ func _connect_signals() -> void:
 	connect_managed(_view.skill_node_list.item_selected, _on_skill_node_selected)
 	for slot_index in _view._equipment_slot_buttons.size():
 		var captured_slot_index: int = slot_index
-		connect_managed(_view._equipment_slot_buttons[slot_index].pressed, func(): inventory_panel.on_equip_slot_pressed(captured_slot_index))
+		connect_managed(_view._equipment_slot_buttons[slot_index].pressed, func(): inventory_panel.refresh_equipment_detail(captured_slot_index))
 	connect_managed(_view.inventory_filter_tabs.tab_changed, inventory_panel.on_inv_filter_changed)
 	connect_managed(_view.title_list.item_selected, _on_title_selected)

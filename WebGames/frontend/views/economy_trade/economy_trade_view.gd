@@ -164,7 +164,7 @@ func _ready() -> void:
 	_load_domain_snapshot()
 	tabs._init_tab_titles()
 	tabs._init_static_text()
-	_init_wallet_tab()
+	_refresh_wallet_display()
 	_init_shop_tab()
 	tabs._init_auction_tab()
 	tabs._init_logistics_tab()
@@ -208,10 +208,6 @@ func _load_domain_snapshot() -> void:
 # ==============================================================================
 # Tab 1: 钱包资产 (WALLET) 初始化与渲染
 # ==============================================================================
-
-## 初始化钱包资产 Tab：首刷显示
-func _init_wallet_tab() -> void:
-	_refresh_wallet_display()
 
 ## 刷新钱包显示：四货币值/总价值换算/明细列表（树内守卫）
 func _refresh_wallet_display() -> void:

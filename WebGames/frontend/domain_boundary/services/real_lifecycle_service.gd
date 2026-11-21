@@ -16,8 +16,8 @@ func pause_game_async(
 	result_callback: Callable = Callable()
 ) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"lifecycle",
-		"PAUSE_GAME",
+		LifecycleProtocol.DOMAIN_LIFECYCLE,
+		LifecycleProtocol.ACTION_PAUSE_GAME,
 		{"reason": reason},
 		account_id,
 		token,
@@ -31,8 +31,8 @@ func resume_game_async(
 	result_callback: Callable = Callable()
 ) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"lifecycle",
-		"RESUME_GAME",
+		LifecycleProtocol.DOMAIN_LIFECYCLE,
+		LifecycleProtocol.ACTION_RESUME_GAME,
 		{},
 		account_id,
 		token,
@@ -47,7 +47,7 @@ func logout_to_menu_async(
 	save_before_quit: bool = true,
 	result_callback: Callable = Callable()
 ) -> void:
-	RealProtocolBridge.dispatch_and_reply("lifecycle", "LOGOUT_TO_MENU", {
+	RealProtocolBridge.dispatch_and_reply(LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_LOGOUT_TO_MENU, {
 		"slot_id": target_save_slot,
 		"save_before_quit": save_before_quit
 	}, account_id, token, result_callback)
@@ -60,8 +60,8 @@ func request_graceful_shutdown_async(
 	result_callback: Callable = Callable()
 ) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"lifecycle",
-		"REQUEST_GRACEFUL_SHUTDOWN",
+		LifecycleProtocol.DOMAIN_LIFECYCLE,
+		LifecycleProtocol.ACTION_REQUEST_GRACEFUL_SHUTDOWN,
 		options,
 		account_id,
 		token,
@@ -76,8 +76,8 @@ func force_shutdown_async(
 	result_callback: Callable = Callable()
 ) -> void:
 	RealProtocolBridge.dispatch_and_reply(
-		"lifecycle",
-		"FORCE_SHUTDOWN",
+		LifecycleProtocol.DOMAIN_LIFECYCLE,
+		LifecycleProtocol.ACTION_FORCE_SHUTDOWN,
 		options,
 		account_id,
 		token,

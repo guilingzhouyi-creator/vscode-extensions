@@ -121,7 +121,7 @@ func _ready() -> void:
 	_load_domain_snapshot()
 
 	# 3. 初始化 Tab 标题
-	_init_tab_titles()
+	_get_tabs().init_tab_titles()
 
 	# 4. 初始化静态文案
 	_get_tabs().init_static_text()
@@ -143,22 +143,6 @@ func _apply_theme() -> void:
 	var theme_manager := ThemeManager.get_instance()
 	if theme_manager.theme != null:
 		theme = theme_manager.theme
-
-# ==============================================================================
-# Tab 标题初始化
-# ==============================================================================
-
-## 初始化四 Tab 标题（i18n 键驱动）
-func _init_tab_titles() -> void:
-	var tab_keys := [
-		"ui.fe07.tab.quest_list",
-		"ui.fe07.tab.quest_detail",
-		"ui.fe07.tab.causality_dag",
-		"ui.fe07.tab.bounty",
-	]
-	for tab_index in range(tab_keys.size()):
-		if tab_index < _tab_container.get_tab_count():
-			UIIntermediary.resolve_tab(_tab_container, tab_index, tab_keys[tab_index])
 
 # ==============================================================================
 # 静态文案初始化（非动态数据节点，i18n 绑定）
@@ -233,14 +217,6 @@ func _category_name(category_code: String) -> String:
 		"SIDE": return UIIntermediary.text("ui.fe07.quest_list.category.side")
 		"COMMISSION": return UIIntermediary.text("ui.fe07.quest_list.category.commission")
 		_: return category_code
-
-## 状态码 → i18n 状态名（AVAILABLE/ACTIVE/COMPLETED，未命中回传原码）
-func _status_name(status_code: String) -> String:
-	match status_code:
-		"AVAILABLE": return UIIntermediary.text("ui.fe07.quest_list.filter.available")
-		"ACTIVE": return UIIntermediary.text("ui.fe07.quest_list.filter.active")
-		"COMPLETED": return UIIntermediary.text("ui.fe07.quest_list.filter.completed")
-		_: return status_code
 
 # ==============================================================================
 # 信号绑定

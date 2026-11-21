@@ -74,10 +74,6 @@ func refresh_equipment_affix() -> void:
 		"hp": int(aggregate_modifiers.get("hp", 0)),
 	})
 
-## 响应装备槽位点击并刷新该槽位详情
-func on_equip_slot_pressed(slot_index: int) -> void:
-	refresh_equipment_detail(slot_index)
-
 func _rarity_to_name(rarity_key: String) -> String:
 	match rarity_key.to_upper():
 		"COMMON": return UIIntermediary.text("ui.fe03.rarity.common")

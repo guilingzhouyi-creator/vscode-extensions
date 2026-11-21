@@ -152,9 +152,6 @@ func _send_chat_message() -> void:
 # Tab 4: 好友系统 (FRIENDS)
 # ==============================================================================
 
-func _init_friends_tab() -> void:
-	_populate_friend_list()
-
 func _populate_friend_list() -> void:
 	_view.friend_list.clear()
 	for friend_entry in _get_visible_friends():

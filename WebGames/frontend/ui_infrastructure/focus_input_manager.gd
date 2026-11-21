@@ -59,10 +59,6 @@ func pop_focus_trap() -> void:
 		if previous_focus != null and is_instance_valid(previous_focus) and previous_focus.is_inside_tree():
 			previous_focus.grab_focus()
 
-## 获取当前激活的焦点陷阱嵌套深度
-func get_trap_depth() -> int:
-	return _active_traps.size()
-
 func _find_first_focusable(search_node: Node) -> Control:
 	if search_node is Control:
 		var control_node: Control = search_node

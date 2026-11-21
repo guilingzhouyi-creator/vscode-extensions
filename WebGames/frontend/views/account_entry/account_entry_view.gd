@@ -185,6 +185,7 @@ func select_server(server_id: String) -> Dictionary:
             active_gateway.call("enter_gateway")
     return {"success": true, "selected_server": server_id}
 
+# facade: AccountEntryView 对外提供稳定登出复位入口并向后委派静态流辅助器
 ## 退出当前账号，注销凭证并复位到登录页
 func logout_account() -> Dictionary:
     return BackendHelper.logout_and_reset_flow(self)
