@@ -28,6 +28,7 @@ from archive import (
 )
 from archive.attachment import inject_att_pointer
 from archive.cycle import archive_short_term_cycle
+from archive.evolution import archive_accepted_evolutions
 from archive.inspect import detect_roadmap_status
 from archive.keywords import reindex_archive_keywords
 from audit_common import ensure_utf8_stdout
@@ -189,6 +190,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="短期施工区十卷周期归档、打标与总索引精准清理系统")
     parser.add_argument("--detect", action="store_true", help="自动扫描短期施工区与归档库状态及周期进度")
     parser.add_argument("--cycle", action="store_true", help="执行短期施工区满 10 卷周期自动归档")
+    parser.add_argument("--evolution", action="store_true", help="归档长期演进区中已在路线图总索引标注(已验收)的演进案卷")
     parser.add_argument("--apply", action="store_true", help="实际应用归档变更（默认干跑）")
     parser.add_argument("--self-test", action="store_true", help="运行归档链接重写与拓扑映射自测试夹具")
     parser.add_argument("--reindex-keywords", action="store_true", help="根据实际文件内容全量重新归纳提纯归档库关键词并同步总目录")
@@ -211,6 +213,11 @@ def main() -> int:
 
     if args.detect:
         detect_roadmap_status()
+        return
+
+    if args.evolution:
+        if not archive_accepted_evolutions(args.apply):
+            sys.exit(1)
         return
 
     if args.cycle:

@@ -1,12 +1,31 @@
+---
+档号: KALAR-DEV-2026-EV02-001
+全宗号: KALAR (卡拉尔世界引擎全宗)
+类别号: DEV-EV (技术研发·长期演进归档)
+年度: 2026年
+案卷号: EV02 (演进_02_EventBus前端HUD事件接线与状态同步架构)
+件号: 001
+保管期限: 永久 (Permanent)
+密级: 内部公开 (Internal Open)
+责任者: 卡拉尔世界引擎前端组
+题名: 演进_02_EventBus前端HUD事件接线与状态同步架构 —— 阶段1：事件订阅契约与HUD快照数据模型设计
+形成日期: 2026-09-05
+归档日期: 2026-11-21（半夜）
+验收状态: 已归档·100%自动化测试验收通过 (PASS)
+主题词/关键词: HudStatusSnapshotDTO; HudEventContract; core.json
+---
+
 # 施工细则：演进 02 EventBus 前端 HUD 事件接线与状态同步架构 —— 阶段1：事件订阅契约与 HUD 快照数据模型设计
 
 > [!NOTE]
 > **【施工目标】**：完成前端主页 HUD（`frontend/views/main_hud/main_hud_view.gd`）从零接线骨架到 EventBusCore 事件驱动的数据契约设计：事件订阅契约、HUD 状态快照 DTO、通道白名单路由表与同步不变量。
+> **案卷全局共享上下文**：👉 [KALAR-DEV-2026-EV02-ATT_附件_案卷共享契约与上下文.md](KALAR-DEV-2026-EV02-ATT_附件_案卷共享契约与上下文.md)。
 > **【授权依据】**：**已获项目负责人/用户明确授权 (Explicit Authorization)**——授权进入 `02_长期演进区` 立项本工程。
 > **【需求溯源】**：前后端契约审查结论（docs/audit/AUDIT_REPORT_前端可视化.md：前端 17 视图零后端接线、事件总线完全断开）+ 序章生命周期调查（EventBusCore 双通道可达前端进程，`main_dashboard.gd` 已验证消费；`main_hud_view.gd` 零订阅、`update_status_snapshot` 仅测试调用）。
 > **施工开始日期**: 2026-09-05（中午时段）
 > **状态**: 已验收 (演进_02 Completed)
 > **落地路径对齐说明**: `HudEventBridge` 已落地于 [hud_event_bridge.gd](../../../../frontend/systems/hud_event_bridge.gd)，`AuthoritativeHudSnapshotDTO` 已落地于 [authoritative_hud_snapshot_dto.gd](../../../../backend/domains/world_state/dto/authoritative_hud_snapshot_dto.gd)，`HudEventContract` 已落地于 [hud_event_contract.gd](../../../../backend/contracts/events/hud_event_contract.gd)，通道路由配置已归口至 [config/domains/world_state/core.json](../../../../config/domains/world_state/core.json) 与 [config/domains/account/core.json](../../../../config/domains/account/core.json)。
+> 📍 **卷内快速直达**：[ATT 共享附件](KALAR-DEV-2026-EV02-ATT_附件_案卷共享契约与上下文.md) ｜ **阶段1 (当前)** ｜ [阶段2](KALAR-DEV-2026-EV02-002_阶段2_事件桥接器与状态同步算法实现.md) ｜ [阶段3](KALAR-DEV-2026-EV02-003_阶段3_通道路由配置驱动与降级工程化.md) ｜ [阶段4](KALAR-DEV-2026-EV02-004_阶段4_接线端到端与状态同步验收测试矩阵.md)
 
 ---
 

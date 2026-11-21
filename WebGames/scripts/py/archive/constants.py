@@ -27,6 +27,7 @@ ARCHIVE_DIR = DOCS_DIR / "归档库"
 RM_ARCHIVE_DIR = ARCHIVE_DIR / "01_施工路线图档案卷"
 FE_ARCHIVE_DIR = ARCHIVE_DIR / "02_前端施工档案卷"
 ST_ARCHIVE_DIR = ARCHIVE_DIR / "03_短期施工档案卷"
+EV_ARCHIVE_DIR = ARCHIVE_DIR / "04_长期演进档案卷"
 MASTER_CATALOG = ARCHIVE_DIR / "卡拉尔全宗档案总目录与元数据库.md"
 ROADMAP_INDEX = ROADMAP_DIR / "路线图总索引.md"
 ARCHIVE_README = ARCHIVE_DIR / "README.md"
@@ -54,7 +55,14 @@ ARCHIVE_CATEGORIES = {
         "code_prefix": "ST",
         "default_responsible": "卡拉尔世界引擎架构组",
         "cycle_size": 10,
-    }
+    },
+    "DEV-EV": {
+        "name": "长期演进归档",
+        "dir_name": "04_长期演进档案卷",
+        "code_prefix": "EV",
+        "default_responsible": "卡拉尔世界引擎架构组",
+        "cycle_size": 0,
+    },
 }
 
 # --- 归档治理配置（配置化收敛：硬编码统一单一真源） ---
@@ -198,12 +206,16 @@ def resolve_responsible_short(vol_name: str) -> str:
     return RESPONSIBLE_SHORT_DEFAULT
 
 
-def build_header_template(annual_year: str) -> str:
-    """由归档年度动态生成 14 项档案头块模板（D3 修复：年度不再硬编码）"""
+def build_header_template(
+    annual_year: str,
+    category_code: str = "DEV-ST",
+    category_label: str = "技术研发·短期施工周期归档",
+) -> str:
+    """由归档年度与分类动态生成 14 项档案头块模板（D3 修复：年度与类别均参数化）"""
     return f"""---
 档号: {{archive_code}}
 全宗号: KALAR (卡拉尔世界引擎全宗)
-类别号: DEV-ST (技术研发·短期施工周期归档)
+类别号: {category_code} ({category_label})
 年度: {annual_year}
 案卷号: {{st_id}} ({{vol_name}})
 件号: {{piece}}
@@ -220,12 +232,12 @@ def build_header_template(annual_year: str) -> str:
 """
 
 
-def build_att_header_template(annual_year: str) -> str:
-    """由归档年度动态生成 ATT 附件档案头块模板"""
+def build_att_header_template(annual_year: str, category_code: str = "DEV-ST") -> str:
+    """由归档年度与分类动态生成 ATT 附件档案头块模板"""
     return f"""---
 档号: {{archive_code}}
 全宗号: KALAR (卡拉尔世界引擎全宗)
-类别号: DEV-ST (技术研发·案卷共享附件)
+类别号: {category_code} (技术研发·案卷共享附件)
 年度: {annual_year}
 案卷号: {{st_id}} ({{vol_name}})
 件号: ATT

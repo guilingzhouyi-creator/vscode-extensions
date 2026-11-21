@@ -276,12 +276,18 @@ def _sync_master_catalog(
     if not MASTER_CATALOG.exists():
         return
     cat_text = MASTER_CATALOG.read_text(encoding="utf-8")
+    rm_vols = cat_counts.get("DEV-RM", 0)
+    fe_vols = cat_counts.get("DEV-FE", 0)
+    ev_vols = cat_counts.get("DEV-EV", 0)
+    ev_summary = f" + 长期演进 EV01~{ev_vols:02d}" if ev_vols > 0 else ""
+    ev_detail = f"**长期演进已归档 {ev_vols} 卷 {ev_vols * 4} 件正件 + {ev_vols} 件共享附件**于 `04_长期演进档案卷/`（档号 `{KALAR_DEV_PREFIX}-EV01~EV{ev_vols:02d}`）；" if ev_vols > 0 else ""
     preamble_line = (
-        f"> **档案总量**：**{total_vols} 大案卷（后端 RM01~{cat_counts.get('DEV-RM', 0):02d} + "
-        f"前端 FE01~{cat_counts.get('DEV-FE', 0):02d} + 短期 ST01~{total_st_vols:02d}）、{total_pieces} 件**。"
-        f"已归档口径：**后端 {cat_counts.get('DEV-RM', 0)} 卷 {cat_counts.get('DEV-RM', 0)*4} 件已全量封存**于 `01_施工路线图档案卷/`（档号 `{KALAR_DEV_PREFIX}-RM01~RM{cat_counts.get('DEV-RM', 0):02d}`）；"
-        f"**前端 {cat_counts.get('DEV-FE', 0)} 卷 {cat_counts.get('DEV-FE', 0)*4} 件已全量封存**于 `02_前端施工档案卷/`（档号 `{KALAR_DEV_PREFIX}-FE01~FE{cat_counts.get('DEV-FE', 0):02d}`）；"
-        f"**短期施工已封存 {len(st_cycles)} 个周期共 {total_st_vols} 卷 {total_st_vols * 4} 件正件 + {total_st_vols} 件共享上下文附件**于 `03_短期施工档案卷/`（档号 `{KALAR_DEV_PREFIX}-ST01~ST{total_st_vols:02d}`）。"
+        f"> **档案总量**：**{total_vols} 大案卷（后端 RM01~{rm_vols:02d} + "
+        f"前端 FE01~{fe_vols:02d} + 短期 ST01~{total_st_vols:02d}{ev_summary}）、{total_pieces} 件**。"
+        f"已归档口径：**后端 {rm_vols} 卷 {rm_vols*4} 件已全量封存**于 `01_施工路线图档案卷/`（档号 `{KALAR_DEV_PREFIX}-RM01~RM{rm_vols:02d}`）；"
+        f"**前端 {fe_vols} 卷 {fe_vols*4} 件已全量封存**于 `02_前端施工档案卷/`（档号 `{KALAR_DEV_PREFIX}-FE01~FE{fe_vols:02d}`）；"
+        f"**短期施工已封存 {len(st_cycles)} 个周期共 {total_st_vols} 卷 {total_st_vols * 4} 件正件 + {total_st_vols} 件共享上下文附件**于 `03_短期施工档案卷/`（档号 `{KALAR_DEV_PREFIX}-ST01~ST{total_st_vols:02d}`）；"
+        f"{ev_detail}"
         f"题名列只含阶段主题，卷题由案卷号与直达链接路径承载——**Agent 定位文件请用 `scripts/py/audit_docs.py --manifest` 单行 grep 或路径 glob，勿通读本表**。\n"
     )
     cat_text = re.sub(r"> \*\*档案总量\*\*：\*\*\d+ 大案卷.*?\n", preamble_line, cat_text)
@@ -381,9 +387,11 @@ def _sync_roadmap_index(
             if sep_idx >= 0:
                 rm_text = rm_text[:heading.start()] + "\n" + rm_text[sep_idx + len("\n---\n"):]
 
+    ev_vols = cat_counts.get("DEV-EV", 0)
+    ev_clause = f" + 长期演进{ev_vols}卷" if ev_vols > 0 else ""
     rm_text = re.sub(
         r"> 全域 \*\*\d+ 大已验收历史案卷.*?\n",
-        f"> 全域 **{total_vols} 大已验收历史案卷（后端{cat_counts.get('DEV-RM', 0)}卷 + 前端{cat_counts.get('DEV-FE', 0)}卷 + 短期已归档{total_st_vols}卷）** 已全量归入国家标准技术档案库：👉 [卡拉尔全宗档案总目录与元数据库.md](../归档库/卡拉尔全宗档案总目录与元数据库.md)。\n",
+        f"> 全域 **{total_vols} 大已验收历史案卷（后端{cat_counts.get('DEV-RM', 0)}卷 + 前端{cat_counts.get('DEV-FE', 0)}卷 + 短期已归档{total_st_vols}卷{ev_clause}）** 已全量归入国家标准技术档案库：👉 [卡拉尔全宗档案总目录与元数据库.md](../归档库/卡拉尔全宗档案总目录与元数据库.md)。\n",
         rm_text
     )
     rm_text = re.sub(

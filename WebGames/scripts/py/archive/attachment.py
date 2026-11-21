@@ -14,9 +14,10 @@
 
 负责为归档案卷生成第 5 份共享契约上下文附件及双向快速导航浮标。"""
 from pathlib import Path
+import os
 import re
 
-from archive.constants import ANCHOR_CONVENTIONS, AnchorConventions, KALAR_DEV_PREFIX, build_att_header_template, resolve_responsible
+from archive.constants import ANCHOR_CONVENTIONS, DOCS_DIR, AnchorConventions, KALAR_DEV_PREFIX, build_att_header_template, resolve_responsible
 from archive.keywords import extract_att_keywords
 from archive.metadata import minify_markdown_text, resolve_file_formation_date
 # 常量声明
@@ -41,7 +42,14 @@ def _extract_volume_formation_date(stages: list[Path], today: str) -> str:
     return min(stage_dates) if stage_dates else today
 
 
-def generate_volume_attachment(dst_vol_dir: Path, st_id: str, vol_name: str, today: str, annual_year: str = "") -> Path:
+def generate_volume_attachment(
+    dst_vol_dir: Path,
+    st_id: str,
+    vol_name: str,
+    today: str,
+    annual_year: str = "",
+    category_code: str = "DEV-ST",
+) -> Path:
     """生成案卷级第 5 份共享契约与全局上下文附件 (ATT)。annual_year 由归档日期推导注入。"""
     att_filename = f"{KALAR_DEV_PREFIX}-{st_id}-ATT_附件_案卷共享契约与上下文.md"
     att_path = dst_vol_dir / att_filename
@@ -49,8 +57,9 @@ def generate_volume_attachment(dst_vol_dir: Path, st_id: str, vol_name: str, tod
         return att_path
 
     annual_year = annual_year or f"{today[:4]}年"
-    clean_title = re.sub(r"^Phase_\d+_", "", vol_name).replace("_", " ")
+    clean_title = re.sub(r"^(?:Phase|演进)_\d+_", "", vol_name).replace("_", " ")
     responsible = resolve_responsible(vol_name)
+    docs_rel_prefix = os.path.relpath(DOCS_DIR, dst_vol_dir).replace("\\", "/")
 
     stages = sorted([s for s in dst_vol_dir.glob("*.md") if "ATT" not in s.name and "阶段" in s.name])
     goal_summary = _extract_volume_goal_summary(stages, clean_title)
@@ -59,7 +68,7 @@ def generate_volume_attachment(dst_vol_dir: Path, st_id: str, vol_name: str, tod
     att_kws = extract_att_keywords(dst_vol_dir, vol_name, st_id)
     att_keywords_str = "; ".join(att_kws)
 
-    att_header = build_att_header_template(annual_year).format(
+    att_header = build_att_header_template(annual_year, category_code=category_code).format(
         archive_code=f"{KALAR_DEV_PREFIX}-{st_id}-ATT",
         st_id=st_id,
         vol_name=vol_name,
@@ -80,7 +89,7 @@ def generate_volume_attachment(dst_vol_dir: Path, st_id: str, vol_name: str, tod
 ## 📌 一、 案卷定位与上游需求溯源 (Domain Context & Scope)
 
 * **所属案卷主题**：`{vol_name}`
-* **上游架构需求溯源**：[后端/前端架构需求表索引](../../../../后端架构/后端架构需求表索引.md)
+* **上游架构需求溯源**：[后端/前端架构需求表索引]({docs_rel_prefix}/后端架构/后端架构需求表索引.md)
 * **核心交付目标**：{goal_summary}
 * **设计不变量断言**：`本案卷全链路遵循单机确定性、零硬编码、数据模型隔离与全量配置驱动原则`。
 
