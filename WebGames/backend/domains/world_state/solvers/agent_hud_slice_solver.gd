@@ -4,7 +4,7 @@
 # 架构定位: Domain Solver / Context Slicing & Telemetry Pipeline
 # 依赖与触发: 上游: AuthoritativeHudSnapshotDTO | 下游: AgentHudTelemetryPacketDTO, AgentTelemetryPoolRegistry | 配置: config/domains/world_state/core.json
 # 职责说明: 主页 HUD 面向 Agent 的上下文切片求解器与标准遥测数据包原子装箱流水线。
-#           执行字段无损映射、归一化比率防零安全钳制、因果差分贯穿计算与原位行动空间填充，彻底阻断循环内堆分配。
+#           执行字段无损映射、归一化比率防零安全钳制、因果差分贯穿计算与原位行动空间填充，避免循环内堆分配。
 # 退出语义与设计依据: 标准数据包原子装箱与深度对象池守恒规范 (Inv-ATOMIC-PACK-PIPELINE-1, Inv-INPLACE-INJECTION-1, ADV-PRF-002)
 # ==============================================================================
 

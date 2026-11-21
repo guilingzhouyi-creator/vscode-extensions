@@ -12,6 +12,7 @@
 class_name AgentActionExecutionSolver
 extends RefCounted
 
+## 回收行动空间列表中的指令 DTO 实例至对象池并清空数组
 static func _recycle_action_space(action_space: Array[AgentActionDirectiveDTO]) -> void:
 	for directive in action_space:
 		if directive != null:
@@ -79,12 +80,15 @@ static func validate_and_execute(
 	# 4. 路由派发至对应领域用例 (纯无头逻辑调用，零UI依赖)
 	return _dispatch_domain_execution(directive_id, action_packet, snapshot)
 
+## 从动作包提取目标指令标识符
 static func _extract_directive_id(packet: AgentActionPacketDTO) -> String:
 	return packet.directive_id
 
+## 从动作包提取指令参数字典
 static func _extract_params(packet: AgentActionPacketDTO) -> Dictionary:
 	return packet.params
 
+## 按指令 ID 将已校验动作无头派发至对应领域执行分支
 static func _dispatch_domain_execution(
 	directive_id: String,
 	action_packet: AgentActionPacketDTO,
@@ -92,7 +96,9 @@ static func _dispatch_domain_execution(
 ) -> Dictionary:
 	var action_parameters := _extract_params(action_packet)
 
+	# 按指令类型路由到对应的无头状态突变分支
 	match directive_id:
+		# 潜能加点：扣减未分配点数并累加对应属性值
 		"ALLOCATE_POTENTIAL_STAT":
 			var target_stat: String = str(action_parameters.get("stat_target", "STR"))
 			var points: int = int(action_parameters.get("points", 1))
@@ -111,6 +117,7 @@ static func _dispatch_domain_execution(
 				"cause": "AGENT_POTENTIAL_ALLOCATION"
 			}
 
+		# 休整与时间推进：补满体能生命并切换昼夜阶段
 		"REST_AND_ADVANCE_TIME":
 			snapshot.ap_current = snapshot.ap_max
 			snapshot.hp_current = snapshot.hp_max
@@ -122,6 +129,7 @@ static func _dispatch_domain_execution(
 				"cause": "AGENT_REST_ACTION"
 			}
 
+		# 领取任务目标与标记邮件已读（只修改轻量计数与奖励字段）
 		"CLAIM_QUEST_OBJECTIVE":
 			if snapshot.quest_tracker != null:
 				snapshot.quest_tracker.is_completable = false

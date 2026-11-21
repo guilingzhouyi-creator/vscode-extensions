@@ -28,13 +28,15 @@ class RuntimeWorldSaveProvider extends RefCounted:
 			return {}
 		return resolved_state.call("to_save_snapshot")
 
+const DEFAULT_HUD_MINIMUM_INTERVAL_MILLISECONDS: int = 50
+
 static var _state: RuntimeSessionState = RuntimeSessionState.new()
 static var _runtime_save_provider: RuntimeWorldSaveProvider = null
 static var _masked_token: PackedByteArray = PackedByteArray()
 static var _token_mask_handler: Callable = Callable()
 static var _token_reveal_handler: Callable = Callable()
 static var _cached_hud_snapshot: AuthoritativeHudSnapshotDTO = null
-static var _hud_min_interval_cached: int = 50
+static var _hud_min_interval_cached: int = DEFAULT_HUD_MINIMUM_INTERVAL_MILLISECONDS
 static var _hud_config_version: int = -1
 
 ## 注册外部安全混淆处理器（依赖倒置模式：由外层应用/基础设施注入，避免领域层逆向依赖基础设施）

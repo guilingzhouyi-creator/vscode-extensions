@@ -108,6 +108,7 @@ static func resolve_action_space_into(
 	var has_mail: bool = snapshot.unread_mail_count > 0
 	_populate_directive(target_actions[5], STATIC_DIR_SPECS[5], has_mail, "" if has_mail else "ERR_NO_UNREAD_MAIL", is_human_interacting)
 
+## 按静态规格与人类抢占状态原位填充单条可执行行动指令 DTO
 static func _populate_directive(
 	target: AgentActionDirectiveDTO,
 	action_specification: Dictionary,

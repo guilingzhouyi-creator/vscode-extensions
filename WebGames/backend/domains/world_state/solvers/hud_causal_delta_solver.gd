@@ -51,6 +51,7 @@ static func compute_deltas_into(
 
 	_trim_and_recycle(target_deltas, write_index)
 
+## 按需借用或复用差分槽位并写入单条因果突变记录
 static func _populate_delta(
 	deltas: Array[HudCausalDeltaDTO],
 	index: int,
@@ -62,6 +63,7 @@ static func _populate_delta(
 	initiator: String,
 	reason: String
 ) -> void:
+	# 1. 按需从对象池扩容并复位目标因果差分槽位
 	while deltas.size() <= index:
 		deltas.append(AgentTelemetryPoolRegistry.borrow_delta())
 	var delta := deltas[index]
@@ -71,6 +73,7 @@ static func _populate_delta(
 	delta.previous_value = previous_value
 	delta.current_value = current_value
 
+	# 2. 数值类型自动计算增量，非数值类型置 0 并写入归因上下文
 	if (previous_value is float or previous_value is int) and (current_value is float or current_value is int):
 		delta.delta_amount = float(current_value) - float(previous_value)
 	else:
@@ -80,6 +83,7 @@ static func _populate_delta(
 	delta.initiator = initiator
 	delta.reason = reason
 
+## 裁剪多余因果差分条目并归还至对象池
 static func _trim_and_recycle(deltas: Array[HudCausalDeltaDTO], target_size: int) -> void:
 	while deltas.size() > target_size:
 		var extra: HudCausalDeltaDTO = deltas.pop_back()
