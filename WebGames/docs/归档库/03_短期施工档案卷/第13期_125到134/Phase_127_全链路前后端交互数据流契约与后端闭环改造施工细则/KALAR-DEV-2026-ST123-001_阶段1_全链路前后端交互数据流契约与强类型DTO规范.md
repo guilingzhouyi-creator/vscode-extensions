@@ -31,8 +31,8 @@
 
 ### 1.1 精准上游规范指针
 
-- 统一请求信封真源：[`ClientRequestEnvelopeDTO`](../../../../../backend/domains/world_state/dto/client_request_envelope_dto.gd)
-- 统一响应信封真源：[`UnifiedResponseEnvelopeDTO`](../../../../../backend/domains/world_state/dto/unified_response_envelope_dto.gd)
+- 统一请求信封真源：[`ClientRequestEnvelopeDTO`](../../../../../backend/contracts/envelopes/client_request_envelope_dto.gd)
+- 统一响应信封真源：[`UnifiedResponseEnvelopeDTO`](../../../../../backend/contracts/envelopes/unified_response_envelope_dto.gd)
 - 会话流转上下文真源：[`SessionFlowContextDTO`](../../../../../backend/domains/lifecycle/dto/session_flow_context_dto.gd)
 - 主页 HUD 快照契约：`HudStatusSnapshotDTO` · [`AuthoritativeHudSnapshotDTO`](../../../../../backend/domains/world_state/dto/authoritative_hud_snapshot_dto.gd) · [`HudMutationEventsDTO`](../../../../../backend/domains/world_state/dto/hud_mutation_events_dto.gd)
 - 事件总线与信封定义：[`EventBusCore`](../../../../../backend/infrastructure/event_bus/event_bus_core.gd) · [`EventPacket`](../../../../../backend/infrastructure/event_bus/event_packet.gd) · [`EventChannelDefinition`](../../../../../backend/infrastructure/event_bus/event_channel_definition.gd)

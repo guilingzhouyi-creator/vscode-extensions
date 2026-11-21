@@ -39,36 +39,38 @@
 
 ## 一、 扩展包目录结构规范 (Package Layout & Topology)
 
-合规模组物理上为一个独立目录（位于 `mods/<pack_id>/` 或 `user://mods/<pack_id>/`），标准布局如下：
+合规模组物理上为一个独立目录（可部署于 `<game_dir>/mods/<pack_id>/` 或 `<user_data>/mods/<pack_id>/`，或编译封装为 `.kmod` 归档包），标准布局如下：
 
 ```text
 <pack_id>/
 ├── pack.json                   # 【必需】MOD 清单元数据与依赖描述文件
-├── routing_rules.json          # 【必需】创角种族与出身到序章 DAG 的路由映射表
+├── routing_rules.json          # 【序章包必需】创角种族与出身到序章 DAG 的路由映射表
 ├── destinies.json              # 【推荐/可选】自定义身世、因果天赋、初始行囊与 UI 解锁策略
-├── dag_graphs/                 # 【必需】剧情有向无环图配置目录
+├── dag_graphs/                 # 【序章包必需】剧情有向无环图配置目录
 │   └── DAG_<NAME>.json         # 因果剧情图（单 START_ENTRY，至少 1 个 TERMINAL_EXIT）
 ├── i18n/                       # 【必需】剧情多语言本地化文案字典
 │   └── zh-CN.json              # 包含白名单占位符的剧情文本
 ├── assets/                     # 【Tier 2/3 可选】受控视听资源存储目录
 │   ├── manifest.json           # 【Tier 2/3 必需】多媒体资产清单与 SHA-256 校验指纹
+│   ├── media/cutscenes/        # 剧情过场视频 (.ogv)
 │   ├── textures/               # 纹理与插画 (WebP / PNG)
 │   ├── audio/                  # 音频与音效 (OGG / WAV)
-│   ├── fonts/                  # 自定义字体 (TTF / WOFF2)
+│   ├── models/                 # 3D 模型资产 (GLTF / GLB)
+│   ├── fonts/                  # 自定义字体 (TTF / OTF)
 │   └── shaders/                # 纯文本着色器 (GDShader)
 └── content/                    # 【Tier 3 专有】大魔改规则模块化数据目录
     ├── world/                  # 世界地图阻抗与空间拓扑
     ├── items/                  # 物品原型与装备数值
     ├── skills/                 # 动作战技与卡牌规则
-    ├── entities/               # 怪物原型与 NPC 模板
-    └── rules/                  # 动力学战斗常数与伤害公式
+    ├── entities/               # Schema 预留实体原型目录
+    └── rules/                  # 动力学战斗常数与公式系数
 ```
 
 ---
 
 ## 二、 MOD 清单元数据契约 (`pack.json`)
 
-`pack.json` 描述 MOD 的基础身份与依赖拓扑，反序列化严格映射至 `NarrativePackManifestDTO`：
+`pack.json` 描述 MOD 的基础身份、信任档位与依赖拓扑（强类型定义见 `schemas/pack.schema.json`）：
 
 | 字段名称 | 类型 | 必需 | 默认值 | 约束说明与语义 |
 | :--- | :---: | :---: | :--- | :--- |
@@ -403,16 +405,19 @@ MOD 可通过根目录下的 `destinies.json` 以**列表式结构**扩展创角
 
 ---
 
-## 八、 契约防漂移自动化守卫 (Contract Drift Guard)
+## 八、 创作者本地校验与防漂移自检 (Creator Verification Guard)
 
-本 SDK 规格说明与 `capabilities.json` 由引擎门禁脚本进行强校验。运行以下命令可验证契约是否与底层配置保持一致：
+发布或联合装配前，所有模组扩展均应基于本手册、`schemas/` 及权威能力真源 `capabilities.json` 通过 CLI 工具执行全项本地门禁校验：
 
 ```bash
-# 验证 MOD SDK 契约是否与引擎底层真源 100% 一致（0 漂移）
-python WebGames/scripts/py/sync_mod_sdk.py --check-only
+# 执行静态结构、Schema 与 DAG 拓扑连通性自愈检查
+python mod_sdk/tools/kalar_mod.py check <mod_dir> --json
 
-# 执行全量 SDK 完整性与门禁审计断言
-python WebGames/scripts/py/audit_sdk_sync.py
+# 校验视听资产白名单、体积配额与 SHA-256 指纹清单（Tier 2/3）
+python mod_sdk/tools/kalar_mod.py cook <mod_dir> --check
+
+# 验证已封装 .kmod 分发包完整性指纹与沙箱边界
+python mod_sdk/tools/kalar_mod.py workbench --verify <out.kmod>
 ```
 
 ---

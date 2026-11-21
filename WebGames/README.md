@@ -52,7 +52,7 @@ WebGames/
 | 目录 | 表名规则 | 用途 |
 |---|---|---|
 | `config/domains/<name>.json` | `domains.<name>` | 业务数值、阈值、概率、公式系数 |
-| `config/narratives/<name>.json` | `narratives.<name>` | 用户可见文案（支持 `%s`/`%d` 占位） |
+| `config/narratives/<name>.json` | `narratives.<name>` | 用户可见文案（统一使用 `{param}` 命名占位符配合 `GameConfig.msg_fmt()`；逐步清零历史 `%s`/`%d` 占位） |
 | `config/infrastructure/<name>.json` | `infrastructure.<name>` | 日志级别、事件分类、存档、时钟 |
 | `config/frontend/<name>.json` | `frontend.<name>` | UI 文案与演示数据 |
 
@@ -62,7 +62,7 @@ WebGames/
 `id` / `config` / `narrative` / `test` / `test_symbol` / `phase` / `depends_on`。
 新增领域必须登记，否则架构护栏立即变红。
 
-`tests/unit/test_architecture_guard.gd`（`TestArchitectureGuardDomain`）依据该清单做 6 项断言，
+`tests/guards/test_architecture_guard.gd`（`TestArchitectureGuardDomain`）依据该清单做 6 项断言，
 **所有期望值均从磁盘推导**（禁止写死领域总数、断言总数）：
 
 | 断言 | 校验内容 |
@@ -90,7 +90,7 @@ GameConfig.reload_config()   # 热重载（不可命名 reload()——GDScript �
 - 新增领域必须同时建 `config/domains/<领域>.json`；含用户可见文案时另建 `config/narratives/<领域>.json`。
 - 物品原型定义放 `config/items/<name>.json`（表名 `items.<name>`），`ItemLoaderPipeline.build_catalog_from_config()` 装配时自动发现并注册。
 - `GameConfig._required_tables` 列出必需表，缺失时启动告警。
-- 文案中的动态数量使用 `%d` 占位符由代码传入，**不要**把领域总数等易变数字写死在配置里。
+- 文案中的动态数量使用 `{count}` 命名占位符由代码经 `GameConfig.msg_fmt()` 传入，**不要**把领域总数等易变数字写死在配置里。
 
 ## 确定性约定
 
@@ -142,8 +142,7 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 
 - **动词→角色映射**：solver 用 `calculate_*` / `evaluate_*`；fsm 用 `tick_*` / `apply_*` / `advance_*`；
   pipeline 用 `dispatch_*` / `process_*`；service 用 `execute_*`；查询用 `get_*` / `has_*`。
-- **结果字典**：新代码统一 `{success, error_code, error_message, data?}`；存量 `{success, error}` /
-  `{valid, reason}` 两派允许并存，触碰时渐进归位；error_code 命名 `<域>_<大写蛇形>`。
+- **结果字典**：动作/命令类全库统一 `{success, error_code, error_message, data?}` 标准信封（向前演化、全面清零历史 `"error"` 分叉形态）；纯校验谓词允许返回 `{valid, reason? / violations?}`；`error_code` 命名统一 `<域>_<大写蛇形>`。
 - **空集合语义**：显式跳过并在结果中携带计数，禁止 null 透传。
 - **序列化协议**：可存档领域实现 `serialize()` / `deserialize()`；deserialize 缺键一律回落
   字段初值（即配置缺省），刻意差异的回退键（如 `deserialize_name` / `fallback_title`）须注释保留；
@@ -162,7 +161,7 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 
 ## 代码规范
 
-- 文件头统一为分隔线注释块，含领域 / 文件路径 / 职责说明。
+- 文件头统一为 78 字符等宽六字段分隔线注释块（`模块归属:` / `文件路径:` / `架构定位:` / `依赖与触发:` / `职责说明:` / `退出语义与设计依据:`）。
 - 函数返回值与参数必须写类型注解；局部变量优先使用 `:=` 做类型推断。
 - 常量使用 `CONSTANT_CASE`；`preload` 的类引用常量可用 `PascalCase`。
 - 缩进 Tab（GDScript 与 Godot 资源），JSON / Markdown 用 2 空格。
@@ -196,7 +195,7 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 | DoD 验收 | `bash scripts/sh/test-run.sh` | 全域测试套件 |
 | 架构护栏 | `bash scripts/sh/audit-arch.sh` | TC-ARCH-01~06：目录 / 配置表 / 测试注册 / 确定性 / 文档计数 / 键级漂移 |
 | 配置审查 | `python3 scripts/py/audit_config.py --strict` | JSON 可解析 / 键命名 / 必需表齐全 / 格式一致性（无 BOM · LF · 2 空格规范序列化） |
-| 全量审查聚合 | `bash scripts/sh/audit-all.sh` | 23 项静态门禁（配置 / 高级规范治理 / 简化防过度 / 硬编码 / 热点与堆分配 / 覆盖 / 死配置 / 密钥 / 上下界 / 物品三元组 / 文案 / 魔法维度 / 事件概率 / CDC / 头注释契约 / 信道审计 / 架构护栏 / 收口 / auto-refactor 十维静态度量 / 脚本对抗自检等）+ 文档四域基线棘轮门禁（`audit-docs.sh --baseline`，仅阻断新增违规；Agent 操作契约见 `docs/README.md`；bench/archive 须显式 `--group` 触发） |
+| 全量审查聚合 | `bash scripts/sh/audit-all.sh` | 24 项静态门禁（配置 / 高级规范治理 / 简化防过度 / 硬编码 / 热点与堆分配 / 覆盖 / 死配置 / 密钥 / 上下界 / 物品三元组 / 文案 / 魔法维度 / 事件概率 / CDC / 头注释契约 / 信道审计 / 架构护栏 / 收口 / auto-refactor 十维静态度量 / 脚本对抗自检等）+ 文档四域基线棘轮门禁（`audit-docs.sh --baseline`，仅阻断新增违规；Agent 操作契约见 `docs/README.md`；bench/archive 须显式 `--group` 触发） |
 
 后四条均套了**失败重试一次**，用于吸收读取撞上他人写入窗口的瞬时假红；
 真实问题会连续两次失败，仍然红。
@@ -212,12 +211,12 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 
 | 指标 | 数值 |
 |---|---|
-| backend .gd / 行数 | 446 / 51,476 行（全域 .gd 753 / 105,220 行） |
+| backend .gd / 行数 | 463 / 56,958 行（全域 `.gd` 822 / 120,074 行；实时以审查扫描为准） |
 | 领域数 | 47 |
-| 测试项 | 1040（CLI 与 UI 共用同一注册表，<!-- METRICS:BEGIN wg-test-suite-count -->**151 套**<!-- METRICS:END wg-test-suite-count -->注册测试套件 / 覆盖 47 领域；实时以 `tests/reports/test_latest.json` 为准） |
-| 配置表 | 131（含 70 张必需表，`audit_config.py` 口径） |
-| 配置调用点 | 1040（`backend/` + `frontend/` 内非注释 `GameConfig.get_*` 与 `GameConfig.msg`；`GameConfig.get_value` 违禁调用 0） |
-| 函数 / 参数类型注解 | 全强类型注解（`audit_gd.py --strict` 校验 595 份源码 0 违规） |
+| 测试项 | 1112（CLI 与 UI 共用同一注册表，<!-- METRICS:BEGIN wg-test-suite-count -->**151 套**<!-- METRICS:END wg-test-suite-count -->注册测试套件 / 覆盖 47 领域；实时以 `tests/reports/test_latest.json` 为准） |
+| 配置表 | 128（动态扫描 `config/**/*.json`，`audit_config.py` 口径） |
+| 配置调用点 | `backend/` + `frontend/` 全量 `GameConfig.get_*` 与 `GameConfig.msg*`（`GameConfig.get_value` 违禁调用 0） |
+| 函数 / 参数类型注解 | 全强类型注解（`audit_gd.py --strict` 校验全域核心源码 0 违规） |
 
 实时数据以审查产物为准：`bash scripts/sh/test-run.sh`（单测 JSON 汇总写入 `tests/reports/test_latest.json`）
-与 `bash scripts/sh/audit-all.sh`（23 项静态门禁含文档四域棘轮门禁，见 `docs/README.md` 契约）。
+与 `bash scripts/sh/audit-all.sh`（24 项静态门禁含文档四域棘轮门禁，见 `docs/README.md` 契约）。
