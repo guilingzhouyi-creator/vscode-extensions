@@ -15,10 +15,11 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{parse_commit_header, parse_loose_header, ObjectKind, Oid};
 use fg_core::traits::{OdbStore, RefStore};
 use fg_storage::commit_materializer::read_full_tree_entries;
+use fg_storage::OdbRouter;
 use fg_topology::refs::DiskRefStore;
 use fractal_git::LooseOdb;
 
-use crate::taxis_cmd::daemon::daemon_runtime::DaemonHotSession;
+use crate::taxis_cmd::daemon::daemon_runtime::AuditSessionSnapshot;
 use crate::taxis_cmd::daemon::daemon_transport::resolve_taxis_runtime_dir;
 
 pub(super) struct ClonedSnapshotData {
@@ -32,9 +33,9 @@ pub(super) struct ClonedSnapshotData {
     pub(super) manifest_paths: Vec<String>,
 }
 
-pub(super) fn clone_snapshot_under_lock(
+pub(super) fn build_snapshot_outside_lock(
     git_dir: &Path,
-    session: &DaemonHotSession,
+    snap: AuditSessionSnapshot,
 ) -> FractalResult<ClonedSnapshotData> {
     let odb = LooseOdb::new(git_dir);
     let head_ref = std::fs::read_to_string(git_dir.join("HEAD"))
@@ -48,14 +49,14 @@ pub(super) fn clone_snapshot_under_lock(
     let head_commit_oid = head_ref
         .as_deref()
         .and_then(|ref_name| DiskRefStore::new(git_dir).get_ref(ref_name).ok().flatten());
-    let tree_builder = session.index_tree.clone();
-    let mut tree_oid = tree_builder
+    let mut tree_oid = snap
+        .index_tree
         .write_tree_with_payload_persister(|payload| {
             odb.write_object(fg_core::constants::git::OBJ_TREE, payload)
         })
         .unwrap_or(Oid::ZERO);
 
-    let mut ordered: BTreeMap<String, Oid> = session
+    let mut ordered: BTreeMap<String, Oid> = snap
         .index_tree
         .entries()
         .iter()
@@ -71,7 +72,7 @@ pub(super) fn clone_snapshot_under_lock(
             }
         }
     }
-    let (files, manifest_paths) = read_ordered_blobs(&odb, &ordered);
+    let (files, manifest_paths) = read_ordered_blobs(&odb, snap.odb_router.as_deref(), &ordered);
 
     let _blob_kind = OBJ_BLOB;
     let parent_oids = head_commit_oid.map(|oid| vec![oid]).unwrap_or_default();
@@ -109,11 +110,21 @@ pub(super) fn load_commit_tree_entries(
 
 pub(super) fn read_ordered_blobs(
     odb: &LooseOdb,
+    router_opt: Option<&OdbRouter>,
     ordered: &BTreeMap<String, Oid>,
 ) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let mut files = Vec::with_capacity(ordered.len());
     let mut manifest_paths = Vec::with_capacity(ordered.len());
     for (rel_path, blob_oid) in ordered {
+        if let Some(router) = router_opt {
+            if let Ok(Some((ObjectKind::Blob, payload))) = router.read_shared(blob_oid) {
+                if !payload.contains(&0) && payload.len() <= 512 * 1024 {
+                    manifest_paths.push(rel_path.clone());
+                    files.push((rel_path.clone(), payload.as_ref().to_vec()));
+                }
+                continue;
+            }
+        }
         let Ok(raw_obj) = odb.read_object(blob_oid) else {
             continue;
         };

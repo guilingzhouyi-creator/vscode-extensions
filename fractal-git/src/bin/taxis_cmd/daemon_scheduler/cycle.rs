@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use fg_algorithms::scoring::ProjectArchetype;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::traits::RefStore;
+use fg_storage::OdbRouter;
 use fg_topology::refs::DiskRefStore;
 use fractal_git::LooseOdb;
 
@@ -19,7 +20,7 @@ use crate::taxis_cmd::daemon::daemon_runtime::DaemonHotSession;
 
 use super::materialize::{materialize_cloned_snapshot, MaterializeArgs};
 use super::snapshot_clone::{
-    clone_snapshot_under_lock, load_commit_tree_entries, read_ordered_blobs, resolve_repo_name,
+    build_snapshot_outside_lock, load_commit_tree_entries, read_ordered_blobs, resolve_repo_name,
     ClonedSnapshotData,
 };
 use super::SchedulerTelemetry;
@@ -37,7 +38,15 @@ pub(super) fn dispatch_scheduled_cycle(
     args: &CycleDispatchArgs<'_>,
 ) -> FractalResult<Option<String>> {
     if let Some(ref_name) = args.source_ref {
-        if let Some(cloned) = load_committed_ref_snapshot(args.git_dir, ref_name)? {
+        let router = args
+            .session
+            .lock()
+            .ok()
+            .and_then(|guard| guard.snapshot_for_audit().ok())
+            .and_then(|snap| snap.odb_router);
+        if let Some(cloned) =
+            load_committed_ref_snapshot_with_router(args.git_dir, ref_name, router.as_deref())?
+        {
             return materialize_cloned_snapshot(MaterializeArgs {
                 git_dir: args.git_dir,
                 telemetry: args.telemetry,
@@ -74,13 +83,13 @@ pub fn execute_background_audit_cycle(
 }
 
 fn run_session_audit_cycle(args: &CycleDispatchArgs<'_>) -> FractalResult<Option<String>> {
-    let cloned = {
-        let mut guard = args.session.lock().map_err(|_| {
+    let snap = {
+        let guard = args.session.lock().map_err(|_| {
             FractalError::PolicyViolation(String::from("daemon session mutex poisoned"))
         })?;
-        guard.refresh_from_disk_if_stale();
-        clone_snapshot_under_lock(args.git_dir, &guard)?
+        guard.snapshot_for_audit()?
     };
+    let cloned = build_snapshot_outside_lock(args.git_dir, snap)?;
     materialize_cloned_snapshot(MaterializeArgs {
         git_dir: args.git_dir,
         telemetry: args.telemetry,
@@ -119,6 +128,14 @@ pub(super) fn load_committed_ref_snapshot(
     git_dir: &Path,
     source_ref: &str,
 ) -> FractalResult<Option<ClonedSnapshotData>> {
+    load_committed_ref_snapshot_with_router(git_dir, source_ref, None)
+}
+
+fn load_committed_ref_snapshot_with_router(
+    git_dir: &Path,
+    source_ref: &str,
+    router_opt: Option<&OdbRouter>,
+) -> FractalResult<Option<ClonedSnapshotData>> {
     let odb = LooseOdb::new(git_dir);
     let resolved_head_ref = if source_ref == "HEAD" {
         std::fs::read_to_string(git_dir.join("HEAD"))
@@ -144,7 +161,7 @@ pub(super) fn load_committed_ref_snapshot(
         return Ok(None);
     };
     let (ordered, tree_oid) = load_commit_tree_entries(&odb, &commit_id)?;
-    let (files, manifest_paths) = read_ordered_blobs(&odb, &ordered);
+    let (files, manifest_paths) = read_ordered_blobs(&odb, router_opt, &ordered);
     Ok(Some(ClonedSnapshotData {
         repository_id: resolve_repo_name(git_dir),
         head_ref: resolved_head_ref.or_else(|| Some(source_ref.to_owned())),

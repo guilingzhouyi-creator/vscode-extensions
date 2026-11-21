@@ -169,4 +169,30 @@ mod tests {
         assert_eq!(diff_file_semantic_eloc(baseline, comment_only), 0);
         assert_eq!(diff_file_semantic_eloc(baseline, semantic_edit), 2);
     }
+
+    #[test]
+    fn audited_baselines_evicts_oldest_beyond_64_refs() {
+        use super::super::wal_telemetry::{insert_bounded_baseline, MAX_AUDITED_BASELINES};
+        use std::collections::BTreeMap;
+
+        let mut baselines = BTreeMap::new();
+        let instance_key = 0xdead_beefusize;
+        for idx in 0..(MAX_AUDITED_BASELINES + 10) {
+            let key = format!("refs/fractal/audit/cell/c{idx}/main");
+            insert_bounded_baseline(
+                instance_key,
+                &mut baselines,
+                key,
+                AuditedSnapshotBaseline {
+                    tree_oid: Oid::ZERO,
+                    composite_score: 90.0,
+                    sqale_minutes: 0.0,
+                    blobs: BTreeMap::new(),
+                },
+            );
+        }
+        assert_eq!(baselines.len(), MAX_AUDITED_BASELINES);
+        assert!(!baselines.contains_key("refs/fractal/audit/cell/c0/main"));
+        assert!(baselines.contains_key("refs/fractal/audit/cell/c73/main"));
+    }
 }
