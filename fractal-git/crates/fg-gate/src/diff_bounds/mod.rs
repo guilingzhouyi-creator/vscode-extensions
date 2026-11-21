@@ -21,17 +21,18 @@ pub use batch_envelope::{
     TARGET_COMMIT_BATCH_ADD_5D_ELOC, TARGET_COMMIT_BATCH_DEL_5D_ELOC, TEST_BATCH_WEIGHT,
 };
 pub use micro_envelope::{
-    audit_single_file_envelope, audit_single_file_envelope_with_batch, is_test_file_path,
-    resolve_file_add_ceiling, MicroEnvelopeViolation, SingleFile5dBounds,
-    CROSS_FILE_REFACTOR_DEL_RATIO, CROSS_FILE_REFACTOR_MIN_DEL_ELOC, MAX_EXISTING_FILE_ADD_5D_ELOC,
-    MAX_FILE_DEL_5D_ELOC, MAX_NEW_FILE_5D_ELOC, MAX_REFACTOR_FILE_ADD_5D_ELOC,
-    MAX_TEST_EXISTING_FILE_ADD_5D_ELOC, MAX_TEST_NEW_FILE_5D_ELOC,
-    MAX_TEST_REFACTOR_FILE_ADD_5D_ELOC, MAX_WITNESSED_FILE_DEL_5D_ELOC, MIN_PHYS_ADD_SAMPLE_WIDTH,
-    MIN_SUBSTANTIVE_RATIO, MIN_TSPR, REFACTOR_WITNESS_MIN_DEL_ELOC, SUBSTANTIVE_RATIO_FLOOR,
-    TARGET_EXISTING_FILE_ADD_5D_ELOC, TARGET_FILE_DEL_5D_ELOC, TARGET_NEW_FILE_5D_ELOC,
-    TARGET_REFACTOR_FILE_ADD_5D_ELOC, TARGET_TEST_EXISTING_FILE_ADD_5D_ELOC,
-    TARGET_TEST_NEW_FILE_5D_ELOC, TARGET_TEST_REFACTOR_FILE_ADD_5D_ELOC,
-    TARGET_WITNESSED_FILE_DEL_5D_ELOC, TSPR_FLOOR, TSPR_VOUCH_FOR_DENSITY, WITNESS_COVERAGE_RATIO,
+    audit_single_file_envelope, audit_single_file_envelope_with_batch,
+    is_doc_comment_backfill_file, is_test_file_path, resolve_file_add_ceiling, DocBackfillMetrics,
+    MicroEnvelopeViolation, SingleFile5dBounds, CROSS_FILE_REFACTOR_DEL_RATIO,
+    CROSS_FILE_REFACTOR_MIN_DEL_ELOC, MAX_EXISTING_FILE_ADD_5D_ELOC, MAX_FILE_DEL_5D_ELOC,
+    MAX_NEW_FILE_5D_ELOC, MAX_REFACTOR_FILE_ADD_5D_ELOC, MAX_TEST_EXISTING_FILE_ADD_5D_ELOC,
+    MAX_TEST_NEW_FILE_5D_ELOC, MAX_TEST_REFACTOR_FILE_ADD_5D_ELOC, MAX_WITNESSED_FILE_DEL_5D_ELOC,
+    MIN_PHYS_ADD_SAMPLE_WIDTH, MIN_SUBSTANTIVE_RATIO, MIN_TSPR, REFACTOR_WITNESS_MIN_DEL_ELOC,
+    SUBSTANTIVE_RATIO_FLOOR, TARGET_EXISTING_FILE_ADD_5D_ELOC, TARGET_FILE_DEL_5D_ELOC,
+    TARGET_NEW_FILE_5D_ELOC, TARGET_REFACTOR_FILE_ADD_5D_ELOC,
+    TARGET_TEST_EXISTING_FILE_ADD_5D_ELOC, TARGET_TEST_NEW_FILE_5D_ELOC,
+    TARGET_TEST_REFACTOR_FILE_ADD_5D_ELOC, TARGET_WITNESSED_FILE_DEL_5D_ELOC, TSPR_FLOOR,
+    TSPR_VOUCH_FOR_DENSITY, WITNESS_COVERAGE_RATIO,
 };
 
 /// Composite report emitted by the unified differential bounds governor.
@@ -47,6 +48,43 @@ pub struct DiffBoundsVerdict {
     pub admission_threshold: f64,
     /// True when all file, batch, and admission checks succeeded.
     pub is_admitted: bool,
+}
+
+/// Reports whether the full staged batch is exclusively structured doc-comment backfill.
+pub fn is_pure_doc_comment_backfill_batch(
+    staged_files: &[(&str, SingleFile5dBounds, bool)],
+    batch_totals: &CommitBatchTotals,
+) -> bool {
+    if staged_files.is_empty() || batch_totals.total_physical_lines_added == 0 {
+        return false;
+    }
+    if batch_totals.total_effective_lines_added != 0.0
+        || batch_totals.total_effective_lines_deleted != 0.0
+    {
+        return false;
+    }
+    let mut doc_comment_added = 0usize;
+    let mut blank_added = 0usize;
+    for (_, file_envelope, _) in staged_files {
+        if file_envelope.non_comment_non_blank_added != 0
+            || file_envelope.executable_lines_deleted != 0
+        {
+            return false;
+        }
+        if file_envelope.physical_lines_added >= MIN_PHYS_ADD_SAMPLE_WIDTH
+            && !is_doc_comment_backfill_file(file_envelope)
+        {
+            return false;
+        }
+        doc_comment_added += file_envelope.doc_comment_lines_added;
+        blank_added += file_envelope.blank_lines_added;
+    }
+    let min_doc = batch_totals.total_physical_lines_added.div_ceil(2);
+    if doc_comment_added == 0 || doc_comment_added < min_doc {
+        return false;
+    }
+    let max_blank = 2usize.max(batch_totals.total_physical_lines_added / 4);
+    blank_added <= max_blank
 }
 
 /// Unified governor evaluating two-tier decoupled clamping and empirical admission.
@@ -65,6 +103,7 @@ impl DiffBoundsGovernor {
         );
         let mut raw_files_add = 0.0f64;
         let mut weighted_files_add = 0.0f64;
+        let mut retired_files_del = 0.0f64;
         let mut file_violations = Vec::with_capacity(staged_files.len());
 
         for (file_path, file_envelope, file_has_witness) in staged_files {
@@ -75,6 +114,9 @@ impl DiffBoundsGovernor {
                 1.0
             };
             weighted_files_add += file_envelope.effective_lines_added * weight;
+            if file_envelope.is_exempt_whole_file_retirement() {
+                retired_files_del += file_envelope.effective_lines_deleted;
+            }
 
             if let Err(violation) = audit_single_file_envelope_with_batch(
                 file_path,
@@ -86,25 +128,36 @@ impl DiffBoundsGovernor {
             }
         }
 
-        let effective_totals = if !staged_files.is_empty()
+        let mut effective_totals = if !staged_files.is_empty()
             && (raw_files_add - batch_totals.total_effective_lines_added).abs() < 1e-6
         {
             batch_totals.with_weighted_add((weighted_files_add * 100.0).round() / 100.0)
         } else {
             *batch_totals
         };
+        if effective_totals.retired_eloc_deleted == 0.0 && retired_files_del > 0.0 {
+            effective_totals = effective_totals.with_retired_eloc_deleted(retired_files_del);
+        }
 
         let batch_violation = audit_commit_batch_envelope(&effective_totals).err();
 
-        let (admission_violation, admission_threshold) = match verify_admission_turnover_samples(
-            batch_totals.total_net_turnover,
-            recent_samples,
-            0.0,
-            1.0,
-        ) {
-            Ok(threshold_value) => (None, threshold_value),
-            Err(violation) => (Some(violation.clone()), violation.required_threshold),
-        };
+        let (admission_violation, admission_threshold) =
+            if is_pure_doc_comment_backfill_batch(staged_files, &effective_totals) {
+                (
+                    None,
+                    calculate_empirical_admission_threshold_samples(recent_samples, 0.0, 1.0),
+                )
+            } else {
+                match verify_admission_turnover_samples(
+                    batch_totals.total_net_turnover,
+                    recent_samples,
+                    0.0,
+                    1.0,
+                ) {
+                    Ok(threshold_value) => (None, threshold_value),
+                    Err(violation) => (Some(violation.clone()), violation.required_threshold),
+                }
+            };
 
         let is_admitted = file_violations.is_empty()
             && batch_violation.is_none()
@@ -209,5 +262,38 @@ mod tests {
         let refactor_verdict =
             DiffBoundsGovernor::evaluate_with_witnesses(&refactor_files, &refactor_totals, &[]);
         assert!(refactor_verdict.is_admitted);
+    }
+
+    #[test]
+    fn test_governor_admits_verified_whole_file_retirement_and_doc_backfill_batches() {
+        let retired_files = [(
+            "src/obsolete.rs",
+            SingleFile5dBounds::new(false, 0, 420, 0.0, 400.0, 1.0, 1.0)
+                .with_verified_whole_file_retirement(true),
+            false,
+        )];
+        let retired_totals = CommitBatchTotals::new(0, 420, 0.0, 400.0, 320.0);
+        let retired_verdict =
+            DiffBoundsGovernor::evaluate_with_witnesses(&retired_files, &retired_totals, &[]);
+        assert!(retired_verdict.is_admitted);
+        assert!(retired_verdict.file_violations.is_empty());
+        assert!(retired_verdict.batch_violation.is_none());
+
+        let doc_files = [(
+            "src/doc_only.rs",
+            SingleFile5dBounds::new(false, 16, 0, 0.0, 0.0, 0.0, 0.0).with_doc_backfill_metrics(
+                DocBackfillMetrics {
+                    doc_comment_added: 14,
+                    blank_added: 2,
+                    non_comment_non_blank_added: 0,
+                    executable_deleted: 0,
+                },
+            ),
+            false,
+        )];
+        let doc_totals = CommitBatchTotals::new(16, 0, 0.0, 0.0, 0.0);
+        let doc_verdict = DiffBoundsGovernor::evaluate_with_witnesses(&doc_files, &doc_totals, &[]);
+        assert!(doc_verdict.is_admitted);
+        assert!(doc_verdict.admission_violation.is_none());
     }
 }

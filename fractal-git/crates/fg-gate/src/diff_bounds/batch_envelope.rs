@@ -41,6 +41,8 @@ pub struct CommitBatchTotals {
     pub total_effective_lines_added: f64,
     pub total_weighted_effective_lines_added: f64,
     pub total_effective_lines_deleted: f64,
+    /// Verified zero-reference whole-file retired ELOC excluded from macro deletion caps.
+    pub retired_eloc_deleted: f64,
     pub total_net_turnover: f64,
     /// Backward-compatible aliases:
     pub total_phys_add: usize,
@@ -65,6 +67,7 @@ impl CommitBatchTotals {
             total_effective_lines_added,
             total_weighted_effective_lines_added: total_effective_lines_added,
             total_effective_lines_deleted,
+            retired_eloc_deleted: 0.0,
             total_net_turnover,
             total_phys_add: total_physical_lines_added,
             total_phys_del: total_physical_lines_deleted,
@@ -77,6 +80,13 @@ impl CommitBatchTotals {
     /// Returns a copy with an explicit test-weighted effective addition total.
     pub const fn with_weighted_add(mut self, weighted_add: f64) -> Self {
         self.total_weighted_effective_lines_added = weighted_add;
+        self
+    }
+
+    /// Returns a copy carrying verified zero-reference retired deletion ELOC.
+    #[must_use]
+    pub const fn with_retired_eloc_deleted(mut self, retired_del: f64) -> Self {
+        self.retired_eloc_deleted = retired_del;
         self
     }
 }
@@ -111,12 +121,18 @@ pub fn audit_commit_batch_envelope(
         });
     }
 
-    if batch_totals.total_effective_lines_deleted > MAX_COMMIT_BATCH_DEL_5D_ELOC {
+    let retired_del = if batch_totals.retired_eloc_deleted.is_finite() {
+        batch_totals.retired_eloc_deleted.max(0.0)
+    } else {
+        0.0
+    };
+    let effective_batch_del = (batch_totals.total_effective_lines_deleted - retired_del).max(0.0);
+    if effective_batch_del > MAX_COMMIT_BATCH_DEL_5D_ELOC {
         return Err(BatchEnvelopeViolation {
             rule_id: "BLOCK_BATCH_DEL_OVERFLOW",
             message: format!(
                 "Commit batch deletions ({:.1} weighted ELOC) exceed macro batch ceiling ({:.1} weighted ELOC). Decompose decommissioning into phased commits.",
-                batch_totals.total_effective_lines_deleted, MAX_COMMIT_BATCH_DEL_5D_ELOC
+                effective_batch_del, MAX_COMMIT_BATCH_DEL_5D_ELOC
             ),
         });
     }
@@ -192,5 +208,17 @@ mod tests {
             Some(DELETION_TURNOVER_WEIGHT)
         );
         assert_eq!(batch["testBatchWeight"].as_f64(), Some(TEST_BATCH_WEIGHT));
+    }
+
+    #[test]
+    fn test_batch_retired_eloc_deleted_subtracts_from_effective_batch_del() {
+        let totals =
+            CommitBatchTotals::new(10, 480, 10.0, 450.0, 370.0).with_retired_eloc_deleted(350.0);
+        assert!(audit_commit_batch_envelope(&totals).is_ok());
+
+        let partial_retired =
+            CommitBatchTotals::new(10, 500, 10.0, 480.0, 394.0).with_retired_eloc_deleted(100.0);
+        let err = audit_commit_batch_envelope(&partial_retired).unwrap_err();
+        assert_eq!(err.rule_id, "BLOCK_BATCH_DEL_OVERFLOW");
     }
 }

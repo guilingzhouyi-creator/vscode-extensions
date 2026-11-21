@@ -56,6 +56,19 @@ pub const MIN_TSPR: f64 = 0.40;
 /// TSPR threshold above which dense payload vouches for the substantive ratio down to floor.
 pub const TSPR_VOUCH_FOR_DENSITY: f64 = 0.85;
 
+/// Additional per-file line counts used to recognize pure structured doc-comment backfills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DocBackfillMetrics {
+    /// Number of structured doc-comment lines added (`///`, `//!`, `/**`, `##`, `"""`, `'''`).
+    pub doc_comment_added: usize,
+    /// Number of blank lines added.
+    pub blank_added: usize,
+    /// Number of non-comment, non-blank lines added (substantive + trampoline).
+    pub non_comment_non_blank_added: usize,
+    /// Number of executable or trampoline lines deleted.
+    pub executable_deleted: usize,
+}
+
 /// Metric snapshot of a single candidate file in the staging zone.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SingleFile5dBounds {
@@ -66,6 +79,16 @@ pub struct SingleFile5dBounds {
     pub effective_lines_deleted: f64,
     pub substantive_ratio_added: f64,
     pub preservation_ratio_added: f64,
+    /// True when this file is a staged whole-file deletion with zero live references.
+    pub is_verified_whole_file_retirement: bool,
+    /// Structured doc-comment lines added.
+    pub doc_comment_lines_added: usize,
+    /// Blank lines added.
+    pub blank_lines_added: usize,
+    /// Non-comment, non-blank lines added.
+    pub non_comment_non_blank_added: usize,
+    /// Executable or trampoline lines deleted.
+    pub executable_lines_deleted: usize,
     /// Backward-compatible aliases:
     pub phys_add: usize,
     pub phys_del: usize,
@@ -94,6 +117,11 @@ impl SingleFile5dBounds {
             effective_lines_deleted,
             substantive_ratio_added,
             preservation_ratio_added,
+            is_verified_whole_file_retirement: false,
+            doc_comment_lines_added: 0,
+            blank_lines_added: 0,
+            non_comment_non_blank_added: 0,
+            executable_lines_deleted: 0,
             phys_add: physical_lines_added,
             phys_del: physical_lines_deleted,
             eloc_5d_add: effective_lines_added,
@@ -102,6 +130,51 @@ impl SingleFile5dBounds {
             tspr_add: preservation_ratio_added,
         }
     }
+
+    /// Marks whether this snapshot represents a verified zero-reference whole-file retirement.
+    #[must_use]
+    pub const fn with_verified_whole_file_retirement(mut self, verified: bool) -> Self {
+        self.is_verified_whole_file_retirement = verified;
+        self
+    }
+
+    /// Attaches structured doc-comment backfill counts to this single-file snapshot.
+    #[must_use]
+    pub const fn with_doc_backfill_metrics(mut self, metrics: DocBackfillMetrics) -> Self {
+        self.doc_comment_lines_added = metrics.doc_comment_added;
+        self.blank_lines_added = metrics.blank_added;
+        self.non_comment_non_blank_added = metrics.non_comment_non_blank_added;
+        self.executable_lines_deleted = metrics.executable_deleted;
+        self
+    }
+
+    /// Returns true when verified whole-file retirement exempts this deletion from erosion caps.
+    #[must_use]
+    pub fn is_exempt_whole_file_retirement(&self) -> bool {
+        self.is_verified_whole_file_retirement
+            && self.physical_lines_added == 0
+            && self.effective_lines_added == 0.0
+    }
+}
+
+/// Reports whether a staged source diff is exclusively structured doc-comment backfill.
+pub fn is_doc_comment_backfill_file(file_envelope: &SingleFile5dBounds) -> bool {
+    if file_envelope.physical_lines_added == 0 {
+        return false;
+    }
+    if file_envelope.effective_lines_added != 0.0 || file_envelope.non_comment_non_blank_added != 0
+    {
+        return false;
+    }
+    if file_envelope.executable_lines_deleted != 0 {
+        return false;
+    }
+    let max_blank = 1usize.max(file_envelope.physical_lines_added / 4);
+    if file_envelope.blank_lines_added > max_blank {
+        return false;
+    }
+    let min_doc = file_envelope.physical_lines_added.div_ceil(2);
+    file_envelope.doc_comment_lines_added > 0 && file_envelope.doc_comment_lines_added >= min_doc
 }
 
 /// A structured violation of the single-file micro envelope.
@@ -203,7 +276,7 @@ pub fn resolve_file_add_ceiling(
     file_path: &str,
     is_new_file: bool,
     effective_lines_deleted: f64,
-    has_refactor_witness: bool,
+    _has_refactor_witness: bool,
     has_batch_refactor_witness: bool,
 ) -> f64 {
     let (new_ceiling, existing_ceiling, refactor_ceiling) = if is_test_file_path(file_path) {
@@ -226,7 +299,7 @@ pub fn resolve_file_add_ceiling(
     if is_new_file {
         return new_ceiling;
     }
-    if has_refactor_witness || effective_lines_deleted > REFACTOR_WITNESS_MIN_DEL_ELOC {
+    if effective_lines_deleted > REFACTOR_WITNESS_MIN_DEL_ELOC {
         return refactor_ceiling;
     }
     existing_ceiling
@@ -263,7 +336,9 @@ pub fn audit_single_file_envelope_with_batch(
     } else {
         MAX_FILE_DEL_5D_ELOC
     };
-    if file_envelope.effective_lines_deleted > deletion_ceiling {
+    if file_envelope.effective_lines_deleted > deletion_ceiling
+        && !file_envelope.is_exempt_whole_file_retirement()
+    {
         return Err(MicroEnvelopeViolation {
             rule_id: "BLOCK_CAPABILITY_EROSION",
             file_path: file_path.to_string(),
@@ -280,7 +355,9 @@ pub fn audit_single_file_envelope_with_batch(
         });
     }
 
-    if file_envelope.physical_lines_added >= MIN_PHYS_ADD_SAMPLE_WIDTH {
+    if file_envelope.physical_lines_added >= MIN_PHYS_ADD_SAMPLE_WIDTH
+        && !is_doc_comment_backfill_file(file_envelope)
+    {
         let substantive_target = if file_envelope.preservation_ratio_added >= TSPR_VOUCH_FOR_DENSITY
         {
             SUBSTANTIVE_RATIO_FLOOR
@@ -298,12 +375,23 @@ pub fn audit_single_file_envelope_with_batch(
             });
         }
 
+        if file_envelope.preservation_ratio_added < TSPR_FLOOR {
+            return Err(MicroEnvelopeViolation {
+                rule_id: "BLOCK_TSPR_FLOOR_BREACH",
+                file_path: file_path.to_string(),
+                message: format!(
+                    "Technical Substance Payload Ratio TSPR ({:.2}) is below rigid floor ({:.2})",
+                    file_envelope.preservation_ratio_added, TSPR_FLOOR
+                ),
+            });
+        }
+
         if file_envelope.preservation_ratio_added < MIN_TSPR {
             return Err(MicroEnvelopeViolation {
                 rule_id: "BLOCK_CODE_DILUTION",
                 file_path: file_path.to_string(),
                 message: format!(
-                    "Technical Substance Payload Ratio TSPR ({:.2}) is below floor ({:.2})",
+                    "Technical Substance Payload Ratio TSPR ({:.2}) is below target ({:.2})",
                     file_envelope.preservation_ratio_added, MIN_TSPR
                 ),
             });
@@ -519,5 +607,64 @@ mod tests {
             parsed["densityBands"]["tsprVouchForDensity"].as_f64(),
             Some(TSPR_VOUCH_FOR_DENSITY)
         );
+    }
+
+    #[test]
+    fn test_pure_addition_to_existing_file_stays_capped_at_180_even_with_del_witness_flag() {
+        assert_eq!(
+            resolve_file_add_ceiling("src/existing.rs", false, 0.0, true, false),
+            MAX_EXISTING_FILE_ADD_5D_ELOC
+        );
+        assert_eq!(
+            resolve_file_add_ceiling("tests/rust/test_x.rs", false, 0.0, true, false),
+            MAX_TEST_EXISTING_FILE_ADD_5D_ELOC
+        );
+        let bounds = SingleFile5dBounds::new(false, 200, 0, 190.0, 0.0, 0.90, 0.90);
+        let err = audit_single_file_envelope("src/existing.rs", &bounds, true).unwrap_err();
+        assert_eq!(err.rule_id, "BLOCK_FILE_ADD_OVERFLOW");
+    }
+
+    #[test]
+    fn test_tspr_floor_vs_min_tspr_separation() {
+        let floor_breach = SingleFile5dBounds::new(false, 20, 0, 5.0, 0.0, 0.70, 0.25);
+        let err_floor =
+            audit_single_file_envelope("src/diluted.rs", &floor_breach, false).unwrap_err();
+        assert_eq!(err_floor.rule_id, "BLOCK_TSPR_FLOOR_BREACH");
+
+        let target_deficit = SingleFile5dBounds::new(false, 20, 0, 7.0, 0.0, 0.70, 0.35);
+        let err_target =
+            audit_single_file_envelope("src/diluted.rs", &target_deficit, false).unwrap_err();
+        assert_eq!(err_target.rule_id, "BLOCK_CODE_DILUTION");
+    }
+
+    #[test]
+    fn test_verified_whole_file_retirement_and_partial_truncation_blocking() {
+        let retired = SingleFile5dBounds::new(false, 0, 420, 0.0, 400.0, 1.0, 1.0)
+            .with_verified_whole_file_retirement(true);
+        assert!(audit_single_file_envelope("src/dead_module.rs", &retired, false).is_ok());
+
+        let partial = SingleFile5dBounds::new(false, 1, 420, 0.0, 400.0, 1.0, 1.0)
+            .with_verified_whole_file_retirement(true);
+        let err_partial =
+            audit_single_file_envelope("src/live_module.rs", &partial, false).unwrap_err();
+        assert_eq!(err_partial.rule_id, "BLOCK_CAPABILITY_EROSION");
+
+        let live_ref = SingleFile5dBounds::new(false, 0, 420, 0.0, 400.0, 1.0, 1.0);
+        let err_live =
+            audit_single_file_envelope("src/live_module.rs", &live_ref, false).unwrap_err();
+        assert_eq!(err_live.rule_id, "BLOCK_CAPABILITY_EROSION");
+    }
+
+    #[test]
+    fn test_pure_doc_comment_backfill_exempts_density_check() {
+        let backfill = SingleFile5dBounds::new(false, 14, 0, 0.0, 0.0, 0.0, 0.0)
+            .with_doc_backfill_metrics(DocBackfillMetrics {
+                doc_comment_added: 12,
+                blank_added: 2,
+                non_comment_non_blank_added: 0,
+                executable_deleted: 0,
+            });
+        assert!(is_doc_comment_backfill_file(&backfill));
+        assert!(audit_single_file_envelope("src/documented.rs", &backfill, false).is_ok());
     }
 }
