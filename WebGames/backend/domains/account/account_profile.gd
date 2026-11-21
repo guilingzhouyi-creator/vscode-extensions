@@ -127,6 +127,7 @@ func bind_world_slot(world_id: String, slot_id: String) -> bool:
 
 ## 序列化账户聚合为字典（含槽位摘要序列化与权限密封 entitlements_seal）
 func serialize() -> Dictionary:
+	# 1. 序列化各存档槽位摘要（兼容 DTO 与字典形态）
 	var serialized_slots := {}
 	for slot_key in save_slot_summaries:
 		var slot_entry: Variant = save_slot_summaries[slot_key]
@@ -134,6 +135,7 @@ func serialize() -> Dictionary:
 			serialized_slots[slot_key] = slot_entry.serialize()
 		elif slot_entry is Dictionary:
 			serialized_slots[slot_key] = slot_entry
+	# 2. 组装账户聚合持久态字典并附带权限完整性密封
 	return {
 		"account_id": account_id,
 		"username": username,

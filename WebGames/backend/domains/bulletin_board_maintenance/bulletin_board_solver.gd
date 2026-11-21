@@ -25,9 +25,12 @@ static func check_login_permission(
 			var remaining_seconds := maxi(0, board.maintenance_end_timestamp_utc - current_utc)
 			return {
 				"allow_login": false,
-				"error_code": "ERR_SERVER_MAINTENANCE",
+				"error_code": BackendErrorCodes.ERR_SERVER_MAINTENANCE,
 				"remain_seconds": remaining_seconds,
-				"message": _msg("remaining_minutes") % [board.maintenance_notice_msg, int(remaining_seconds / 60.0)]
+				"message": GameConfig.msg_fmt("bulletin_board_maintenance", "remaining_minutes", {
+					"notice": board.maintenance_notice_msg,
+					"minutes": int(remaining_seconds / 60.0)
+				})
 			}
 
 	return { "allow_login": true, "message": _msg("entry_allowed") }
@@ -36,5 +39,6 @@ static func check_login_permission(
 # 配置读取
 # ==============================================================================
 
+## 文案查表（narratives bulletin_board_maintenance 域，未登记时回传 key）
 static func _msg(key: String) -> String:
 	return GameConfig.msg("bulletin_board_maintenance", key)

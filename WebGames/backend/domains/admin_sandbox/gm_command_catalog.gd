@@ -18,19 +18,23 @@ static func register_default_commands() -> void:
 	var required_admin_level: int = AdminPermissionAggregate.AdminLevel.LEVEL_GAME_MASTER
 	CommandRegistryEngine.register_command(
 		"give", _give_handler, required_admin_level,
-		"发放注册表物品", "用法: /give <统一英文名> [数量]（如 /give mithril_longsword 3）"
+		GameConfig.resolve_i18n_text("protocol.gm.give.desc"),
+		GameConfig.resolve_i18n_text("protocol.gm.give.usage")
 	)
 	CommandRegistryEngine.register_command(
 		"gold", _gold_handler, required_admin_level,
-		"发放金币", "用法: /gold <数量>"
+		GameConfig.resolve_i18n_text("protocol.gm.gold.desc"),
+		GameConfig.resolve_i18n_text("protocol.gm.gold.usage")
 	)
 	CommandRegistryEngine.register_command(
 		"god", _god_handler, required_admin_level,
-		"上帝模式", "用法: /god"
+		GameConfig.resolve_i18n_text("protocol.gm.god.desc"),
+		GameConfig.resolve_i18n_text("protocol.gm.god.usage")
 	)
 	CommandRegistryEngine.register_command(
 		"time", _time_handler, required_admin_level,
-		"世界时钟快进", "用法: /time <月数>"
+		GameConfig.resolve_i18n_text("protocol.gm.time.desc"),
+		GameConfig.resolve_i18n_text("protocol.gm.time.usage")
 	)
 
 ## 注销内置 GM 命令（测试隔离与热重载场景调用）
@@ -46,18 +50,21 @@ static func _give_handler(command_ast: Variant, context: Dictionary) -> Dictiona
 		return {"success": false, "reason": "NO_ADMIN_CONTEXT"}
 	return SandboxCheatSolver.execute_cheat_command(admin, "GIVE_ITEM", command_ast.raw_arguments, context)
 
+## 具名静态 handler：发放测试金币（桥接 SandboxCheatSolver.GIVE_GOLD）
 static func _gold_handler(command_ast: Variant, context: Dictionary) -> Dictionary:
 	var admin: AdminPermissionAggregate = context.get("admin", null)
 	if admin == null:
 		return {"success": false, "reason": "NO_ADMIN_CONTEXT"}
 	return SandboxCheatSolver.execute_cheat_command(admin, "GIVE_GOLD", command_ast.raw_arguments, context)
 
+## 具名静态 handler：切换无敌模式（桥接 SandboxCheatSolver.GOD_MODE）
 static func _god_handler(command_ast: Variant, context: Dictionary) -> Dictionary:
 	var admin: AdminPermissionAggregate = context.get("admin", null)
 	if admin == null:
 		return {"success": false, "reason": "NO_ADMIN_CONTEXT"}
 	return SandboxCheatSolver.execute_cheat_command(admin, "GOD_MODE", command_ast.raw_arguments, context)
 
+## 具名静态 handler：推进世界时钟（桥接 SandboxCheatSolver.ADVANCE_TIME）
 static func _time_handler(command_ast: Variant, context: Dictionary) -> Dictionary:
 	var admin: AdminPermissionAggregate = context.get("admin", null)
 	if admin == null:

@@ -11,11 +11,13 @@
 class_name BulletinPushPipeline
 extends RefCounted
 
+const DEFAULT_MAINTENANCE_DURATION_SECONDS: int = 3600
+
 ## 切换系统维护状态并向全局广播维护公告
 static func set_maintenance(
 	board: BulletinBoardAggregate,
 	should_enable_maintenance: bool,
-	duration_seconds: int = 3600,
+	duration_seconds: int = DEFAULT_MAINTENANCE_DURATION_SECONDS,
 	current_utc: int = 0,
 	custom_message: String = ""
 ) -> Dictionary:
@@ -34,8 +36,10 @@ static func set_maintenance(
 # 配置读取
 # ==============================================================================
 
+## 读取默认停机维护公告文案（narratives bulletin_board_maintenance 域）
 static func _notice_message() -> String:
 	return GameConfig.get_string(
-		"narratives.bulletin_board_maintenance", "maintenance_notice",
-		"服务器正在进行例行维护，请稍后重试。"
+		GameConfigTables.NARRATIVES_BULLETIN_BOARD_MAINTENANCE,
+		"maintenance_notice",
+		GameConfig.resolve_i18n_text("narratives.bulletin_board_maintenance.maintenance_notice")
 	)

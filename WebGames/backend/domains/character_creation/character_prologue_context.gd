@@ -2,9 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/character_prologue_context.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 每个角色创建完成后独立建立序章执行上下文（非世界序章）：角色身份 唯一源头 + 运行时分配（起始地点/开局任务/新手套件）+ 单向阶段流转 + 占位符运行时缓存。严禁硬编码固定世界地点、坐标、NPC 或单一场景。 关联细则: 阶段1（角色序章上下文实体与生命周期模型）
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 每个角色创建完成后独立建立序章执行上下文（非世界序章）：角色身份唯一源头
+#   + 运行时分配（起始地点/开局任务/新手套件）+ 单向阶段流转 + 占位符运行时缓存。
+#   起始地点、坐标、NPC 与场景全部由运行时分配与配置驱动。
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## CharacterPrologueContext：Value Object DTO / Data Transport Model
@@ -23,7 +26,7 @@ var gender: String = ""          # 性别
 var origin_id: String = ""       # 身世 ID
 
 # ==============================================================================
-# 二、运行时动态上下文（配置与创建参数确定，严禁代码硬编码）
+# 二、运行时动态上下文（由配置与创建参数动态确定）
 # ==============================================================================
 
 var assigned_start_location_id: String = ""   # 起始地点 ID（开场事件流注入）
@@ -34,7 +37,7 @@ var assigned_starter_kit_id: String = ""      # 新手套件 ID（由活跃 MOD 
 # 三、序章单向阶段流转与 DAG 会话绑定
 # ==============================================================================
 
-var current_stage: int = 0   # 当前序章步骤序号（向后兼容展示计数）
+var current_stage: int = 0   # 当前序章步骤序号（展示计数）
 var step_index: int = 0      # 阶段内步骤索引
 var is_active: bool = false  # 活跃标记（推进中）
 var is_completed: bool = false # 完结标记（终态）
@@ -79,7 +82,7 @@ func serialize() -> Dictionary:
 	}
 
 ## 从字典反序列化序章执行上下文（缺省字段回退空默认值，占位符深拷贝）。
-## 契约：空字典返回全新空上下文；未知键安全忽略（旧档兼容）。
+## 契约：空字典返回全新空上下文；未知键安全跳过。
 static func deserialize(serialized_context: Dictionary) -> CharacterPrologueContext:
 	var prologue_context := CharacterPrologueContext.new()
 	if serialized_context.is_empty():

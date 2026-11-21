@@ -2,9 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/dto/agent_observation_packet_dto.gd
 # 架构定位: Data Transfer Object (DTO)
-# 依赖与触发: 上游: AgentPlaythroughSession, ModWorkbenchView | 下游: NarrativeDagExecutionEngine | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: AgentPlaythroughSession, ModWorkbenchView | 下游: NarrativeDagExecutionEngine
+#   配置: config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 长程交互式推演会话观测包与动作包数据传输契约；承载推演会话标识、步骤索引、当前活跃节点、双通道填充文本、可选动作分支集、角色快照及终态/错误码标志，支持双向无损序列化与对象重置。
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## AgentObservationPacketDTO：Data Transfer Object (DTO)

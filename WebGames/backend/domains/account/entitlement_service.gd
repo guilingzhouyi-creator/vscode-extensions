@@ -58,7 +58,7 @@ static func remove_entitlement(account: AccountProfile, entitlement: String) -> 
 # 二、密封（存档完整性防篡改）
 # ==============================================================================
 
-## 安全存储开关：开启时客户端改本地 entitlements 无法绕过（指纹校验）
+## 安全存储开关：开启时通过指纹校验拦截客户端本地 entitlements 篡改
 static func encrypted_storage_enabled() -> bool:
 	return GameConfig.get_bool("domains.account", "entitlements/encrypted", true)
 

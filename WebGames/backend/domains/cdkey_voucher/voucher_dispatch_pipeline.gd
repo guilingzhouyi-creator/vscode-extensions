@@ -59,14 +59,21 @@ static func dispatch_rewards_via_mail(
 	}
 
 # ==============================================================================
-# 配置读取（默认回退显示名由 config/narratives/cdkey_voucher.json 驱动）
+# 配置读取（提示文案由 config/narratives/cdkey_voucher.json 驱动）
 # ==============================================================================
 
-static func _default_item_name() -> String:
-	return GameConfig.get_string("narratives.cdkey_voucher", "item_dispatch_fallback_name", "物品")
-
+## 读取兑换奖励邮件标题（narratives cdkey_voucher 域）
 static func _mail_title() -> String:
-	return GameConfig.get_string("narratives.cdkey_voucher", "mail_title", "兑换码礼包")
+	return GameConfig.get_string(
+		GameConfigTables.NARRATIVES_CDKEY_VOUCHER,
+		"mail_title",
+		GameConfig.resolve_i18n_text("narratives.cdkey_voucher.mail_title")
+	)
 
+## 读取兑换奖励邮件正文（narratives cdkey_voucher 域）
 static func _mail_body() -> String:
-	return GameConfig.get_string("narratives.cdkey_voucher", "mail_body", "您的兑换码礼包已送达，请查收附件奖励。")
+	return GameConfig.get_string(
+		GameConfigTables.NARRATIVES_CDKEY_VOUCHER,
+		"mail_body",
+		GameConfig.resolve_i18n_text("narratives.cdkey_voucher.mail_body")
+	)

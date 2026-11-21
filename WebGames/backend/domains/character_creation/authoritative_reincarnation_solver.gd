@@ -22,18 +22,18 @@ static func resolve_reincarnation_package(
     adapted_mod_manifest: Dictionary = {}
 ) -> Dictionary:
     if creation_request == null:
-        return { "success": false, "error_code": "INVALID_REQUEST", "message": "请求对象不可为空" }
+        return { "success": false, "error_code": "INVALID_REQUEST", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_request") }
 
     var character_name: String = creation_request.character_name.strip_edges()
     if character_name.is_empty():
-        return { "success": false, "error_code": "EMPTY_NAME", "message": "角色名称不可为空" }
+        return { "success": false, "error_code": "EMPTY_NAME", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_name") }
 
     var manifest: Dictionary = DestinyModManifestDTO.unwrap_adapted_manifest(adapted_mod_manifest)
     if manifest.is_empty() or not bool(manifest.get("has_base_content_mod", false)):
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "No active base or total-conversion content MOD mounted; character creation cannot fall back to built-in lore."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("errors.no_base_content_mod")
         }
     var ui_controls: Dictionary = manifest.get("ui_controls", {})
 
@@ -46,8 +46,8 @@ static func resolve_reincarnation_package(
     if origin_id.is_empty():
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "Active content MOD declares no valid origins_pool entries."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("protocol.character_creation.no_valid_origins")
         }
     var origin_config: Dictionary = _resolve_origin_config(origin_id, manifest)
     var race_id: String = _resolve_race_with_mod(origin_id, origin_config, manifest)
@@ -148,10 +148,7 @@ static func _resolve_origin_with_mod(
         pool = GameConfig.get_array("domains.character_creation", "authoritative_reincarnation/origins_pool", [])
     return _pick_origin_from_pool(rng, pool)
 
-static func _pick_origin(rng: DeterministicRNG) -> String:
-    var pool: Array = GameConfig.get_array("domains.character_creation", "authoritative_reincarnation/origins_pool", [])
-    return _pick_origin_from_pool(rng, pool)
-
+## 按权重从出身候选池抽取一条出身 ID，池为空时返回配置默认出身
 static func _pick_origin_from_pool(rng: DeterministicRNG, pool: Array) -> String:
     var fallback: String = GameConfig.get_string("domains.character_creation", "authoritative_reincarnation/fallback_origin", "")
     if pool.is_empty():

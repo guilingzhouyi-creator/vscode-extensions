@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/character_creation_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 以顺序状态机约束创角流程：角色名录入 → 性别选定 → 扩展参数确认 → 提交校验 → 持久化完成 → 开局事件激活。前序未完成禁止跃迁后续状态 （创角顺序不可逆不变量）；角色名长度/非法字符由 GameConfig 驱动。 关联细则: 阶段2 §2.1（创角流程状态机）
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 以顺序状态机约束创角流程：角色名录入 → 性别选定 → 扩展参数确认 →
+#   提交校验 → 持久化完成 → 开局事件激活。前序未完成禁止跃迁后续状态
+#   （创角顺序不可逆不变量）；角色名长度与禁用字符由 GameConfig 驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 创角状态机规范
 # ==============================================================================
 
@@ -57,6 +60,7 @@ func start_creation(account_id: String, slot_id: String, world_id: String) -> Di
 ## 契约：仅 NAME_INPUT_PENDING 可调用；trim 后长度越界返回 INVALID_NAME_LENGTH、
 ##       含禁用字符返回 DISALLOWED_NAME_CHARACTER；成功后跃迁 GENDER_SELECT_PENDING。
 func set_character_name(character_name: String) -> Dictionary:
+	# 1. 校验状态机当前处于角色名待录入阶段
 	if current_step != CreationStep.NAME_INPUT_PENDING:
 		return {
 			"success": false,
@@ -64,6 +68,7 @@ func set_character_name(character_name: String) -> Dictionary:
 			"message": TemplateFormatter.format("Setting character name is not permitted in current step: {step}.", {"step": current_step})
 		}
 
+	# 2. 裁剪空白并读取配置化的长度区间与禁用字符表
 	var trimmed := character_name.strip_edges()
 	var min_length: int = GameConfig.get_int("domains.character_creation", "rules/min_name_length", 2)
 	var max_length: int = GameConfig.get_int("domains.character_creation", "rules/max_name_length", 16)
@@ -79,6 +84,7 @@ func set_character_name(character_name: String) -> Dictionary:
 		if trimmed.contains(str(disallowed_character)):
 			return {"success": false, "error_code": "DISALLOWED_NAME_CHARACTER", "message": "Character name contains disallowed characters."}
 
+	# 3. 写入草稿角色名并跃迁至性别选定阶段
 	draft_request.character_name = trimmed
 	current_step = CreationStep.GENDER_SELECT_PENDING
 	return {"success": true, "step": current_step, "name": trimmed}

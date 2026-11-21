@@ -16,11 +16,13 @@ const DOMAIN_ACCOUNT_CONFIG = "domains.account"
 
 ## 构建账号首页脱敏数据视图模型（禁止返回口令哈希与明文令牌）
 static func build_account_home_view_model(session_token: String = "", locale: String = "") -> Dictionary:
+	# 1. 确保账号仓储已加载并读取首页展示配置
 	var repository := AccountRepository.get_instance()
 	if not repository.is_loaded():
 		repository.load_all()
 	var max_recent := maxi(1, GameConfig.get_int(DOMAIN_ACCOUNT_CONFIG, "auth/home_view/max_recent_accounts", 10))
 	var effective_locale := locale if not locale.is_empty() else GameConfig.get_string(DOMAIN_ACCOUNT_CONFIG, "auth/home_view/default_locale", "zh-CN")
+	# 2. 收集有效账号并按最近登录时间降序排列后截断摘要列表
 	var known_accounts: Array[Dictionary] = []
 	var all_accounts := repository.get_all_accounts()
 	var sorted_accounts: Array[AccountProfile] = []
@@ -42,6 +44,7 @@ static func build_account_home_view_model(session_token: String = "", locale: St
 			"world_state_ref": account.world_state_ref,
 			"slot_count": account.save_slot_summaries.size()
 		})
+	# 3. 校验当前会话令牌并构造脱敏的活跃账号摘要
 	var is_session_active := false
 	var current_summary: Dictionary = {}
 	if not session_token.is_empty():
@@ -58,6 +61,7 @@ static func build_account_home_view_model(session_token: String = "", locale: St
 				"has_masked_token": bool(session_metadata.get("has_masked_token", false)),
 				"slot_count": active_account.save_slot_summaries.size() if active_account != null else 0
 			}
+	# 4. 返回账号首页视图模型聚合字典
 	return {
 		"session_active": is_session_active,
 		"current_account_summary": current_summary,
