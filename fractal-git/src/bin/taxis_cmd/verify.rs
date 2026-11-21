@@ -19,17 +19,14 @@ use fg_gate::auto_audit_hook::{AutoAuditHook, AutoAuditReceipt};
 use fg_gate::resolve_authority_secret;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
-    ActorIdentity, AgentPushContext, CommitMessageGuard, ConflictGuard, FractalRef, HookTier,
-    PreReceiveGuard, QuotaGovernor, TaxisPolicy,
+    ActorIdentity, AgentPushContext, CommitMessageGuard, ConflictGuard, DiskRefStore, FractalRef,
+    HeadState, HookTier, Oid, PreReceiveGuard, QuotaGovernor, TaxisPolicy,
 };
 
 use super::common::{find_all_arg_values, find_arg_value, print_json, reject, CliContext};
 
 /// Default filename for the signed verification receipt inside `.taxis/` or `git_dir`.
 pub const VERIFY_RECEIPT_FILENAME: &str = "verify-receipt.json";
-
-/// Fixture secret backing the deterministic `taxis verify` self-test.
-const FIXTURE_SECRET_BYTES: [u8; 32] = [7u8; 32];
 
 /// Runs multi-tier gate verification across authority, message, conflict, and quota checks.
 pub fn handle_verify(ctx: &CliContext) {
@@ -38,6 +35,14 @@ pub fn handle_verify(ctx: &CliContext) {
         return;
     }
 
+    let secret = match resolve_authority_secret(&ctx.git_dir) {
+        Ok(secret) => secret,
+        Err(secret_err) => reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("taxis verify requires a configured authority secret: {secret_err}"),
+        ),
+    };
+
     let agent_ctx = AgentPushContext {
         agent_uid: "agent-verifier".into(),
         cell_id: "cell-core".into(),
@@ -45,13 +50,6 @@ pub fn handle_verify(ctx: &CliContext) {
         is_force_push: false,
     };
     let agent_actor = ActorIdentity::agent(agent_ctx);
-    let secret = match AuthoritySecret::from_bytes(&FIXTURE_SECRET_BYTES) {
-        Ok(secret) => secret,
-        Err(secret_err) => reject(
-            CliTag::ERROR,
-            format!("fixture authority secret: {secret_err}"),
-        ),
-    };
     let now_secs = current_unix_seconds();
     let token = issue_token(&secret, "Supervisor", 3600, now_secs);
     let human_actor = ActorIdentity::human("Supervisor", "supervisor@internal", token.clone());
@@ -116,8 +114,7 @@ pub fn handle_verify(ctx: &CliContext) {
     let msg_guard_ok = CommitMessageGuard::parse_and_verify(valid_msg, &policy, None).is_ok();
 
     // Tiers 3 & 4: conflict markers, TKCV+Canary real file inspection, and quota limits
-    let signing_secret = resolve_authority_secret(&ctx.git_dir).unwrap_or_else(|_| secret.clone());
-    let (workspace_ok, receipt) = inspect_workspace_and_issue_receipt(ctx, &signing_secret);
+    let (workspace_ok, receipt) = inspect_workspace_and_issue_receipt(ctx, &secret);
     let conflict_ok = ConflictGuard::assert_clean_content("sample.rs", b"pub fn clean() {}\n")
         .is_ok()
         && workspace_ok;
@@ -171,6 +168,23 @@ fn inspect_workspace_and_issue_receipt(
         latest_receipt = hook
             .audit_source_and_test("src/lib.rs", default_source, default_tests, "taxis-verify")
             .ok();
+    }
+
+    if let Some(ref mut receipt) = latest_receipt {
+        let candidate_oid = find_arg_value(&ctx.args, &["--candidate", "--oid"])
+            .and_then(|hex| Oid::from_hex(hex).ok())
+            .or_else(|| match DiskRefStore::new(&ctx.git_dir).head() {
+                Ok(HeadState::Symbolic {
+                    target: Some(oid), ..
+                })
+                | Ok(HeadState::Detached(oid)) => Some(oid),
+                _ => None,
+            });
+        if let Some(oid) = candidate_oid {
+            receipt.record.rev = oid.to_hex().chars().take(8).collect();
+            receipt.record.sign(secret);
+            receipt.receipt_digest = compute_sm3_hex(&receipt.record.canonical_payload());
+        }
     }
 
     (latest_receipt.is_some(), latest_receipt)

@@ -11,11 +11,11 @@ mod queries;
 
 use std::path::Path;
 
-use fg_gate::authority::resolve_authority_secret;
+use fg_gate::authority::verify_human_authority;
 use fg_topology::{LoadedPolicyVault, PolicyVaultState, PolicyVaultStore};
 use fractal_git::constants::cli::CliTag;
 
-use super::common::{fail_usage, print_json, reject, CliContext};
+use super::common::{fail_usage, find_arg_value, print_json, reject, CliContext};
 
 /// Prints CLI usage summary for `taxis policy`.
 pub fn print_policy_help() {
@@ -63,11 +63,12 @@ pub fn handle_policy(ctx: &CliContext) {
     }
 }
 
-pub(super) fn require_authority(git_dir: &Path, action: &str) {
-    if let Err(auth_err) = resolve_authority_secret(git_dir) {
+pub(super) fn require_authority(ctx: &CliContext, action: &str) {
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    if let Err(auth_err) = verify_human_authority(&ctx.git_dir, token_arg) {
         reject(
             CliTag::AUTHORITY_BREACH,
-            format!("taxis policy {action} requires verified AuthoritySecret: {auth_err}"),
+            format!("taxis policy {action} requires verified human authority: {auth_err}"),
         );
     }
 }

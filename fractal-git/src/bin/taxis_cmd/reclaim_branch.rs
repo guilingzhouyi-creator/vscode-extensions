@@ -7,7 +7,7 @@
 //! Exit Semantics & Design Rationale: Refuses deletion when checked out or unauthenticated.
 
 use fg_core::models::BranchEnforcementTier;
-use fg_gate::authority::resolve_authority_secret;
+use fg_gate::authority::verify_human_authority;
 use fg_gate::{BranchGovernanceFloor, BranchGuard};
 use fg_native::sections::refs::RefsSection;
 use fg_native::RepoDocument;
@@ -34,7 +34,17 @@ pub(super) fn reclaim_branch(ctx: &CliContext, req: &ReclaimBranchRequest<'_>) {
     }
 
     let short_branch = strip_branch_prefixes(req.raw_branch);
-    let human_authorized = resolve_authority_secret(git_dir).is_ok();
+    let token_arg = ctx
+        .args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            ctx.args
+                .windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        });
+    let human_authorized = verify_human_authority(git_dir, token_arg).is_ok();
     if let Err(err) = BranchGuard::check_branch_delete(
         &floor,
         &short_branch,
@@ -90,15 +100,29 @@ pub(super) fn reclaim_branch(ctx: &CliContext, req: &ReclaimBranchRequest<'_>) {
     }
 
     let container_path = fg_native::container_path(git_dir);
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
+    if container_path.is_file() {
+        let mut doc = match RepoDocument::load(&container_path) {
+            Ok(doc) => doc,
+            Err(err) => reject(
+                CliTag::ERROR,
+                format!("load container '{}': {err}", container_path.display()),
+            ),
+        };
         let mut new_refs = RefsSection::new();
         for record in doc.refs.records() {
             if record.name != full_ref {
-                let _ = new_refs.upsert(record.clone());
+                if let Err(err) = new_refs.upsert(record.clone()) {
+                    reject(CliTag::ERROR, format!("update container ref record: {err}"));
+                }
             }
         }
         doc.refs = new_refs;
-        let _ = doc.save_atomic(&container_path);
+        if let Err(err) = doc.save_atomic(&container_path) {
+            reject(
+                CliTag::ERROR,
+                format!("save container '{}': {err}", container_path.display()),
+            );
+        }
     }
 
     let parsed = FractalRef::parse(&short_branch);

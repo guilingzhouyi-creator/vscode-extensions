@@ -67,18 +67,17 @@ pub(super) fn resolve_and_verify_audit_tree_receipt(
     current_time_ms: i64,
 ) -> Option<AutoQualityScoreEnvelope> {
     let explicit_audit_ref = find_arg_value(&ctx.args, &["--audit-ref"]);
+    let explicit_ref_hint = find_arg_value(&ctx.args, &["--ref"]);
     let require_audit_tree = ctx.args.iter().any(|arg| arg == "--require-audit-tree");
-    let explicit_receipt = find_arg_value(&ctx.args, &["--receipt"]);
-    if explicit_receipt.is_some() && explicit_audit_ref.is_none() && !require_audit_tree {
-        return None;
-    }
+    let audit_required =
+        require_audit_tree || explicit_audit_ref.is_some() || explicit_ref_hint.is_some();
 
     let audit_ref = resolve_audit_ref_for_candidate(ctx, candidate_oid, explicit_audit_ref);
     let audit_head = audit_ref
         .read_oid(&ctx.git_dir)
         .unwrap_or_else(|err| reject(CliTag::PROMOTION_REJECTED, err.to_string()));
     if audit_head.is_none() {
-        if require_audit_tree || explicit_audit_ref.is_some() {
+        if audit_required {
             reject(
                 CliTag::PROMOTION_REJECTED,
                 format!(
@@ -99,16 +98,13 @@ pub(super) fn resolve_and_verify_audit_tree_receipt(
     )
     .unwrap_or_else(|err| reject(CliTag::PROMOTION_REJECTED, err.to_string()));
     let Some(raw_receipt) = receipt_bytes else {
-        if require_audit_tree || explicit_audit_ref.is_some() {
-            reject(
-                CliTag::PROMOTION_REJECTED,
-                format!(
-                    "missing receipt/trusted.json on audit ref '{}'",
-                    audit_ref.to_git_ref()
-                ),
-            );
-        }
-        return None;
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            format!(
+                "missing receipt/trusted.json on audit ref '{}'",
+                audit_ref.to_git_ref()
+            ),
+        );
     };
 
     let candidate_tree_oid = read_candidate_commit_tree_oid(&odb, &candidate_oid);

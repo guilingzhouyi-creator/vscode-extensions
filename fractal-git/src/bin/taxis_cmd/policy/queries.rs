@@ -59,7 +59,7 @@ pub(super) fn handle_policy_status(ctx: &CliContext) {
 }
 
 pub(super) fn handle_policy_show(ctx: &CliContext) {
-    require_authority(&ctx.git_dir, "show");
+    require_authority(ctx, "show");
     let loaded = load_sealed_or_reject(&ctx.git_dir, "show");
     let p = &loaded.payload;
     if ctx.json_mode {

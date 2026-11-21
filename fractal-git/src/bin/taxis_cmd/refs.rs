@@ -25,10 +25,15 @@
 
 use std::collections::HashSet;
 
-use fg_core::models::{ObjectKind, Oid};
-use fg_topology::DiskRefStore;
+use fg_core::models::{BranchEnforcementTier, ObjectKind, Oid};
+use fg_gate::authority::verify_human_authority;
+use fg_gate::{
+    ActorIdentity, AgentPushContext, BranchGovernanceFloor, BranchGuard, PreReceiveGuard,
+};
+use fg_topology::{DiskRefStore, FractalRef};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
+use fractal_git::TaxisPolicy;
 
 use super::commit_walk::parse_commit_record;
 use super::common::{fail_fatal, fail_usage, reject, CliContext};
@@ -102,7 +107,7 @@ pub fn handle_update_ref(ctx: &CliContext) {
     let ref_store = DiskRefStore::new(&ctx.git_dir);
 
     if delete {
-        assert_ref_mutation_allowed(&ctx.git_dir, ref_name, true);
+        assert_ref_mutation_allowed(&ctx.git_dir, &ctx.args, ref_name, true);
         delete_ref(&ref_store, ref_name, positional.get(1));
     }
 
@@ -112,35 +117,66 @@ pub fn handle_update_ref(ctx: &CliContext) {
         print_current_ref(&ref_store, ref_name);
     };
 
-    assert_ref_mutation_allowed(&ctx.git_dir, ref_name, false);
+    assert_ref_mutation_allowed(&ctx.git_dir, &ctx.args, ref_name, false);
     write_ref(ctx, &ref_store, ref_name, new_value, positional.get(2));
 }
 
-fn assert_ref_mutation_allowed(git_dir: &std::path::Path, ref_name: &str, is_delete: bool) {
-    let floor = fg_gate::BranchGovernanceFloor::resolve(git_dir);
-    let human_authorized = fg_gate::authority::resolve_authority_secret(git_dir).is_ok();
-    if let Err(err) =
-        fg_gate::BranchGuard::check_ref_mutation(&floor, ref_name, is_delete, human_authorized)
+fn extract_token_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        })
+}
+
+fn assert_ref_mutation_allowed(
+    git_dir: &std::path::Path,
+    args: &[String],
+    ref_name: &str,
+    is_delete: bool,
+) {
+    let floor = BranchGovernanceFloor::resolve(git_dir);
+    if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
+        reject(CliTag::VERIFY_FAIL, err.to_string());
+    }
+    let human_authorized = verify_human_authority(git_dir, extract_token_arg(args)).is_ok();
+    if let Err(err) = BranchGuard::check_ref_mutation(&floor, ref_name, is_delete, human_authorized)
     {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
+    if !is_delete
+        && floor.tier == BranchEnforcementTier::Strict
+        && !human_authorized
+        && !ref_name.starts_with(fg_core::constants::REF_TELEMETRY_PREFIX)
+        && !ref_name.starts_with("refs/fractal/audit/")
+        && ref_name != "HEAD"
+    {
+        let parsed = match FractalRef::from_git_ref_checked(ref_name, &floor.spec, true) {
+            Ok(parsed) => parsed,
+            Err(err) => reject(CliTag::VERIFY_FAIL, err.to_string()),
+        };
+        let actor = ActorIdentity::agent(AgentPushContext {
+            agent_uid: "taxis-update-ref".into(),
+            cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),
+            role: "worker".into(),
+            is_force_push: false,
+        });
+        if let Err(err) =
+            PreReceiveGuard::assert_actor_authorized(&parsed, &actor, &TaxisPolicy::rust_strict())
+        {
+            reject(CliTag::AUTHORITY_BREACH, err.to_string());
+        }
+    }
 }
 
-/// Deletes a ref, honouring the optional expected-value guard.
+/// Deletes a ref, enforcing compare-and-swap inside `DiskRefStore` lock.
 fn delete_ref(ref_store: &DiskRefStore, ref_name: &str, expected: Option<&String>) -> ! {
-    let previous = match ref_store.get_ref(ref_name) {
-        Ok(Some(oid)) => oid,
-        Ok(None) => fail_fatal(format!("cannot lock ref '{ref_name}': no such ref")),
-        Err(read_err) => fail_fatal(format!("read ref '{ref_name}': {read_err}")),
-    };
-    // Git's old-value argument is a compare-and-swap guard; honouring it is what makes `update-ref`
-    // safe for concurrent agents, so a mismatch must abort rather than delete blindly.
-    if let Some(expected_text) = expected {
-        assert_expected_value(ref_name, expected_text, Some(previous));
-    }
-    match ref_store.delete_ref(ref_name) {
+    let expected_oid = expected.map(|expected_text| parse_expected_oid(expected_text));
+    match ref_store.delete_ref_cas(ref_name, expected_oid.as_ref()) {
         Ok(true) => {
-            fg_core::diag_info!("refs", "deleted ref {ref_name} (was {})", previous.to_hex());
+            fg_core::diag_info!("refs", "deleted ref {ref_name}");
             std::process::exit(0)
         }
         Ok(false) => fail_fatal(format!("cannot lock ref '{ref_name}': no such ref")),
@@ -174,19 +210,16 @@ fn write_ref(
         Err(resolve_err) => fail_fatal(format!("{new_value}: {resolve_err}")),
     };
 
-    let previous = ref_store.get_ref(ref_name).ok().flatten();
-    if let Some(expected_text) = expected {
-        assert_expected_value(ref_name, expected_text, previous);
-    }
-
-    match ref_store.update_ref(ref_name, &target, previous.as_ref()) {
+    let expected_oid = expected.map(|expected_text| parse_expected_oid(expected_text));
+    match ref_store.update_ref(ref_name, &target, expected_oid.as_ref()) {
         Ok(()) => {
             fg_core::diag_info!(
                 "refs",
                 "updated ref {ref_name}: {} -> {}",
-                previous
+                expected_oid
+                    .filter(|oid| *oid != Oid::ZERO)
                     .map(|oid| oid.to_hex())
-                    .unwrap_or_else(|| "(none)".to_string()),
+                    .unwrap_or_else(|| "(none-or-unchecked)".to_string()),
                 target.to_hex()
             );
             std::process::exit(0)
@@ -223,13 +256,25 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
     let ref_store = DiskRefStore::new(view.git_dir());
 
     if opts.delete {
-        assert_ref_mutation_allowed(view.git_dir(), name, true);
+        assert_ref_mutation_allowed(view.git_dir(), &ctx.args, name, true);
         delete_symbolic_ref(&ref_store, name, opts.quiet);
         return;
     }
 
     if let Some(target) = opts.positional.get(1) {
-        assert_ref_mutation_allowed(view.git_dir(), target, false);
+        if name == "HEAD" {
+            let floor = BranchGovernanceFloor::resolve(view.git_dir());
+            if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
+                reject(CliTag::VERIFY_FAIL, err.to_string());
+            }
+            if floor.tier == BranchEnforcementTier::Strict {
+                if let Err(err) = FractalRef::from_git_ref_checked(target, &floor.spec, true) {
+                    reject(CliTag::VERIFY_FAIL, err.to_string());
+                }
+            }
+        } else {
+            assert_ref_mutation_allowed(view.git_dir(), &ctx.args, name, false);
+        }
         match ref_store.write_symbolic_ref(name, target) {
             Ok(()) => {
                 fg_core::diag_info!("refs", "pointed {name} at {target}");
@@ -369,29 +414,14 @@ fn validate_ref_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Enforces the compare-and-swap guard passed as the old-value argument.
-fn assert_expected_value(ref_name: &str, expected_text: &str, actual: Option<Oid>) {
+/// Parses the optional old-value CAS argument into an OID (`Oid::ZERO` means must-not-exist).
+fn parse_expected_oid(expected_text: &str) -> Oid {
     if expected_text == "0000000000000000000000000000000000000000" {
-        // The all-zero sentinel means "must not exist yet", which is how a caller creates a ref
-        // atomically without clobbering a concurrent writer.
-        if actual.is_some() {
-            fail_fatal(format!(
-                "cannot lock ref '{ref_name}': reference already exists"
-            ));
-        }
-        return;
+        return Oid::ZERO;
     }
-    let expected = match Oid::from_hex(expected_text) {
+    match Oid::from_hex(expected_text) {
         Ok(oid) => oid,
         Err(parse_err) => fail_fatal(format!("{expected_text}: {parse_err}")),
-    };
-    if actual != Some(expected) {
-        fail_fatal(format!(
-            "cannot lock ref '{ref_name}': is at {} but expected {expected_text}",
-            actual
-                .map(|oid| oid.to_hex())
-                .unwrap_or_else(|| "(none)".to_string())
-        ));
     }
 }
 

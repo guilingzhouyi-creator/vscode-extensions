@@ -81,7 +81,8 @@ pub(crate) fn validate_branch_fork(
     let bypass_ctx = if opts.bypass_branch_guard {
         Some(fg_gate::BranchBypassContext {
             reason: opts.bypass_reason.clone().unwrap_or_default(),
-            human_authorized: fg_gate::authority::resolve_authority_secret(view.git_dir()).is_ok(),
+            human_authorized: fg_gate::authority::verify_human_authority(view.git_dir(), None)
+                .is_ok(),
         })
     } else {
         None
@@ -108,7 +109,7 @@ pub(crate) fn validate_branch_fork(
     }
 
     if opts.force_create {
-        let human_auth = fg_gate::authority::resolve_authority_secret(view.git_dir()).is_ok();
+        let human_auth = fg_gate::authority::verify_human_authority(view.git_dir(), None).is_ok();
         if let Err(reset_err) =
             fg_gate::BranchGuard::check_force_branch_reset(&floor, new_branch, human_auth)
         {
@@ -170,9 +171,19 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
     }
     let container_path = fg_native::container_path(view.git_dir());
     if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            doc.head = NativeHeadState::Symbolic { target: sym_target };
-            let _ = doc.save_atomic(&container_path);
+        let mut doc = match RepoDocument::load(&container_path) {
+            Ok(doc) => doc,
+            Err(err) => fail_io(
+                format!("load container '{}'", container_path.display()),
+                err,
+            ),
+        };
+        doc.head = NativeHeadState::Symbolic { target: sym_target };
+        if let Err(err) = doc.save_atomic(&container_path) {
+            fail_io(
+                format!("save container '{}'", container_path.display()),
+                err,
+            );
         }
     }
     if !opts.quiet {

@@ -17,7 +17,7 @@ pub(crate) use coords::ActiveFractalCoordinates;
 use std::path::Path;
 
 use fg_core::models::{BranchEnforcementTier, EnforcementTier};
-use fg_gate::authority::resolve_authority_secret;
+use fg_gate::authority::verify_human_authority;
 use fg_gate::{BranchBypassContext, BranchGovernanceFloor};
 use fg_native::RepoDocument;
 use fg_topology::{DiskRefStore, FractalRef, HeadState};
@@ -101,7 +101,8 @@ pub(crate) fn parse_branch_bypass(git_dir: &Path, args: &[String]) -> Option<Bra
     let reason = find_arg_value(args, &["--bypass-reason", "--reason"])
         .unwrap_or("")
         .to_owned();
-    let human_authorized = resolve_authority_secret(git_dir).is_ok();
+    let token_arg = find_arg_value(args, &["--token"]);
+    let human_authorized = verify_human_authority(git_dir, token_arg).is_ok();
     Some(BranchBypassContext {
         reason,
         human_authorized,

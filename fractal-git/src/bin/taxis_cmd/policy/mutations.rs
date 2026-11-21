@@ -50,13 +50,16 @@ pub(super) fn handle_policy_init(ctx: &CliContext) {
                 || branch_tier < existing.payload.branch_floor
                 || commit_tier.rank() < existing.payload.commit_floor.rank();
             if needs_authority {
-                require_authority(&ctx.git_dir, "init (override locked or lower floor)");
+                require_authority(ctx, "init (override locked or lower floor)");
             }
         }
         PolicyVaultState::TamperedOrCorrupt { .. } => {
-            require_authority(&ctx.git_dir, "init (recover corrupted policy vault)");
+            require_authority(ctx, "init (recover corrupted policy vault)");
         }
-        PolicyVaultState::MissingAfterInit { .. } | PolicyVaultState::UninitializedExternal => {}
+        PolicyVaultState::MissingAfterInit { .. } => {
+            require_authority(ctx, "init (recover missing policy vault)");
+        }
+        PolicyVaultState::UninitializedExternal => {}
     }
 
     let loaded = match PolicyVaultStore::initialize_or_regenerate(
@@ -84,7 +87,7 @@ pub(super) fn handle_set_branch_tier(ctx: &CliContext) {
     };
     let mut loaded = load_sealed_or_reject(&ctx.git_dir, "set-branch-tier");
     if loaded.payload.locked_by_authority || next_tier < loaded.payload.branch_floor {
-        require_authority(&ctx.git_dir, "set-branch-tier");
+        require_authority(ctx, "set-branch-tier");
     }
     loaded.payload.branch_floor = next_tier;
     persist_updated_vault(ctx, "set_branch_tier", &mut loaded);
@@ -100,7 +103,7 @@ pub(super) fn handle_set_commit_tier(ctx: &CliContext) {
     };
     let mut loaded = load_sealed_or_reject(&ctx.git_dir, "set-commit-tier");
     if loaded.payload.locked_by_authority || next_tier.rank() < loaded.payload.commit_floor.rank() {
-        require_authority(&ctx.git_dir, "set-commit-tier");
+        require_authority(ctx, "set-commit-tier");
     }
     loaded.payload.commit_floor = next_tier;
     persist_updated_vault(ctx, "set_commit_tier", &mut loaded);
@@ -118,7 +121,7 @@ pub(super) fn handle_add_cell(ctx: &CliContext) {
     }
     let mut loaded = load_sealed_or_reject(&ctx.git_dir, "add-cell");
     if loaded.payload.locked_by_authority {
-        require_authority(&ctx.git_dir, "add-cell");
+        require_authority(ctx, "add-cell");
     }
     let already_exists = loaded
         .payload
@@ -140,14 +143,14 @@ pub(super) fn handle_add_cell(ctx: &CliContext) {
 
 pub(super) fn handle_set_lock(ctx: &CliContext, locked: bool) {
     let action = if locked { "lock" } else { "unlock" };
-    require_authority(&ctx.git_dir, action);
+    require_authority(ctx, action);
     let mut loaded = load_sealed_or_reject(&ctx.git_dir, action);
     loaded.payload.locked_by_authority = locked;
     persist_updated_vault(ctx, action, &mut loaded);
 }
 
 pub(super) fn handle_policy_reset(ctx: &CliContext) {
-    require_authority(&ctx.git_dir, "reset");
+    require_authority(ctx, "reset");
     let mut loaded = load_sealed_or_reject(&ctx.git_dir, "reset");
     loaded.payload.commit_floor = EnforcementTier::Strict;
     loaded.payload.branch_floor = BranchEnforcementTier::Strict;

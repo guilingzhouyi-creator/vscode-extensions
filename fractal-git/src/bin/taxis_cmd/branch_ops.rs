@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use fg_gate::authority::resolve_authority_secret;
+use fg_gate::authority::verify_human_authority;
 use fg_gate::{BranchGovernanceFloor, BranchGuard};
 use fg_topology::lineage::{LineageEventKind, LineageLedger, LineageRecordParams};
 use fractal_git::constants::cli::CliTag;
@@ -117,7 +117,7 @@ pub(super) fn guard_branch_delete(git_dir: &Path, name: &str, force: bool) {
     if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
-    let human_authorized = resolve_authority_secret(git_dir).is_ok();
+    let human_authorized = verify_human_authority(git_dir, None).is_ok();
     if let Err(err) = BranchGuard::check_branch_delete(&floor, name, force, human_authorized) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }

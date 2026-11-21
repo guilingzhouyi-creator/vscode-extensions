@@ -16,12 +16,12 @@
 
 use std::path::{Path, PathBuf};
 
-use fg_core::models::{AuditRecord, AuthoritySecret};
+use fg_core::models::{ct_eq_bytes, AuditRecord};
 use fg_gate::resolve_authority_secret;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
-    compute_jeffreys_credible_lower, AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation,
-    LooseOdb, Oid, PromotionStagingLedger, RefStore, StandardNonceAuthorizer, TaxisPolicy,
+    AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, LooseOdb, Oid,
+    PromotionStagingLedger, RefStore, StandardNonceAuthorizer, TaxisPolicy,
 };
 
 use super::common::{find_arg_value, print_json, reject, CliContext};
@@ -31,9 +31,6 @@ use super::verify::{compute_sm3_hex, VERIFY_RECEIPT_FILENAME};
 mod promotion_audit;
 #[path = "promotion_audit_odb.rs"]
 mod promotion_audit_odb;
-
-/// Fixture secret matching `taxis verify` when no external authority secret is configured.
-const VERIFY_FIXTURE_SECRET_BYTES: [u8; 32] = [7u8; 32];
 
 /// Byte length of the GUI challenge nonce carried by an elevation proof.
 const NONCE_BYTES: usize = 32;
@@ -126,24 +123,20 @@ fn parse_auto_score(
         return envelope;
     }
     let args = &ctx.args;
-    let receipt_ev = resolve_and_verify_receipt(ctx);
+    let verified_report = verify_report_argument(find_arg_value(args, &["--report"]));
+    let Some(verified) = resolve_and_verify_receipt(ctx, candidate_oid) else {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            "unverified promotion blocked: supply a cryptographically verified --receipt (.taxis/verify-receipt.json) or sealed Fractal Audit Tree",
+        );
+    };
+
     let cli_score = find_arg_value(args, &["--score"]).and_then(|val| val.parse::<f64>().ok());
     let cli_cai = find_arg_value(args, &["--cai"]).and_then(|val| val.parse::<f64>().ok());
     let custom_ci_lower =
         find_arg_value(args, &["--ci-lower"]).and_then(|val| val.parse::<f64>().ok());
-    let verified_report = verify_report_argument(find_arg_value(args, &["--report"]));
 
-    if receipt_ev.is_none()
-        && verified_report.is_none()
-        && cli_score.unwrap_or(0.0) >= 80.0
-        && (cli_cai.is_none() || custom_ci_lower.is_none())
-    {
-        reject(
-            CliTag::PROMOTION_REJECTED,
-            "unverified high-score promotion blocked: supply --receipt (.taxis/verify-receipt.json) or complete quality envelope (--cai and --ci-lower)",
-        );
-    }
-    if let (Some(claimed), Some(ref verified)) = (cli_score, &receipt_ev) {
+    if let Some(claimed) = cli_score {
         if claimed > verified.composite_score + 0.5 {
             reject(
                 CliTag::PROMOTION_REJECTED,
@@ -154,42 +147,62 @@ fn parse_auto_score(
             );
         }
     }
+    if let Some(claimed_cai) = cli_cai {
+        if claimed_cai > verified.cai_index + 0.5 {
+            reject(
+                CliTag::PROMOTION_REJECTED,
+                format!(
+                    "claimed promotion CAI {:.1} exceeds verified receipt CAI {:.1}",
+                    claimed_cai, verified.cai_index
+                ),
+            );
+        }
+    }
+    if let Some(claimed_ci) = custom_ci_lower {
+        if claimed_ci > verified.ci_lower + 0.5 {
+            reject(
+                CliTag::PROMOTION_REJECTED,
+                format!(
+                    "claimed promotion CI lower {:.1} exceeds verified receipt CI lower {:.1}",
+                    claimed_ci, verified.ci_lower
+                ),
+            );
+        }
+    }
+    if find_arg_value(args, &["--anti-gaming"]).and_then(|val| val.parse::<bool>().ok())
+        == Some(false)
+        || !verified.anti_gaming_passed
+    {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            "promotion rejected: anti-gaming check failed",
+        );
+    }
 
-    let composite_score = cli_score
-        .or_else(|| receipt_ev.as_ref().map(|ev| ev.composite_score))
-        .unwrap_or(0.0);
-    let cai_index = cli_cai
-        .or_else(|| receipt_ev.as_ref().map(|ev| ev.cai_index))
-        .unwrap_or(100.0);
     let cyclomatic_complexity_delta = find_arg_value(args, &["--cc-delta"])
         .and_then(|val| val.parse::<i32>().ok())
         .unwrap_or(0);
     let eloc_delta = find_arg_value(args, &["--eloc-delta"])
         .and_then(|val| val.parse::<i32>().ok())
         .unwrap_or(0);
-    let anti_gaming_passed = find_arg_value(args, &["--anti-gaming"])
-        .and_then(|val| val.parse::<bool>().ok())
-        .unwrap_or_else(|| receipt_ev.as_ref().is_none_or(|ev| ev.anti_gaming_passed));
-    let summary_report = verified_report
-        .or_else(|| receipt_ev.as_ref().map(|ev| ev.summary_report.clone()))
-        .unwrap_or_else(|| "Auto-Refactor Quality Gate: zero debt verification.".to_string());
-    let credible_interval_lower = custom_ci_lower
-        .or_else(|| receipt_ev.as_ref().map(|ev| ev.ci_lower))
-        .unwrap_or_else(|| compute_jeffreys_credible_lower(composite_score));
+    let summary_report = verified_report.unwrap_or(verified.summary_report);
 
     AutoQualityScoreEnvelope {
-        composite_score,
-        cai_index,
+        composite_score: verified.composite_score,
+        cai_index: verified.cai_index,
         cyclomatic_complexity_delta,
         eloc_delta,
-        credible_interval_lower,
-        anti_gaming_passed,
+        credible_interval_lower: verified.ci_lower,
+        anti_gaming_passed: verified.anti_gaming_passed,
         summary_report,
     }
 }
 
 /// Locates and cryptographically verifies `.taxis/verify-receipt.json` or `--receipt <path>`.
-fn resolve_and_verify_receipt(ctx: &CliContext) -> Option<VerifiedReceiptEvidence> {
+fn resolve_and_verify_receipt(
+    ctx: &CliContext,
+    candidate_oid: Oid,
+) -> Option<VerifiedReceiptEvidence> {
     let explicit_receipt = find_arg_value(&ctx.args, &["--receipt"]).map(PathBuf::from);
     let default_path = ctx.git_dir.join(VERIFY_RECEIPT_FILENAME);
     let candidate_path =
@@ -209,25 +222,22 @@ fn resolve_and_verify_receipt(ctx: &CliContext) -> Option<VerifiedReceiptEvidenc
             "cannot read verification receipt",
         );
     };
-    Some(verify_receipt_bytes(ctx, &raw_bytes))
+    Some(verify_receipt_bytes(ctx, candidate_oid, &raw_bytes))
 }
 
-/// Verifies the cryptographic signature, SM3 digest, and gate verdicts inside a receipt JSON payload.
-fn verify_receipt_bytes(ctx: &CliContext, raw_bytes: &[u8]) -> VerifiedReceiptEvidence {
+/// Verifies the cryptographic signature, SM3 digest, candidate binding, and gate verdicts
+/// strictly from the signed `AuditRecord` inside a receipt JSON payload.
+fn verify_receipt_bytes(
+    ctx: &CliContext,
+    candidate_oid: Oid,
+    raw_bytes: &[u8],
+) -> VerifiedReceiptEvidence {
     let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(raw_bytes) else {
         reject(
             CliTag::PROMOTION_REJECTED,
             "malformed verification receipt JSON",
         );
     };
-    let gates_passed = parsed["all_gates_passed"].as_bool().unwrap_or(false);
-    let anti_gaming = parsed["anti_gaming_passed"].as_bool().unwrap_or(false);
-    if !gates_passed || !anti_gaming {
-        reject(
-            CliTag::PROMOTION_REJECTED,
-            "verification receipt indicates failed gate or anti-gaming breach",
-        );
-    }
     let Ok(record) = serde_json::from_value::<AuditRecord>(parsed["audit_record"].clone()) else {
         reject(
             CliTag::PROMOTION_REJECTED,
@@ -236,15 +246,18 @@ fn verify_receipt_bytes(ctx: &CliContext, raw_bytes: &[u8]) -> VerifiedReceiptEv
     };
     let digest_claim = parsed["receipt_digest"].as_str().unwrap_or_default();
     let expected_digest = compute_sm3_hex(&record.canonical_payload());
-    if digest_claim.is_empty() || digest_claim != expected_digest {
+    if digest_claim.is_empty() || !ct_eq_bytes(digest_claim.as_bytes(), expected_digest.as_bytes())
+    {
         reject(
             CliTag::PROMOTION_REJECTED,
             "verification receipt digest mismatch (tampered evidence)",
         );
     }
-    let secret = resolve_authority_secret(&ctx.git_dir).unwrap_or_else(|_| {
-        AuthoritySecret::from_bytes(&VERIFY_FIXTURE_SECRET_BYTES)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, err))
+    let secret = resolve_authority_secret(&ctx.git_dir).unwrap_or_else(|err| {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("cannot verify receipt without configured authority secret: {err}"),
+        )
     });
     if !record.verify_signature(&secret) {
         reject(
@@ -258,18 +271,36 @@ fn verify_receipt_bytes(ctx: &CliContext, raw_bytes: &[u8]) -> VerifiedReceiptEv
             "verification receipt lacks measured mutation evidence",
         );
     }
-    let composite_score = parsed["composite_score"]
-        .as_f64()
-        .unwrap_or(record.score.cred as f64);
-    let cai_index = parsed["cai_index"].as_f64().unwrap_or(composite_score);
-    let ci_lower = parsed["credible_interval_lower"]
-        .as_f64()
-        .unwrap_or((record.score.ci_lo as f64) * 100.0);
+    let expected_rev: String = candidate_oid.to_hex().chars().take(8).collect();
+    if !ct_eq_bytes(record.rev.as_bytes(), expected_rev.as_bytes()) {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            format!(
+                "verification receipt is bound to revision '{}', not candidate '{}'",
+                record.rev, expected_rev
+            ),
+        );
+    }
+    let record_gates_passed = record.tkcv.cfg
+        && record.tkcv.alloc == 0
+        && record.tkcv.viol == 0
+        && record.ikce.taut == 0
+        && !record.score.quar;
+    if !record_gates_passed {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            "verification receipt audit_record indicates failed gate or anti-gaming breach",
+        );
+    }
+
+    let composite_score = f64::from(record.score.cred);
+    let cai_index = f64::from(record.score.cred);
+    let ci_lower = f64::from(record.score.ci_lo) * 100.0;
     VerifiedReceiptEvidence {
         composite_score,
         cai_index,
         ci_lower,
-        anti_gaming_passed: anti_gaming,
+        anti_gaming_passed: record_gates_passed,
         summary_report: format!(
             "Verified Taxis Receipt (digest={})",
             &expected_digest[..expected_digest.len().min(12)]
@@ -277,20 +308,19 @@ fn verify_receipt_bytes(ctx: &CliContext, raw_bytes: &[u8]) -> VerifiedReceiptEv
     }
 }
 
-/// Validates `--report <arg>`, loading file contents when `<arg>` designates a report file path.
+/// Validates `--report <arg>`, requiring an actual non-empty report file on disk.
 fn verify_report_argument(report_arg: Option<&str>) -> Option<String> {
     let raw = report_arg?;
-    let is_file_arg = raw.ends_with(".json")
-        || raw.ends_with(".md")
-        || raw.ends_with(".txt")
-        || Path::new(raw).is_file();
-    if !is_file_arg {
-        return (!raw.trim().is_empty()).then(|| raw.to_string());
+    if raw.trim().is_empty() || !Path::new(raw).is_file() {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            "specified --report must reference an existing report file",
+        );
     }
     let Ok(content) = std::fs::read_to_string(raw) else {
         reject(
             CliTag::PROMOTION_REJECTED,
-            "specified report file does not exist",
+            "specified report file does not exist or is unreadable",
         );
     };
     if content.trim().is_empty() {
