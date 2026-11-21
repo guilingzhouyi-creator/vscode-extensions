@@ -131,6 +131,59 @@ def _print_copywriting_summary(violations: list[str], hints: list[str]) -> int:
     return 0
 
 
+def _extract_placeholders(text: str) -> set[str]:
+    """提取模板中的所有命名占位符集合。"""
+    return set(PLACEHOLDER_RE.findall(text))
+
+
+def _scan_narrative_node(prefix: str, node: Any, violations: list[str], i18n_zh: dict[str, Any]) -> None:
+    """递归扫描 config/narratives/*.json 中的旧式占位符并核对多语言占位符集合一致。"""
+    if isinstance(node, str):
+        if LEGACY_PLACEHOLDER_RE.search(node):
+            violations.append(f"[旧占位符残留] narratives.{prefix} 含 %s/%d/空 {{}}")
+        if prefix in i18n_zh and isinstance(i18n_zh[prefix], str):
+            if _extract_placeholders(node) != _extract_placeholders(i18n_zh[prefix]):
+                violations.append(f"[占位符不一致] narratives.{prefix} 与 i18n.zh_CN 占位符集合不匹配")
+        return
+    if isinstance(node, dict):
+        for k, v in node.items():
+            sub = f"{prefix}.{k}" if prefix else str(k)
+            _scan_narrative_node(sub, v, violations, i18n_zh)
+    elif isinstance(node, list):
+        for idx, v in enumerate(node):
+            _scan_narrative_node(f"{prefix}[{idx}]", v, violations, i18n_zh)
+
+
+def _audit_narratives_and_i18n(violations: list[str]) -> None:
+    """审查 config/narratives/*.json 与 config/i18n/{en_US,zh_CN}.json 键闭环与命名占位符一致性。"""
+    i18n_dir = CONFIG / "i18n"
+    en_path = i18n_dir / "en_US.json"
+    zh_path = i18n_dir / "zh_CN.json"
+    if not en_path.exists() or not zh_path.exists():
+        violations.append("[i18n 缺失] config/i18n/en_US.json 或 zh_CN.json 不存在")
+        return
+    en_data: dict[str, Any] = json.loads(en_path.read_text(encoding="utf-8"))
+    zh_data: dict[str, Any] = json.loads(zh_path.read_text(encoding="utf-8"))
+    en_keys = set(en_data.keys())
+    zh_keys = set(zh_data.keys())
+    for k in sorted(en_keys - zh_keys)[:10]:
+        violations.append(f"[i18n 缺键] {k} 仅存在于 en_US.json")
+    for k in sorted(zh_keys - en_keys)[:10]:
+        violations.append(f"[i18n 缺键] {k} 仅存在于 zh_CN.json")
+    for k in sorted(en_keys & zh_keys):
+        ev, zv = str(en_data[k]), str(zh_data[k])
+        if LEGACY_PLACEHOLDER_RE.search(ev) or LEGACY_PLACEHOLDER_RE.search(zv):
+            violations.append(f"[i18n 旧占位符] {k} 含 %s/%d/空 {{}}")
+        if _extract_placeholders(ev) != _extract_placeholders(zv):
+            violations.append(f"[i18n 占位符漂移] {k} 的 en_US 与 zh_CN 占位符集合不一致")
+    narr_dir = CONFIG / "narratives"
+    if narr_dir.exists():
+        zh_prefixed = {k[len("narratives."):]: v for k, v in zh_data.items() if k.startswith("narratives.")}
+        for nf in sorted(narr_dir.glob("*.json")):
+            data = json.loads(nf.read_text(encoding="utf-8"))
+            _scan_narrative_node(nf.stem, data, violations, zh_prefixed)
+
+
 def run_copywriting_audit() -> int:
     """执行统一文案配置系统深度审查入口主流程。"""
     print("=" * 80)
@@ -153,6 +206,7 @@ def run_copywriting_audit() -> int:
                 if isinstance(entry, dict):
                     _audit_domain_entry(domain, entry_key, entry, violations)
 
+    _audit_narratives_and_i18n(violations)
     _audit_backend_inlines(violations)
     return _print_copywriting_summary(violations, hints)
 
