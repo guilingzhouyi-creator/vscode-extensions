@@ -122,6 +122,155 @@ fn find_best_landmark_match(
     (best_base_offset, best_match_len, best_target_start)
 }
 
+/// Precomputed 16-byte rolling-hash landmark index for a base payload,
+/// reusable across every target compared against that base in a sliding window.
+#[derive(Debug, Default, Clone)]
+pub struct FossilBaseIndex {
+    landmark_table: Vec<u32>,
+    collision_chain: Vec<u32>,
+    slot_mask: u32,
+    base_len: usize,
+}
+
+impl FossilBaseIndex {
+    /// Builds a landmark index for `base`.
+    pub fn build(base: &[u8]) -> Self {
+        let mut index = Self::default();
+        index.rebuild(base);
+        index
+    }
+
+    /// Rebuilds the landmark index in-place for `base`, reusing internal table allocations.
+    pub fn rebuild(&mut self, base: &[u8]) {
+        self.base_len = base.len();
+        if base.len() < FOSSIL_WINDOW_SIZE || base.len() > u32::MAX as usize {
+            self.landmark_table.clear();
+            self.collision_chain.clear();
+            self.slot_mask = 0;
+            return;
+        }
+        let landmark_count = base.len() / FOSSIL_WINDOW_SIZE;
+        let slot_count = landmark_count.next_power_of_two().max(16);
+        self.slot_mask = (slot_count - 1) as u32;
+        self.landmark_table.clear();
+        self.landmark_table.resize(slot_count, u32::MAX);
+        self.collision_chain.clear();
+        self.collision_chain.resize(landmark_count, u32::MAX);
+        populate_landmark_tables(
+            base,
+            self.slot_mask,
+            &mut self.landmark_table,
+            &mut self.collision_chain,
+        );
+    }
+}
+
+fn populate_landmark_tables(
+    base: &[u8],
+    slot_mask: u32,
+    landmark_table: &mut [u32],
+    collision_chain: &mut [u32],
+) {
+    for base_chunk_idx in (0..collision_chain.len()).rev() {
+        let offset = base_chunk_idx * FOSSIL_WINDOW_SIZE;
+        let mut window = [0u8; 16];
+        window.copy_from_slice(&base[offset..offset + 16]);
+        let slot = (FossilRollingHash::new(&window).value() & slot_mask) as usize;
+        collision_chain[base_chunk_idx] = landmark_table[slot];
+        landmark_table[slot] = base_chunk_idx as u32;
+    }
+}
+
+fn encode_target_with_tables(
+    base: &[u8],
+    target: &[u8],
+    slot_mask: u32,
+    landmark_table: &[u32],
+    collision_chain: &[u32],
+    out: &mut Vec<u8>,
+) {
+    let mut target_cursor = 0;
+    let mut pending_insert_start = 0;
+    let mut window = [0u8; 16];
+    window.copy_from_slice(&target[0..16]);
+    let mut rolling_hash = FossilRollingHash::new(&window);
+
+    while target_cursor + FOSSIL_WINDOW_SIZE <= target.len() {
+        let slot = (rolling_hash.value() & slot_mask) as usize;
+        let (best_base_offset, best_match_len, best_target_start) = find_best_landmark_match(
+            base,
+            target,
+            target_cursor,
+            pending_insert_start,
+            landmark_table[slot],
+            collision_chain,
+        );
+
+        if best_match_len >= FOSSIL_WINDOW_SIZE {
+            if pending_insert_start < best_target_start {
+                emit_insert_ops(&target[pending_insert_start..best_target_start], out);
+            }
+            emit_match_copies(best_base_offset, best_match_len, out);
+            target_cursor = best_target_start + best_match_len;
+            pending_insert_start = target_cursor;
+
+            if target_cursor + FOSSIL_WINDOW_SIZE <= target.len() {
+                window.copy_from_slice(&target[target_cursor..target_cursor + 16]);
+                rolling_hash = FossilRollingHash::new(&window);
+            }
+        } else {
+            if target_cursor + FOSSIL_WINDOW_SIZE < target.len() {
+                rolling_hash.roll(
+                    target[target_cursor],
+                    target[target_cursor + FOSSIL_WINDOW_SIZE],
+                );
+            }
+            target_cursor += 1;
+        }
+    }
+
+    if pending_insert_start < target.len() {
+        emit_insert_ops(&target[pending_insert_start..], out);
+    }
+}
+
+/// Encodes a Git-compatible delta stream from `base` to `target` using a cached [`FossilBaseIndex`],
+/// writing into `out` without rebuilding the base landmark table.
+pub fn encode_fossil_git_delta_with_index(
+    base: &[u8],
+    target: &[u8],
+    index: &FossilBaseIndex,
+    out: &mut Vec<u8>,
+) -> bool {
+    out.clear();
+    out.reserve(target.len().min(1024) + 32);
+    write_varint(base.len(), out);
+    write_varint(target.len(), out);
+
+    if target.is_empty() {
+        return true;
+    }
+    if base.len() < FOSSIL_WINDOW_SIZE
+        || target.len() < FOSSIL_WINDOW_SIZE
+        || base.len() > u32::MAX as usize
+        || index.base_len != base.len()
+        || index.landmark_table.is_empty()
+    {
+        emit_insert_ops(target, out);
+        return true;
+    }
+
+    encode_target_with_tables(
+        base,
+        target,
+        index.slot_mask,
+        &index.landmark_table,
+        &index.collision_chain,
+        out,
+    );
+    true
+}
+
 /// Reusable scratch buffers for Fossil delta encoding, eliminating per-call allocations.
 #[derive(Debug, Default, Clone)]
 pub struct FossilDeltaState {
@@ -157,18 +306,17 @@ pub fn encode_fossil_git_delta_into(
     target: &[u8],
     state: &mut FossilDeltaState,
 ) -> bool {
-    state.out.clear();
-    write_varint(base.len(), &mut state.out);
-    write_varint(target.len(), &mut state.out);
-
-    if target.is_empty() {
-        return true;
-    }
-    if base.len() < FOSSIL_WINDOW_SIZE
+    if target.is_empty()
+        || base.len() < FOSSIL_WINDOW_SIZE
         || target.len() < FOSSIL_WINDOW_SIZE
         || base.len() > u32::MAX as usize
     {
-        emit_insert_ops(target, &mut state.out);
+        state.out.clear();
+        write_varint(base.len(), &mut state.out);
+        write_varint(target.len(), &mut state.out);
+        if !target.is_empty() {
+            emit_insert_ops(target, &mut state.out);
+        }
         return true;
     }
 
@@ -180,61 +328,20 @@ pub fn encode_fossil_git_delta_into(
     write_varint(base.len(), &mut state.out);
     write_varint(target.len(), &mut state.out);
 
-    for (base_chunk_idx, chain_slot) in state.collision_chain.iter_mut().enumerate() {
-        let offset = base_chunk_idx * FOSSIL_WINDOW_SIZE;
-        let mut window = [0u8; 16];
-        window.copy_from_slice(&base[offset..offset + 16]);
-        let slot = (FossilRollingHash::new(&window).value() & slot_mask) as usize;
-        *chain_slot = state.landmark_table[slot];
-        state.landmark_table[slot] = base_chunk_idx as u32;
-    }
-
-    let mut target_cursor = 0;
-    let mut pending_insert_start = 0;
-    let mut window = [0u8; 16];
-    window.copy_from_slice(&target[0..16]);
-    let mut rolling_hash = FossilRollingHash::new(&window);
-
-    while target_cursor + FOSSIL_WINDOW_SIZE <= target.len() {
-        let slot = (rolling_hash.value() & slot_mask) as usize;
-        let (best_base_offset, best_match_len, best_target_start) = find_best_landmark_match(
-            base,
-            target,
-            target_cursor,
-            pending_insert_start,
-            state.landmark_table[slot],
-            &state.collision_chain,
-        );
-
-        if best_match_len >= FOSSIL_WINDOW_SIZE {
-            if pending_insert_start < best_target_start {
-                emit_insert_ops(
-                    &target[pending_insert_start..best_target_start],
-                    &mut state.out,
-                );
-            }
-            emit_match_copies(best_base_offset, best_match_len, &mut state.out);
-            target_cursor = best_target_start + best_match_len;
-            pending_insert_start = target_cursor;
-
-            if target_cursor + FOSSIL_WINDOW_SIZE <= target.len() {
-                window.copy_from_slice(&target[target_cursor..target_cursor + 16]);
-                rolling_hash = FossilRollingHash::new(&window);
-            }
-        } else {
-            if target_cursor + FOSSIL_WINDOW_SIZE < target.len() {
-                rolling_hash.roll(
-                    target[target_cursor],
-                    target[target_cursor + FOSSIL_WINDOW_SIZE],
-                );
-            }
-            target_cursor += 1;
-        }
-    }
-
-    if pending_insert_start < target.len() {
-        emit_insert_ops(&target[pending_insert_start..], &mut state.out);
-    }
+    populate_landmark_tables(
+        base,
+        slot_mask,
+        &mut state.landmark_table,
+        &mut state.collision_chain,
+    );
+    encode_target_with_tables(
+        base,
+        target,
+        slot_mask,
+        &state.landmark_table,
+        &state.collision_chain,
+        &mut state.out,
+    );
 
     true
 }

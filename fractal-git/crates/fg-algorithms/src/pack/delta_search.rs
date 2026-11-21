@@ -164,29 +164,17 @@ const fn kind_rank(kind: ObjectKind) -> u8 {
     }
 }
 
-fn select_smaller_delta(
-    delta_fossil: Option<Vec<u8>>,
-    delta_std: Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    match (delta_fossil, delta_std) {
-        (Some(delta_f), Some(delta_s)) => {
-            if delta_f.len() <= delta_s.len() {
-                Some(delta_f)
-            } else {
-                Some(delta_s)
-            }
-        }
-        (Some(delta_f), None) => Some(delta_f),
-        (None, Some(delta_s)) => Some(delta_s),
-        (None, None) => None,
-    }
-}
+use crate::pack::fossil_matcher::{
+    encode_fossil_git_delta_with_index, FossilBaseIndex, FOSSIL_WINDOW_SIZE,
+};
 
 /// Evaluates sliding window delta compression over a collection of pack items.
 ///
 /// Objects are sorted deterministically, and each object searches up to `window_size`
 /// predecessors of the same type for optimal delta compression. Full object payloads are
-/// moved into `DeltaResolution::Full` after the window pass without cloning (`FGT-PRF-001`).
+/// moved into `DeltaResolution::Full` after the window pass without cloning (`FGT-PRF-001`),
+/// while [`FossilBaseIndex`] tables are cached across the sliding window without redundant
+/// double encoding.
 pub fn find_pack_deltas(
     mut items: Vec<PackDeltaItem>,
     window_size: usize,
@@ -203,11 +191,17 @@ pub fn find_pack_deltas(
     let count = items.len();
     let mut depths = vec![0usize; count];
     let mut chosen_deltas: Vec<Option<(usize, Oid, Vec<u8>)>> = Vec::with_capacity(count);
-    let mut fossil_state = crate::pack::fossil_matcher::FossilDeltaState::new();
+    let mut window_indices: Vec<Option<(usize, FossilBaseIndex)>> = if window_size > 0 {
+        vec![None; window_size]
+    } else {
+        Vec::new()
+    };
+    let mut scratch_out: Vec<u8> = Vec::with_capacity(4096);
+    let mut best_out: Vec<u8> = Vec::new();
 
     for item_index in 0..count {
         let target = &items[item_index];
-        let mut best_delta: Option<(usize, Oid, Vec<u8>)> = None;
+        let mut best_candidate: Option<(usize, Oid)> = None;
         let mut best_size = (target.payload.len() * 4) / 5;
 
         let window_start = item_index.saturating_sub(window_size);
@@ -217,34 +211,54 @@ pub fn find_pack_deltas(
                 continue;
             }
 
-            let delta_fossil = if candidate.payload.len() >= 16 && target.payload.len() >= 16 {
-                if crate::pack::fossil_matcher::encode_fossil_git_delta_into(
-                    &candidate.payload,
-                    &target.payload,
-                    &mut fossil_state,
-                ) && fossil_state.out.len() < best_size
-                {
-                    Some(fossil_state.out.clone())
-                } else {
-                    None
+            if candidate.payload.len() >= FOSSIL_WINDOW_SIZE
+                && target.payload.len() >= FOSSIL_WINDOW_SIZE
+            {
+                let slot = candidate_index % window_size;
+                let cached = &mut window_indices[slot];
+                let needs_rebuild = cached
+                    .as_ref()
+                    .is_none_or(|(cached_idx, _)| *cached_idx != candidate_index);
+                if needs_rebuild {
+                    match cached {
+                        Some((cached_idx, base_index)) => {
+                            *cached_idx = candidate_index;
+                            base_index.rebuild(&candidate.payload);
+                        }
+                        None => {
+                            *cached =
+                                Some((candidate_index, FossilBaseIndex::build(&candidate.payload)));
+                        }
+                    }
                 }
-            } else {
-                None
-            };
-            let delta_std = encode_git_delta(&candidate.payload, &target.payload);
-
-            if let Some(delta) = select_smaller_delta(delta_fossil, delta_std) {
-                if delta.len() < best_size {
-                    best_size = delta.len();
-                    best_delta = Some((candidate_index, candidate.oid, delta));
+                if let Some((_, base_index)) = cached.as_ref() {
+                    if encode_fossil_git_delta_with_index(
+                        &candidate.payload,
+                        &target.payload,
+                        base_index,
+                        &mut scratch_out,
+                    ) && scratch_out.len() < best_size
+                    {
+                        best_size = scratch_out.len();
+                        best_candidate = Some((candidate_index, candidate.oid));
+                        std::mem::swap(&mut best_out, &mut scratch_out);
+                    }
+                }
+            } else if let Some(delta_std) = encode_git_delta(&candidate.payload, &target.payload) {
+                if delta_std.len() < best_size {
+                    best_size = delta_std.len();
+                    best_candidate = Some((candidate_index, candidate.oid));
+                    best_out = delta_std;
                 }
             }
         }
 
-        if let Some((base_index, _, _)) = &best_delta {
-            depths[item_index] = depths[*base_index] + 1;
+        if let Some((base_index, base_oid)) = best_candidate {
+            depths[item_index] = depths[base_index] + 1;
+            chosen_deltas.push(Some((base_index, base_oid, std::mem::take(&mut best_out))));
+        } else {
+            chosen_deltas.push(None);
         }
-        chosen_deltas.push(best_delta);
     }
 
     items
