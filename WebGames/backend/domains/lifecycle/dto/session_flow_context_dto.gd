@@ -4,7 +4,7 @@
 # 架构定位: Value Object / Snapshot DTO
 # 依赖与触发: 纯数据载体，零跨域业务类依赖
 # 职责说明: 跨十阶段会话上下文数据快照载体，提供零依赖纯标量与字典快照传输及未接线插槽跟踪
-# 退出语义与设计依据: 业务域第一性原理 / 分层解耦无头架构
+# 退出语义与设计依据: 业务域第一性原理 / 分层隔离无头架构
 # ==============================================================================
 
 ## SessionFlowContextDTO：Value Object / Snapshot DTO
@@ -33,7 +33,7 @@ var current_stage_index: int = 0
 var is_esc_menu_open: bool = false
 var is_active: bool = true
 
-# 领域快照字典（解耦所有领域 Aggregate 强引用）
+# 领域快照字典（隔离对各领域 Aggregate 的直接引用）
 var account_snapshot: Dictionary = {}
 var gateway_slot_states: Array = []
 var physiology_snapshot: Dictionary = {}
@@ -83,6 +83,7 @@ static func clear_pool() -> int:
 ## 重置内部数据状态，供对象池无堆分配复用
 func reset_state() -> void:
 	super.reset_state()
+	# 1. 复位标量身份、位置与阶段状态
 	session_token = ""
 	account_id = ""
 	username = ""
@@ -96,6 +97,7 @@ func reset_state() -> void:
 	current_stage_index = 0
 	is_esc_menu_open = false
 	is_active = true
+	# 2. 清空领域快照字典并重置未接线插槽与借出标记
 	account_snapshot = {}
 	gateway_slot_states = []
 	physiology_snapshot = {}
@@ -133,12 +135,14 @@ func has_unwired_slot(slot_name: String) -> bool:
 		return false
 	return unwired_slots.has(slot_name)
 
+## 按需深拷贝字典字段（null 时返回空字典）
 static func _dup_dict_field(raw_field_value: Variant, should_deep_copy: bool) -> Dictionary:
 	var copied_dictionary: Dictionary = Dictionary(raw_field_value) if raw_field_value != null else {}
 	if should_deep_copy:
 		return copied_dictionary.duplicate(true)
 	return copied_dictionary
 
+## 按需深拷贝数组字段（null 时返回空数组）
 static func _dup_array_field(raw_field_value: Variant, should_deep_copy: bool) -> Array:
 	var copied_array: Array = Array(raw_field_value) if raw_field_value != null else []
 	if should_deep_copy:
@@ -147,6 +151,7 @@ static func _dup_array_field(raw_field_value: Variant, should_deep_copy: bool) -
 
 ## 序列化当前对象为通用字典传输结构
 func to_dto(should_deep_copy: bool = false) -> Dictionary:
+	# 组装标量身份字段与按需深拷贝的领域快照字典
 	return {
 		"session_token": session_token,
 		"account_id": account_id,
@@ -175,6 +180,7 @@ func to_dto(should_deep_copy: bool = false) -> Dictionary:
 ## 从输入字典反序列化还原传输对象
 static func from_dto(serialized_payload: Dictionary, should_deep_copy: bool = false) -> SessionFlowContextDTO:
 	var context := SessionFlowContextDTO.new()
+	# 1. 还原标量字段与各领域快照字典
 	context.session_token = str(serialized_payload.get("session_token", ""))
 	context.account_id = str(serialized_payload.get("account_id", ""))
 	context.username = str(serialized_payload.get("username", ""))
@@ -196,6 +202,7 @@ static func from_dto(serialized_payload: Dictionary, should_deep_copy: bool = fa
 	context.hud_snapshot = _dup_dict_field(serialized_payload.get("hud_snapshot", {}), should_deep_copy)
 	context.shutdown_snapshot = _dup_dict_field(serialized_payload.get("shutdown_snapshot", {}), should_deep_copy)
 	context.stage_results = _dup_dict_field(serialized_payload.get("stage_results", {}), should_deep_copy)
+	# 2. 逐项复制未接线插槽清单
 	var slots: Array = Array(serialized_payload.get("unwired_slots", []))
 	context.unwired_slots = []
 	for slot_entry in slots:

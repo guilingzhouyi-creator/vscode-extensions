@@ -71,6 +71,7 @@ static func build_catalog_from_config() -> ItemRegistryCatalog:
 	load_all_from_config(catalog)
 	return catalog
 
+## 收集并按表名排序合并全部 config/items/*.json 中的物品配置条目
 static func _collect_configured_items() -> Array:
 	var table_names: Array = GameConfig.get_table_names().filter(
 		func(table_name): return str(table_name).begins_with("items.")
@@ -82,6 +83,7 @@ static func _collect_configured_items() -> Array:
 		_append_config_table_items(all_items, str(table_name), empty_items)
 	return all_items
 
+## 将单个 items.* 配置表中的 items 数组追加到汇总列表
 static func _append_config_table_items(collected_items: Array, table_name: String, empty_items: Array) -> void:
 	collected_items.append_array(GameConfig.get_array(table_name, "items", empty_items))
 
@@ -114,6 +116,7 @@ static func _is_prototype_modified(
 		return true
 	return false
 
+## 若已登记原型字段变更则注销旧条目、保留原数字 ID 并入列待重注册
 static func _enqueue_modified_item_entry(
 	catalog: ItemRegistryCatalog,
 	candidate_entry: Dictionary,
@@ -173,14 +176,3 @@ static func reload_from_config(catalog: ItemRegistryCatalog) -> Dictionary:
 		"registered_count": load_result.get("loaded_count", 0),
 		"errors": load_result.get("errors", [])
 	}
-
-# ==============================================================================
-# 三、内部实现
-# ==============================================================================
-
-## 判断物品是否存在于配置数据（canonical_id 匹配）
-static func _has_item(items_payload: Array, canonical_id: String) -> bool:
-	for item_entry in items_payload:
-		if str(item_entry.get("canonical_id", "")) == canonical_id:
-			return true
-	return false

@@ -28,47 +28,59 @@ const CATEGORY_CRAFTING_MATERIAL: String = "CRAFTING_MATERIAL"
 const CATEGORY_MANUSCRIPT_GRIMOIRE: String = "MANUSCRIPT_GRIMOIRE"
 const CATEGORY_QUEST_MISC: String = "QUEST_MISC"
 
+const DEFAULT_MASS_KG: float = 1.0
+const DEFAULT_VOLUME_SLOTS: int = 1
+const DEFAULT_DURABILITY: float = 100.0
+const DEFAULT_MATERIAL_HARDNESS: float = 10.0
+const DEFAULT_EDGE_SHARPNESS: float = 1.0
+const DEFAULT_REACH_METERS: float = 1.0
+const DEFAULT_EFFECTIVE_ARMOR: float = 0.0
+const DEFAULT_TOTAL_SOCKETS: int = 2
+const DEFAULT_MARKET_PRICE: int = 10
+const DEFAULT_ZERO_FLOAT: float = 0.0
+
 # ==============================================================================
 # 二、配置静态缓存与物品字段（默认值来自 item_defaults 配置段）
 # ==============================================================================
 class ItemDefaultsCache extends RefCounted:
-	var custom_name: String = "未命名物品"
+	var custom_name: String = ""
 	var category: String = CATEGORY_QUEST_MISC
-	var mass_kg: float = 1.0
-	var volume_slots: int = 1
-	var durability: float = 100.0
-	var material_hardness: float = 10.0
+	var mass_kg: float = DEFAULT_MASS_KG
+	var volume_slots: int = DEFAULT_VOLUME_SLOTS
+	var durability: float = DEFAULT_DURABILITY
+	var material_hardness: float = DEFAULT_MATERIAL_HARDNESS
 	var combat_metrics: Dictionary = {}
 	var affix_sockets: Dictionary = {}
-	var market_base_price: int = 10
-	var deserialize_name: String = "未知物品"
+	var market_base_price: int = DEFAULT_MARKET_PRICE
+	var deserialize_name: String = ""
 
 static var _defaults_cache: ItemDefaultsCache = null
 static var _defaults_config_version: int = -1
 
+## 按配置重载版本号懒刷新物品默认属性静态缓存
 static func _ensure_defaults() -> ItemDefaultsCache:
 	if _defaults_cache != null and _defaults_config_version == GameConfig.config_reload_version():
 		return _defaults_cache
 	var defaults_cache := ItemDefaultsCache.new()
-	defaults_cache.custom_name = GameConfig.get_string("domains.inventory", "item_defaults/custom_name", "未命名物品")
-	defaults_cache.category = GameConfig.get_string("domains.inventory", "item_defaults/category", CATEGORY_QUEST_MISC)
-	defaults_cache.mass_kg = GameConfig.get_float("domains.inventory", "item_defaults/mass_kg", 1.0)
-	defaults_cache.volume_slots = GameConfig.get_int("domains.inventory", "item_defaults/volume_slots", 1)
-	defaults_cache.durability = GameConfig.get_float("domains.inventory", "item_defaults/durability", 100.0)
-	defaults_cache.material_hardness = GameConfig.get_float("domains.inventory", "item_defaults/material_hardness", 10.0)
+	defaults_cache.custom_name = GameConfig.get_string(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/custom_name", "Unnamed Item")
+	defaults_cache.category = GameConfig.get_string(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/category", CATEGORY_QUEST_MISC)
+	defaults_cache.mass_kg = GameConfig.get_float(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/mass_kg", DEFAULT_MASS_KG)
+	defaults_cache.volume_slots = GameConfig.get_int(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/volume_slots", DEFAULT_VOLUME_SLOTS)
+	defaults_cache.durability = GameConfig.get_float(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/durability", DEFAULT_DURABILITY)
+	defaults_cache.material_hardness = GameConfig.get_float(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/material_hardness", DEFAULT_MATERIAL_HARDNESS)
 	defaults_cache.combat_metrics = {
-		"edge_sharpness": GameConfig.get_float("domains.inventory", "item_defaults/combat_metrics/edge_sharpness", 1.0),
-		"reach_meters": GameConfig.get_float("domains.inventory", "item_defaults/combat_metrics/reach_meters", 1.0),
-		"effective_armor": GameConfig.get_float("domains.inventory", "item_defaults/combat_metrics/effective_armor", 0.0),
+		"edge_sharpness": GameConfig.get_float(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/combat_metrics/edge_sharpness", DEFAULT_EDGE_SHARPNESS),
+		"reach_meters": GameConfig.get_float(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/combat_metrics/reach_meters", DEFAULT_REACH_METERS),
+		"effective_armor": GameConfig.get_float(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/combat_metrics/effective_armor", DEFAULT_EFFECTIVE_ARMOR),
 		"elemental_resistances": {}
 	}
 	defaults_cache.affix_sockets = {
-		"total_sockets": GameConfig.get_int("domains.inventory", "item_defaults/total_sockets", 2),
+		"total_sockets": GameConfig.get_int(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/total_sockets", DEFAULT_TOTAL_SOCKETS),
 		"imprinted_runes": [],
 		"dynamic_affixes": []
 	}
-	defaults_cache.market_base_price = GameConfig.get_int("domains.inventory", "item_defaults/market_base_price", 10)
-	defaults_cache.deserialize_name = GameConfig.get_string("domains.inventory", "item_defaults/deserialize_name", "未知物品")
+	defaults_cache.market_base_price = GameConfig.get_int(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/market_base_price", DEFAULT_MARKET_PRICE)
+	defaults_cache.deserialize_name = GameConfig.get_string(GameConfigTables.DOMAINS_INVENTORY, "item_defaults/deserialize_name", "Unknown Item")
 	_defaults_cache = defaults_cache
 	_defaults_config_version = GameConfig.config_reload_version()
 	return defaults_cache
@@ -78,13 +90,14 @@ var item_id: String = ""
 var item_uid: String = ""
 var template_id: String = ""
 var custom_name: String = ""
-# 合法分类: WEAPON_BLADE / WEAPON_BLUNT / WEAPON_POLE / ARMOR_EQUIPMENT / CONSUMABLE_POTION / CONSUMABLE_RATION / MANA_CRYSTAL / CRAFTING_MATERIAL / MANUSCRIPT_GRIMOIRE / QUEST_MISC
+# 合法分类: WEAPON_BLADE / WEAPON_BLUNT / WEAPON_POLE / ARMOR_EQUIPMENT / CONSUMABLE_POTION
+#           CONSUMABLE_RATION / MANA_CRYSTAL / CRAFTING_MATERIAL / MANUSCRIPT_GRIMOIRE / QUEST_MISC
 var category: String = ""
-var mass_kg: float = 0.0
+var mass_kg: float = DEFAULT_ZERO_FLOAT
 var volume_slots: int = 0
-var durability_current: float = 0.0
-var durability_max: float = 0.0
-var material_hardness: float = 0.0
+var durability_current: float = DEFAULT_ZERO_FLOAT
+var durability_max: float = DEFAULT_ZERO_FLOAT
+var material_hardness: float = DEFAULT_ZERO_FLOAT
 var combat_metrics: Dictionary = {}
 var affix_sockets: Dictionary = {}
 var market_base_price: int = 0
@@ -124,6 +137,7 @@ func reset_state() -> void:
 
 ## 序列化物品为字典（attribute_mounts 转为 DTO 数组，嵌套容器深拷贝）
 func serialize() -> Dictionary:
+	# 1. 将挂载属性实例逐项转换为 DTO 字典列表
 	var mounts_dto: Array = []
 	for mount_entry in attribute_mounts:
 		if mount_entry is ItemAttributeMountInstance:
@@ -131,6 +145,7 @@ func serialize() -> Dictionary:
 		elif mount_entry is Dictionary:
 			mounts_dto.append(mount_entry)
 
+	# 2. 导出物品物理、战斗与词缀状态并深拷贝嵌套容器
 	return {
 		"serialization_version": SERIALIZATION_VERSION,
 		"item_id": item_id,
@@ -198,7 +213,7 @@ static func deserialize(serialized_item: Dictionary, _instance_discriminator: St
 	return item_entity
 
 ## 物品载荷统一工厂：跨域 payload 字典 -> ItemEntity，杜绝各管线手工逐字段赋值漂移。
-## 键名契约（单轨 canonical）：
+## 键名规范（canonical 键契约）：
 ##   template_id —— 同时写入 item_id 与 template_id；
 ##   name        —— 显示名（写入 custom_name）；
 ##   mass_kg / volume_slots —— 物理属性。
@@ -211,6 +226,7 @@ static func from_payload(
 	fallback_mass_kg: float = -1.0,
 	fallback_volume_slots: int = 0
 ) -> ItemEntity:
+	# 1. 绑定权威模板 ID 与显示名（缺失时采用 fallback 回退值）
 	var item_entity := ItemEntity.new()
 	var resolved_template_id := str(payload.get("template_id", fallback_template_id))
 	item_entity.item_id = resolved_template_id
@@ -219,6 +235,7 @@ static func from_payload(
 		item_entity.custom_name = str(payload["name"])
 	elif not fallback_name.is_empty():
 		item_entity.custom_name = fallback_name
+	# 2. 写入质量、占格体积及可选 item_uid
 	if payload.has("mass_kg"):
 		item_entity.mass_kg = float(payload["mass_kg"])
 	elif fallback_mass_kg >= 0.0:

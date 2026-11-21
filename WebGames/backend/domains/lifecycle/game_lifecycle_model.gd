@@ -2,9 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lifecycle/game_lifecycle_model.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/lifecycle.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/lifecycle.json | 信号: EventBus 领域广播
 # 职责说明: 定义全生命周期运行阶段枚举、退出触发原因与状态判定规范
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## GameLifecycleModel：Domain Logic Component
@@ -19,7 +20,7 @@ enum LifecyclePhase {
 	PAUSED = 3,            ## 3. 游戏暂停中（模态阻断）
 	STOPPING = 4,          ## 4. 正在安全停机（停输入/刷存档/断网络）
 	STOP_FAILED = 5,       ## 5. 安全停机异常受阻（I/O超时或资源死锁）
-	FORCE_STOPPING = 6,    ## 6. 强制终止清理（降级强杀孤儿任务）
+	FORCE_STOPPING = 6,    ## 6. 强制终止清理（超时后强制清理孤儿任务）
 	STOPPED = 7            ## 7. 停机完成（资源归零，可安全关闭进程）
 }
 

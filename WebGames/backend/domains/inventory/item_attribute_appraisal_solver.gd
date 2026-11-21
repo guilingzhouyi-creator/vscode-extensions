@@ -3,7 +3,7 @@
 # 文件路径: res://backend/domains/inventory/item_attribute_appraisal_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
 # 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/inventory.json | 信号: EventBus 领域广播
-# 职责说明: 判定 C 类特殊词缀鉴定条件、执行状态跃迁至 APPRAISED 并生成服务端防篡改凭证。 条件：鉴定技能等级 + 专属知识体系（unlocked_lores），配置驱动零硬编码。
+# 职责说明: 判定 C 类特殊词缀鉴定条件、执行状态跃迁至 APPRAISED 并生成服务端防篡改凭证。 条件：鉴定技能等级 + 专属知识体系（unlocked_lores），全量配置驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -49,7 +49,7 @@ static func appraise_mount_attribute(
 	if mount == null or definition == null:
 		appraisal_result.success = false
 		appraisal_result.error_code = "INVALID_MOUNT_OR_DEF"
-		appraisal_result.message = "挂载实例或属性定义为空"
+		appraisal_result.message = GameConfig.resolve_i18n_text("protocol.appraisal.null_mount")
 		return appraisal_result
 
 	appraisal_result.previous_state = mount.visibility
@@ -57,14 +57,14 @@ static func appraise_mount_attribute(
 	# 非特殊词缀无需鉴定
 	if mount.category != ItemAttributeDefinition.AttributeCategory.SPECIAL_AFFIX:
 		appraisal_result.success = true
-		appraisal_result.message = "非隐藏属性，无需鉴定"
+		appraisal_result.message = GameConfig.resolve_i18n_text("protocol.appraisal.not_hidden")
 		appraisal_result.new_state = mount.visibility
 		return appraisal_result
 
 	# 已经处于鉴定态
 	if mount.visibility == ItemAttributeMountInstance.VisibilityState.APPRAISED:
 		appraisal_result.success = true
-		appraisal_result.message = "该属性此前已完成鉴定"
+		appraisal_result.message = GameConfig.resolve_i18n_text("protocol.appraisal.already_appraised")
 		appraisal_result.new_state = mount.visibility
 		return appraisal_result
 
@@ -74,7 +74,10 @@ static func appraise_mount_attribute(
 	if player_skill < required_skill_level:
 		appraisal_result.success = false
 		appraisal_result.error_code = "SKILL_LEVEL_INSUFFICIENT"
-		appraisal_result.message = "鉴定技能等级不足 (需要: %d, 当前: %d)" % [required_skill_level, player_skill]
+		appraisal_result.message = GameConfig.resolve_i18n_text("protocol.appraisal.skill_insufficient", {
+			"required": required_skill_level,
+			"current": player_skill
+		})
 		appraisal_result.new_state = mount.visibility
 		return appraisal_result
 
@@ -85,7 +88,7 @@ static func appraise_mount_attribute(
 		if not lores.has(required_lore):
 			appraisal_result.success = false
 			appraisal_result.error_code = "REQUIRED_LORE_MISSING"
-			appraisal_result.message = "缺少必要的专业知识体系: %s" % required_lore
+			appraisal_result.message = GameConfig.resolve_i18n_text("protocol.appraisal.missing_lore", {"lore": required_lore})
 			appraisal_result.new_state = mount.visibility
 			return appraisal_result
 
@@ -106,7 +109,7 @@ static func appraise_mount_attribute(
 
 	appraisal_result.success = true
 	appraisal_result.error_code = ""
-	appraisal_result.message = "词缀鉴定成功，特殊机制已激活"
+	appraisal_result.message = GameConfig.resolve_i18n_text("protocol.appraisal.success")
 	appraisal_result.audit_token = audit_signature
 	appraisal_result.new_state = ItemAttributeMountInstance.VisibilityState.APPRAISED
 

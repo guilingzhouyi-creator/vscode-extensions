@@ -36,6 +36,7 @@ static func is_acyclic_dag(subgraph_ast: SkillSubgraphAST) -> bool:
 	var in_degree: Dictionary = {}
 	var adjacency: Dictionary = {}
 
+	# 1. 初始化各节点入度与邻接表，并统计有向边连接关系
 	for node_id in subgraph_ast.nodes:
 		_register_dag_node_bucket(node_id, in_degree, adjacency)
 
@@ -46,6 +47,7 @@ static func is_acyclic_dag(subgraph_ast: SkillSubgraphAST) -> bool:
 			in_degree[to_node_id] += 1
 			adjacency[from_node_id].append(to_node_id)
 
+	# 2. 收集零入度起点并执行 Kahn 拓扑排序剥离后继节点
 	var queue: Array[String] = []
 	for node_id in in_degree:
 		if in_degree[node_id] == 0:
@@ -61,6 +63,7 @@ static func is_acyclic_dag(subgraph_ast: SkillSubgraphAST) -> bool:
 
 	return visited_count == subgraph_ast.nodes.size()
 
+## 为拓扑校验图节点初始化入度计数与邻接表桶
 static func _register_dag_node_bucket(node_id: Variant, in_degree: Dictionary, adjacency: Dictionary) -> void:
 	in_degree[node_id] = 0
 	adjacency[node_id] = []

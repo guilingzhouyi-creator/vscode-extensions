@@ -42,7 +42,7 @@ static func attempt_pickup(
 		return {
 			"success": false,
 			"error_code": "OUT_OF_PICKUP_RANGE",
-			"error_message": _msg("too_far") % drop.pickup_radius_meters
+			"error_message": GameConfig.msg_fmt("ground_loot", "too_far", {"radius": drop.pickup_radius_meters})
 		}
 
 	# 3. 归属保护期检定（保护期内仅归属账号可拾取，防止抢怪截胡）
@@ -51,7 +51,7 @@ static func attempt_pickup(
 			return {
 				"success": false,
 				"error_code": "PROTECTED_BY_KILLER",
-				"error_message": _msg("kill_protected") % drop.protection_remain_seconds
+				"error_message": GameConfig.msg_fmt("ground_loot", "kill_protected", {"seconds": drop.protection_remain_seconds})
 			}
 
 	# 4. 背包空间与负重检定（满包/超负重拒绝，物品保持在地面）
@@ -83,6 +83,6 @@ static func attempt_pickup(
 # 二、配置读取
 # ==============================================================================
 
-## 拾取失败文案读取（config/narratives/ground_loot 消息键，零硬编码）
+## 按消息键从 config/narratives/ground_loot 读取拾取失败提示文案
 static func _msg(key: String) -> String:
 	return GameConfig.msg("ground_loot", key)

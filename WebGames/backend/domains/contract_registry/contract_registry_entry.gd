@@ -56,6 +56,7 @@ enum EndpointKind {
 
 ## 对偶序列化：转换为字典 DTO
 func to_dto() -> Dictionary:
+	# 1. 将端点枚举转换为字符串标签
 	var kind_label: String = "DTO"
 	match endpoint_kind:
 		EndpointKind.DTO: kind_label = "DTO"
@@ -63,6 +64,7 @@ func to_dto() -> Dictionary:
 		EndpointKind.COMMAND: kind_label = "COMMAND"
 		EndpointKind.GM_READONLY: kind_label = "GM_READONLY"
 
+	# 2. 过滤并拷贝字段映射与参数 schema 字典数组
 	var clean_field_mapping: Array[Dictionary] = []
 	for mapping_item in field_mapping:
 		if mapping_item is Dictionary:
@@ -100,6 +102,7 @@ func to_dto() -> Dictionary:
 	}
 
 
+## 解析整数或字符串形式的端点类型到 EndpointKind 枚举（默认 DTO）
 static func _parse_endpoint_kind(kind_value: Variant) -> EndpointKind:
 	if kind_value is int:
 		return kind_value as EndpointKind
@@ -112,6 +115,7 @@ static func _parse_endpoint_kind(kind_value: Variant) -> EndpointKind:
 	return EndpointKind.DTO
 
 
+## 提取并过滤字典数组元素，忽略非 Dictionary 项
 static func _clone_dict_array(raw_list: Variant) -> Array[Dictionary]:
 	var parsed: Array[Dictionary] = []
 	if not (raw_list is Array):
@@ -128,6 +132,7 @@ static func from_dto(source_dictionary: Dictionary) -> Resource:
 	if source_dictionary == null or source_dictionary.is_empty():
 		return entry
 
+	# 1. 恢复契约坐标与字段映射定义
 	entry.contract_id = String(source_dictionary.get("contract_id", ""))
 	entry.contract_version = int(source_dictionary.get("contract_version", 1))
 	entry.domain_name = String(source_dictionary.get("domain_name", ""))
@@ -140,6 +145,7 @@ static func from_dto(source_dictionary: Dictionary) -> Resource:
 	entry.event_name = String(source_dictionary.get("event_name", ""))
 	entry.signal_name = String(source_dictionary.get("signal_name", ""))
 
+	# 2. 恢复事件过滤器、命令参数 schema 与生命周期元数据
 	var raw_event_filter: Variant = source_dictionary.get("event_filter", {})
 	entry.event_filter = (raw_event_filter as Dictionary).duplicate(true) if raw_event_filter is Dictionary else {}
 

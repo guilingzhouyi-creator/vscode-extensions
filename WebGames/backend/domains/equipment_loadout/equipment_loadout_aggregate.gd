@@ -3,7 +3,7 @@
 # 文件路径: res://backend/domains/equipment_loadout/equipment_loadout_aggregate.gd
 # 架构定位: Domain Entity / Aggregate Root
 # 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/equipment.json | 信号: EventBus 领域广播
-# 职责说明: 战备槽位物理聚合（槽位清单、装备/卸下、序列化与槽位引用快照恢复）； 槽位清单与默认值由 config/domains/equipment.json 驱动（代码零硬编码）。
+# 职责说明: 战备槽位物理聚合（槽位清单、装备/卸下、序列化与槽位引用快照恢复）； 槽位清单与默认值由 config/domains/equipment.json 驱动（全配置驱动）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -105,7 +105,7 @@ static func deserialize(serialized_loadout: Dictionary) -> EquipmentLoadoutAggre
 # ==============================================================================
 
 ## 槽位引用快照（SURFACE_LOADOUT）：仅记录 槽位名 → item_uid，不持有实例引用。
-## 配合 inventory.restore() 的重建式恢复使用——按 uid 反查重建实例回挂，杜绝双簿记引用断裂（M5）。
+## 配合 inventory.restore() 的重建式恢复使用——按 uid 反查重建实例回挂，保持背包与装备槽位引用一致。
 func snapshot_slots() -> Dictionary:
 	var slot_snapshot := {}
 	for slot_name in slots:

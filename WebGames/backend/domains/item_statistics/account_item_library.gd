@@ -108,10 +108,12 @@ func find_item_node(canonical_id: String) -> Dictionary:
 			return {"node": minor["children"][canonical_id], "path": [major_key, minor_key]}
 	return {}
 
+## 将次分类节点下全部规范物品叶节点登记到 _canonical_index
 func _index_minor_node(major_key: String, minor_key: String, minor: Dictionary) -> void:
 	for canonical_id in minor["children"]:
 		_canonical_index[canonical_id] = [major_key, minor_key]
 
+## 遍历主分类节点下的全部次分类节点并构建叶节点定位索引
 func _index_major_node(major_key: String, major: Dictionary) -> void:
 	for minor_key in major["children"]:
 		var minor: Dictionary = major["children"][minor_key]
@@ -158,12 +160,14 @@ func serialize() -> Dictionary:
 # 内部实现
 # ==============================================================================
 
+## 构建全零初始化的物品统计指标字典
 static func _zero_stats() -> Dictionary:
 	var stats_map := {}
 	for stat_key in STAT_KEYS:
 		stats_map[stat_key] = 0
 	return stats_map
 
+## 将子节点的各项统计计数累加至聚合统计字典
 static func _accumulate_stats(aggregated_stats: Dictionary, child_stats: Dictionary) -> void:
 	for stat_key in STAT_KEYS:
 		aggregated_stats[stat_key] = int(aggregated_stats[stat_key]) + int(child_stats[stat_key])
@@ -193,6 +197,7 @@ static func _collect_items_recursive(node: Dictionary, collected_items: Array) -
 	for child in node["children"].values():
 		_collect_items_recursive(child, collected_items)
 
+## 按 [major, minor] 路径解析需要同步更新的祖先分类节点数组
 static func _resolve_category_nodes(root: Dictionary, path: Array) -> Array[Dictionary]:
 	var nodes: Array[Dictionary] = []
 	if path.size() < 2:
@@ -206,6 +211,7 @@ static func _resolve_category_nodes(root: Dictionary, path: Array) -> Array[Dict
 	nodes.append(major)
 	return nodes
 
+## 将事件累计增量与当前持有增量写入单个分类节点统计字典
 static func _apply_node_stat_delta(node_stats: Dictionary, event_stat_key: String, deltas: Vector2i) -> void:
 	node_stats[event_stat_key] = int(node_stats.get(event_stat_key, 0)) + deltas.x
 	node_stats[STAT_CURRENT] = int(node_stats.get(STAT_CURRENT, 0)) + deltas.y
@@ -214,8 +220,3 @@ static func _apply_node_stat_delta(node_stats: Dictionary, event_stat_key: Strin
 static func _apply_delta_upwards(root: Dictionary, path: Array, event_stat_key: String, deltas: Vector2i) -> void:
 	for node in _resolve_category_nodes(root, path):
 		_apply_node_stat_delta(node["stats"], event_stat_key, deltas)
-
-## 自底向上递归重算路径上各分类节点的聚合统计（保留作为重构校验与全量同步基准）
-static func _recalc_upwards(root: Dictionary, path: Array) -> void:
-	for node in _resolve_category_nodes(root, path):
-		node["stats"] = _aggregate_recursive(node)

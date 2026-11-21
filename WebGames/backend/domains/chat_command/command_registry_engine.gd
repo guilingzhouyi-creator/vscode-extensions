@@ -56,12 +56,10 @@ static func dispatch_command(command_ast: ChatCommandParser.CommandAST, admin: A
 
 	var command_entry: Variant = registered_commands.get(command_ast.command_name, null)
 	if command_entry == null:
-		var template := GameConfig.get_string("narratives.chat_command", "unknown_chat_command", "Unknown command: /%s")
-		return {"success": false, "reason": template % command_ast.command_name}
+		return {"success": false, "reason": GameConfig.msg_fmt("chat_command", "unknown_chat_command", {"command": command_ast.command_name})}
 
 	if not admin.has_permission(command_entry.min_level):
-		var permission_template := GameConfig.get_string("narratives.chat_command", "permission_denied", "Permission denied for command: /%s")
-		return {"success": false, "reason": permission_template % command_ast.command_name}
+		return {"success": false, "reason": GameConfig.msg_fmt("chat_command", "permission_denied", {"command": command_ast.command_name})}
 
 	var handler: Callable = command_entry.handler
 	return handler.call(command_ast, context)

@@ -28,7 +28,7 @@ static func dispatch_starter_kit(
         return {
             "success": true,
             "code": "ALREADY_GRANTED",
-            "message": "该角色已领取过新手装备，触发幂等跳过"
+            "message": GameConfig.resolve_i18n_text("protocol.character_creation.starter_already_granted")
         }
 
     # 2. 读取配置或 MOD 清单决定套件 ID（禁止硬编码 Kalar 套件默认回退）
@@ -39,22 +39,22 @@ static func dispatch_starter_kit(
         if mod_race_kits.has(prologue_context.race_id):
             kit_id = str(mod_race_kits.get(prologue_context.race_id, "")).strip_edges()
         if kit_id.is_empty():
-            kit_id = GameConfig.get_string("domains.starter_loadout", "race_kit_map/" + prologue_context.race_id, "")
+            kit_id = GameConfig.get_string(GameConfigTables.DOMAINS_STARTER_LOADOUT, "race_kit_map/" + prologue_context.race_id, "")
         if kit_id.is_empty():
             var creation_rules: Dictionary = manifest.get("creation_rules", {})
-            kit_id = str(creation_rules.get("fallback_kit", GameConfig.get_string("domains.starter_loadout", "defaults/fallback_kit", ""))).strip_edges()
+            kit_id = str(creation_rules.get("fallback_kit", GameConfig.get_string(GameConfigTables.DOMAINS_STARTER_LOADOUT, "defaults/fallback_kit", ""))).strip_edges()
         prologue_context.assigned_starter_kit_id = kit_id
 
     var kit_config: Dictionary = _lookup_kit_config_by_id(kit_id, manifest)
-    if kit_config.is_empty() and manifest.is_empty() and GameConfig.get_dict("domains.starter_loadout", "starter_kits", {}).is_empty():
+    if kit_config.is_empty() and manifest.is_empty() and GameConfig.get_dict(GameConfigTables.DOMAINS_STARTER_LOADOUT, "starter_kits", {}).is_empty():
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "No active content MOD or starter kit catalog mounted."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("errors.no_base_content_mod")
         }
     if kit_config.is_empty():
         kit_config = {
-            "initial_gold": GameConfig.get_int("domains.starter_loadout", "defaults/initial_gold", 0),
+            "initial_gold": GameConfig.get_int(GameConfigTables.DOMAINS_STARTER_LOADOUT, "defaults/initial_gold", 0),
             "initial_items": []
         }
 
@@ -85,7 +85,7 @@ static func hydrate_starter_loadout_into_profile(
     adapted_mod_manifest: Dictionary = {}
 ) -> Dictionary:
     if profile == null:
-        return { "success": false, "error_code": "INVALID_PROFILE", "message": "角色档案对象不可为空" }
+        return { "success": false, "error_code": "INVALID_PROFILE", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_profile") }
 
     # 1. 优先按 origin_id 查找 adapted_mod_manifest 中的 origin_kit_map 或身世绑定的 starter_kit_id，未命中按 race_id 解析
     var resolved: Dictionary = _resolve_effective_kit(race_id, origin_id, adapted_mod_manifest)

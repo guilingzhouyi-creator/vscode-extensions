@@ -53,7 +53,10 @@ static func report_feature_failure(
 		return {
 			"circuit_broken": true,
 			"feature_key": feature_flag.feature_key,
-			"message": _msg("circuit_breaker_tripped") % [feature_flag.feature_key, feature_flag.failure_count]
+			"message": GameConfig.msg_fmt("feature_toggle_canary", "circuit_breaker_tripped", {
+				"feature_key": feature_flag.feature_key,
+				"failure_count": feature_flag.failure_count
+			})
 		}
 	return { "circuit_broken": false, "current_failures": feature_flag.failure_count }
 
@@ -61,6 +64,7 @@ static func report_feature_failure(
 # 配置读取
 # ==============================================================================
 
+## 文案查表（narratives feature_toggle_canary 域，未登记时回传 key）
 static func _msg(key: String) -> String:
 	return GameConfig.msg("feature_toggle_canary", key)
 

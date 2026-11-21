@@ -51,8 +51,8 @@ static func create_character_authoritative(
     if effective_manifest.is_empty() or not bool(effective_manifest.get("has_base_content_mod", false)):
         return {
             "success": false,
-            "error_code": "ERR_NO_BASE_CONTENT_MOD",
-            "message": "No active base or total-conversion content MOD mounted; character creation is blocked."
+            "error_code": BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD,
+            "message": GameConfig.resolve_i18n_text("errors.no_base_content_mod")
         }
     var solver_result: Dictionary = AuthoritativeReincarnationSolver.resolve_reincarnation_package(
         creation_request,
@@ -65,7 +65,7 @@ static func create_character_authoritative(
     # 4. 角色三维实体组装
     var race_id := str(solver_result.get("race_id", ""))
     var origin_id := str(solver_result.get("origin_id", ""))
-    var character_id := "CHAR_%s_%s_%d" % [creation_request.account_id, creation_request.world_id, creation_request.slot_id]
+    var character_id := "CHAR_" + creation_request.account_id + "_" + creation_request.world_id + "_" + str(creation_request.slot_id)
     var profile := _assemble_character_profile(character_id, character_name, solver_result)
     var _physiology := _assemble_physiology(race_id, solver_result.get("attributes", {}))
     var _wallet := _assemble_wallet(profile, solver_result.get("wallet", {}))
@@ -190,27 +190,27 @@ static func execute_creation_and_boot_prologue(
 ## 请求入参防篡改卫语句校验
 static func _validate_request(creation_request: AuthoritativeCharacterCreationRequestDTO) -> Dictionary:
     if creation_request == null:
-        return {"valid": false, "error_code": "INVALID_REQUEST", "message": "请求契约对象不可为空"}
+        return {"valid": false, "error_code": "INVALID_REQUEST", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_request")}
 
     var character_name := creation_request.character_name.strip_edges()
     if character_name.is_empty():
-        return {"valid": false, "error_code": "EMPTY_NAME", "message": "角色名称不可为空"}
+        return {"valid": false, "error_code": "EMPTY_NAME", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_name")}
 
     if character_name.length() < 2 or character_name.length() > 16:
-        return {"valid": false, "error_code": "INVALID_NAME_LENGTH", "message": "角色名称长度必须在 2 到 16 之间"}
+        return {"valid": false, "error_code": "INVALID_NAME_LENGTH", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_name_length")}
 
     for character_index in FORBIDDEN_CHARS.size():
         if character_name.contains(FORBIDDEN_CHARS[character_index]):
-            return {"valid": false, "error_code": "FORBIDDEN_CHARACTERS", "message": "角色名称包含非法特殊字符"}
+            return {"valid": false, "error_code": "FORBIDDEN_CHARACTERS", "message": GameConfig.resolve_i18n_text("protocol.character_creation.forbidden_chars")}
 
     if creation_request.account_id.strip_edges().is_empty():
-        return {"valid": false, "error_code": "EMPTY_ACCOUNT_ID", "message": "账号标识不可为空"}
+        return {"valid": false, "error_code": "EMPTY_ACCOUNT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_account_id")}
 
     if creation_request.world_id.strip_edges().is_empty():
-        return {"valid": false, "error_code": "EMPTY_WORLD_ID", "message": "世界标识不可为空"}
+        return {"valid": false, "error_code": "EMPTY_WORLD_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_world_id")}
 
     if creation_request.slot_id <= 0:
-        return {"valid": false, "error_code": "EMPTY_SLOT_ID", "message": "槽位编号不可为空或小于等于0"}
+        return {"valid": false, "error_code": "EMPTY_SLOT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_slot_id")}
 
     return {"valid": true, "character_name": character_name}
 
@@ -300,7 +300,7 @@ static func _anchor_world_continuity(
     world_instance.append_history_fragment(birth_fragment)
     var save_world_result: Dictionary = world_repository.save_world(world_instance)
     if not bool(save_world_result.get("success", false)):
-        return {"success": false, "error_code": "WORLD_SAVE_FAILED", "message": "保存世界时空连续性失败"}
+        return {"success": false, "error_code": "WORLD_SAVE_FAILED", "message": GameConfig.resolve_i18n_text("protocol.character_creation.world_save_failed")}
 
     var lock_packs: Array = lock_source_packs if not lock_source_packs.is_empty() else effective_manifest.get("enabled_pack_ids", [])
     if lock_packs.is_empty() and effective_manifest.get("applied_packs") is Array:
@@ -318,7 +318,8 @@ static func _persist_slot_and_cover(
     origin_id: String,
     solver_result: Dictionary
 ) -> Dictionary:
-    var slot_name := "SLOT_%02d" % creation_request.slot_id
+    # 1. 构造存档载荷并写入槽位物理存盘
+    var slot_name := "SLOT_" + str(creation_request.slot_id).pad_zeros(2)
     var save_payload: Dictionary = {
         "version": 1,
         "data": {

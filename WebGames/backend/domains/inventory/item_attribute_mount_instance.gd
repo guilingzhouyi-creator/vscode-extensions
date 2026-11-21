@@ -46,6 +46,7 @@ static func from_dto(serialized_mount: Dictionary) -> ItemAttributeMountInstance
 	if serialized_mount == null:
 		return instance
 
+	# 1. 解析挂载标识与属性分类枚举
 	instance.mount_id = str(serialized_mount.get("mount_id", ""))
 	instance.item_uid = str(serialized_mount.get("item_uid", ""))
 	instance.attribute_uid = str(serialized_mount.get("attribute_uid", ""))
@@ -59,6 +60,7 @@ static func from_dto(serialized_mount: Dictionary) -> ItemAttributeMountInstance
 		_:
 			instance.category = ItemAttributeDefinition.AttributeCategory.INCREMENT
 
+	# 2. 解析当前浮动数值、可见性三态与防篡改审计字典
 	instance.current_value = float(serialized_mount.get("current_value", 0.0))
 
 	var visibility_text := str(serialized_mount.get("visibility", "VISIBLE")).to_upper()
@@ -77,6 +79,7 @@ static func from_dto(serialized_mount: Dictionary) -> ItemAttributeMountInstance
 
 ## 序列化挂载实例为字典（枚举转字符串 + 审计载荷深拷贝）
 func to_dto() -> Dictionary:
+	# 1. 将属性分类与可见性枚举转换为字符串标签
 	var category_text := "INCREMENT"
 	match category:
 		ItemAttributeDefinition.AttributeCategory.DECREMENT:
@@ -91,6 +94,7 @@ func to_dto() -> Dictionary:
 		VisibilityState.APPRAISED:
 			visibility_text = "APPRAISED"
 
+	# 2. 导出字典载荷并深拷贝审计凭证
 	return {
 		"mount_id": mount_id,
 		"item_uid": item_uid,

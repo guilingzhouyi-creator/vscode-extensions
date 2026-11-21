@@ -18,11 +18,13 @@ static func apply_debug_command(
 	feature_key: String,
 	parameter_value: Variant = null
 ) -> Dictionary:
+	# 1. 查询目标特性条目，不存在时自动注册默认开关实体
 	var feature_flag: Variant = toggle_manager.get_flag(feature_key)
 	if feature_flag == null:
 		feature_flag = FeatureToggleAggregate.FeatureFlagEntry.new(feature_key)
 		toggle_manager.register_flag(feature_flag)
 
+	# 2. 按调试指令分发策略切换、灰度比例钳制或熔断复位
 	match command:
 		"ENABLE_GLOBAL":
 			feature_flag.strategy = FeatureToggleAggregate.RolloutStrategy.GLOBAL_ENABLED

@@ -15,8 +15,8 @@ extends RefCounted
 # 一、状态与依赖
 # ==============================================================================
 
-## 占位符正则：{大写/小写字母/数字/下划线} 形式（静态编译一次，全局复用零重建开销）
-static var _regex: RegEx = RegEx.create_from_string(r"\{([a-zA-Z0-9_]+)\}")
+## 占位符解析全部委托至 TemplateFormatter 预编译缓存引擎
+
 
 # ==============================================================================
 # 二、占位符提取（上下文事实收集）
@@ -140,40 +140,7 @@ static func _populate_extended_placeholders(
 ## 契约：空模板返回成功空文本；缺失占位符替换为 [UNKNOWN:KEY]（不抛异常），
 ##       success 取 missing 是否为空；替换为单遍顺序执行（确定性）。
 static func resolve_template(template_text: String, placeholders: Dictionary) -> Dictionary:
-	if template_text.is_empty():
-		return { "success": true, "text": "", "missing_placeholders": [] }
-
-	var missing: Array[String] = []
-	var result_text := template_text
-
-	var matches := _regex.search_all(template_text)
-	for regex_match in matches:
-		var key := regex_match.get_string(1)
-		var is_value_found: bool = false
-		var value_text: String = ""
-
-		if placeholders.has(key):
-			is_value_found = true
-			value_text = str(placeholders[key])
-		elif placeholders.has(key.to_upper()):
-			is_value_found = true
-			value_text = str(placeholders[key.to_upper()])
-		elif placeholders.has(key.to_lower()):
-			is_value_found = true
-			value_text = str(placeholders[key.to_lower()])
-
-		if is_value_found:
-			result_text = result_text.replace("{%s}" % key, value_text)
-		else:
-			if not missing.has(key):
-				missing.append(key)
-			result_text = result_text.replace("{%s}" % key, "[UNKNOWN:%s]" % key)
-
-	return {
-		"success": missing.is_empty(),
-		"text": result_text,
-		"missing_placeholders": missing
-	}
+	return TemplateFormatter.format_strict(template_text, placeholders, "[UNKNOWN:", "]")
 
 ## 多级解析叙事键：优先查 adapted_mod_manifest.custom_i18n，次查内置 i18n 表，再次回退 inline_fallback
 static func resolve_narrative_key(

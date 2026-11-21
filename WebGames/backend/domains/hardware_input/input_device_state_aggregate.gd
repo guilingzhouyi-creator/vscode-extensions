@@ -41,6 +41,7 @@ var action_mappings: Dictionary = {
 # Tab 双击组合检测器（聊天命令智能补全联动，窗口期配置驱动）
 var tab_double_tap: TabDoubleTapDetector = TabDoubleTapDetector.new()
 
+## 合并键鼠配置键与既有手柄 Joypad_* 按键绑定，防止配置覆盖丢失手柄映射
 static func _merge_joypad_keys(raw_keys: Array, existing: Array) -> Array:
 	var merged: Array = raw_keys.duplicate()
 	for binding_key in existing:

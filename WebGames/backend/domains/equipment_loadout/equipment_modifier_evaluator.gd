@@ -14,11 +14,13 @@ class_name EquipmentModifierEvaluator extends RefCounted
 # 一、战备词缀聚合求值
 # ==============================================================================
 
+## 将单个词缀字典中的白名单属性增量累加到汇总表
 static func _accumulate_stat_map(stat_map: Dictionary, total_modifiers: Dictionary) -> void:
 	for stat_key in stat_map:
 		if total_modifiers.has(stat_key):
 			total_modifiers[stat_key] += float(stat_map[stat_key])
 
+## 累加单件已装备物品的质量、有效护甲、动态词缀与铭刻符文加成
 static func _accumulate_slot_item(equipped_item: ItemEntity, rune_definitions: Dictionary, total_modifiers: Dictionary) -> void:
 	total_modifiers["total_mass_kg"] += equipped_item.mass_kg
 	total_modifiers["total_armor"] += float(equipped_item.combat_metrics.get("effective_armor", 0.0))

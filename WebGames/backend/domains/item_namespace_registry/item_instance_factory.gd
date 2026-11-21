@@ -15,10 +15,9 @@ class_name ItemInstanceFactory extends RefCounted
 # ==============================================================================
 
 ## 构建实例：prototype 原型 + 显示名 + UID 前缀（必为已登记前缀）+ 兼容 item_id 前缀
-## 品质透传：prototype 声明 quality_tier 时经统一基线解析写入快照；未声明零影响。
-## 新增可选参 quality_registry——发放热循环（十连/批量邮件/任务奖励）可传入
-## 装配期单例复用，缺省经 GameBootstrap.quality_tier_registry() 懒装配安全回退，杜绝每实例
-## new()+reload_configuration() 整表重建（调用方既有签名零破坏）。
+## 品质透传：prototype 声明 quality_tier 时经统一基线解析写入快照；未声明时保持默认。
+## 可选传入 quality_registry（供批量发放热路径复用装配期单例）；缺省时经 GameBootstrap 懒装配，
+## 避免每次调用新建 QualityTierRegistry 整表重建（向后兼容既有调用签名）。
 static func build_instance(
 	prototype: ItemRegistryCatalog.ItemPrototypeTemplate,
 	display_name: String,

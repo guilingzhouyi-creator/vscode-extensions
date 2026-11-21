@@ -53,8 +53,7 @@ func serialize() -> Dictionary:
 
 ## 反序列化：子段类型守卫（Inv-DF-3）逐段安全合并（损坏段回退默认并告警）
 func deserialize(serialized_settings: Dictionary) -> void:
-	# 子段类型守卫（Inv-DF-3）：损坏文件（audio 等非 Dictionary）
-	# 不再 typed 赋值崩溃，回退当前默认段并告警；合法段逐键覆盖
+	# 子段类型守卫（Inv-DF-3）：非字典段保留默认值并告警；合法段逐键覆盖
 	_merge_section(serialized_settings.get("audio"), audio_settings, "audio")
 	_merge_section(serialized_settings.get("ui_visual"), ui_visual_settings, "ui_visual")
 	_merge_section(serialized_settings.get("render"), render_settings, "render")

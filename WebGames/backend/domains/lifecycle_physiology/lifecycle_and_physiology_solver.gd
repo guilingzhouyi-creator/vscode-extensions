@@ -10,12 +10,23 @@
 ## LifecycleAndPhysiologySolver：Headless Discrete Solver / Numerical Calculator
 class_name LifecycleAndPhysiologySolver extends RefCounted
 
+const DEFAULT_SCALE_FLOOR: float = 0.1
+const DEFAULT_AGE_NORMALIZE: float = 100.0
+const DEFAULT_SOMATIC_FUNCTION_CEILING: float = 100.0
+const DEFAULT_DECAY_EXPONENT: float = 1.8
+const DEFAULT_THRESHOLD_MANADAPTOR: int = 1
+const DEFAULT_THRESHOLD_WORDSPEAKER: int = 3
+const DEFAULT_THRESHOLD_AWAKENED: int = 6
+const DEFAULT_THRESHOLD_HEAVENRULER: int = 9
+const DEFAULT_BACKFIRE_STRESS_BASE: float = 50.0
+const DEFAULT_BACKFIRE_RISK_COEFFICIENT: float = 0.20
+
 ## 0-100岁绝对标准原器寿命等效与机能衰减求解器
 static func calculate_somatic_function(sheet: CharacterPhysiologySheet) -> float:
-	var scale_floor: float = GameConfig.get_float("domains.lifecycle", "sf_formula/scale_floor", 0.1)
-	var age_normalize: float = GameConfig.get_float("domains.lifecycle", "sf_formula/age_normalize", 100.0)
-	var max_somatic_function: float = GameConfig.get_float("domains.lifecycle", "sf_formula/sf_max", 100.0)
-	var decay_exponent: float = GameConfig.get_float("domains.lifecycle", "sf_formula/decay_exponent", 1.8)
+	var scale_floor: float = GameConfig.get_float(GameConfigTables.DOMAINS_LIFECYCLE, "sf_formula/scale_floor", DEFAULT_SCALE_FLOOR)
+	var age_normalize: float = GameConfig.get_float(GameConfigTables.DOMAINS_LIFECYCLE, "sf_formula/age_normalize", DEFAULT_AGE_NORMALIZE)
+	var max_somatic_function: float = GameConfig.get_float(GameConfigTables.DOMAINS_LIFECYCLE, "sf_formula/sf_max", DEFAULT_SOMATIC_FUNCTION_CEILING)
+	var decay_exponent: float = GameConfig.get_float(GameConfigTables.DOMAINS_LIFECYCLE, "sf_formula/decay_exponent", DEFAULT_DECAY_EXPONENT)
 
 	var safe_scale: float = max(scale_floor, sheet.lifespan_scale)
 	var normalized_age: float = clamp(sheet.raw_chronological_age / safe_scale, 0.0, age_normalize)
@@ -29,18 +40,18 @@ static func calculate_somatic_function(sheet: CharacterPhysiologySheet) -> float
 
 ## 魔法资质反噬风险判定
 static func evaluate_mana_backfire_risk(sheet: CharacterPhysiologySheet, spell_tier: int) -> float:
-	var threshold: int = GameConfig.get_int("domains.lifecycle", "backfire/threshold_manadaptor", 1)
+	var threshold: int = GameConfig.get_int(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/threshold_manadaptor", DEFAULT_THRESHOLD_MANADAPTOR)
 	match sheet.mana_aptitude:
-		CharacterPhysiologySheet.ManaAptitude.MANA_ADAPTOR: threshold = GameConfig.get_int("domains.lifecycle", "backfire/threshold_manadaptor", 1)
-		CharacterPhysiologySheet.ManaAptitude.WORD_SPEAKER: threshold = GameConfig.get_int("domains.lifecycle", "backfire/threshold_wordspeaker", 3)
-		CharacterPhysiologySheet.ManaAptitude.AWAKENED: threshold = GameConfig.get_int("domains.lifecycle", "backfire/threshold_awakened", 6)
-		CharacterPhysiologySheet.ManaAptitude.HEAVEN_RULER: threshold = GameConfig.get_int("domains.lifecycle", "backfire/threshold_heavenruler", 9)
+		CharacterPhysiologySheet.ManaAptitude.MANA_ADAPTOR: threshold = GameConfig.get_int(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/threshold_manadaptor", DEFAULT_THRESHOLD_MANADAPTOR)
+		CharacterPhysiologySheet.ManaAptitude.WORD_SPEAKER: threshold = GameConfig.get_int(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/threshold_wordspeaker", DEFAULT_THRESHOLD_WORDSPEAKER)
+		CharacterPhysiologySheet.ManaAptitude.AWAKENED: threshold = GameConfig.get_int(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/threshold_awakened", DEFAULT_THRESHOLD_AWAKENED)
+		CharacterPhysiologySheet.ManaAptitude.HEAVEN_RULER: threshold = GameConfig.get_int(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/threshold_heavenruler", DEFAULT_THRESHOLD_HEAVENRULER)
 
 	if spell_tier <= threshold:
 		return 0.0
 
-	var stress_base: float = GameConfig.get_float("domains.lifecycle", "backfire/stress_base", 50.0)
-	var risk_coefficient: float = GameConfig.get_float("domains.lifecycle", "backfire/risk_coefficient", 0.20)
+	var stress_base: float = GameConfig.get_float(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/stress_base", DEFAULT_BACKFIRE_STRESS_BASE)
+	var risk_coefficient: float = GameConfig.get_float(GameConfigTables.DOMAINS_LIFECYCLE, "backfire/risk_coefficient", DEFAULT_BACKFIRE_RISK_COEFFICIENT)
 
 	var excess: float = float(spell_tier - threshold)
 	var stress_factor: float = (stress_base + max(0.0, sheet.mental_stress_factor)) / stress_base

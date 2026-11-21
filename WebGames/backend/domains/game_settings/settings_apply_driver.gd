@@ -77,6 +77,7 @@ func tick_revert_timer(delta: float, settings: GameSettingsAggregate) -> bool:
 # 配置读取（全部阈值由 config/domains/game_settings.json 驱动）
 # ==============================================================================
 
+## 分辨率未确认自动回滚超时秒数（apply/revert_timeout_seconds 配置，默认 15.0）
 static func _revert_timeout_seconds() -> float:
 	return GameConfig.get_float("domains.game_settings", "apply/revert_timeout_seconds", 15.0)
 

@@ -15,12 +15,14 @@ extends RefCounted
 # 一、最终生效面板属性求解
 # ==============================================================================
 
+## 检测候选冲突标签集合是否与当前已激活协同标签存在交集
 static func _has_tag_conflict(conflict_tags: Array, active_tags: Dictionary) -> bool:
 	for conflict_tag in conflict_tags:
 		if active_tags.has(conflict_tag):
 			return true
 	return false
 
+## 将已激活词缀的协同标签登记到当前生效标签集合
 static func _register_synergy_tags(synergy_tags: Array, active_tags: Dictionary) -> void:
 	for synergy_tag in synergy_tags:
 		active_tags[synergy_tag] = true

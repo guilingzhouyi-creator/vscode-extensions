@@ -29,14 +29,13 @@ static func get_affix(affix_id: String) -> Dictionary:
 # 二、词缀注入与概率滚动
 # ==============================================================================
 
-## 精英词缀注入已迁出（角色归位）：原 apply_elite_affixes(monster, affix_ids) 原地改写
-## 入参聚合，违反「solver 禁 mutator」红线，已迁入 EliteMonsterAggregate.apply_affixes。
-## 本文件收敛为纯求解器：仅承担词缀定义读取与后端概率滚动（无任何入参状态改写）。
+## 精英词缀注入逻辑已移至 EliteMonsterAggregate.apply_affixes：原函数直接改写
+## 入参聚合，违反「solver 禁止直接修改入参」边界约束。
+## 本文件仅保留无状态词缀查询与基于权重池的概率抽取，不持有或修改实体状态。
 
-## 后端概率滚动（GAP-04 算法主权）：词缀池与权重由 config/domains/elite.json 的
-## affix_pool 段驱动（aff_id 必须已登记于 affixes 段）；rng 为空回退共享实例。
-## 契约：无对应 tier 池时回退 global 池；两池皆空时安全返回空数组（不崩溃）。
-## 性能：一次 `%` 取模无循环；count 超池大小时按池大小截断（mini），不越界。
+## 基于权重表抽取词缀：词缀池与权重由 config/domains/elite.json 的
+## affix_pool 段驱动（aff_id 必须已在 affixes 段注册）；rng 为空时回退共享实例。
+## 契约：无对应 tier 池时回退 global 池；两池皆空时返回空数组；count 超池长时截断。
 static func roll_random_affixes(
 	monster_tier: int,
 	count: int,

@@ -27,18 +27,18 @@ static func commit_creation_and_bind_slot(
 ) -> Dictionary:
 	var binding_result := {}
 	if request == null or slot_state.is_empty():
-		return {"success": false, "error_code": "INVALID_INPUT", "message": "请求或档位数据为空"}
+		return {"success": false, "error_code": "INVALID_INPUT", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_binder_input")}
 
 	var slot_id := str(slot_state.get("slot_id", ""))
 	var account_id := str(slot_state.get("account_id", ""))
 	if slot_id.is_empty():
-		return {"success": false, "error_code": "INVALID_SLOT_ID", "message": "档位 ID 缺失"}
+		return {"success": false, "error_code": "INVALID_SLOT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.missing_slot_id")}
 
 	if bool(slot_state.get("is_occupied", false)) and not str(slot_state.get("bound_character_id", "")).is_empty():
-		return {"success": false, "error_code": "SLOT_ALREADY_OCCUPIED", "message": "目标档位已存在角色，禁止覆盖创建"}
+		return {"success": false, "error_code": "SLOT_ALREADY_OCCUPIED", "message": GameConfig.resolve_i18n_text("protocol.character_creation.slot_occupied")}
 
 	# 1. 派生唯一角色 ID（档位维度稳定；账号下 slot 唯一 → 角色 ID 唯一）
-	var new_character_id := "CHAR_%s_%s" % [account_id, slot_id]
+	var new_character_id := "CHAR_" + account_id + "_" + slot_id
 
 	# 2. 后端权威生成属性等级（L1 层；L2 系数/L3 实值由既有生理表模型承接）
 	var baseline_stats := CharacterBaselineAttributeSolver.generate_baseline_attributes(race_definition)
@@ -66,7 +66,7 @@ static func commit_creation_and_bind_slot(
 
 	# 5. 生成开局事件包
 	var opening := OpeningEventStreamDTO.new()
-	opening.event_id = "EVT_OPENING_%s" % new_character_id
+	opening.event_id = "EVT_OPENING_" + new_character_id
 	opening.account_id = account_id
 	opening.slot_id = slot_id
 	opening.world_id = str(slot_state.get("bound_world_id", request.world_id))

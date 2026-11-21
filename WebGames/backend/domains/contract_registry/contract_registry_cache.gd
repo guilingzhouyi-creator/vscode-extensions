@@ -71,7 +71,7 @@ static func invalidate_domain(domain: String) -> void:
 		_access_order.erase(cache_key)
 
 
-## 配置热重载
+## 重载配置索引、失效 LRU 缓存并广播配置热更新事件
 static func reload_from_config() -> void:
 	IndexClass.reload_from_config()
 	invalidate_cache()

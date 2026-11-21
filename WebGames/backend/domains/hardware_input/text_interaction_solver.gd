@@ -24,7 +24,7 @@ static func dispatch_shortcut(action_name: String, state: InputDeviceStateAggreg
 	if action_name.is_empty():
 		return {"success": false, "error_code": "EMPTY_ACTION"}
 	var bindings: Array = state.action_mappings.get(action_name, [])
-	# 回退：若运行时表空，则读配置表 keyboard_shortcuts/*（零硬编码）
+	# 回退：若运行时表空，则读配置表 keyboard_shortcuts/*（全配置驱动）
 	if bindings.is_empty():
 		bindings = GameConfig.get_array("domains.hardware_input", "keyboard_shortcuts/" + action_name, [])
 		if bindings.is_empty():

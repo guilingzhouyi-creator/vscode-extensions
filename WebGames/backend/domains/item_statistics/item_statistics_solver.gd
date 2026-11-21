@@ -85,22 +85,11 @@ static func query_account_item_stats(library: AccountItemLibrary, canonical_id: 
 		return {"found": false, "canonical_id": canonical_id}
 	return {"found": true, "canonical_id": canonical_id, "stats": found["node"]["stats"].duplicate()}
 
-## 查询指定账户特定子树层级的物品统计
-static func query_account_subtree(
-	library: AccountItemLibrary,
-	category_major: String = "",
-	category_minor: String = ""
-) -> Dictionary:
-	return library.query_subtree(category_major, category_minor)
-
-## 查询指定账户全量子树的物品统计数据
-static func query_account_all(library: AccountItemLibrary) -> Array:
-	return library.query_all_items()
-
 # ==============================================================================
 # 全局聚合（跨账号，按 canonical_id）：RBAC 门禁
 # ==============================================================================
 
+## 将单账号物品统计字典中的各事件指标累加到全局汇总字典
 static func _accumulate_library_stats(aggregated_stats: Dictionary, library_stats: Dictionary) -> void:
 	for stat_key in AccountItemLibrary.STAT_KEYS:
 		aggregated_stats[stat_key] = int(aggregated_stats[stat_key]) + int(library_stats.get(stat_key, 0))
@@ -129,5 +118,6 @@ static func query_global_item_stats(
 # 配置
 # ==============================================================================
 
+## 读取跨账号全局统计查询所需的最低管理员权限等级（默认 2）
 static func _min_global_level() -> int:
 	return GameConfig.get_int("domains.item_statistics", "global_query_min_level", 2)

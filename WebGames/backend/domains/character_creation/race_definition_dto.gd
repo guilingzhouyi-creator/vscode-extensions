@@ -2,9 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/character_creation/race_definition_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/character_creation.json | 信号: EventBus 领域广播
-# 职责说明: 承载配置驱动种族定义（races_catalog 词条）的元数据： - race_id / canonical_name_key：种族标识与本地化名称键 - is_enabled / canary_feature_tag：启用态与灰度扩展标签（多种族灰度预留） - base_stat_modifiers：六维基础属性修正（配置驱动，不写死种族） - innate_traits / allowed_genders：默认先天特质与可选性别枚举 关联细则: 阶段1 §1.1（RaceDefinitionDTO 元数据契约）
-# 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore
+#   配置: config/domains/character_creation.json | 信号: EventBus 领域广播
+# 职责说明: 承载配置驱动种族定义（races_catalog 词条）的元数据，涵盖种族标识与本地化名称键
+#   （race_id / canonical_name_key）、启用态与灰度标签（is_enabled / canary_feature_tag）、
+#   六维基础属性修正（base_stat_modifiers，纯配置驱动）、默认先天特质与可选性别枚举。
+# 退出语义与设计依据: 业务领域第一性原理与卡拉尔无头领域隔离契约
 # ==============================================================================
 
 ## RaceDefinitionDTO：Value Object DTO / Data Transport Model
@@ -40,7 +43,7 @@ func to_dto() -> Dictionary:
 	}
 
 ## 从字典反序列化种族定义（Array[String] 字段逐元素转换，禁整表 duplicate 赋类型化数组）。
-## 契约：空字典返回默认人族定义；缺失字段按各自默认值补齐（旧档兼容）。
+## 契约：空字典返回默认人族定义；缺失字段按各自默认值补齐（缺省安全回退）。
 static func from_dto(serialized_race_definition: Dictionary) -> RaceDefinitionDTO:
 	var definition_dto := RaceDefinitionDTO.new()
 	if serialized_race_definition.is_empty():

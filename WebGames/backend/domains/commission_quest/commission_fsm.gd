@@ -11,7 +11,7 @@
 class_name CommissionFSM
 extends RefCounted
 
-# GAP-03 修复：幂等保护（与 workshop/gacha/quest 奖励同模式）
+# 幂等保护：按事务键缓存已结算结果
 static var _completed_transactions: Dictionary = {}
 
 ## 有界保留：超容量按插入序裁剪最旧记录（内存有界，防无限增长）
@@ -52,7 +52,7 @@ static func accept_commission(
 		return {
 			"success": false,
 			"error_code": "INSUFFICIENT_DEPOSIT",
-			"error_message": _msg("deposit_insufficient") % commission.security_deposit_required
+			"error_message": GameConfig.msg_fmt("commission_quest", "deposit_insufficient", {"deposit": commission.security_deposit_required})
 		}
 
 	# 扣除保证金
@@ -94,7 +94,7 @@ static func settle_successful_commission(
 
 	# 返还保证金 + 净赏金
 	var total_payout_gold: Variant = payout_split["net_gold_to_adventurer"] + commission.security_deposit_required
-	assignee_wallet.apply_delta({
+	assignee_wallet.apply_transaction({
 		"gold": total_payout_gold,
 		"mana_monocrystals": payout_split["net_crystals_to_adventurer"]
 	})
@@ -150,5 +150,6 @@ static func handle_commission_breach(
 # 配置读取
 # ==============================================================================
 
+## 文案查表（narratives commission_quest 域，未登记时回传 key）
 static func _msg(key: String) -> String:
 	return GameConfig.msg("commission_quest", key)

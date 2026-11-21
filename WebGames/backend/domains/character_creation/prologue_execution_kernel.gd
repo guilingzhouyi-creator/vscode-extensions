@@ -27,11 +27,11 @@ static func boot_character_prologue(
 	profile: Variant = null
 ) -> Dictionary:
 	if opening == null or opening.character_id.is_empty():
-		return {"success": false, "error_code": "INVALID_OPENING", "message": "开局事件包缺失或角色 ID 为空"}
+		return {"success": false, "error_code": "INVALID_OPENING", "message": GameConfig.resolve_i18n_text("protocol.prologue.invalid_opening")}
 
 	var effective_race := race_id.strip_edges() if not race_id.strip_edges().is_empty() else opening.race_id.strip_edges()
 	if effective_race.is_empty() or effective_race == "UNBOUND":
-		return {"success": false, "error_code": "UNBOUND_RACE_ID", "unwired_slot": "race_id", "message": "种族标识未接线(UNBOUND)，禁止静默回退默认种族"}
+		return {"success": false, "error_code": "UNBOUND_RACE_ID", "unwired_slot": "race_id", "message": GameConfig.resolve_i18n_text("protocol.prologue.unbound_race_id")}
 
 	var manifest: Dictionary = DestinyModManifestDTO.unwrap_adapted_manifest(adapted_mod_manifest)
 	var prologue_context := PrologueDagStepHelper.create_initial_prologue_context(opening, effective_race, manifest, profile)
@@ -51,12 +51,12 @@ static func boot_character_prologue(
 	# 3. 初始化因果 DAG 会话并 Fail-Closed 阻断缺失
 	var dag_session := create_dag_session(prologue_context, prologue_context.origin_id, manifest)
 	if dag_session == null:
-		var has_catalog_fallback := not GameConfig.get_dict("narratives.prologue_dag_catalog", "dag_graphs", {}).is_empty()
-		var failure_code := "ERR_NO_BASE_CONTENT_MOD" if (manifest.is_empty() and not has_catalog_fallback) else "MOD_ERR_MISSING_PROLOGUE_DAG"
+		var has_catalog_fallback := not GameConfig.get_dict(GameConfigTables.NARRATIVES_PROLOGUE_DAG_CATALOG, "dag_graphs", {}).is_empty()
+		var failure_code := BackendErrorCodes.ERR_NO_BASE_CONTENT_MOD if (manifest.is_empty() and not has_catalog_fallback) else BackendErrorCodes.MOD_ERR_MISSING_PROLOGUE_DAG
 		return {
 			"success": false,
 			"error_code": failure_code,
-			"message": "No matching prologue DAG graph found for active MOD manifest (Fail-Closed)."
+			"message": GameConfig.resolve_i18n_text("protocol.prologue.missing_dag")
 		}
 
 	prologue_context.active_dag_session = dag_session
@@ -100,23 +100,23 @@ static func advance_prologue_step(
 	profile: Variant = null
 ) -> Dictionary:
 	if prologue_context == null:
-		return {"success": false, "error_code": "NULL_CONTEXT", "message": "序章上下文为空"}
+		return {"success": false, "error_code": "NULL_CONTEXT", "message": GameConfig.resolve_i18n_text("protocol.prologue.null_context")}
 	if prologue_context.is_completed:
-		return {"success": false, "error_code": "PROLOGUE_ALREADY_COMPLETED", "message": "该角色序章已完结"}
+		return {"success": false, "error_code": "PROLOGUE_ALREADY_COMPLETED", "message": GameConfig.resolve_i18n_text("protocol.prologue.already_completed")}
 	if not prologue_context.is_active:
-		return {"success": false, "error_code": "INACTIVE_CONTEXT", "message": "序章上下文未激活"}
+		return {"success": false, "error_code": "INACTIVE_CONTEXT", "message": GameConfig.resolve_i18n_text("protocol.prologue.inactive_context")}
 
 	var dag_session := PrologueDagStepHelper.ensure_context_dag_session(prologue_context, create_dag_session)
 	if dag_session == null:
-		return {"success": false, "error_code": "MOD_ERR_MISSING_PROLOGUE_DAG", "message": "当前序章缺少有效因果 DAG 会话 (Fail-Closed)"}
+		return {"success": false, "error_code": BackendErrorCodes.MOD_ERR_MISSING_PROLOGUE_DAG, "message": GameConfig.resolve_i18n_text("protocol.prologue.missing_dag")}
 
 	var active_node := PrologueDagStepHelper.resolve_active_dag_node(dag_session)
 	if active_node == null:
-		return {"success": false, "error_code": "ERR_PROLOGUE_NO_ACTIVE_NODE", "message": "当前序章不存在活跃 DAG 节点"}
+		return {"success": false, "error_code": BackendErrorCodes.ERR_PROLOGUE_NO_ACTIVE_NODE, "message": GameConfig.resolve_i18n_text("protocol.prologue.no_active_node")}
 
 	var choice_id := str(action_payload.get("choice_id", action)).strip_edges()
 	if not PrologueDagStepHelper.is_dag_choice_valid(active_node, choice_id):
-		return {"success": false, "error_code": "ERR_PROLOGUE_INVALID_CHOICE", "message": "所选分支动作无效: " + choice_id}
+		return {"success": false, "error_code": BackendErrorCodes.ERR_PROLOGUE_INVALID_CHOICE, "message": GameConfig.resolve_i18n_text("protocol.prologue.invalid_choice", {"choice_id": choice_id})}
 
 	var step_payload := action_payload.duplicate(true)
 	step_payload["selected_choice"] = choice_id
@@ -127,8 +127,8 @@ static func advance_prologue_step(
 	if not bool(execution_result.get("success", false)):
 		return {
 			"success": false,
-			"error_code": str(execution_result.get("error_code", "ERR_PROLOGUE_ADVANCE_FAILED")),
-			"message": str(execution_result.get("message", "DAG 节点推进失败"))
+			"error_code": str(execution_result.get("error_code", BackendErrorCodes.ERR_PROLOGUE_ADVANCE_FAILED)),
+			"message": str(execution_result.get("message", GameConfig.resolve_i18n_text("protocol.prologue.advance_failed")))
 		}
 
 	var raw_mutations: Variant = execution_result.get("mutations", active_node.mutations_on_complete)
@@ -168,7 +168,7 @@ static func advance_prologue_step(
 	broadcast_step(packet, display_narrative_key, prologue_context.runtime_placeholders)
 
 	if prologue_context.is_completed:
-		var creation_hooks: Dictionary = GameConfig.get_dict("domains.character_creation", "creation_hooks", {})
+		var creation_hooks: Dictionary = GameConfig.get_dict(GameConfigTables.DOMAINS_CHARACTER_CREATION, "creation_hooks", {})
 		EventBusCore.get_instance().emit_domain_event("prologue.completed", {
 			"category_key": "info",
 			"account_id": prologue_context.account_id,
@@ -220,6 +220,7 @@ static func render_dag_node_packet(
 	if node == null or prologue_context == null:
 		return PrologueEventPacketDTO.new()
 
+	# 1. 解析节点正文并在存在分支选项时本地化动作与选项列表
 	var text_result := ProloguePlaceholderResolver.resolve_narrative_key(
 		node.narrative_key,
 		prologue_context.runtime_placeholders,
@@ -236,6 +237,7 @@ static func render_dag_node_packet(
 			if not action_name.is_empty():
 				actions.append(action_name)
 			formatted_choices.append(localized_choice)
+	# 2. 若未定义显式动作，按节点是否终结出口填充 ENTER_WORLD 或 NEXT
 	if actions.is_empty():
 		if node.node_type == NarrativeDAGNode.NodeType.TERMINAL_EXIT:
 			actions.append("ENTER_WORLD")
@@ -261,6 +263,7 @@ static func render_dag_node_packet(
 	return packet
 
 
+## 本地化单个 DAG 选项文本并组装选项输出字典
 static func _localize_dag_choice(
 	choice_entry: Dictionary,
 	prologue_context: CharacterPrologueContext,
@@ -269,6 +272,7 @@ static func _localize_dag_choice(
 	var choice_id := str(choice_entry.get("choice_id", "")).strip_edges()
 	var raw_text := str(choice_entry.get("text", "")).strip_edges()
 	var label_key := str(choice_entry.get("narrative_key", "")).strip_edges()
+	# 若存在文案键则通过占位符解析器渲染，否则沿用原文或回退为选项 ID
 	var resolved_text := raw_text
 	if not label_key.is_empty():
 		var text_result := ProloguePlaceholderResolver.resolve_narrative_key(
@@ -286,6 +290,7 @@ static func _localize_dag_choice(
 		"target_node_id": str(choice_entry.get("target_node_id", ""))
 	}
 
+## 解析单条突变条目字典或标签字符串，执行状态变更并记入已结算列表
 static func _apply_mutation_entry(
 	mutation_entry: Variant,
 	prologue_context: CharacterPrologueContext,
@@ -317,6 +322,7 @@ static func apply_dag_mutations(
 
 	return settled
 
+## 按突变类型分派序章完结、金币增减、属性修正或出生点指派操作
 static func _apply_single_mutation(
 	mutation_type: String,
 	mutation_payload: Dictionary,
@@ -341,6 +347,7 @@ static func _apply_single_mutation(
 				prologue_context.runtime_placeholders["START_LOCATION"] = location_id
 				prologue_context.runtime_placeholders["start_location"] = location_id
 
+## 更新档案个人金币余额并同步序章运行态初始金币占位符
 static func _apply_gold_mutation(gold_delta: int, prologue_context: CharacterPrologueContext, profile: Variant) -> void:
 	if profile != null:
 		if profile is CharacterProfile:
@@ -354,6 +361,7 @@ static func _apply_gold_mutation(gold_delta: int, prologue_context: CharacterPro
 	prologue_context.runtime_placeholders["INITIAL_GOLD"] = str(previous_gold + gold_delta)
 	prologue_context.runtime_placeholders["initial_gold"] = prologue_context.runtime_placeholders["INITIAL_GOLD"]
 
+## 对角色档案中的指定属性执行增量修正
 static func _apply_attr_mutation(attribute_name: String, delta: int, profile: Variant) -> void:
 	if attribute_name.is_empty() or profile == null:
 		return
@@ -367,6 +375,7 @@ static func _apply_attr_mutation(attribute_name: String, delta: int, profile: Va
 
 ## 执行无头全流程 MOD 试玩仿真并生成完整过程报告
 static func execute_headless_mod_playthrough(config: Dictionary) -> Dictionary:
+	# 1. 执行 MOD 列表预检与清单适配
 	var candidates: Array = PrologueHeadlessPlaythroughRunner.prepare_headless_candidates(config)
 	var enabled_ids: Array = config.get("enabled_pack_ids", ["*"])
 	var adaptation_result := ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(candidates, enabled_ids)
@@ -379,6 +388,7 @@ static func execute_headless_mod_playthrough(config: Dictionary) -> Dictionary:
 			"precheck_checklist": adaptation_result.get("precheck_checklist", [])
 		}
 
+	# 2. 基于配置参数构造创角请求并执行权威轮回解算
 	var adapted_manifest: Dictionary = adaptation_result.get("adapted_manifest", {})
 	var seed_value: int = int(config.get("seed", 1337))
 	var character_name: String = str(config.get("character_name", "HeadlessTraveler")).strip_edges()
@@ -406,6 +416,7 @@ static func execute_headless_mod_playthrough(config: Dictionary) -> Dictionary:
 			"error_code": str(reincarnation_result.get("error_code", "ERR_REINCARNATION_FAILED"))
 		}
 
+	# 3. 实例化角色档案并加载初始行囊与序章上下文占位符
 	var effective_race: String = str(config.get("race_id", reincarnation_result.get("race_id", ""))).strip_edges()
 	var effective_origin: String = str(reincarnation_result.get("origin_id", requested_origin_id))
 
@@ -433,6 +444,7 @@ static func execute_headless_mod_playthrough(config: Dictionary) -> Dictionary:
 	prologue_context.runtime_placeholders["ORIGIN_NAME"] = reincarnation_result.get("origin_name", effective_origin)
 	prologue_context.runtime_placeholders["origin_name"] = prologue_context.runtime_placeholders["ORIGIN_NAME"]
 
+	# 4. 建立 DAG 会话并运行无头序章循环，生成标准化试玩报告
 	var engine := create_dag_session(prologue_context, effective_origin, adapted_manifest)
 	if engine == null:
 		return {
@@ -495,6 +507,7 @@ static func complete_prologue_to_handoff(
 	var active_mods: Array = options.get("active_mods", []) if options.get("active_mods", null) is Array else []
 	var empty_step_payload: Dictionary = {}
 
+	# 1. 自动按默认选项推进完结尚未结束的序章 DAG（附 64 步安全上限）
 	var safety_steps := 0
 	var last_step_result: Dictionary = {}
 	while not prologue_context.is_completed and safety_steps < 64:
@@ -511,6 +524,7 @@ static func complete_prologue_to_handoff(
 	prologue_context.is_completed = true
 	prologue_context.is_active = false
 
+	# 2. 组装 PrologueHandoffDTO 并从档案同步属性、金币与初始行囊
 	var handoff := PrologueHandoffDTO.new()
 	handoff.account_id = prologue_context.account_id
 	handoff.character_id = prologue_context.character_id
@@ -539,6 +553,7 @@ static func complete_prologue_to_handoff(
 		"handoff": handoff
 	}
 
+## 从角色档案背包字典提取仓库物品与已装备槽位数据并追加至结果列表
 static func _append_profile_inventory_items(inventory_payload: Dictionary, collected_items: Array) -> void:
 	if inventory_payload.is_empty():
 		return
@@ -554,6 +569,7 @@ static func _append_profile_inventory_items(inventory_payload: Dictionary, colle
 			if equipped_map[slot_key] != null:
 				collected_items.append({"item_id": slot_key, "data": equipped_map[slot_key]})
 
+## 从节点选项列表提取默认首选 choice_id，无有效选项时回退为 NEXT
 static func _pick_default_choice_for_node(node: NarrativeDAGNode) -> String:
 	if node != null and not node.choices.is_empty():
 		var first_choice: Dictionary = node.choices[0]

@@ -12,7 +12,7 @@ class_name GmCommandIndexSolver
 extends RefCounted
 
 # ==============================================================================
-# 配置读取（零硬编码：数值一律经 GameConfig，代码值仅作防御回退）
+# 配置读取（全配置驱动：数值一律经 GameConfig，代码值仅作防御回退）
 # ==============================================================================
 
 ## MRU 窗口大小（gm_index/window_size 配置，默认 20）
@@ -111,6 +111,7 @@ func apply_recent_completion(prefix: String) -> Dictionary:
 # 内部实现
 # ==============================================================================
 
+## 规范化命令名：去除空白、统一小写并剥离可选 "/" 前缀
 static func _normalize(raw_command: String) -> String:
 	var name := raw_command.strip_edges().to_lower()
 	if name.begins_with("/"):

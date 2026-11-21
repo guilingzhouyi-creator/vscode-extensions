@@ -69,15 +69,19 @@ static func current_counter() -> int:
 # 二、内部实现（配置读取 / 校验尾）
 # ==============================================================================
 
+## 校验发放来源前缀是否在 uid/prefixes 白名单中登记
 static func _is_registered_prefix(prefix: String) -> bool:
 	var prefixes: Array = GameConfig.get_array("domains.item_namespace_registry", "uid/prefixes", ["GM_", "CDK_", "GAC_", "MAIL_", "SRV_"])
 	return prefixes.has(prefix)
 
+## 读取单调计数器初始基准值（uid/start_count 配置，默认 0）
 static func _initial_counter() -> int:
 	return GameConfig.get_int("domains.item_namespace_registry", "uid/start_count", 0)
 
+## 读取序列号零填充宽度（uid/count_width 配置，钳制于 4..12）
 static func _count_width() -> int:
 	return clampi(GameConfig.get_int("domains.item_namespace_registry", "uid/count_width", 8), 4, 12)
 
+## 计算 UID 确定性校验尾（sha256(prefix + count) 前 2 位十六进制）
 static func _checksum(prefix: String, count: int) -> String:
 	return (prefix + str(count)).sha256_text().substr(0, 2)

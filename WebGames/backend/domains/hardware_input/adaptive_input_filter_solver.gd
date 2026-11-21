@@ -28,8 +28,7 @@ static func filter_radial_deadzone(
 	if raw_magnitude >= outer:
 		return raw_stick_vector.normalized()
 
-	# L1（）：死区区间守卫（Inv-VD-1）——outer<=inner（倒置/相等配置/热重载）时
-	# 旧实现分母 ≤0 → 除零或负 magnitude（标量反向后摇杆反向）；下限 EPS 只防崩溃不改正常映射精度
+	# 死区区间下限守卫（Inv-VD-1）：outer <= inner 时设 0.01 安全跨度防除零与摇杆方向反转
 	var deadzone_span := maxf(0.01, outer - inner)
 	var normalized_magnitude: float = (raw_magnitude - inner) / deadzone_span
 	return raw_stick_vector.normalized() * normalized_magnitude
