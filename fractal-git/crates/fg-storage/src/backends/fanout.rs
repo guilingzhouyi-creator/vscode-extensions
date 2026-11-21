@@ -28,7 +28,10 @@ pub const OID_LEN: usize = 20;
 #[inline]
 #[must_use]
 pub fn read_be_u32(bytes: &[u8], start: usize) -> u32 {
-    match bytes.get(start..start + 4) {
+    let Some(end) = start.checked_add(4) else {
+        return 0;
+    };
+    match bytes.get(start..end) {
         Some(slice) => u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]),
         None => 0,
     }
@@ -38,7 +41,10 @@ pub fn read_be_u32(bytes: &[u8], start: usize) -> u32 {
 #[inline]
 #[must_use]
 pub fn read_be_u64(bytes: &[u8], start: usize) -> u64 {
-    match bytes.get(start..start + 8) {
+    let Some(end) = start.checked_add(8) else {
+        return 0;
+    };
+    match bytes.get(start..end) {
         Some(slice) => u64::from_be_bytes([
             slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
         ]),
@@ -50,7 +56,13 @@ pub fn read_be_u64(bytes: &[u8], start: usize) -> u64 {
 #[inline]
 #[must_use]
 pub fn fanout_bucket(bytes: &[u8], fanout_start: usize, bucket: usize) -> usize {
-    read_be_u32(bytes, fanout_start + bucket * FANOUT_ENTRY_LEN) as usize
+    let Some(slot_offset) = bucket
+        .checked_mul(FANOUT_ENTRY_LEN)
+        .and_then(|offset| fanout_start.checked_add(offset))
+    else {
+        return 0;
+    };
+    read_be_u32(bytes, slot_offset) as usize
 }
 
 /// Resolves the half-open `[low, high)` table index interval narrowed by `first_byte`.
@@ -84,7 +96,8 @@ pub fn binary_search_oid_table(
     while left < right {
         let mid = left + (right - left) / 2;
         let start = table_start.checked_add(mid.checked_mul(stride)?)?;
-        let candidate = bytes.get(start..start + OID_LEN)?;
+        let end = start.checked_add(OID_LEN)?;
+        let candidate = bytes.get(start..end)?;
         match candidate.cmp(target) {
             std::cmp::Ordering::Less => left = mid + 1,
             std::cmp::Ordering::Greater => right = mid,

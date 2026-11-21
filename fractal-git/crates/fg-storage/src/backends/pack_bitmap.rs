@@ -111,23 +111,28 @@ impl PackBitmap {
 
         // Populate commit positions and reachability
         for pos in 0..object_count {
+            let Ok(pos_u32) = u32::try_from(pos) else {
+                break;
+            };
             if let Some(oid) = pack_index.oid_at(pos) {
                 if let Some(reachability) = dag.reachability_bitmap(&oid) {
-                    bitmap.type_commits.insert(pos as u32);
+                    bitmap.type_commits.insert(pos_u32);
 
                     // Map reachable dag commit indices to pack positions
                     let mut pack_reachability = RoaringBitmap::new();
-                    pack_reachability.insert(pos as u32);
+                    pack_reachability.insert(pos_u32);
 
                     for commit_idx in reachability.iter() {
                         if let Some(reached_oid) = dag.get_oid(commit_idx) {
                             if let Some(reached_pos) = pack_index.lookup(reached_oid) {
-                                pack_reachability.insert(reached_pos as u32);
+                                if let Ok(reached_u32) = u32::try_from(reached_pos) {
+                                    pack_reachability.insert(reached_u32);
+                                }
                             }
                         }
                     }
 
-                    bitmap.add_commit_bitmap(pos as u32, pack_reachability);
+                    bitmap.add_commit_bitmap(pos_u32, pack_reachability);
                 }
             }
         }
@@ -153,9 +158,9 @@ impl PackBitmap {
 
     /// Parses a binary Git `.bitmap` payload from bytes.
     pub fn from_bytes(bytes: &[u8]) -> FractalResult<Self> {
-        if bytes.len() < 32 {
+        if bytes.len() < 32 + 20 {
             return Err(FractalError::ObjectCodec(
-                "Bitmap payload too short for header".into(),
+                "Bitmap payload too short for header and trailing checksum".into(),
             ));
         }
 
@@ -178,21 +183,21 @@ impl PackBitmap {
         let mut pack_checksum = [0u8; 20];
         pack_checksum.copy_from_slice(&bytes[12..32]);
 
-        // Validate trailing 20-byte checksum
-        let trailer_start = bytes.len().saturating_sub(20);
-        if bytes.len() >= 52 {
-            let mut hasher = Sha1::new();
-            hasher.update(&bytes[..trailer_start]);
-            let expected_checksum: [u8; 20] = hasher.finalize().into();
-            if bytes[trailer_start..] != expected_checksum {
-                return Err(FractalError::ObjectCodec(
-                    "Bitmap trailing checksum mismatch (corrupted file)".into(),
-                ));
-            }
+        // Validate trailing 20-byte checksum for every bitmap payload
+        let trailer_start = bytes.len() - 20;
+        let mut hasher = Sha1::new();
+        hasher.update(&bytes[..trailer_start]);
+        let expected_checksum: [u8; 20] = hasher.finalize().into();
+        if bytes[trailer_start..] != expected_checksum {
+            return Err(FractalError::ObjectCodec(
+                "Bitmap trailing checksum mismatch (corrupted file)".into(),
+            ));
         }
 
         let mut cursor = 32;
-        let mut commit_bitmaps = Vec::with_capacity(num_entries);
+        let remaining_entries_cap = trailer_start.saturating_sub(32) / 6;
+        let mut commit_bitmaps =
+            Vec::with_capacity(num_entries.min(remaining_entries_cap).min(65_536));
 
         for _ in 0..num_entries {
             if cursor + 6 > trailer_start {
@@ -242,7 +247,8 @@ impl PackBitmap {
         buffer.extend_from_slice(&BITMAP_MAGIC);
         buffer.extend_from_slice(&BITMAP_VERSION_1.to_be_bytes());
         buffer.extend_from_slice(&self.flags.to_be_bytes());
-        buffer.extend_from_slice(&(self.commit_bitmaps.len() as u32).to_be_bytes());
+        let entry_count = u32::try_from(self.commit_bitmaps.len()).unwrap_or(u32::MAX);
+        buffer.extend_from_slice(&entry_count.to_be_bytes());
         buffer.extend_from_slice(&self.pack_checksum);
 
         // Serialize Roaring-encoded type bitmaps and commit bitmaps
@@ -311,5 +317,26 @@ mod tests {
         assert!(bitmap.is_object_reachable(0, 100));
         assert!(bitmap.is_object_reachable(0, 200));
         assert!(!bitmap.is_object_reachable(0, 300));
+    }
+
+    #[test]
+    fn rejects_32_byte_bitmap_missing_trailer_and_forged_entry_count() {
+        let mut short_header = vec![0u8; 32];
+        short_header[0..4].copy_from_slice(&BITMAP_MAGIC);
+        short_header[4..6].copy_from_slice(&BITMAP_VERSION_1.to_be_bytes());
+        assert!(PackBitmap::from_bytes(&short_header).is_err());
+
+        // Valid 52-byte bitmap with forged num_entries = u32::MAX (must not OOM).
+        let mut forged = vec![0u8; 32];
+        forged[0..4].copy_from_slice(&BITMAP_MAGIC);
+        forged[4..6].copy_from_slice(&BITMAP_VERSION_1.to_be_bytes());
+        forged[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+        let mut hasher = Sha1::new();
+        hasher.update(&forged);
+        let checksum: [u8; 20] = hasher.finalize().into();
+        forged.extend_from_slice(&checksum);
+
+        let parsed = PackBitmap::from_bytes(&forged).expect("valid checksum with 0 actual entries");
+        assert_eq!(parsed.num_commits(), 0);
     }
 }

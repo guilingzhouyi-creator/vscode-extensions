@@ -76,6 +76,11 @@ impl MidxWriter {
         let mut object_map: BTreeMap<Oid, (u32, u64)> = BTreeMap::new();
 
         for (pack_idx, stem) in idx_stems.iter().enumerate() {
+            let pack_idx_u32 = u32::try_from(pack_idx).map_err(|_| {
+                FractalError::CorruptStore(format!(
+                    "pack index {pack_idx} exceeds u32::MAX in multi-pack index"
+                ))
+            })?;
             let idx_filename = format!("{stem}.idx");
             pnam_bytes.extend_from_slice(idx_filename.as_bytes());
             pnam_bytes.push(0);
@@ -85,12 +90,14 @@ impl MidxWriter {
             for i in 0..idx_file.object_count() {
                 if let Some(oid) = idx_file.oid_at(i) {
                     let offset = idx_file.offset_at(i);
-                    object_map.entry(oid).or_insert((pack_idx as u32, offset));
+                    object_map.entry(oid).or_insert((pack_idx_u32, offset));
                 }
             }
         }
 
-        let pack_count = idx_stems.len() as u32;
+        let pack_count = u32::try_from(idx_stems.len()).map_err(|_| {
+            FractalError::CorruptStore("pack count exceeds u32::MAX in multi-pack index".into())
+        })?;
         let total_objects = object_map.len();
 
         let pnam_len = pnam_bytes.len();
@@ -141,8 +148,16 @@ impl MidxWriter {
         }
 
         for &(pack_id, offset) in object_map.values() {
+            if offset > 0x7fff_ffff {
+                return Err(FractalError::CorruptStore(format!(
+                    "pack offset {offset} exceeds 31-bit MIDX OOFF limit (LOFF chunk not written)"
+                )));
+            }
+            let offset_u32 = u32::try_from(offset).map_err(|_| {
+                FractalError::CorruptStore(format!("pack offset {offset} exceeds u32::MAX"))
+            })?;
             header_and_chunks.extend_from_slice(&pack_id.to_be_bytes());
-            header_and_chunks.extend_from_slice(&(offset as u32).to_be_bytes());
+            header_and_chunks.extend_from_slice(&offset_u32.to_be_bytes());
         }
 
         let mut hasher = sha1::Sha1::new();
@@ -213,5 +228,27 @@ mod tests {
         assert_eq!(loc1.offset, 100);
         let loc2 = midx.lookup(&oid2).expect("lookup oid2");
         assert_eq!(loc2.offset, 500);
+    }
+
+    #[test]
+    fn rejects_pack_offset_exceeding_31_bit_midx_ooff_limit() {
+        let temp_dir = test_temp_dir("midx_large_off");
+        let pack_dir = temp_dir.path();
+
+        let entries = vec![crate::backends::pack_writer::PackEntryMeta {
+            oid: Oid::from_bytes([0x33; 20]),
+            crc32: 0,
+            offset: 0x8000_0000,
+        }];
+        let idx_path = pack_dir.join("pack-large.idx");
+        let pack_path = pack_dir.join("pack-large.pack");
+        std::fs::write(&pack_path, b"FAKE_PACK").expect("write pack");
+        let idx_file = std::fs::File::create(&idx_path).expect("create idx");
+        crate::backends::idx_writer::IdxWriter::write_idx(entries, &Oid::ZERO, idx_file)
+            .expect("write_idx");
+
+        let err =
+            MidxWriter::write_midx(pack_dir).expect_err("large offset without LOFF must fail");
+        assert!(matches!(err, FractalError::CorruptStore(_)));
     }
 }

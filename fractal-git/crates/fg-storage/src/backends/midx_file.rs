@@ -97,13 +97,14 @@ impl MultiPackIndex {
     /// Returns [`FractalError::CorruptStore`] for a magic, version, or hash-version mismatch, a
     /// missing mandatory chunk, or an `OOFF` span that disagrees with the object count.
     pub fn parse(bytes: Vec<u8>, path: &Path) -> FractalResult<Self> {
-        if bytes.len() < MIDX_HEADER_LEN {
+        if bytes.len() < MIDX_HEADER_LEN + TRAILING_HASH_LEN {
             return Err(FractalError::CorruptStore(format!(
-                "multi-pack-index '{}' is {} bytes, shorter than its header",
+                "multi-pack-index '{}' is {} bytes, shorter than its header and trailer",
                 path.display(),
                 bytes.len()
             )));
         }
+        let payload_end = bytes.len() - TRAILING_HASH_LEN;
         if bytes[..4] != MIDX_MAGIC {
             return Err(FractalError::CorruptStore(format!(
                 "multi-pack-index '{}' has magic {:02x?}, expected MIDX",
@@ -126,8 +127,19 @@ impl MultiPackIndex {
             )));
         }
         let chunk_count = usize::from(bytes[6]);
-        let table_end = MIDX_HEADER_LEN + chunk_count * CHUNK_ENTRY_LEN;
-        if table_end > bytes.len() {
+        let table_span = chunk_count.checked_mul(CHUNK_ENTRY_LEN).ok_or_else(|| {
+            FractalError::CorruptStore(format!(
+                "multi-pack-index '{}' chunk table size overflow",
+                path.display()
+            ))
+        })?;
+        let table_end = MIDX_HEADER_LEN.checked_add(table_span).ok_or_else(|| {
+            FractalError::CorruptStore(format!(
+                "multi-pack-index '{}' chunk table end overflow",
+                path.display()
+            ))
+        })?;
+        if table_end > payload_end {
             return Err(FractalError::CorruptStore(format!(
                 "multi-pack-index '{}' declares {chunk_count} chunks but is only {} bytes",
                 path.display(),
@@ -148,7 +160,19 @@ impl MultiPackIndex {
                 bytes[base + 2],
                 bytes[base + 3],
             ];
-            let offset = read_be_u64(&bytes, base + 4) as usize;
+            let raw_offset = read_be_u64(&bytes, base + 4);
+            let offset = usize::try_from(raw_offset).map_err(|_| {
+                FractalError::CorruptStore(format!(
+                    "multi-pack-index '{}' chunk offset {raw_offset} overflows usize",
+                    path.display()
+                ))
+            })?;
+            if offset > payload_end {
+                return Err(FractalError::CorruptStore(format!(
+                    "multi-pack-index '{}' chunk offset {offset} exceeds payload length {payload_end}",
+                    path.display()
+                )));
+            }
             match id {
                 CHUNK_PNAM => pnam = Some(offset),
                 CHUNK_OIDF => oidf = Some(offset),
@@ -166,14 +190,44 @@ impl MultiPackIndex {
             )));
         };
 
+        let oidf_end = oidf
+            .checked_add(FANOUT_BUCKETS * 4)
+            .ok_or_else(|| FractalError::CorruptStore("MIDX OIDF offset overflow".to_string()))?;
+        if oidf_end > payload_end {
+            return Err(FractalError::CorruptStore(format!(
+                "multi-pack-index '{}' OIDF chunk exceeds payload bounds",
+                path.display()
+            )));
+        }
         let object_count = read_be_u32(&bytes, oidf + (FANOUT_BUCKETS - 1) * 4) as usize;
-        let expected_span = object_count * OOFF_ENTRY_LEN;
+        let oidl_span = object_count
+            .checked_mul(OID_LEN)
+            .ok_or_else(|| FractalError::CorruptStore("MIDX OIDL span overflow".to_string()))?;
+        let oidl_end = oidl
+            .checked_add(oidl_span)
+            .ok_or_else(|| FractalError::CorruptStore("MIDX OIDL end overflow".to_string()))?;
+        if oidl_end > payload_end {
+            return Err(FractalError::CorruptStore(format!(
+                "multi-pack-index '{}' OIDL chunk exceeds payload bounds",
+                path.display()
+            )));
+        }
+
+        let expected_span = object_count
+            .checked_mul(OOFF_ENTRY_LEN)
+            .ok_or_else(|| FractalError::CorruptStore("MIDX OOFF span overflow".to_string()))?;
+        let ooff_end = ooff
+            .checked_add(expected_span)
+            .ok_or_else(|| FractalError::CorruptStore("MIDX OOFF end overflow".to_string()))?;
+        if ooff_end > payload_end {
+            return Err(FractalError::CorruptStore(format!(
+                "multi-pack-index '{}' OOFF chunk exceeds payload bounds",
+                path.display()
+            )));
+        }
         let actual_span = match loff {
             Some(loff_offset) if loff_offset > ooff => loff_offset - ooff,
-            _ => bytes
-                .len()
-                .saturating_sub(ooff)
-                .saturating_sub(TRAILING_HASH_LEN),
+            _ => payload_end.saturating_sub(ooff),
         };
         if actual_span != expected_span {
             return Err(FractalError::CorruptStore(format!(
@@ -207,11 +261,21 @@ impl MultiPackIndex {
 
     /// Returns where `oid` lives, or `None` when the id is absent.
     pub fn lookup(&self, oid: &Oid) -> Option<PackLocation> {
+        let payload_end = self.bytes.len().checked_sub(TRAILING_HASH_LEN)?;
         let target = oid.as_bytes();
         let (low, high) = fanout_range(&self.bytes, self.oid_fanout, target[0]);
         let index =
             binary_search_oid_table(&self.bytes, self.oid_lookup, OID_LEN, low, high, target)?;
-        let base = self.object_offset + index * OOFF_ENTRY_LEN;
+        if index >= self.object_count {
+            return None;
+        }
+        let base = self
+            .object_offset
+            .checked_add(index.checked_mul(OOFF_ENTRY_LEN)?)?;
+        let base_end = base.checked_add(OOFF_ENTRY_LEN)?;
+        if base_end > payload_end {
+            return None;
+        }
         let pack_id = read_be_u32(&self.bytes, base);
         let word = read_be_u32(&self.bytes, base + 4);
         let offset = if word & LARGE_OFFSET_FLAG == 0 {
@@ -219,7 +283,12 @@ impl MultiPackIndex {
         } else {
             let slot = (word & !LARGE_OFFSET_FLAG) as usize;
             let table = self.large_offset?;
-            read_be_u64(&self.bytes, table + slot * 8)
+            let entry_offset = table.checked_add(slot.checked_mul(8)?)?;
+            let entry_end = entry_offset.checked_add(8)?;
+            if entry_end > payload_end {
+                return None;
+            }
+            read_be_u64(&self.bytes, entry_offset)
         };
         Some(PackLocation { pack_id, offset })
     }
@@ -229,8 +298,9 @@ impl MultiPackIndex {
         if index >= self.object_count {
             return None;
         }
-        let start = self.oid_lookup + index * OID_LEN;
-        let slice = self.bytes.get(start..start + OID_LEN)?;
+        let start = self.oid_lookup.checked_add(index.checked_mul(OID_LEN)?)?;
+        let end = start.checked_add(OID_LEN)?;
+        let slice = self.bytes.get(start..end)?;
         let mut raw = [0u8; OID_LEN];
         raw.copy_from_slice(slice);
         Some(Oid::from_bytes(raw))
@@ -360,6 +430,18 @@ mod tests {
             &Oid::from_bytes([0x02; OID_LEN]),
         );
         bytes[5] = 2;
+        assert!(MultiPackIndex::parse(bytes, Path::new("multi-pack-index")).is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_bounds_chunk_offset() {
+        let mut bytes = build_midx(
+            &Oid::from_bytes([0x01; OID_LEN]),
+            &Oid::from_bytes([0x02; OID_LEN]),
+        );
+        // Forge OIDL chunk offset past EOF.
+        let oidl_offset_pos = MIDX_HEADER_LEN + 2 * CHUNK_ENTRY_LEN + 4;
+        bytes[oidl_offset_pos..oidl_offset_pos + 8].copy_from_slice(&u64::MAX.to_be_bytes());
         assert!(MultiPackIndex::parse(bytes, Path::new("multi-pack-index")).is_err());
     }
 }

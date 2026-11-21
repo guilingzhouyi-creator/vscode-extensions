@@ -143,6 +143,12 @@ const SIZE_FIRST_CONTINUATION_SHIFT: u32 = 4;
 /// Payload bits carried by one continuation byte.
 const SIZE_CONTINUATION_MASK: u8 = 0x7f;
 
+/// Ceiling on initial `Vec::with_capacity` preallocation from untrusted pack headers.
+const MAX_PREALLOC_BYTES: usize = 64 * 1024;
+
+/// Ceiling on initial entry-table capacity preallocation from untrusted pack headers.
+const MAX_INDEX_PREALLOC_ENTRIES: usize = 65_536;
+
 /// Supplies the base object for a `REF_DELTA` whose base lives elsewhere.
 pub trait DeltaBaseSource {
     /// Returns the kind and payload of `oid`.
@@ -152,6 +158,18 @@ pub trait DeltaBaseSource {
     /// Returns an error when the id is unknown or unreadable; returning a synthetic fallback base would
     /// reconstruct the wrong bytes.
     fn read_base(&self, oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)>;
+
+    /// Returns the kind and payload of `oid` while preserving the remaining delta-chain budget.
+    ///
+    /// Implementations that resolve bases across packs should decrement and propagate
+    /// `remaining_depth` so cyclic or deeply chained `REF_DELTA` entries cannot reset the budget.
+    fn read_base_with_depth(
+        &self,
+        oid: &Oid,
+        _remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        self.read_base(oid)
+    }
 }
 
 /// One resolved object: its kind and its payload, without the `"<type> <len>\0"` header.
@@ -281,7 +299,21 @@ impl PackFile {
         offset: u64,
         resolver: &dyn DeltaBaseSource,
     ) -> FractalResult<PackedObject> {
-        let mut budget = MAX_CHAIN_DEPTH;
+        self.read_at_with_depth(offset, resolver, MAX_CHAIN_DEPTH)
+    }
+
+    /// Reads the object whose header starts at `offset` with an explicit remaining chain budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`] when `remaining_depth` is exhausted or the object is corrupt.
+    pub fn read_at_with_depth(
+        &self,
+        offset: u64,
+        resolver: &dyn DeltaBaseSource,
+        remaining_depth: usize,
+    ) -> FractalResult<PackedObject> {
+        let mut budget = remaining_depth;
         self.read_at_depth(offset, resolver, &mut budget)
     }
 
@@ -300,7 +332,8 @@ impl PackFile {
         pack_sha_bytes.copy_from_slice(&trailer_slice);
         let pack_oid = Oid::from_bytes(pack_sha_bytes);
 
-        let capacity = self.object_count as usize;
+        let pack_cap = (self.buffer.len() / 2).min(MAX_INDEX_PREALLOC_ENTRIES);
+        let capacity = (self.object_count as usize).min(pack_cap);
         let mut entries = Vec::with_capacity(capacity);
         let mut by_offset: HashMap<u64, (ObjectKind, Arc<[u8]>)> = HashMap::with_capacity(capacity);
         let mut by_oid: HashMap<Oid, (ObjectKind, Arc<[u8]>)> = HashMap::with_capacity(capacity);
@@ -355,11 +388,18 @@ impl PackFile {
                     })?;
                     (*base_kind, applied)
                 } else {
-                    let base = self.read_at(base_offset, resolver)?;
+                    let base = self.read_at_with_depth(
+                        base_offset,
+                        resolver,
+                        MAX_CHAIN_DEPTH.saturating_sub(1),
+                    )?;
                     let resolved = reconstruct(base, &delta, start_offset)?;
                     (resolved.kind, resolved.payload)
                 };
-                Ok((kind, Arc::from(reconstructed), slice_start + consumed))
+                let end_offset = slice_start.checked_add(consumed).ok_or_else(|| {
+                    FractalError::CorruptStore("pack entry end offset overflow".to_string())
+                })?;
+                Ok((kind, Arc::from(reconstructed), end_offset))
             }
             TYPE_REF_DELTA => {
                 let base_oid = self.read_base_oid(post_header, start_offset)?;
@@ -376,7 +416,8 @@ impl PackFile {
                     })?;
                     (*base_kind, applied)
                 } else {
-                    let (base_kind, base_payload) = resolver.read_base(&base_oid)?;
+                    let (base_kind, base_payload) = resolver
+                        .read_base_with_depth(&base_oid, MAX_CHAIN_DEPTH.saturating_sub(1))?;
                     let resolved = reconstruct(
                         PackedObject {
                             kind: base_kind,
@@ -387,7 +428,10 @@ impl PackFile {
                     )?;
                     (resolved.kind, resolved.payload)
                 };
-                Ok((kind, Arc::from(reconstructed), slice_start + consumed))
+                let end_offset = slice_start.checked_add(consumed).ok_or_else(|| {
+                    FractalError::CorruptStore("pack entry end offset overflow".to_string())
+                })?;
+                Ok((kind, Arc::from(reconstructed), end_offset))
             }
             other => {
                 let kind = type_from_code(other).ok_or_else(|| {
@@ -398,7 +442,10 @@ impl PackFile {
                 })?;
                 let (payload, consumed) =
                     self.inflate_with_consumed(post_header, declared_size, start_offset)?;
-                Ok((kind, Arc::from(payload), post_header + consumed))
+                let end_offset = post_header.checked_add(consumed).ok_or_else(|| {
+                    FractalError::CorruptStore("pack entry end offset overflow".to_string())
+                })?;
+                Ok((kind, Arc::from(payload), end_offset))
             }
         }
     }
@@ -426,7 +473,7 @@ impl PackFile {
                 let base_oid = self.read_base_oid(cursor, offset)?;
                 cursor += base_oid.as_bytes().len();
                 let delta = self.inflate(cursor, declared_size, offset)?;
-                let (kind, payload) = resolver.read_base(&base_oid)?;
+                let (kind, payload) = resolver.read_base_with_depth(&base_oid, *budget)?;
                 reconstruct(PackedObject { kind, payload }, &delta, offset)
             }
             other => {
@@ -500,13 +547,23 @@ impl PackFile {
         let type_code = (first & TYPE_MASK) >> TYPE_SHIFT;
         let mut size = usize::from(first & SIZE_LOW_MASK);
         let mut shift = SIZE_FIRST_CONTINUATION_SHIFT;
-        let mut cursor = start + 1;
+        let mut cursor = start.checked_add(1).ok_or_else(|| {
+            FractalError::CorruptStore("packfile header cursor overflow".to_string())
+        })?;
         let mut byte = first;
         while byte & SIZE_CONTINUE != 0 {
+            if shift >= usize::BITS {
+                return Err(FractalError::CorruptStore(format!(
+                    "packfile '{}' object header at offset {start} exceeds varint bit width",
+                    self.path.display()
+                )));
+            }
             byte = self.buffer.get_byte(cursor)?;
             size |= usize::from(byte & SIZE_CONTINUATION_MASK) << shift;
             shift += SIZE_CONTINUATION_BITS;
-            cursor += 1;
+            cursor = cursor.checked_add(1).ok_or_else(|| {
+                FractalError::CorruptStore("packfile header cursor overflow".to_string())
+            })?;
         }
         Ok((type_code, size, cursor))
     }
@@ -532,7 +589,7 @@ impl PackFile {
         declared_size: usize,
         offset: u64,
     ) -> FractalResult<(Vec<u8>, usize)> {
-        let mut out = Vec::with_capacity(declared_size);
+        let mut out = Vec::with_capacity(declared_size.min(MAX_PREALLOC_BYTES));
         let consumed = match &self.buffer {
             PackBuffer::Memory(bytes) => {
                 let slice = bytes.get(start..).ok_or_else(|| {
@@ -825,5 +882,42 @@ mod tests {
         assert!(buf.read_slice(0, 5).is_err());
         let slice = buf.read_slice(1, 2).expect("valid slice");
         assert_eq!(slice, vec![20, 30]);
+    }
+
+    #[test]
+    fn rejects_overlong_header_varint_continuation_bytes() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"PACK");
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        // Type 3 (blob) with 10 continuation bytes -> exceeds usize::BITS shift.
+        bytes.push(0xb0);
+        bytes.extend_from_slice(&[0x80u8; 9]);
+        bytes.push(0x01);
+        bytes.extend_from_slice(&[0u8; 20]);
+
+        let pack = PackFile::parse(PathBuf::from("overlong_varint.pack"), bytes).expect("parse");
+        let err = pack
+            .read_at(12, &NoBase)
+            .expect_err("overlong varint must fail");
+        assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
+    }
+
+    #[test]
+    fn rejects_forged_declared_size_and_object_count_without_oom() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"PACK");
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+        // Blob header declaring ~64 GiB payload (8 continuation bytes), followed by empty zlib.
+        bytes.push(0xb0);
+        bytes.extend_from_slice(&[0x80u8; 7]);
+        bytes.push(0x04);
+        deflate_into(&mut bytes, b"tiny");
+        bytes.extend_from_slice(&[0u8; 20]);
+
+        let pack = PackFile::parse(PathBuf::from("forged_oom.pack"), bytes).expect("parse");
+        assert!(pack.read_at(12, &NoBase).is_err());
+        assert!(pack.index_objects(&NoBase).is_err());
     }
 }

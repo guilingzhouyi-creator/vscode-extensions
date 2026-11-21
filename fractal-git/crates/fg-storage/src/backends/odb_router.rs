@@ -36,7 +36,7 @@ use fg_pools::ByteLruCache;
 use crate::backends::idx_file::PackIndex;
 use crate::backends::midx_file::MultiPackIndex;
 use crate::backends::pack_bitmap::PackBitmap;
-use crate::backends::pack_file::{DeltaBaseSource, PackFile, PackedObject};
+use crate::backends::pack_file::{DeltaBaseSource, PackFile, PackedObject, MAX_CHAIN_DEPTH};
 
 /// Default in-memory object cache capacity for the router (64 MiB).
 pub const DEFAULT_ROUTER_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -225,7 +225,7 @@ impl OdbRouter {
     ///
     /// Returns [`FractalError::Io`] on read failure.
     pub fn all_oids(&self) -> FractalResult<Vec<Oid>> {
-        let mut oids = Vec::with_capacity(self.approximate_object_count());
+        let mut oids = Vec::with_capacity(self.approximate_object_count().min(65_536));
         for pack in &self.packs {
             for i in 0..pack.index.object_count() {
                 if let Some(oid) = pack.index.oid_at(i) {
@@ -314,6 +314,15 @@ impl OdbRouter {
     /// Returns [`FractalError::CorruptStore`] when a pack that should contain the object cannot be
     /// decoded, and [`FractalError::Io`] when the loose object cannot be read.
     pub fn read(&self, oid: &Oid) -> FractalResult<Option<PackedObject>> {
+        self.read_with_depth(oid, MAX_CHAIN_DEPTH)
+    }
+
+    /// Reads `(kind, payload)` for `oid` with an explicit remaining delta-chain depth budget.
+    fn read_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<PackedObject>> {
         if let Some(cached) = self.cached(oid) {
             return Ok(Some(cached));
         }
@@ -321,7 +330,7 @@ impl OdbRouter {
             self.remember(oid, &found);
             return Ok(Some(found));
         }
-        if let Some(found) = self.read_packed(oid)? {
+        if let Some(found) = self.read_packed_with_depth(oid, remaining_depth)? {
             self.remember(oid, &found);
             return Ok(Some(found));
         }
@@ -354,22 +363,48 @@ impl OdbRouter {
         Ok(Some(PackedObject { kind, payload }))
     }
 
-    /// Reads an object through the multi-pack index, then through each pack index.
-    fn read_packed(&self, oid: &Oid) -> FractalResult<Option<PackedObject>> {
+    /// Reads an object through the multi-pack index, then through each pack index, propagating `remaining_depth`.
+    pub(crate) fn read_packed_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<Option<PackedObject>> {
         if let Some(midx) = self.midx.as_ref() {
             if let Some(location) = midx.lookup(oid) {
                 let position = location.pack_id as usize;
                 if let Some(pack) = self.packs.get(position) {
-                    return pack.pack.read_at(location.offset, self).map(Some);
+                    return pack
+                        .pack
+                        .read_at_with_depth(location.offset, self, remaining_depth)
+                        .map(Some);
                 }
             }
         }
         for pack in &self.packs {
             if let Some(offset) = pack.index.lookup(oid) {
-                return pack.pack.read_at(offset, self).map(Some);
+                return pack
+                    .pack
+                    .read_at_with_depth(offset, self, remaining_depth)
+                    .map(Some);
             }
         }
         Ok(None)
+    }
+
+    /// Resolves `oid` through the object store with an explicit remaining delta-chain budget.
+    fn read_required_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<PackedObject> {
+        match self.read_with_depth(oid, remaining_depth)? {
+            Some(object) => Ok(object),
+            None => Err(FractalError::ObjectCodec(format!(
+                "object {} is not present in '{}'",
+                oid.to_hex(),
+                self.objects_dir.display()
+            ))),
+        }
     }
 
     /// Path of the loose object file for `oid`, matching Git's two-level fan-out.
@@ -443,6 +478,15 @@ impl OdbRouter {
 impl DeltaBaseSource for OdbRouter {
     fn read_base(&self, oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
         let object = self.read_required(oid)?;
+        Ok((object.kind, object.payload))
+    }
+
+    fn read_base_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        let object = self.read_required_with_depth(oid, remaining_depth)?;
         Ok((object.kind, object.payload))
     }
 }
@@ -534,6 +578,54 @@ mod tests {
         let missing = Oid::from_bytes([0x7f; 20]);
         assert!(matches!(router.read(&missing), Ok(None)));
         assert!(router.read_required(&missing).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_cyclic_ref_delta_across_router() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let dir = scratch_dir("cyclic_ref_delta");
+        let pack_dir = dir.join("pack");
+        fs::create_dir_all(&pack_dir).expect("create pack dir");
+
+        let cyclic_oid = Oid::from_bytes([0x42; 20]);
+        let delta_stream = [0x04u8, 0x04, 0x91, 0x00, 0x04];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&delta_stream).expect("write delta");
+        let compressed_delta = encoder.finish().expect("finish zlib");
+
+        let mut pack_bytes = Vec::new();
+        pack_bytes.extend_from_slice(b"PACK");
+        pack_bytes.extend_from_slice(&2u32.to_be_bytes());
+        pack_bytes.extend_from_slice(&1u32.to_be_bytes());
+        // Type 7 = REF_DELTA, declared size = delta_stream.len() (5)
+        pack_bytes.push((7u8 << 4) | (delta_stream.len() as u8));
+        pack_bytes.extend_from_slice(cyclic_oid.as_bytes());
+        pack_bytes.extend_from_slice(&compressed_delta);
+        pack_bytes.extend_from_slice(&[0u8; 20]);
+
+        let stem = "pack-cyclic-test";
+        fs::write(pack_dir.join(format!("{stem}.pack")), &pack_bytes).expect("write pack");
+        let idx_file = fs::File::create(pack_dir.join(format!("{stem}.idx"))).expect("create idx");
+        crate::backends::idx_writer::IdxWriter::write_idx(
+            vec![crate::backends::pack_writer::PackEntryMeta {
+                oid: cyclic_oid,
+                crc32: 0,
+                offset: 12,
+            }],
+            &Oid::ZERO,
+            idx_file,
+        )
+        .expect("write idx");
+
+        let router = OdbRouter::open(&dir).expect("open router");
+        let err = router
+            .read(&cyclic_oid)
+            .expect_err("self-referential REF_DELTA must fail without stack overflow");
+        assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
         let _ = fs::remove_dir_all(&dir);
     }
 }
