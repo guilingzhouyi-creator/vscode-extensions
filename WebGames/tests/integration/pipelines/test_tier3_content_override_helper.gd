@@ -3,7 +3,8 @@
 # 文件路径: res://tests/integration/pipelines/test_tier3_content_override_helper.gd
 # 架构定位: Integration Test Harness Helper
 # 依赖与触发: 由 TestTier3ContentOverridePipeline 调度执行
-# 职责说明: 提供 Tier 3 MOD 测试沙箱清理、模拟包生成辅助及 TC-T3MOD-04 (REPLACE_ENTRY) 与 TC-T3MOD-05 (TOTAL_PURGE) 集成用例验证。
+# 职责说明: 提供 Tier 3 MOD 测试沙箱清理、模拟包生成辅助及 TC-T3MOD-04 (REPLACE_ENTRY) 与 TC-T3MOD-05 (TOTAL_PURGE)
+# 集成用例验证。
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 阶段验收矩阵 (TC-T3MOD-04 ~ TC-T3MOD-05) 与非破坏性覆盖契约
 # ==============================================================================
 
@@ -101,16 +102,16 @@ static func run_tc_t3mod_04_replace_entry() -> Dictionary:
 	Tier3ContentOverrideLoader.apply_enabled_packages([manifest])
 	var slash_verb := PhysicalVerbRegistry.get_verb("SLASH")
 	var stab_verb := PhysicalVerbRegistry.get_verb("STAB")
-	var replace_verb_ok := str(slash_verb.get("name", "")) == "重劈" and not slash_verb.has("desc")
-	var sibling_verb_ok := str(stab_verb.get("name", "")) == "刺"
+	var replace_verb_passed := str(slash_verb.get("name", "")) == "重劈" and not slash_verb.has("desc")
+	var sibling_verb_passed := str(stab_verb.get("name", "")) == "刺"
 	var kinetic_replaced := is_equal_approx(GameConfig.get_float("domains.combat", "kinetic/energy_coef", 0.0), 0.9) \
 		and GameConfig.get_float("domains.combat", "kinetic/mass_floor", -1.0) < 0.0
 
 	reset_mod_runtime_state()
-	var passed := replace_verb_ok and sibling_verb_ok and kinetic_replaced
+	var passed := replace_verb_passed and sibling_verb_passed and kinetic_replaced
 	return TestCase.make_result("TC-T3MOD-04: REPLACE_ENTRY 条目全量替换语义", passed, {
-		"replace_verb_ok": replace_verb_ok,
-		"sibling_verb_ok": sibling_verb_ok,
+		"replace_verb_ok": replace_verb_passed,
+		"sibling_verb_ok": sibling_verb_passed,
 		"kinetic_replaced": kinetic_replaced
 	})
 
@@ -149,15 +150,15 @@ static func run_tc_t3mod_05_total_purge() -> Dictionary:
 		and catalog.get_prototype("KALAR:EQUIP:WEAPON_BLADE:SOLO_BLADE") == null \
 		and GameConfig.get_dict("domains.combat", "verbs", {}).has("STAB")
 	Tier3ContentOverrideLoader.apply_enabled_packages([official_pkg], catalog)
-	var reverted_ok := base_reverted and catalog.get_prototype("KALAR:CONSUM:ALCHEMY:POTION_MANA") != null
+	var reverted_passed := base_reverted and catalog.get_prototype("KALAR:CONSUM:ALCHEMY:POTION_MANA") != null
 
 	reset_mod_runtime_state()
-	var passed := solo_present and vanilla_item_purged and mod_verb_present and vanilla_verb_purged and fallback_kept and reverted_ok
+	var passed := solo_present and vanilla_item_purged and mod_verb_present and vanilla_verb_purged and fallback_kept and reverted_passed
 	return TestCase.make_result("TC-T3MOD-05: TOTAL_PURGE 全量清洗与回退一致性", passed, {
 		"solo_present": solo_present,
 		"vanilla_item_purged": vanilla_item_purged,
 		"mod_verb_present": mod_verb_present,
 		"vanilla_verb_purged": vanilla_verb_purged,
 		"fallback_kept": fallback_kept,
-		"reverted_ok": reverted_ok
+		"reverted_ok": reverted_passed
 	})
