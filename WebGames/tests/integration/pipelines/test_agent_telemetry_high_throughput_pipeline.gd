@@ -1,13 +1,17 @@
 # ==============================================================================
 # 模块归属: 测试体系 (Tests · Integration Pipelines)
 # 文件路径: res://tests/integration/pipelines/test_agent_telemetry_high_throughput_pipeline.gd
-# 架构定位: Integration Test Pipeline / High Throughput Benchmark Harness 跨域依赖: 上游: TestRegistry | 下游: world_state, narrative_orchestration | 配置: config/domains/world_state/core.json
+# 架构定位: Integration Test Pipeline / High Throughput Benchmark Harness 跨域依赖: 上游: TestRegistry |
+# 下游: world_state, narrative_orchestration | 配置: config/domains/world_state/core.json
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
-# 职责说明: Agent 遥测高频推演基准、深度对象池守恒与紧凑二进制流验收测试流水线。 覆盖 TC-ATH-01 ~ TC-ATH-10，验证对象池借还守恒、原位求解零堆分配、环形轨迹回溯、WorkerThreadPool 异步背压与二进制无损编解码。
-# 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 高频推演基准与零瞬态堆分配验收测试矩阵 (Inv-DEEP-POOL-CONSERVATION-1, Inv-RING-BUFFER-BOUNDED-2, Inv-BINARY-ROUNDTRIP-LOSSLESS-3)
+# 职责说明: Agent 遥测高频推演基准、深度对象池守恒与紧凑二进制流验收测试流水线。 覆盖 TC-ATH-01 ~ TC-ATH-10，验证对象池借还守恒、原位求解零堆分配、环形轨迹回溯、
+# WorkerThreadPool 异步背压与二进制无损编解码。
+# 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 高频推演基准与零瞬态堆分配验收测试矩阵 (Inv-DEEP-POOL-CONSERVATION-1,
+# Inv-RING-BUFFER-BOUNDED-2, Inv-BINARY-ROUNDTRIP-LOSSLESS-3)
 # ==============================================================================
 
-## TestAgentTelemetryHighThroughputPipeline：Agent 遥测高频推演基准、深度对象池守恒与紧凑二进制流验收测试流水线。 覆盖 TC-ATH-01 ~ TC-ATH-
+## TestAgentTelemetryHighThroughputPipeline：Agent 遥测高频推演基准、深度对象池守恒与紧凑二进制流验收测试流水线。 覆盖 TC-ATH-01 ~
+## TC-ATH-
 class_name TestAgentTelemetryHighThroughputPipeline
 extends TestCase
 
@@ -59,14 +63,14 @@ static func _create_base_context() -> Dictionary:
 static func test_deep_object_pool_conservation_and_preallocation() -> Dictionary:
 	AgentTelemetryPoolRegistry.ensure_pools_registered()
 
-	var pkt: AgentHudTelemetryPacketDTO = AgentTelemetryPoolRegistry.borrow_packet()
-	if pkt == null:
+	var event_packet: AgentHudTelemetryPacketDTO = AgentTelemetryPoolRegistry.borrow_packet()
+	if event_packet == null:
 		return TestCase.make_result("test_deep_object_pool_conservation_and_preallocation", false, {
 			"error": "未能从对象池借出 AgentHudTelemetryPacketDTO"
 		})
 
-	pkt.sequence_index = 42
-	AgentTelemetryPoolRegistry.recycle_packet(pkt)
+	event_packet.sequence_index = 42
+	AgentTelemetryPoolRegistry.recycle_packet(event_packet)
 
 	var pkt2: AgentHudTelemetryPacketDTO = AgentTelemetryPoolRegistry.borrow_packet()
 	if pkt2.sequence_index != 0:
@@ -76,9 +80,9 @@ static func test_deep_object_pool_conservation_and_preallocation() -> Dictionary
 	AgentTelemetryPoolRegistry.recycle_packet(pkt2)
 
 	# 验证指令与差分对象池借还
-	var dir := AgentTelemetryPoolRegistry.borrow_directive()
-	dir.directive_id = "CUSTOM_TEST"
-	AgentTelemetryPoolRegistry.recycle_directive(dir)
+	var directory_handle := AgentTelemetryPoolRegistry.borrow_directive()
+	directory_handle.directive_id = "CUSTOM_TEST"
+	AgentTelemetryPoolRegistry.recycle_directive(directory_handle)
 
 	var delta := AgentTelemetryPoolRegistry.borrow_delta()
 	delta.delta_amount = 99.0
@@ -90,29 +94,29 @@ static func test_deep_object_pool_conservation_and_preallocation() -> Dictionary
 ## TC-ATH-02: 求解器原位注入与循环零堆分配断言 (Inv-ZERO-HEAP-ASSERT-1, ADV-PRF-002)
 ## -----------------------------------------------------------------------------
 static func test_inplace_solver_zero_heap_allocation_in_loop() -> Dictionary:
-	var ctx := _create_base_context()
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 
 	var act_container: Array[AgentActionDirectiveDTO] = []
 	var delta_container: Array[HudCausalDeltaDTO] = []
 
-	var slice_a := AgentHudContextSliceDTO.new()
-	var slice_b := AgentHudContextSliceDTO.new()
-	slice_a.hp_current = 100.0
-	slice_b.hp_current = 80.0
+	var slice_first := AgentHudContextSliceDTO.new()
+	var slice_second := AgentHudContextSliceDTO.new()
+	slice_first.hp_current = 100.0
+	slice_second.hp_current = 80.0
 
 	# 执行 1000 次原位高频计算，验证容器复用守恒
-	for i in range(1000):
+	for slot_index in range(1000):
 		HomeActionSpaceSolver.resolve_action_space_into(snapshot, act_container, false)
 		if act_container.size() != 6:
 			return TestCase.make_result("test_inplace_solver_zero_heap_allocation_in_loop", false, {
-				"error": "第 %d 次原位填充指令数量异常: %d" % [i, act_container.size()]
+				"error": "第 %d 次原位填充指令数量异常: %d" % [slot_index, act_container.size()]
 			})
 
-		HudCausalDeltaSolver.compute_deltas_into(slice_a, slice_b, delta_container, "COMBAT_DAMAGE")
+		HudCausalDeltaSolver.compute_deltas_into(slice_first, slice_second, delta_container, "COMBAT_DAMAGE")
 		if delta_container.size() != 1:
 			return TestCase.make_result("test_inplace_solver_zero_heap_allocation_in_loop", false, {
-				"error": "第 %d 次原位差分填充数量异常: %d" % [i, delta_container.size()]
+				"error": "第 %d 次原位差分填充数量异常: %d" % [slot_index, delta_container.size()]
 			})
 
 	return TestCase.make_result("test_inplace_solver_zero_heap_allocation_in_loop", true)
@@ -122,12 +126,12 @@ static func test_inplace_solver_zero_heap_allocation_in_loop() -> Dictionary:
 ## -----------------------------------------------------------------------------
 static func test_trajectory_ring_buffer_constant_memory_and_head_wrap() -> Dictionary:
 	var ring := AgentTrajectoryRingBuffer.new(32)
-	var pkt := AgentHudTelemetryPacketDTO.new()
+	var event_packet := AgentHudTelemetryPacketDTO.new()
 
-	for i in range(1, 101):
-		pkt.sequence_index = i
-		pkt.timestamp_ms = 10000 + i
-		ring.append_packet(pkt)
+	for slot_index in range(1, 101):
+		event_packet.sequence_index = slot_index
+		event_packet.timestamp_ms = 10000 + slot_index
+		ring.append_packet(event_packet)
 
 	if ring.get_count() != 32:
 		return TestCase.make_result("test_trajectory_ring_buffer_constant_memory_and_head_wrap", false, {
@@ -147,11 +151,11 @@ static func test_trajectory_ring_buffer_constant_memory_and_head_wrap() -> Dicti
 ## -----------------------------------------------------------------------------
 static func test_trajectory_window_monotonic_slice_extraction() -> Dictionary:
 	var ring := AgentTrajectoryRingBuffer.new(32)
-	var pkt := AgentHudTelemetryPacketDTO.new()
+	var event_packet := AgentHudTelemetryPacketDTO.new()
 
-	for i in range(1, 51):
-		pkt.sequence_index = i
-		ring.append_packet(pkt)
+	for slot_index in range(1, 51):
+		event_packet.sequence_index = slot_index
+		ring.append_packet(event_packet)
 
 	var window := ring.get_trajectory_window(16)
 	if window.size() != 16:
@@ -160,11 +164,11 @@ static func test_trajectory_window_monotonic_slice_extraction() -> Dictionary:
 		})
 
 	# 验证单调连续性：最近 16 步应为 35 到 50
-	for j in range(16):
-		var expected_seq := 35 + j
-		if window[j].sequence_index != expected_seq:
+	for inner_index in range(16):
+		var expected_sequence := 35 + inner_index
+		if window[inner_index].sequence_index != expected_sequence:
 			return TestCase.make_result("test_trajectory_window_monotonic_slice_extraction", false, {
-				"error": "窗口第 %d 项序号为 %d (预期 %d)" % [j, window[j].sequence_index, expected_seq]
+				"error": "窗口第 %d 项序号为 %d (预期 %d)" % [inner_index, window[inner_index].sequence_index, expected_sequence]
 			})
 
 	return TestCase.make_result("test_trajectory_window_monotonic_slice_extraction", true)
@@ -175,14 +179,14 @@ static func test_trajectory_window_monotonic_slice_extraction() -> Dictionary:
 static func test_cumulative_causal_deltas_cross_step_aggregation() -> Dictionary:
 	var ring := AgentTrajectoryRingBuffer.new(32)
 
-	for i in range(1, 6):
-		var pkt := AgentHudTelemetryPacketDTO.new()
-		pkt.sequence_index = i
-		var d := HudCausalDeltaDTO.new()
-		d.target_field = "hp_current"
-		d.delta_amount = float(-10 * i)
-		pkt.causal_deltas.append(d)
-		ring.append_packet(pkt)
+	for slot_index in range(1, 6):
+		var event_packet := AgentHudTelemetryPacketDTO.new()
+		event_packet.sequence_index = slot_index
+		var entry_map := HudCausalDeltaDTO.new()
+		entry_map.target_field = "hp_current"
+		entry_map.delta_amount = float(-10 * slot_index)
+		event_packet.causal_deltas.append(entry_map)
+		ring.append_packet(event_packet)
 
 	# 聚合从 sequence_index >= 3 开始的差分（应包含 3, 4, 5 共 3 项）
 	var deltas := ring.get_cumulative_deltas(3)
@@ -200,10 +204,10 @@ static func test_async_dispatcher_backpressure_drop_oldest_strategy() -> Diction
 	var dispatcher := AgentAsyncDispatcher.new(10, AgentAsyncDispatcher.Strategy.DROP_OLDEST)
 	dispatcher.set_deterministic_mode(false) # 关闭确定性同步以验证真实队列
 
-	for i in range(1, 26):
-		var pkt := AgentHudTelemetryPacketDTO.new()
-		pkt.sequence_index = i
-		dispatcher.dispatch_telemetry(pkt)
+	for slot_index in range(1, 26):
+		var event_packet := AgentHudTelemetryPacketDTO.new()
+		event_packet.sequence_index = slot_index
+		dispatcher.dispatch_telemetry(event_packet)
 
 	if dispatcher.get_queue_depth() > 10:
 		return TestCase.make_result("test_async_dispatcher_backpressure_drop_oldest_strategy", false, {
@@ -232,14 +236,14 @@ static func test_deterministic_test_mode_single_thread_synchronism() -> Dictiona
 	dispatcher.set_deterministic_mode(true)
 
 	var received_packets: Array[int] = []
-	dispatcher.register_sink("test_sink", func(pkt: AgentHudTelemetryPacketDTO) -> void:
-		received_packets.append(pkt.sequence_index)
+	dispatcher.register_sink("test_sink", func(event_packet: AgentHudTelemetryPacketDTO) -> void:
+		received_packets.append(event_packet.sequence_index)
 	)
 
-	for i in range(1, 11):
-		var pkt := AgentHudTelemetryPacketDTO.new()
-		pkt.sequence_index = i
-		dispatcher.dispatch_telemetry(pkt)
+	for slot_index in range(1, 11):
+		var next_event_packet := AgentHudTelemetryPacketDTO.new()
+		next_event_packet.sequence_index = slot_index
+		dispatcher.dispatch_telemetry(next_event_packet)
 
 	if received_packets.size() != 10 or received_packets[9] != 10:
 		return TestCase.make_result("test_deterministic_test_mode_single_thread_synchronism", false, {
@@ -252,33 +256,33 @@ static func test_deterministic_test_mode_single_thread_synchronism() -> Dictiona
 ## TC-ATH-08: 紧凑二进制编码与 DTO 双向无损互逆断言 (Inv-BINARY-ROUNDTRIP-LOSSLESS-3)
 ## -----------------------------------------------------------------------------
 static func test_binary_telemetry_codec_roundtrip_lossless_equivalence() -> Dictionary:
-	var ctx := _create_base_context()
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
-	var original_pkt := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, 77, "ROUNDTRIP_TEST")
+	var session_context := _create_base_context()
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
+	var original_packet := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, 77, "ROUNDTRIP_TEST")
 
-	var bytes := BinaryTelemetryCodec.encode_to_bytes(original_pkt)
+	var bytes := BinaryTelemetryCodec.encode_to_bytes(original_packet)
 	if bytes.is_empty():
 		return TestCase.make_result("test_binary_telemetry_codec_roundtrip_lossless_equivalence", false, {
 			"error": "二进制编码产物为空"
 		})
 
-	var restored_pkt := BinaryTelemetryCodec.decode_from_bytes(bytes)
-	if restored_pkt == null:
+	var restored_packet := BinaryTelemetryCodec.decode_from_bytes(bytes)
+	if restored_packet == null:
 		return TestCase.make_result("test_binary_telemetry_codec_roundtrip_lossless_equivalence", false, {
 			"error": "二进制反序列化产物为空"
 		})
 
-	if restored_pkt.sequence_index != 77 or restored_pkt.observation == null:
+	if restored_packet.sequence_index != 77 or restored_packet.observation == null:
 		return TestCase.make_result("test_binary_telemetry_codec_roundtrip_lossless_equivalence", false, {
 			"error": "反序列化信封字段不一致"
 		})
 
-	if not is_equal_approx(restored_pkt.observation.hp_current, original_pkt.observation.hp_current):
+	if not is_equal_approx(restored_packet.observation.hp_current, original_packet.observation.hp_current):
 		return TestCase.make_result("test_binary_telemetry_codec_roundtrip_lossless_equivalence", false, {
 			"error": "反序列化 HP 数值不一致"
 		})
 
-	if restored_pkt.action_space.size() != original_pkt.action_space.size():
+	if restored_packet.action_space.size() != original_packet.action_space.size():
 		return TestCase.make_result("test_binary_telemetry_codec_roundtrip_lossless_equivalence", false, {
 			"error": "反序列化行动空间大小不一致"
 		})
@@ -289,27 +293,27 @@ static func test_binary_telemetry_codec_roundtrip_lossless_equivalence() -> Dict
 ## TC-ATH-09: 二进制单包体积极限与压缩率断言 (Inv-BINARY-SIZE-BUDGET-4)
 ## -----------------------------------------------------------------------------
 static func test_binary_telemetry_size_budget_and_compression_ratio() -> Dictionary:
-	var ctx := _create_base_context()
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
-	var pkt := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, 1, "SIZE_BENCHMARK")
+	var session_context := _create_base_context()
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
+	var event_packet := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, 1, "SIZE_BENCHMARK")
 
-	var bytes := BinaryTelemetryCodec.encode_to_bytes(pkt)
-	var byte_len: int = bytes.size()
+	var bytes := BinaryTelemetryCodec.encode_to_bytes(event_packet)
+	var byte_length: int = bytes.size()
 
 	# 刚性预算：单包严格 <= 256 字节
-	if byte_len > 256:
+	if byte_length > 256:
 		return TestCase.make_result("test_binary_telemetry_size_budget_and_compression_ratio", false, {
-			"error": "二进制包体超限: %d 字节 (上限 256)" % byte_len
+			"error": "二进制包体超限: %d 字节 (上限 256)" % byte_length
 		})
 
 	# 对比 JSON 字典体积（约 1500~2500 字节），压缩率应 >= 80%
-	var json_str := JSON.stringify(pkt.to_dto())
-	var json_len: int = json_str.length()
-	var compression_ratio: float = 1.0 - (float(byte_len) / float(json_len))
+	var json_string := JSON.stringify(event_packet.to_dto())
+	var json_length: int = json_string.length()
+	var compression_ratio: float = 1.0 - (float(byte_length) / float(json_length))
 
 	if compression_ratio < 0.80:
 		return TestCase.make_result("test_binary_telemetry_size_budget_and_compression_ratio", false, {
-			"error": "压缩率不足 80%: %.2f%% (byte: %d, json: %d)" % [compression_ratio * 100.0, byte_len, json_len]
+			"error": "压缩率不足 80%: %.2f%% (byte: %d, json: %d)" % [compression_ratio * 100.0, byte_length, json_length]
 		})
 
 	return TestCase.make_result("test_binary_telemetry_size_budget_and_compression_ratio", true)
@@ -322,13 +326,13 @@ static func test_companion_observer_bus_refactor_backward_compatibility() -> Dic
 	var bus := CompanionObserverBus.get_instance()
 
 	var received_events: Array[String] = []
-	bus.register_observer(func(ev_type: String, _p: Dictionary) -> void:
+	bus.register_observer(func(ev_type: String, _path_entry: Dictionary) -> void:
 		received_events.append(ev_type)
 	)
 
 	# 广播 50 条事件测试 O(1) 滚动覆盖与观察者回调顺序分发
-	for i in range(1, 51):
-		bus.broadcast_event("test_step_%d" % i, {"step": i})
+	for slot_index in range(1, 51):
+		bus.broadcast_event("test_step_%d" % slot_index, {"step": slot_index})
 
 	if received_events.size() != 50:
 		return TestCase.make_result("test_companion_observer_bus_refactor_backward_compatibility", false, {
