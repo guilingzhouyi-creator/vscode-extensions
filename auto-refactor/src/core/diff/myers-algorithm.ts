@@ -636,6 +636,12 @@ export function executeMyersDiffCore(plan: MyersDiffPlan): DiffOp[] {
         (maxDistance + 1) * (2 * maxDistance + 1) > MYERS_MAX_TRACE_CELLS
     ) {
         const midOps = histogramDiff(midA, midB, midHA, midHB);
+        if (prefix > 0) {
+            for (let opIndex = 0; opIndex < midOps.length; opIndex++) {
+                midOps[opIndex].aIdx += prefix;
+                midOps[opIndex].bIdx += prefix;
+            }
+        }
         return assembleDiffOps(spanConfig, midOps);
     }
 

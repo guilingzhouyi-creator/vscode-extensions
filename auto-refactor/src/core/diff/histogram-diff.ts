@@ -87,8 +87,8 @@ function handleEmptySpan(context: HistogramDiffContext, span: Span): boolean {
     const sourceSpanLength = span.endA - span.startA;
     const targetSpanLength = span.endB - span.startB;
 
-    if (sourceSpanLength === 0 && targetSpanLength === 0) return true;
-    if (sourceSpanLength === 0) {
+    if (sourceSpanLength <= 0 && targetSpanLength <= 0) return true;
+    if (sourceSpanLength <= 0) {
         for (let targetIndex = span.startB; targetIndex < span.endB; targetIndex++) {
             context.operations.push({
                 type: DIFF_OP_INSERT,
@@ -98,7 +98,7 @@ function handleEmptySpan(context: HistogramDiffContext, span: Span): boolean {
         }
         return true;
     }
-    if (targetSpanLength === 0) {
+    if (targetSpanLength <= 0) {
         for (let sourceIndex = span.startA; sourceIndex < span.endA; sourceIndex++) {
             context.operations.push({
                 type: DIFF_OP_DELETE,
@@ -150,8 +150,15 @@ function buildTargetHashPositionMap(
 
 function findBucketStart(positionBucket: readonly number[], startTargetIndex: number): number {
     const listLength = positionBucket.length;
-    if (listLength <= BINARY_SEARCH_MIN_BUCKET_SIZE || positionBucket[0] >= startTargetIndex) {
+    if (positionBucket[0] >= startTargetIndex) {
         return 0;
+    }
+    if (listLength <= BINARY_SEARCH_MIN_BUCKET_SIZE) {
+        let index = 0;
+        while (index < listLength && positionBucket[index] < startTargetIndex) {
+            index++;
+        }
+        return index;
     }
     let low = 0;
     let high = listLength - 1;
