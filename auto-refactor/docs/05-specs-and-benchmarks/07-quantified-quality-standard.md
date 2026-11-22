@@ -95,6 +95,18 @@ $$\text{CompositeScore} = \exp\left( \frac{\sum_{i \in \text{Evaluated}} w_i \ln
 
 - **短板放大效应**：若 9 个维度满分 100，但 1 个核心维度因致命缺陷跌入 15 分下限，算术平均仍高达 91.5（掩盖危机），而加权几何平均将直接暴跌至 75 分以下，强制倒逼解决根本缺陷。
 
+### 3.4 尺度平滑、抗拆分防稀释与 10D 贝叶斯不确定性传播
+
+1. **全尺度连续映射 (`sanitizeScaleFactor`)**：
+   单文件评估保留 $s = \text{LOC}/100$，当 $s < 1$ 时按 `microFileFloorScale` 平滑过渡至 $[0.2, 1)$，当 $s > \text{macroFileKneeScale}$ 时施加对数阻尼，避免微小文件豁免或超大文件稀释。
+2. **项目级抗拆分与安全非稀释模式**：
+   - `projectAggregationMode = 'macro-jensen-free'` 先线性累加各文件扣分后按项目总行数一次性映射双曲饱和曲线，消除机械拆分大文件导致的 Jensen 不等式虚高（默认 `'micro-loc'` 保持跨引擎字节对齐）；
+   - `securityAggregationMode = 'strict-absolute'` 禁止清洁代码行数稀释安全扣分，并始终公布 `worstFileSecurityScore` 与 Popoviciu 空间离散惩罚分 `dispersionAdjustedComposite`。
+3. **10D 贝叶斯不确定性传播 (`quality-uncertainty.ts`)**：
+   基于 $\text{Beta}(\text{tp}+0.5, \text{fp}+0.5)$ 后验方差与一阶 Delta 法传播至双曲衰减及加权几何均分，发布各维度与综合分的标准误及 $95\%$ 置信区间。
+4. **SQALE 与静态向量一致性**：
+   SQALE 展示层统一乘以 `100` 渲染百分比（`technicalDebtRatio` 内部仍维持比率契约 $[0, 1]$）；八大支柱 `data` 映射到 `[duplication, semanticPurity]`；`synthesizeStaticQualityVector` 透传 `notEvaluated` 过滤未测轴；`resolveAdaptiveFusionWeights` 采用最大余数单纯形舍入保证 $W_s + W_d + W_f = 1.00$。
+
 ---
 
 ## 4. 三平面风险融合引擎与非线性共振模型
