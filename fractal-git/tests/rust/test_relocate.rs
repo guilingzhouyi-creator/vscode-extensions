@@ -147,15 +147,15 @@ fn a_store_already_holding_a_container_is_detectable_before_moving() {
 }
 
 #[test]
-fn the_guard_file_survives_initialization() {
-    let workspace = TestDir::new("guard-after-move");
+fn initialization_leaves_no_git_sentinel_inside_taxis_dir() {
+    let workspace = TestDir::new("no-git-sentinel-after-init");
     initialize_dev(workspace.path());
 
     let repo_dir = workspace.path().join(fg_native::WORKSPACE_DIR_NAME);
-    let guard = fg_native::read_guard_file(&repo_dir)
-        .expect("read guard")
-        .expect("guard present");
-    assert_eq!(guard, fg_native::GUARD_FILE_CONTENT);
+    assert!(
+        !repo_dir.join(".git").exists(),
+        "initialized .taxis directory must not contain any .git sentinel file"
+    );
 }
 
 #[test]

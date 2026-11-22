@@ -27,9 +27,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::models::{BranchEnforcementTier, EnforcementTier};
 
-use crate::constants::{
-    CONTAINER_FILE_NAME, GUARD_FILE_CONTENT, GUARD_FILE_NAME, JOURNAL_DIR_NAME, OBJECTS_DIR_NAME,
-};
+use crate::constants::{CONTAINER_FILE_NAME, JOURNAL_DIR_NAME, OBJECTS_DIR_NAME};
 use crate::document::RepoDocument;
 use crate::error::{NativeError, NativeResult};
 use crate::policy_vault::PolicyVaultStore;
@@ -191,9 +189,6 @@ impl RepoLayout {
 
         std::fs::create_dir_all(self.repo_dir.join(OBJECTS_DIR_NAME))?;
         std::fs::create_dir_all(self.repo_dir.join(JOURNAL_DIR_NAME))?;
-        // The guard file is written before the container: a crash between the two leaves a directory
-        // Git already refuses to descend into, which is the safe half of the pair.
-        write_guard_file(&self.repo_dir)?;
 
         document.publish_new(&container_path)?;
 
@@ -299,30 +294,6 @@ fn is_windows_reparse_point(metadata: &std::fs::Metadata) -> bool {
 #[cfg(not(windows))]
 fn is_windows_reparse_point(_metadata: &std::fs::Metadata) -> bool {
     false
-}
-
-/// Writes the guard file that stops Git from descending into the repository directory.
-///
-/// # Errors
-///
-/// Propagates the write failure. The file is rewritten unconditionally so a damaged guard is
-/// repaired by the same call that creates it, which keeps `taxis doctor` idempotent.
-pub fn write_guard_file(repo_dir: &Path) -> NativeResult<()> {
-    std::fs::write(repo_dir.join(GUARD_FILE_NAME), GUARD_FILE_CONTENT)?;
-    Ok(())
-}
-
-/// Reads the guard file's contents, or `None` when it is absent.
-///
-/// # Errors
-///
-/// Propagates a read failure other than absence.
-pub fn read_guard_file(repo_dir: &Path) -> NativeResult<Option<String>> {
-    match std::fs::read_to_string(repo_dir.join(GUARD_FILE_NAME)) {
-        Ok(contents) => Ok(Some(contents)),
-        Err(read_err) if read_err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(read_err) => Err(NativeError::Io(read_err)),
-    }
 }
 
 /// Marks `target` (directory or file) hidden on Windows.
@@ -433,10 +404,10 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{
-        classify_workspace_entry, is_directory_hidden, read_guard_file, write_guard_file,
-        PhysicalLayout, RepoLayout, WORKSPACE_DIR_NAME,
+        classify_workspace_entry, is_directory_hidden, PhysicalLayout, RepoLayout,
+        WORKSPACE_DIR_NAME,
     };
-    use crate::constants::{GUARD_FILE_CONTENT, JOURNAL_DIR_NAME, OBJECTS_DIR_NAME};
+    use crate::constants::{JOURNAL_DIR_NAME, OBJECTS_DIR_NAME};
     use crate::document::RepoDocument;
     use crate::error::NativeError;
     use crate::sections::meta::LayoutMode;
@@ -515,31 +486,14 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_file_is_written_before_the_container_is_readable() {
-        let workspace = scratch_workspace("guard");
+    fn initialized_taxis_dir_contains_no_git_sentinel() {
+        let workspace = scratch_workspace("no-git-sentinel");
         let layout = RepoLayout::dev(&workspace);
         layout.initialize().expect("initialize");
 
-        let guard = read_guard_file(layout.repo_dir())
-            .expect("read guard")
-            .expect("guard present");
-        assert_eq!(guard, GUARD_FILE_CONTENT);
-
-        let _ = std::fs::remove_dir_all(&workspace);
-    }
-
-    #[test]
-    fn rewriting_the_guard_file_is_idempotent() {
-        let workspace = scratch_workspace("guard-idempotent");
-        let layout = RepoLayout::dev(&workspace);
-        layout.initialize().expect("initialize");
-
-        write_guard_file(layout.repo_dir()).expect("rewrite");
-        assert_eq!(
-            read_guard_file(layout.repo_dir())
-                .expect("read guard")
-                .as_deref(),
-            Some(GUARD_FILE_CONTENT)
+        assert!(
+            !layout.repo_dir().join(".git").exists(),
+            "native .taxis directory must contain zero .git sentinel file"
         );
 
         let _ = std::fs::remove_dir_all(&workspace);

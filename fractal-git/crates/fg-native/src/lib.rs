@@ -18,6 +18,7 @@ pub mod codec;
 pub mod constants;
 pub mod container;
 pub mod document;
+pub mod document_patch;
 pub mod error;
 pub mod junction;
 pub mod policy_vault;
@@ -32,13 +33,16 @@ pub mod test_support;
 pub use checksum::{crc32c, Crc32cHasher};
 pub use codec::{FieldReader, FieldWriter};
 pub use constants::{
-    CONTAINER_FILE_NAME, DEFAULT_BRANCH_REF, FLAG_READ_ONLY, GUARD_FILE_CONTENT, GUARD_FILE_NAME,
-    HEADER_LEN, JOURNAL_DIR_NAME, MAX_FIELD_LEN, MAX_RECORD_COUNT, MAX_SECTION_COUNT,
-    OBJECTS_DIR_NAME, SECTION_ALIGNMENT, SECTION_ENTRY_LEN, SECTION_FLAG_ZLIB, TAXC_FORMAT_VERSION,
-    TAXC_MAGIC, TAXC_MAGIC_WORD, TRAILER_LEN,
+    CONTAINER_FILE_NAME, DEFAULT_BRANCH_REF, FLAG_READ_ONLY, HEADER_LEN, JOURNAL_DIR_NAME,
+    MAX_FIELD_LEN, MAX_RECORD_COUNT, MAX_SECTION_COUNT, OBJECTS_DIR_NAME, SECTION_ALIGNMENT,
+    SECTION_ENTRY_LEN, SECTION_FLAG_ZLIB, TAXC_FORMAT_VERSION, TAXC_MAGIC, TAXC_MAGIC_WORD,
+    TRAILER_LEN,
 };
-pub use container::{ContainerBuilder, ContainerHeader, ContainerView, SectionEntry};
+pub use container::{
+    ContainerBuilder, ContainerFileLock, ContainerHeader, ContainerView, SectionEntry,
+};
 pub use document::RepoDocument;
+pub use document_patch::SectionPatch;
 pub use error::{NativeError, NativeResult};
 pub use junction::create_junction;
 pub use policy_vault::{LoadedPolicyVault, PolicyVaultState, PolicyVaultStore};
@@ -48,15 +52,14 @@ pub use repo_identity::{
 };
 pub use repo_layout::{
     attempt_hide, classify_workspace_entry, container_path, hide_directory, hide_path,
-    is_directory_hidden, read_guard_file, write_guard_file, InitializedRepository, PhysicalLayout,
-    RepoLayout, WORKSPACE_DIR_NAME,
+    is_directory_hidden, InitializedRepository, PhysicalLayout, RepoLayout, WORKSPACE_DIR_NAME,
 };
 pub use section_tag::SectionTag;
 pub use sections::{
-    FileMode, HeadState, IndexEntry, IndexStage, IndxSection, LayoutMode, MetaSection,
-    ObjectFormat, OpLogEntry, OpLogParts, OpLogSection, PromSection, PromotionRecord,
-    PromotionStatus, RefRecord, RefsSection, StatCache, WktrSection, WorktreeMode, WorktreeRecord,
-    WorktreeTier, CHALLENGE_NONCE_LEN, REPO_ID_LEN,
+    parse_dotted_key, ConfEntry, ConfSection, FileMode, HeadState, IndexEntry, IndexStage,
+    IndxSection, LayoutMode, MetaSection, ObjectFormat, OpLogEntry, OpLogParts, OpLogSection,
+    PromSection, PromotionRecord, PromotionStatus, RefRecord, RefsSection, StatCache, WktrSection,
+    WorktreeMode, WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN, REPO_ID_LEN,
 };
 
 /// Canonical facade contract version for the `fg-native` container layer.

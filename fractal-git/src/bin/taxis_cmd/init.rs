@@ -85,6 +85,9 @@ pub fn handle_init(ctx: &CliContext) {
         ),
     };
     document.meta.conflict_mode = request.conflict_mode;
+    let _ = document
+        .conf
+        .set("conflict", None, "mode", request.conflict_mode.as_str());
 
     let layout = if request.release {
         match release_layout(&request, &document) {
@@ -283,10 +286,6 @@ fn report(
     created: &fg_native::InitializedRepository,
 ) {
     let layout_class = if request.release { "release" } else { "dev" };
-    let guard_present = fg_native::read_guard_file(&created.repo_dir)
-        .ok()
-        .flatten()
-        .is_some();
 
     if ctx.json_mode {
         let payload = serde_json::json!({
@@ -301,7 +300,6 @@ fn report(
             "container": created.container_path.display().to_string(),
             "repo_id": document.meta.repo_id_hex(),
             "hidden": created.hidden,
-            "guard_present": guard_present,
         });
         print_json(&payload);
         return;
@@ -321,10 +319,6 @@ fn report(
     if let Some(hidden) = created.hidden {
         println!("  Hidden         : {}", if hidden { "yes" } else { "no" });
     }
-    println!(
-        "  Guard file     : {}",
-        if guard_present { "present" } else { "MISSING" }
-    );
 
     if request.release {
         println!("  Store          : {}", created.repo_dir.display());

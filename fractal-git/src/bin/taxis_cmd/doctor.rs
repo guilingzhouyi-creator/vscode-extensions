@@ -151,7 +151,7 @@ fn inspect(workspace_root: &Path) -> Vec<Finding> {
         check_sections(loaded, &mut findings);
     }
 
-    check_guard_file(&repo_dir, &mut findings);
+    check_no_git_sentinel(&repo_dir, &mut findings);
     check_policy_vault(&repo_dir, &mut findings);
     check_legacy_branches(&repo_dir, &mut findings);
     check_hidden(&repo_dir, &mut findings);
@@ -245,35 +245,20 @@ fn check_sections(document: &RepoDocument, findings: &mut Vec<Finding>) {
     }
 }
 
-/// Verifies the guard file, rewriting it when it is absent or wrong.
-fn check_guard_file(repo_dir: &Path, findings: &mut Vec<Finding>) {
-    let observed = fg_native::read_guard_file(repo_dir);
-    let needs_repair = match observed {
-        Ok(Some(ref contents)) => contents != fg_native::GUARD_FILE_CONTENT,
-        Ok(None) => true,
-        Err(_) => true,
-    };
-
-    if !needs_repair {
+/// Verifies that no `.git` sentinel file or directory exists inside `.taxis/`.
+fn check_no_git_sentinel(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    if repo_dir.join(".git").exists() {
         findings.push(Finding {
-            check: "guard file",
-            status: "PASS",
-            detail: "present and correct".to_owned(),
-        });
-        return;
-    }
-
-    match fg_native::write_guard_file(repo_dir) {
-        Ok(()) => findings.push(Finding {
-            check: "guard file",
-            status: "WARN",
-            detail: "was missing or wrong; rewritten".to_owned(),
-        }),
-        Err(write_err) => findings.push(Finding {
-            check: "guard file",
+            check: "native isolation",
             status: "FAIL",
-            detail: format!("cannot rewrite: {write_err}"),
-        }),
+            detail: "prohibited .git sentinel detected inside .taxis directory".to_owned(),
+        });
+    } else {
+        findings.push(Finding {
+            check: "native isolation",
+            status: "PASS",
+            detail: "zero .git sentinel inside .taxis directory".to_owned(),
+        });
     }
 }
 

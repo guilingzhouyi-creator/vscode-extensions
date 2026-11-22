@@ -23,6 +23,7 @@ use crate::constants::DEFAULT_BRANCH_REF;
 use crate::container::{ContainerBuilder, ContainerView};
 use crate::error::NativeResult;
 use crate::section_tag::SectionTag;
+use crate::sections::conf::ConfSection;
 use crate::sections::head::HeadState;
 use crate::sections::indx::IndxSection;
 use crate::sections::meta::{LayoutMode, MetaSection};
@@ -56,6 +57,8 @@ pub struct RepoDocument {
     pub refs: RefsSection,
     /// Staging index.
     pub indx: IndxSection,
+    /// Repository configuration table.
+    pub conf: ConfSection,
     /// Operation log DAG.
     pub oplog: OpLogSection,
     /// Promotion ledger.
@@ -74,6 +77,7 @@ impl RepoDocument {
             head,
             refs: RefsSection::new(),
             indx: IndxSection::new(),
+            conf: ConfSection::new(),
             oplog: OpLogSection::new(),
             prom: PromSection::new(),
             wktr: WktrSection::new(),
@@ -129,59 +133,6 @@ impl RepoDocument {
         Self::from_bytes(&bytes)
     }
 
-    /// Reads and decodes only the `WKTR` worktree registry section from disk without decoding
-    /// unrelated sections such as `INDX` or `REFS`.
-    ///
-    /// # Errors
-    ///
-    /// Propagates I/O failures, container header/table validation errors, and `WKTR` decode errors.
-    pub fn load_wktr_section(path: &Path) -> NativeResult<WktrSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)
-    }
-
-    /// Reads and decodes only the `INDX` staging index section from disk without decoding
-    /// unrelated sections.
-    ///
-    /// # Errors
-    ///
-    /// Propagates I/O failures, container header/table validation errors, and `INDX` decode errors.
-    pub fn load_indx_section(path: &Path) -> NativeResult<IndxSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Indx), IndxSection::decode)
-    }
-
-    /// Mutates only the `WKTR` section and atomically republishes the container while passing
-    /// every untouched section's raw payload bytes through verbatim (zero decode/re-encode).
-    ///
-    /// # Errors
-    ///
-    /// Propagates I/O failures, container validation errors, mutation rejections, and atomic write
-    /// failures.
-    pub fn update_wktr_atomic<F>(path: &Path, mutate: F) -> NativeResult<()>
-    where
-        F: FnOnce(&mut WktrSection) -> NativeResult<()>,
-    {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        let mut wktr = decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)?;
-        mutate(&mut wktr)?;
-        let encoded_wktr = wktr.encode()?;
-
-        let mut builder = ContainerBuilder::new().with_flags(view.header().flags);
-        for entry in view.entries() {
-            if entry.tag == SectionTag::Wktr {
-                continue;
-            }
-            let raw = view.raw_payload(entry.tag)?;
-            builder.add_section(entry.tag, raw.to_vec())?;
-        }
-        builder.add_section(SectionTag::Wktr, encoded_wktr)?;
-        builder.write_atomic(path)
-    }
-
     /// Decodes a container from an in-memory byte slice.
     ///
     /// # Errors
@@ -195,6 +146,7 @@ impl RepoDocument {
 
         let refs = decode_or_default(view.payload(SectionTag::Refs), RefsSection::decode)?;
         let indx = decode_or_default(view.payload(SectionTag::Indx), IndxSection::decode)?;
+        let conf = decode_or_default(view.payload(SectionTag::Conf), ConfSection::decode)?;
         let oplog = decode_or_default(view.payload(SectionTag::OpLog), OpLogSection::decode)?;
         let prom = decode_or_default(view.payload(SectionTag::Prom), PromSection::decode)?;
         let wktr = decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)?;
@@ -206,6 +158,7 @@ impl RepoDocument {
             head,
             refs,
             indx,
+            conf,
             oplog,
             prom,
             wktr,
@@ -247,6 +200,7 @@ impl RepoDocument {
         builder.add_section(SectionTag::Head, self.head.encode()?)?;
         builder.add_section(SectionTag::Refs, self.refs.encode()?)?;
         builder.add_section(SectionTag::Indx, self.indx.encode()?)?;
+        builder.add_section(SectionTag::Conf, self.conf.encode()?)?;
         builder.add_section(SectionTag::OpLog, self.oplog.encode()?)?;
         builder.add_section(SectionTag::Prom, self.prom.encode()?)?;
         builder.add_section(SectionTag::Wktr, self.wktr.encode()?)?;
@@ -274,6 +228,9 @@ impl RepoDocument {
         if let Err(error) = self.indx.encode() {
             findings.push(format!("INDX: {error}"));
         }
+        if let Err(error) = self.conf.encode() {
+            findings.push(format!("CONF: {error}"));
+        }
         if let Err(error) = self.oplog.encode() {
             findings.push(format!("OPLG: {error}"));
         }
@@ -296,7 +253,7 @@ impl RepoDocument {
 /// # Errors
 ///
 /// Propagates the decoder's failure for a present but unparseable payload.
-fn decode_or_default<T, F>(payload: NativeResult<&[u8]>, decoder: F) -> NativeResult<T>
+pub(crate) fn decode_or_default<T, F>(payload: NativeResult<&[u8]>, decoder: F) -> NativeResult<T>
 where
     T: Default,
     F: Fn(&[u8]) -> NativeResult<T>,
@@ -477,11 +434,12 @@ mod tests {
         let document = fresh_document();
         let empty_stream = vec![0u8, 0, 0, 0];
         let mut builder = ContainerBuilder::new();
-        let sections: [(SectionTag, Vec<u8>); 7] = [
+        let sections: [(SectionTag, Vec<u8>); 8] = [
             (SectionTag::Meta, document.meta.encode().expect("meta")),
             (SectionTag::Head, document.head.encode().expect("head")),
             (SectionTag::Refs, empty_stream.clone()),
             (SectionTag::Indx, empty_stream.clone()),
+            (SectionTag::Conf, empty_stream.clone()),
             (SectionTag::OpLog, empty_stream.clone()),
             (SectionTag::Prom, vec![0u8, 0, 0, 0, 0]),
             (SectionTag::Wktr, empty_stream),
@@ -509,11 +467,12 @@ mod tests {
         let document = fresh_document();
         let empty_stream = vec![0u8, 0, 0, 0];
         let mut builder = ContainerBuilder::new();
-        let sections: [(SectionTag, Vec<u8>); 7] = [
+        let sections: [(SectionTag, Vec<u8>); 8] = [
             (SectionTag::Meta, document.meta.encode().expect("meta")),
             (SectionTag::Head, document.head.encode().expect("head")),
             (SectionTag::Refs, vec![0xFF, 0xFF, 0xFF, 0x7F]),
             (SectionTag::Indx, empty_stream.clone()),
+            (SectionTag::Conf, empty_stream.clone()),
             (SectionTag::OpLog, empty_stream.clone()),
             (SectionTag::Prom, vec![0u8, 0, 0, 0, 0]),
             (SectionTag::Wktr, empty_stream),
@@ -578,6 +537,36 @@ mod tests {
         assert_eq!(reloaded.indx, doc.indx);
         assert_eq!(reloaded.meta, doc.meta);
         assert_eq!(reloaded.head, doc.head);
+
+        RepoDocument::update_conf_atomic(&path, |conf| {
+            conf.set("conflict", None, "mode", "diff3")
+        })
+        .expect("update conf");
+        RepoDocument::update_head_and_refs_atomic(&path, |head, refs| {
+            *head = HeadState::Symbolic {
+                target: "refs/heads/feature".to_owned(),
+            };
+            refs.upsert(RefRecord {
+                name: "refs/heads/feature".to_owned(),
+                oid: Oid::from_bytes([0xCD; 20]),
+                peeled: None,
+            })
+        })
+        .expect("update head and refs");
+
+        let (loaded_head, loaded_refs) =
+            RepoDocument::load_head_and_refs(&path).expect("load head and refs");
+        assert_eq!(loaded_head.symbolic_target(), Some("refs/heads/feature"));
+        assert_eq!(
+            loaded_refs.get("refs/heads/feature").map(|r| r.oid),
+            Some(Oid::from_bytes([0xCD; 20]))
+        );
+        let loaded_conf = RepoDocument::load_conf_section(&path).expect("load conf");
+        assert_eq!(loaded_conf.get("conflict", None, "mode"), Some("diff3"));
+        assert_eq!(
+            RepoDocument::load_indx_section(&path).expect("load indx unchanged"),
+            doc.indx
+        );
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
