@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use fg_core::models::{compute_object_oid, IndexStage, ObjectKind};
@@ -136,6 +137,18 @@ pub fn handle_ls_files(ctx: &CliContext) {
         None => &[],
     };
 
+    if !ctx.json_mode
+        && opts.show_cached
+        && !opts.show_deleted
+        && !opts.show_modified
+        && !opts.show_others
+        && !opts.show_unmerged
+        && !opts.show_ignored
+    {
+        stream_cached_entries(staged_entries, &opts);
+        return;
+    }
+
     let mut results = collect_ls_files_entries(&view, staged_entries, &opts);
     sort_ls_files_entries(&mut results);
 
@@ -144,6 +157,33 @@ pub fn handle_ls_files(ctx: &CliContext) {
     } else {
         render_ls_files_text(&results, &opts);
     }
+}
+
+/// Zero-copy buffered streaming fast path for default `taxis ls-files` (`-c` / `-s`).
+fn stream_cached_entries(staged_entries: &[IndexEntry], opts: &LsFilesOptions) {
+    let stdout = std::io::stdout();
+    let mut sink = BufWriter::with_capacity(64 * 1024, stdout.lock());
+    let terminator: &[u8] = if opts.nul_terminated { b"\0" } else { b"\n" };
+    for entry in staged_entries {
+        if !matches_filters(&entry.path, &opts.path_filters) {
+            continue;
+        }
+        if opts.show_stage {
+            let _ = write!(
+                sink,
+                "{:06o} {} {}\t{}",
+                entry.mode.to_u32(),
+                entry.oid.to_hex(),
+                entry.stage.to_u8(),
+                entry.path
+            );
+            let _ = sink.write_all(terminator);
+        } else {
+            let _ = sink.write_all(entry.path.as_bytes());
+            let _ = sink.write_all(terminator);
+        }
+    }
+    let _ = sink.flush();
 }
 
 fn collect_ls_files_entries(
@@ -235,7 +275,8 @@ fn render_ls_files_json(results: &[OutputEntry]) {
 }
 
 fn render_ls_files_text(results: &[OutputEntry], opts: &LsFilesOptions) {
-    let mut sink = std::io::stdout();
+    let stdout = std::io::stdout();
+    let mut sink = BufWriter::with_capacity(64 * 1024, stdout.lock());
     for entry in results {
         let line = match &entry.stage_info {
             Some((mode, oid, stage)) if opts.show_stage || opts.show_unmerged => {
@@ -245,6 +286,7 @@ fn render_ls_files_text(results: &[OutputEntry], opts: &LsFilesOptions) {
         };
         let _ = write_record(&mut sink, &line, opts.nul_terminated);
     }
+    let _ = sink.flush();
 }
 
 /// Checks if an entry's relative path matches explicit positional path filters.

@@ -391,11 +391,17 @@ pub(crate) fn collect_comparisons(
     if request.scope == DiffScope::Revisions {
         return collect_revisions_comparisons(view, request);
     }
+    if request.scope == DiffScope::Worktree {
+        return collect_worktree_comparisons(view, request);
+    }
     let index = match view.index()? {
         Some(loaded) => loaded,
         None => empty_index()?,
     };
-    let attributes = view.attributes()?;
+    let attributes = match request.scope {
+        DiffScope::CommitToWorktree => view.attributes()?,
+        _ => AttributeSet::default(),
+    };
     let revision = request.revisions.first().map(String::as_str);
     let mut old = match request.scope {
         DiffScope::Worktree => Snapshot::objects(view, index_object_map(&index)),
@@ -420,6 +426,136 @@ pub(crate) fn collect_comparisons(
         new.entries
             .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
     }
+    let mut comparisons = compare_snapshots(&mut old, &mut new)?;
+    if let Some(slice) = request.slice.as_ref() {
+        comparisons.retain(|comparison| {
+            slice.admits(&comparison.new_path) || slice.admits(&comparison.old_path)
+        });
+    }
+    Ok(comparisons)
+}
+
+/// Fast worktree-vs-index diff using parallel `lstat` probing and lazy ancestor-only
+/// `.gitattributes` loading so clean repositories avoid full-tree scans and `BTreeMap` clones.
+fn collect_worktree_comparisons(
+    view: &RepoView,
+    request: &DiffRequest,
+) -> FractalResult<Vec<FileComparison>> {
+    use super::status_collect::{collect_stat_candidates, StatProbeOutcome};
+
+    let index = match view.index()? {
+        Some(loaded) => loaded,
+        None => return Ok(Vec::new()),
+    };
+    let stage_zero: Vec<&fg_index::IndexEntry> = index
+        .entries_at_stage(IndexStage::Normal)
+        .filter(|entry| {
+            entry.mode != FileMode::Gitlink
+                && (request.pathspecs.is_empty()
+                    || super::path_filter::matches_any_pathspec(&entry.path, &request.pathspecs))
+        })
+        .collect();
+    if stage_zero.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let candidates = collect_stat_candidates(view, &stage_zero);
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let dirty_paths: Vec<&str> = candidates
+        .iter()
+        .filter(|(_, outcome)| {
+            matches!(
+                outcome,
+                StatProbeOutcome::Modified | StatProbeOutcome::NeedsHash
+            )
+        })
+        .map(|(idx, _)| stage_zero[*idx].path.as_str())
+        .collect();
+    let attributes = if dirty_paths.is_empty() {
+        AttributeSet::default()
+    } else {
+        AttributeSet::load_for_paths(view.git_dir(), view.work_root(), dirty_paths)?
+    };
+
+    let trust_exec = view.config().trust_executable_bit();
+    let mut old_entries = BTreeMap::new();
+    let mut new_entries = BTreeMap::new();
+    let mut cached_payloads = BTreeMap::new();
+
+    for (idx, outcome) in candidates {
+        let staged = stage_zero[idx];
+        match outcome {
+            StatProbeOutcome::Clean => {}
+            StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
+            StatProbeOutcome::Missing => {
+                old_entries.insert(
+                    staged.path.clone(),
+                    TreeEntry {
+                        mode: staged.mode,
+                        oid: staged.oid,
+                    },
+                );
+            }
+            StatProbeOutcome::Modified | StatProbeOutcome::NeedsHash => {
+                let absolute = plan_worktree_path(view.work_root(), &staged.path)
+                    .map_err(FractalError::PolicyViolation)?;
+                let metadata = match fs::symlink_metadata(&absolute) {
+                    Ok(found) => found,
+                    Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
+                        old_entries.insert(
+                            staged.path.clone(),
+                            TreeEntry {
+                                mode: staged.mode,
+                                oid: staged.oid,
+                            },
+                        );
+                        continue;
+                    }
+                    Err(io_err) => return Err(FractalError::Io(io_err)),
+                };
+                let mode = super::tree_view::worktree_mode(&metadata, staged.mode, trust_exec);
+                let payload =
+                    view.worktree_payload(&staged.path, mode, Some(&staged.oid), &attributes)?;
+                let computed = compute_object_oid(ObjectKind::Blob, &payload);
+                if mode == staged.mode && computed == staged.oid {
+                    continue;
+                }
+                old_entries.insert(
+                    staged.path.clone(),
+                    TreeEntry {
+                        mode: staged.mode,
+                        oid: staged.oid,
+                    },
+                );
+                if computed != staged.oid {
+                    cached_payloads.insert(staged.path.clone(), payload);
+                }
+                new_entries.insert(
+                    staged.path.clone(),
+                    TreeEntry {
+                        mode,
+                        oid: computed,
+                    },
+                );
+            }
+        }
+    }
+
+    if old_entries.is_empty() && new_entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut old = Snapshot::objects(view, old_entries);
+    let mut new = Snapshot {
+        entries: new_entries,
+        cached_payloads,
+        source: PayloadSource::Worktree {
+            view,
+            attributes: &attributes,
+        },
+    };
     let mut comparisons = compare_snapshots(&mut old, &mut new)?;
     if let Some(slice) = request.slice.as_ref() {
         comparisons.retain(|comparison| {
