@@ -5,14 +5,13 @@
  * 保证"最小可运行"：node + mocha 即可跑通，验证计时核心的 start/stop/
  * snapshot 边界与崩溃恢复语义。
  */
-'use strict';
-
-const assert = require('assert');
-const { TimerEngine } = require('../../out/domain/timer-engine.js');
-const {
+import assert from 'node:assert';
+import {
   createEmptyTimingData,
   withFixedNow,
-} = require('../fixtures/fakes.js');
+    loadCompiled,
+} from '../fixtures/fakes';
+const { TimerEngine } = loadCompiled('domain/timer-engine.js');
 
 describe('TimerEngine（计时核心）', () => {
   it('初始状态：未运行、累计为 0、无会话', () => {

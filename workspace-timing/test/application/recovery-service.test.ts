@@ -8,15 +8,25 @@
  *   3. 进行中会话历时兜底补偿（上限 24h 防暴涨）
  *   4. 过期会话折叠与写回
  */
-'use strict';
-
-const assert = require('assert');
-const { RecoveryService } = require('../../out/application/recovery-service.js');
-const { setLogLevel, LogLevel } = require('../../out/integration/logger.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { RecoveryService } = loadCompiled('application/recovery-service.js');
+const { setLogLevel, LogLevel } = loadCompiled('integration/logger.js');
 
 setLogLevel(LogLevel.None);
 
-function emptyData() {
+interface EmptyTimingShape {
+  version: number;
+  totalMs: number;
+  currentSessionStartMs: number;
+  lastSavedAtMs: number;
+  isEnabled: boolean;
+  sessions: Array<{ startMs: number; endMs: number; durationMs: number }>;
+  dailyTotals: Record<string, { totalMs: number; sessionCount: number }>;
+  metadata?: { lastJournalTs?: number };
+}
+
+function emptyData(): EmptyTimingShape {
   return {
     version: 2,
     totalMs: 0,
@@ -30,6 +40,11 @@ function emptyData() {
 
 /** 假主数据源：可注入来源与保存失败 */
 class FakeStore {
+    data;
+    source;
+    saved = null;
+    saveForceFlags = [];
+
   constructor(initial, source = 'workspaceState') {
     this.data = initial; // null 表示无现网数据
     this.source = source;
@@ -48,6 +63,12 @@ class FakeStore {
 
 /** 假 journal：可注入切片、exists 开关与 truncate 失败 */
 class FakeJournal {
+    slices;
+    existsValue;
+    failTruncate;
+    truncateCalls = 0;
+    readCalls = 0;
+
   constructor(slices = [], { exists = true, failTruncate = false } = {}) {
     this.slices = slices;
     this.existsValue = exists;
