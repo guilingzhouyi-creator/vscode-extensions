@@ -1,7 +1,8 @@
 # ==============================================================================
 # 模块归属: 测试体系 (Tests · Integration Pipelines)
 # 文件路径: res://tests/integration/pipelines/test_unified_protocol_and_esc_pipeline.gd
-# 架构定位: Integration Test Pipeline / Acceptance Harness 跨域依赖: 上游: TestRegistry | 下游: world_state, world_gateway, lifecycle, frontend/systems
+# 架构定位: Integration Test Pipeline / Acceptance Harness 跨域依赖: 上游: TestRegistry | 下游: world_state,
+# world_gateway, lifecycle, frontend/systems
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
 # 职责说明: 统一协议工厂、双模式租约抢占、HUD 事件桥接与 ESC 菜单端到端无头验收套件
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 阶段验收测试矩阵规约与卡拉尔架构解耦契约
@@ -39,10 +40,10 @@ static func _reset_env() -> void:
 	UnifiedProtocolDispatcher.reset_custom_handlers_for_tests()
 
 static func _create_auth_session(username_suffix: String) -> Dictionary:
-	var reg := AccountRegistrationDTO.Request.new()
-	reg.username = "upe_" + username_suffix
-	reg.password_plain = "StrongPass#01"
-	return AuthService.register_and_login(reg, true, _test_account_store)
+	var registry_instance := AccountRegistrationDTO.Request.new()
+	registry_instance.username = "upe_" + username_suffix
+	registry_instance.password_plain = "StrongPass#01"
+	return AuthService.register_and_login(registry_instance, true, _test_account_store)
 
 ## -----------------------------------------------------------------------------
 ## TC-UPE-01: 统一协议工厂双模式请求装箱与反装箱一致性断言
@@ -51,48 +52,48 @@ static func test_tc_upe_01_protocol_factory_packing_roundtrip() -> Dictionary:
 	_reset_env()
 
 	# 1. 人类请求装箱断言
-	var req_h := UnifiedProtocolFactory.create_human_request(
+	var local_entry := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_SAVE_GAME", {"slot_id": "SLOT_01"}, "TOKEN_123", "ACC_01", "CHAR_01"
 	)
-	var h_ok: bool = req_h.actor_type == ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI \
-		and req_h.domain == "world_state" \
-		and req_h.action_type == "ESC_SAVE_GAME" \
-		and req_h.lease_nonce > 0 \
-		and str(req_h.payload.get("slot_id", "")) == "SLOT_01"
+	var human_request_valid: bool = local_entry.actor_type == ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI \
+		and local_entry.domain == "world_state" \
+		and local_entry.action_type == "ESC_SAVE_GAME" \
+		and local_entry.lease_nonce > 0 \
+		and str(local_entry.payload.get("slot_id", "")) == "SLOT_01"
 
-	var h_dict := req_h.to_dto()
-	var req_h_restored := ClientRequestEnvelopeDTO.from_dto(h_dict)
-	var h_roundtrip: bool = req_h_restored.request_id == req_h.request_id \
-		and req_h_restored.lease_nonce == req_h.lease_nonce \
-		and req_h_restored.actor_type == ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI
+	var human_request_map := local_entry.to_dto()
+	var restored_human_request := ClientRequestEnvelopeDTO.from_dto(human_request_map)
+	var human_roundtrip_passed: bool = restored_human_request.request_id == local_entry.request_id \
+		and restored_human_request.lease_nonce == local_entry.lease_nonce \
+		and restored_human_request.actor_type == ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI
 
 	# 2. Agent 动作包装断言
-	var agent_pkt := AgentActionPacketDTO.new()
-	agent_pkt.session_id = "CHAR_01"
-	agent_pkt.sequence_index = 42
-	agent_pkt.directive_id = "ALLOCATE_POTENTIAL_STAT"
-	agent_pkt.params = {"stat_target": "STR", "points": 1}
-	agent_pkt.client_timestamp_ms = 10005
+	var agent_packet := AgentActionPacketDTO.new()
+	agent_packet.session_id = "CHAR_01"
+	agent_packet.sequence_index = 42
+	agent_packet.directive_id = "ALLOCATE_POTENTIAL_STAT"
+	agent_packet.params = {"stat_target": "STR", "points": 1}
+	agent_packet.client_timestamp_ms = 10005
 
-	var req_a := UnifiedProtocolFactory.wrap_agent_action(agent_pkt, "TOKEN_123", "ACC_01")
-	var a_ok: bool = req_a.actor_type == ClientRequestEnvelopeDTO.ACTOR_AGENT \
-		and req_a.domain == "world_state" \
-		and req_a.action_type == "ALLOCATE_POTENTIAL_STAT" \
-		and req_a.lease_nonce == 0 \
-		and str(req_a.payload.get("stat_target", "")) == "STR"
+	var request_first := UnifiedProtocolFactory.wrap_agent_action(agent_packet, "TOKEN_123", "ACC_01")
+	var first_passed: bool = request_first.actor_type == ClientRequestEnvelopeDTO.ACTOR_AGENT \
+		and request_first.domain == "world_state" \
+		and request_first.action_type == "ALLOCATE_POTENTIAL_STAT" \
+		and request_first.lease_nonce == 0 \
+		and str(request_first.payload.get("stat_target", "")) == "STR"
 
 	# 3. 响应封包装箱断言
-	var resp := UnifiedProtocolFactory.create_response(
-		req_h.request_id, true, {"status": "saved"}, "", "OK", {"delta": 1}
+	var response_envelope := UnifiedProtocolFactory.create_response(
+		local_entry.request_id, true, {"status": "saved"}, "", "OK", {"delta": 1}
 	)
-	var r_dict := resp.to_dto()
-	var resp_restored := UnifiedResponseEnvelopeDTO.from_dto(r_dict)
-	var r_ok: bool = resp_restored.request_id == req_h.request_id \
-		and resp_restored.success == true \
-		and resp_restored.data.get("status", "") == "saved"
+	var case_mapping := response_envelope.to_dto()
+	var response_restored := UnifiedResponseEnvelopeDTO.from_dto(case_mapping)
+	var case_passed: bool = response_restored.request_id == local_entry.request_id \
+		and response_restored.success == true \
+		and response_restored.data.get("status", "") == "saved"
 
 	_reset_env()
-	var passed: bool = h_ok and h_roundtrip and a_ok and r_ok
+	var passed: bool = human_request_valid and human_roundtrip_passed and first_passed and case_passed
 	return TestCase.make_result("TC-UPE-01: 统一协议工厂双模式请求装箱与反装箱一致性断言", passed)
 
 ## -----------------------------------------------------------------------------
@@ -109,29 +110,29 @@ static func test_tc_upe_02_human_lease_preemption_and_agent_blocking() -> Dictio
 	var pre_active: bool = HumanControlLeaseManager.is_lease_active(account_id)
 
 	# 2. 人类前台触发请求，自动激活租约
-	var req_h := UnifiedProtocolFactory.create_human_request(
+	var local_entry := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_QUERY_READINESS", {}, token, account_id, "CHAR_01"
 	)
-	var _resp_h := UnifiedProtocolDispatcher.dispatch_request(req_h)
+	var _local_entry := UnifiedProtocolDispatcher.dispatch_request(local_entry)
 	var lease_active_after_human: bool = HumanControlLeaseManager.is_lease_active(account_id)
 
 	# 3. 租约保护期内，Agent 发送动作，必须被 ERR_PREEMPTED_BY_HUMAN 阻断
-	var agent_pkt := AgentActionPacketDTO.new()
-	agent_pkt.session_id = "CHAR_01"
-	agent_pkt.directive_id = "ALLOCATE_POTENTIAL_STAT"
-	agent_pkt.params = {"stat_target": "AGI", "points": 1}
-	var req_a := UnifiedProtocolFactory.wrap_agent_action(agent_pkt, token, account_id)
+	var agent_packet := AgentActionPacketDTO.new()
+	agent_packet.session_id = "CHAR_01"
+	agent_packet.directive_id = "ALLOCATE_POTENTIAL_STAT"
+	agent_packet.params = {"stat_target": "AGI", "points": 1}
+	var request_first := UnifiedProtocolFactory.wrap_agent_action(agent_packet, token, account_id)
 
-	var resp_a_blocked := UnifiedProtocolDispatcher.dispatch_request(req_a)
-	var agent_blocked_ok: bool = not resp_a_blocked.success \
-		and resp_a_blocked.error_code == "ERR_PREEMPTED_BY_HUMAN"
+	var response_first_blocked := UnifiedProtocolDispatcher.dispatch_request(request_first)
+	var agent_blocked_passed: bool = not response_first_blocked.success \
+		and response_first_blocked.error_code == "ERR_PREEMPTED_BY_HUMAN"
 
 	# 4. 模拟时间推进 3500ms（超出 3000ms 保护期），租约失效
 	HumanControlLeaseManager.simulate_time_advance_ms(3500)
 	var lease_expired: bool = not HumanControlLeaseManager.is_lease_active(account_id)
 
 	_reset_env()
-	var passed: bool = (not pre_active) and lease_active_after_human and agent_blocked_ok and lease_expired
+	var passed: bool = (not pre_active) and lease_active_after_human and agent_blocked_passed and lease_expired
 	return TestCase.make_result("TC-UPE-02: 人类控制租约抢占与 Agent 动作冲突拦截断言", passed)
 
 ## -----------------------------------------------------------------------------
@@ -162,7 +163,7 @@ static func test_tc_upe_03_hud_event_bridge_streaming_and_detach() -> Dictionary
 		"wallet_mana_monocrystals": 33
 	})
 
-	var snap_received: bool = hud_view.stat_hp_current == 88.0 \
+	var snapshot_received: bool = hud_view.stat_hp_current == 88.0 \
 		and hud_view.stat_hp_max == 120.0 \
 		and hud_view.wallet_gold == 9999 \
 		and hud_view.character_name == "星辰剑圣"
@@ -187,7 +188,7 @@ static func test_tc_upe_03_hud_event_bridge_streaming_and_detach() -> Dictionary
 
 	hud_view.free()
 	_reset_env()
-	var passed: bool = is_attached_1 and is_attached_2 and snap_received and wallet_received and is_detached and no_leak_update
+	var passed: bool = is_attached_1 and is_attached_2 and snapshot_received and wallet_received and is_detached and no_leak_update
 	return TestCase.make_result("TC-UPE-03: HUD 事件桥接器单源订阅与幂等解绑断言", passed)
 
 ## -----------------------------------------------------------------------------
@@ -197,30 +198,30 @@ static func test_tc_upe_04_esc_query_save_readiness_guards() -> Dictionary:
 	_reset_env()
 
 	# 1. 常态环境：允许保存
-	var req_normal := UnifiedProtocolFactory.create_human_request(
+	var request_normal := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_QUERY_READINESS", {"in_combat": false, "in_cutscene": false, "is_dead": false}
 	)
-	var resp_normal := UnifiedProtocolDispatcher.dispatch_request(req_normal)
-	var ok_normal: bool = resp_normal.success and bool(resp_normal.data.get("is_ready", false))
+	var response_normal := UnifiedProtocolDispatcher.dispatch_request(request_normal)
+	var passed_normal: bool = response_normal.success and bool(response_normal.data.get("is_ready", false))
 
 	# 2. 战斗状态：拦截保存
-	var req_combat := UnifiedProtocolFactory.create_human_request(
+	var request_combat := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_QUERY_READINESS", {"in_combat": true, "in_cutscene": false, "is_dead": false}
 	)
-	var resp_combat := UnifiedProtocolDispatcher.dispatch_request(req_combat)
-	var ok_combat: bool = resp_combat.success and not bool(resp_combat.data.get("is_ready", true)) \
-		and str(resp_combat.data.get("blocked_reason", "")) == "CANNOT_SAVE_DURING_COMBAT"
+	var response_combat := UnifiedProtocolDispatcher.dispatch_request(request_combat)
+	var passed_combat: bool = response_combat.success and not bool(response_combat.data.get("is_ready", true)) \
+		and str(response_combat.data.get("blocked_reason", "")) == "CANNOT_SAVE_DURING_COMBAT"
 
 	# 3. 剧情过场：拦截保存
-	var req_cutscene := UnifiedProtocolFactory.create_human_request(
+	var request_cutscene := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_QUERY_READINESS", {"in_combat": false, "in_cutscene": true, "is_dead": false}
 	)
-	var resp_cutscene := UnifiedProtocolDispatcher.dispatch_request(req_cutscene)
-	var ok_cutscene: bool = resp_cutscene.success and not bool(resp_cutscene.data.get("is_ready", true)) \
-		and str(resp_cutscene.data.get("blocked_reason", "")) == "CANNOT_SAVE_DURING_CUTSCENE"
+	var response_cutscene := UnifiedProtocolDispatcher.dispatch_request(request_cutscene)
+	var passed_cutscene: bool = response_cutscene.success and not bool(response_cutscene.data.get("is_ready", true)) \
+		and str(response_cutscene.data.get("blocked_reason", "")) == "CANNOT_SAVE_DURING_CUTSCENE"
 
 	_reset_env()
-	var passed: bool = ok_normal and ok_combat and ok_cutscene
+	var passed: bool = passed_normal and passed_combat and passed_cutscene
 	return TestCase.make_result("TC-UPE-04: ESC 菜单非战斗/非剧情保存状态裁决与置灰断言", passed)
 
 ## -----------------------------------------------------------------------------
@@ -233,18 +234,18 @@ static func test_tc_upe_05_esc_save_game_disk_persistence() -> Dictionary:
 	var token := String(auth.get("session_token", ""))
 
 	# 1. 尝试使用非法存储路径或异常模式
-	var req_unsafe := UnifiedProtocolFactory.create_human_request(
+	var request_unsafe := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_SAVE_GAME", {
 			"slot_id": "../evil_path",
 			"game_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
 			"in_combat": false
 		}, token, account_id
 	)
-	var resp_unsafe := UnifiedProtocolDispatcher.dispatch_request(req_unsafe)
-	var ok_unsafe_blocked: bool = (not resp_unsafe.success)
+	var response_unsafe := UnifiedProtocolDispatcher.dispatch_request(request_unsafe)
+	var passed_unsafe_blocked: bool = (not response_unsafe.success)
 
 	# 2. 正常槽位物理落盘保存
-	var req_valid := UnifiedProtocolFactory.create_human_request(
+	var request_valid := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_SAVE_GAME", {
 			"slot_id": "SLOT_UPE_01",
 			"game_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
@@ -252,17 +253,17 @@ static func test_tc_upe_05_esc_save_game_disk_persistence() -> Dictionary:
 			"in_combat": false
 		}, token, account_id
 	)
-	var resp_valid := UnifiedProtocolDispatcher.dispatch_request(req_valid)
-	var ok_save: bool = resp_valid.success and bool(resp_valid.data.get("success", false))
+	var response_valid := UnifiedProtocolDispatcher.dispatch_request(request_valid)
+	var passed_save: bool = response_valid.success and bool(response_valid.data.get("success", false))
 
 	# 验证 SaveDataAccessLayer 真实读盘一致性
-	var load_res := SaveDataAccessLayer.load_game("SLOT_UPE_01")
-	var ok_load: bool = bool(load_res.get("success", false))
-	var loaded_name: String = str(load_res.get("data", {}).get("player_name", ""))
-	var ok_data: bool = (loaded_name == "瓦尔兰守望者")
+	var load_outcome := SaveDataAccessLayer.load_game("SLOT_UPE_01")
+	var passed_load: bool = bool(load_outcome.get("success", false))
+	var loaded_name: String = str(load_outcome.get("data", {}).get("player_name", ""))
+	var passed_data: bool = (loaded_name == "瓦尔兰守望者")
 
 	_reset_env()
-	var passed: bool = ok_unsafe_blocked and ok_save and ok_load and ok_data
+	var passed: bool = passed_unsafe_blocked and passed_save and passed_load and passed_data
 	return TestCase.make_result("TC-UPE-05: ESC 菜单安全保存与物理落盘断言", passed)
 
 ## -----------------------------------------------------------------------------
@@ -283,29 +284,29 @@ static func test_tc_upe_06_esc_exit_to_gateway_memory_scrubbing() -> Dictionary:
 	var in_world_before: bool = (gateway.context.current_phase == WorldGatewayModel.GatewayPhase.IN_WORLD)
 
 	# 发射 ESC 退出到网关请求
-	var req_exit := UnifiedProtocolFactory.create_human_request(
+	var request_exit := UnifiedProtocolFactory.create_human_request(
 		"world_gateway", "ESC_EXIT_TO_GATEWAY", {"auto_save": true}, token, account_id, "CHAR_SCRUB_01"
 	)
-	var resp_exit := UnifiedProtocolDispatcher.dispatch_request(req_exit, gateway)
-	var exit_ok: bool = resp_exit.success
+	var response_exit := UnifiedProtocolDispatcher.dispatch_request(request_exit, gateway)
+	var exit_passed: bool = response_exit.success
 
 	# 断言内存全量清理指标
 	var phase_back: bool = (gateway.context.current_phase == WorldGatewayModel.GatewayPhase.GATEWAY_ENTERED)
 	var mode_scrubbed: bool = (gateway.context.selected_mode == WorldGatewayModel.GameMode.UNSELECTED)
 	var slot_scrubbed: bool = (gateway.context.selected_slot_id == "")
-	var char_scrubbed: bool = (gateway.context.active_character_id == "")
+	var character_scrubbed: bool = (gateway.context.active_character_id == "")
 	var mods_scrubbed: bool = (gateway.active_mods.is_empty())
 	var lease_released: bool = not HumanControlLeaseManager.is_lease_active(account_id)
 
 	_reset_env()
-	var passed: bool = in_world_before and exit_ok and phase_back and mode_scrubbed and slot_scrubbed and char_scrubbed and mods_scrubbed and lease_released
+	var passed: bool = in_world_before and exit_passed and phase_back and mode_scrubbed and slot_scrubbed and character_scrubbed and mods_scrubbed and lease_released
 	return TestCase.make_result("TC-UPE-06: ESC 退出到世界档案触发网关全量内存清理断言", passed, {
 		"in_world_before": in_world_before,
-		"exit_ok": exit_ok,
+		"exit_ok": exit_passed,
 		"phase_back": phase_back,
 		"mode_scrubbed": mode_scrubbed,
 		"slot_scrubbed": slot_scrubbed,
-		"char_scrubbed": char_scrubbed,
+		"char_scrubbed": character_scrubbed,
 		"mods_scrubbed": mods_scrubbed,
 		"lease_released": lease_released
 	})
@@ -321,17 +322,17 @@ static func test_tc_upe_07_esc_quit_game_graceful_shutdown() -> Dictionary:
 	var account_id := String(auth.get("account_id", ""))
 	var token := String(auth.get("session_token", ""))
 
-	var req_quit := UnifiedProtocolFactory.create_human_request(
+	var request_quit := UnifiedProtocolFactory.create_human_request(
 		"lifecycle", "ESC_QUIT_GAME", {"slot_id": "SLOT_01"}, token, account_id
 	)
-	var resp_quit := UnifiedProtocolDispatcher.dispatch_request(req_quit)
+	var response_quit := UnifiedProtocolDispatcher.dispatch_request(request_quit)
 
-	var ok_resp: bool = resp_quit.success
-	var ok_phase: bool = resp_quit.data.get("current_phase", 0) != 0
+	var passed_response: bool = response_quit.success
+	var passed_stage: bool = response_quit.data.get("current_phase", 0) != 0
 	var lease_released: bool = not HumanControlLeaseManager.is_lease_active(account_id)
 
 	_reset_env()
-	var passed: bool = ok_resp and ok_phase and lease_released
+	var passed: bool = passed_response and passed_stage and lease_released
 	return TestCase.make_result("TC-UPE-07: ESC 退出游戏触发五阶段优雅停机断言", passed)
 
 ## -----------------------------------------------------------------------------
@@ -340,35 +341,35 @@ static func test_tc_upe_07_esc_quit_game_graceful_shutdown() -> Dictionary:
 static func test_tc_upe_08_protocol_objects_zero_heap_recycling() -> Dictionary:
 	_reset_env()
 
-	var req := ClientRequestEnvelopeDTO.new()
-	var resp := UnifiedResponseEnvelopeDTO.new()
+	var request_envelope := ClientRequestEnvelopeDTO.new()
+	var response_envelope := UnifiedResponseEnvelopeDTO.new()
 
 	var loop_count := 100
 	var all_resetted := true
 
-	for i in range(loop_count):
-		req.reset_state()
-		req.request_id = "R_%d" % i
-		req.domain = "world_state"
-		req.action_type = "ESC_QUERY_READINESS"
-		req.payload["i"] = i
+	for slot_index in range(loop_count):
+		request_envelope.reset_state()
+		request_envelope.request_id = "R_%d" % slot_index
+		request_envelope.domain = "world_state"
+		request_envelope.action_type = "ESC_QUERY_READINESS"
+		request_envelope.payload["i"] = slot_index
 
-		if req.request_id.is_empty() or req.payload.is_empty():
+		if request_envelope.request_id.is_empty() or request_envelope.payload.is_empty():
 			all_resetted = false
 			break
 
-		resp.reset_state()
-		resp.request_id = req.request_id
-		resp.success = true
-		resp.data["status"] = "OK"
+		response_envelope.reset_state()
+		response_envelope.request_id = request_envelope.request_id
+		response_envelope.success = true
+		response_envelope.data["status"] = "OK"
 
-		if not resp.success or resp.data.is_empty():
+		if not response_envelope.success or response_envelope.data.is_empty():
 			all_resetted = false
 			break
 
-	req.reset_state()
-	resp.reset_state()
-	var final_clean: bool = req.request_id.is_empty() and req.payload.is_empty() and resp.request_id.is_empty() and resp.data.is_empty()
+	request_envelope.reset_state()
+	response_envelope.reset_state()
+	var final_clean: bool = request_envelope.request_id.is_empty() and request_envelope.payload.is_empty() and response_envelope.request_id.is_empty() and response_envelope.data.is_empty()
 
 	_reset_env()
 	var passed: bool = all_resetted and final_clean
@@ -387,12 +388,12 @@ static func test_tc_upe_09_custom_domain_handler_scalability() -> Dictionary:
 	var custom_called_box := [false]
 	var custom_action := "BUY_COMMODITY"
 
-	UnifiedProtocolDispatcher.register_domain_handler(custom_domain, func(handler_req: ClientRequestEnvelopeDTO, _gateway: WorldGatewayFSM) -> UnifiedResponseEnvelopeDTO:
+	UnifiedProtocolDispatcher.register_domain_handler(custom_domain, func(handler_request: ClientRequestEnvelopeDTO, _gateway: WorldGatewayFSM) -> UnifiedResponseEnvelopeDTO:
 		custom_called_box[0] = true
 		return UnifiedProtocolFactory.create_response(
-			handler_req.request_id,
+			handler_request.request_id,
 			true,
-			{"item_id": "MITHRIL_ORE", "qty": int(handler_req.payload.get("qty", 1))},
+			{"item_id": "MITHRIL_ORE", "qty": int(handler_request.payload.get("qty", 1))},
 			"",
 			"交易解算完成"
 		)
@@ -400,24 +401,24 @@ static func test_tc_upe_09_custom_domain_handler_scalability() -> Dictionary:
 
 	var has_registered: bool = UnifiedProtocolDispatcher.has_domain_handler(custom_domain)
 
-	var req := ClientRequestEnvelopeDTO.new()
-	req.request_id = "REQ_EXP_01"
-	req.domain = custom_domain
-	req.action_type = custom_action
-	req.payload = {"qty": 5}
-	req.actor_type = ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI
-	req.account_id = account_id
-	req.session_token = token
+	var request_envelope := ClientRequestEnvelopeDTO.new()
+	request_envelope.request_id = "REQ_EXP_01"
+	request_envelope.domain = custom_domain
+	request_envelope.action_type = custom_action
+	request_envelope.payload = {"qty": 5}
+	request_envelope.actor_type = ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI
+	request_envelope.account_id = account_id
+	request_envelope.session_token = token
 
-	var resp := UnifiedProtocolDispatcher.dispatch_request(req)
-	var dispatch_ok: bool = resp.success and custom_called_box[0] and int(resp.data.get("qty", 0)) == 5
+	var response_envelope := UnifiedProtocolDispatcher.dispatch_request(request_envelope)
+	var dispatch_passed: bool = response_envelope.success and custom_called_box[0] and int(response_envelope.data.get("qty", 0)) == 5
 
 	UnifiedProtocolDispatcher.unregister_domain_handler(custom_domain)
 	var has_unregistered: bool = not UnifiedProtocolDispatcher.has_domain_handler(custom_domain)
 
-	var resp_after := UnifiedProtocolDispatcher.dispatch_request(req)
-	var unreg_rejected: bool = (not resp_after.success) and (resp_after.error_code == "ERR_UNKNOWN_DOMAIN")
+	var response_after := UnifiedProtocolDispatcher.dispatch_request(request_envelope)
+	var unreg_rejected: bool = (not response_after.success) and (response_after.error_code == "ERR_UNKNOWN_DOMAIN")
 
 	_reset_env()
-	var passed: bool = has_registered and dispatch_ok and has_unregistered and unreg_rejected
+	var passed: bool = has_registered and dispatch_passed and has_unregistered and unreg_rejected
 	return TestCase.make_result("TC-UPE-09: 统一调度器领域处理器注册与OCP开闭原则动态扩展断言", passed)
