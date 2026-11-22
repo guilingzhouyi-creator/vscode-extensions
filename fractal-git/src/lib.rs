@@ -35,17 +35,6 @@ pub use fg_storage as storage;
 pub use fg_topology as fractal;
 pub use fg_transport as server;
 
-pub mod error {
-    pub use fg_core::error::*;
-}
-
-pub mod reclaimer {
-    pub use fg_core::traits::reclaimer::*;
-    pub use fg_gate::quota_governor::*;
-    pub use fg_pools::sandbox_pool::*;
-    pub use fg_pools::worktree_pool::*;
-}
-
 // Flat primary exports
 pub use fg_core::constants;
 pub use fg_core::error::{FractalError, FractalResult};
@@ -100,9 +89,6 @@ pub use fg_algorithms::traverse::{DagWalker, FastOidHasher, FastOidSet};
 // Pool exports
 pub use fg_pools::buffer_pool::{BufferSizeClass, PageBufferPool};
 pub use fg_pools::lru_cache::ByteLruCache;
-pub use fg_pools::object_pool::{RecyclePool, Resettable};
-pub use fg_pools::sandbox_pool::{SandboxPool, SandboxSlot};
-pub use fg_pools::worktree_pool::{WorktreeDescriptor, WorktreeMode, WorktreePool};
 
 // Storage exports
 pub use fg_storage::backends::{

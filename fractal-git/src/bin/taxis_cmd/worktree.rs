@@ -16,10 +16,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use fg_native::{RepoDocument, WorktreeRecord, WorktreeTier};
+use fg_native::{RepoDocument, WorktreeMode, WorktreeRecord, WorktreeTier};
 use fg_topology::DiskBlackboardStore;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{FractalRef, QuotaGovernor, ScopeProjection, WorktreeMode, WorktreePool};
+use fractal_git::{FractalRef, QuotaGovernor, ScopeProjection};
 
 use super::common::{fail_io, print_json, reject, CliContext};
 
@@ -69,9 +69,11 @@ pub fn handle_worktree(ctx: &CliContext) {
 
 /// Lists active worktree slots, quota constraints, and trunk projection modes.
 fn handle_worktree_list(ctx: &CliContext) {
-    let pool = WorktreePool::new(64);
     let quota = QuotaGovernor::default();
     let registered = list_registered_worktrees(&ctx.git_dir);
+    let available_slots = quota
+        .max_concurrent_worktrees()
+        .saturating_sub(registered.len());
 
     if ctx.args.iter().any(|arg| arg == "--porcelain") {
         let work_root = ctx
@@ -115,7 +117,7 @@ fn handle_worktree_list(ctx: &CliContext) {
             "engine": "taxis",
             "operation": "worktree_list",
             "max_concurrency": quota.max_concurrent_worktrees(),
-            "available_slots": pool.available_count(),
+            "available_slots": available_slots,
             "system_trunk": {
                 "ref": "refs/heads/main",
                 "projection": "full",
@@ -133,7 +135,7 @@ fn handle_worktree_list(ctx: &CliContext) {
     println!(
         "  Active Allocations: {} (Available Slots: {})",
         registered.len(),
-        pool.available_count()
+        available_slots
     );
     for record in &registered {
         println!(
@@ -163,15 +165,6 @@ fn list_registered_worktrees(git_dir: &Path) -> Vec<WorktreeRecord> {
 /// drifted onto `<git_dir>/fractal/repo.txc` while initialization wrote `<git_dir>/repo.txc`.
 fn repository_container_path(git_dir: &Path) -> PathBuf {
     fg_native::container_path(git_dir)
-}
-
-/// Maps the CLI worktree mode onto the container's closed discriminant set.
-fn to_container_mode(mode: WorktreeMode) -> fg_native::WorktreeMode {
-    match mode {
-        WorktreeMode::VirtualMemory => fg_native::WorktreeMode::Virtual,
-        WorktreeMode::CoWClone => fg_native::WorktreeMode::Cow,
-        WorktreeMode::SparseGhost => fg_native::WorktreeMode::Sparse,
-    }
 }
 
 /// Appends a newly materialized worktree to the container's `WKTR` section.
@@ -283,7 +276,7 @@ fn handle_worktree_add(ctx: &CliContext) {
     } else {
         WorktreeRecord::sparse(normalized_target.clone(), projection.scopes.clone())
     };
-    record.mode = to_container_mode(mode);
+    record.mode = mode;
     record.tier = WorktreeTier::Hot;
     register_worktree(&ctx.git_dir, record);
 
@@ -360,7 +353,7 @@ fn should_materialize_path(
     rel_path: &str,
 ) -> (bool, bool) {
     let in_scope = projection.contains_path(rel_path);
-    let include = if mode == WorktreeMode::SparseGhost && !in_scope {
+    let include = if mode == WorktreeMode::Sparse && !in_scope {
         !rel_path.contains('/') && !rel_path.contains('\\')
     } else {
         true
@@ -427,7 +420,7 @@ fn materialize_from_odb(
     let view = super::repo_view::RepoView::open(&dummy_ctx).ok()?;
     let (_, tree_oid) = view.resolve_tree(target).ok()?;
     let visit_dir = |dir: &str| {
-        mode != WorktreeMode::SparseGhost || projection.is_full || projection.intersects_path(dir)
+        mode != WorktreeMode::Sparse || projection.is_full || projection.intersects_path(dir)
     };
     let mut tree_files = Vec::new();
     super::tree_view::flatten_tree_pruned_by(&view, &tree_oid, "", &visit_dir, &mut tree_files)
@@ -563,7 +556,7 @@ fn materialize_worktree_files(
     target_commit_or_ref: Option<&str>,
     from_workspace: bool,
 ) -> usize {
-    if mode == WorktreeMode::VirtualMemory {
+    if mode == WorktreeMode::Virtual {
         return 0;
     }
 
@@ -680,7 +673,7 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
         scopes: Vec::new(),
         parent_scopes: Vec::new(),
         is_full: false,
-        mode: WorktreeMode::VirtualMemory,
+        mode: WorktreeMode::Virtual,
         cell_id: None,
         card_id: None,
         subagent_id: None,
@@ -708,9 +701,9 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
             }
             "--mode" if cursor + 1 < args.len() => {
                 options.mode = match args[cursor + 1].as_str() {
-                    "cow" => WorktreeMode::CoWClone,
-                    "sparse" => WorktreeMode::SparseGhost,
-                    _ => WorktreeMode::VirtualMemory,
+                    "cow" => WorktreeMode::Cow,
+                    "sparse" => WorktreeMode::Sparse,
+                    _ => WorktreeMode::Virtual,
                 };
                 cursor += 2;
             }

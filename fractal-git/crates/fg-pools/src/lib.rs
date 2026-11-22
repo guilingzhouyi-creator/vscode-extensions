@@ -15,15 +15,9 @@ use fg_core::error::{FractalError, FractalResult};
 
 pub mod buffer_pool;
 pub mod lru_cache;
-pub mod object_pool;
-pub mod sandbox_pool;
-pub mod worktree_pool;
 
 pub use buffer_pool::{BufferSizeClass, PageBufferPool, PooledBuffer};
 pub use lru_cache::ByteLruCache;
-pub use object_pool::{RecyclePool, Resettable};
-pub use sandbox_pool::{SandboxPool, SandboxSlot};
-pub use worktree_pool::{WorktreeDescriptor, WorktreeMode, WorktreePool};
 
 /// Canonical contract version for the `fg-pools` resource management facade.
 pub const POOL_CONTRACT_VERSION: u16 = 1;

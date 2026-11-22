@@ -27,7 +27,6 @@ pub mod index_file;
 pub mod index_tail;
 pub mod lockless_tree;
 pub mod submodules;
-pub mod virtual_inode;
 
 pub use attributes::{blob_has_crlf, to_git_bytes, AttributeSet, AutoCrlf, CrlfAction};
 pub use config::{write_config_entry, RepoConfig};
@@ -42,6 +41,5 @@ pub use ignore::{parse_line, IgnoreMatch, IgnoreMatcher, IgnorePattern};
 pub use index_file::{encode_dirc_v2, write_dirc_v2, GitIndex, IndexEntry};
 pub use lockless_tree::InMemoryIndexTree;
 pub use submodules::GitModules;
-pub use virtual_inode::VirtualInodeTable;
 
 pub use fg_core::models::{FileMode, IndexStage};
