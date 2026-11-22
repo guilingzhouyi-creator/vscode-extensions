@@ -20,6 +20,7 @@
 | `audit-perf.*` | audit | 性能专项编排：静态热点扫描 + 回归门禁 | `audit-perf.sh` |
 | `archive-*` | check/archive | 路线图工程化生命周期检测与周期归档执行器（`--detect` 巡检 / `--cycle` 满10卷周期归档 / `--reindex-keywords [--cycle-target]` 关键词提纯·默认干跑需 `--apply` 落盘 / `--self-test` 10断言自检）。业务实现收敛于 `scripts/py/archive/` 九模块包（constants 治理配置单源 / metadata / links / keywords / attachment / verify / inspect 消费 audit_docs 权威结论 / cycle / `__init__`），`archive_volume.py` 仅剩 CLI 门面 | `archive-volume.sh`、`archive-volume.ps1`、`archive_volume.py`、`archive/`（包） |
 | `install-*` | check/audit | Git 预提交门禁钩子一键装配器（支持 pre-commit CLI 或原生 shell 注入） | `install-hooks.sh`、`install-hooks.ps1` |
+| `sync-*` | check/sync | 文档数字区块与 SDK 契约自动化同步器（基于 `doc_sync_rules.json` 与 `WG-SYNC` 区块自动写回或零漂移门禁） | `sync-docs.sh`、`sync-docs.ps1`、`sync_docs.py`、`audit_doc_sync.py` |
 | `timestamp` | check | 系统时间落戳（施工开始日期六刻度：早上/中午/下午/晚上/半夜/凌晨；`--full` 含时刻） | `timestamp.sh`、`timestamp.ps1` |
 
 **强制规则**：
@@ -78,11 +79,11 @@ PowerShell 使用 `<# ... #>` 标准头注释块并补齐 `Set-StrictMode -Versi
 
 - `bash scripts/sh/test-run.sh` —— 单元测试一键运行（JSON 汇总到 `tests/reports/`）
 - `bash scripts/sh/check-gdscript.sh [--scope 收敛]` —— 全量 .gd 语法/解析门禁（`godot --check-only`）
-- `bash scripts/sh/audit-all.sh` —— 静态审查全家桶（默认执行 `AUDIT_TASKS` 中 24 项静态门禁；配置 / 风格 / 硬编码 / 热路径 / 测试覆盖 / 死配置 / 密钥泄露 / 头注释契约 / 信道审计等）
+- `bash scripts/sh/audit-all.sh` —— 静态审查全家桶（默认执行 `AUDIT_TASKS` 中 <!-- WG-SYNC:BEGIN wg_audit_task_count -->26<!-- WG-SYNC:END wg_audit_task_count --> 项静态门禁；配置 / 风格 / 硬编码 / 热路径 / 测试覆盖 / 死配置 / 密钥泄露 / 头注释契约 / 信道审计 / 文档数值同步等）
 
 ## 五、文档库审查工作流（audit-docs）
 
-面向 `docs/` 全库（<!-- METRICS:BEGIN wg-docs-md-all -->**1113 份 md**<!-- METRICS:END wg-docs-md-all -->，含归档案卷；活跃案卷 <!-- METRICS:BEGIN wg-docs-md-active -->**202 份活跃 md**<!-- METRICS:END wg-docs-md-active -->，实时清单以 `--manifest` 为准）的四域静态审查：**命名**（文件/文件夹/序号族，模式声明在
+面向 `docs/` 全库（<!-- METRICS:BEGIN wg-docs-md-all -->**1114 份 md**<!-- METRICS:END wg-docs-md-all -->，含归档案卷；活跃案卷 <!-- METRICS:BEGIN wg-docs-md-active -->**203 份活跃 md**<!-- METRICS:END wg-docs-md-active -->，实时清单以 `--manifest` 为准）的四域静态审查：**命名**（文件/文件夹/序号族，模式声明在
 `scripts/config/docs_governance_rules.json` 的 `naming_rules`，由 `audit_docs.py --rules` 暴露为单一事实源；覆盖 `后端架构`/`前端架构`/`路线图`/`归档库`/`玩法汇总`/`模板`/`艺术工单需求表`/`audit`/`源码文档` 及 `docs/` 根稳定命名族）、**布局**（H1/围栏/表格列数/表前空行/行尾空白）、
 **链接**（file:/// 绝对路径、死链、锚点失效——含跨文件锚点索引与候选标题提示）、
 **图表**（mermaid 节点标签未引号特殊字符，渲染必败类），以及**短期施工区细则规范**（PHASE-TITLE-FORMAT 标题格式、PHASE-STAGE-STD 四段式核心结构、PHASE-CODE-SANITY 代码块健康度）。
@@ -106,10 +107,17 @@ bash scripts/sh/audit-docs.sh --self-test     # 引擎夹具自测（临时目�
 安装 `npm install --prefix scripts/js`（`node_modules/` 按上层 .gitignore 不入库）；
 `check-mermaid.sh` 在 node/依赖缺失时跳过（提示级），因此不阻断 CI。
 
+**固定位置文档数字自动化同步（`sync-docs` + `audit_doc_sync.py`）**：针对 `README.md`、`scripts/README.md` 与 `docs/源码文档/**` 中的目录文件数、配置表数、注册测试套件数与门禁任务数等固定位置数字，统一使用 `WG-SYNC:BEGIN <id>` / `WG-SYNC:END <id>` 标记并在 `scripts/config/doc_sync_rules.json` 声明真源算法；改动源码目录或新增测试/配置后执行以下任一命令即可自动刷新，且 `doc_sync` 任务已挂入 `audit-all` 防止人工遗漏：
+
+```bash
+pwsh scripts/ps1/sync-docs.ps1 -Apply   # 自动写回最新权威计数（等价 bash scripts/sh/sync-docs.sh --apply）
+pwsh scripts/ps1/sync-docs.ps1 -Check   # 只读零漂移检查（audit-all 通过 audit_doc_sync.py 自动触发）
+```
+
 **基线棘轮**：基线按（规则 × 文件）计数记录已接受存量；门禁只阻断新增违规，实现
 「存量只许消化、不许增长」的增量约束。**Agent 行为契约**（改前/改中/改后 SOP 与禁止行为）
 见 `docs/README.md`；性能上引擎单趟装载 + 单趟审查（fix 模式跳过冗余预检），
-全库 <!-- METRICS:BEGIN wg-docs-md-all -->**1113 份 md**<!-- METRICS:END wg-docs-md-all -->亚秒级完成，`--time` 可复核。
+全库 <!-- METRICS:BEGIN wg-docs-md-all -->**1114 份 md**<!-- METRICS:END wg-docs-md-all -->亚秒级完成，`--time` 可复核。
 
 修复域仅限六类（mermaid 引号包裹 / file:/// 转相对链接 / 行尾空白 / `<br>` 统一 / 标题空格 / 表前空行）；
 改名、死链重定向、锚点改写等需内容决策的发现**只报不修**，由 Agent 依据 JSON 的
@@ -137,5 +145,5 @@ bash scripts/sh/audit-docs.sh --self-test     # 引擎夹具自测（临时目�
 
 `test-run.*`、`check-env.*`、`check-gdscript.*`、`check-mermaid.*`、`package-webgames.*` 等**有意不并入
 audit-all**：它们或存在「编译 → 测试 → 门禁」的顺序依赖，或属打包/前置校验用途。`audit-all` 的 audit 组
-仅承载 24 项**无顺序依赖的静态门禁**（bench/archive 亦须显式 `--group` 触发），以保并行调度语义不被破坏；
+仅承载 <!-- WG-SYNC:BEGIN wg_audit_task_count -->26<!-- WG-SYNC:END wg_audit_task_count --> 项**无顺序依赖的静态门禁**（bench/archive 亦须显式 `--group` 触发），以保并行调度语义不被破坏；
 CI 编排需要时请显式按序调用各脚本，勿将 check/test 直接并入 audit 组。

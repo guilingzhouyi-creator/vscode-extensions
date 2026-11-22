@@ -49,7 +49,7 @@ GETTER_RE = re.compile(
 )
 TABLE_CONST_RE = re.compile(r"\bGameConfigTables\.([A-Z0-9_]+)\b")
 TABLES_CONTRACT_PATH = ROOT / "backend" / "contracts" / "constants" / "game_config_tables.gd"
-MSG_RE = re.compile(r'GameConfig\.msg\(\s*"([a-z0-9_]+)"')
+MSG_RE = re.compile(r'GameConfig\.msg(?:_fmt)?\(\s*"([a-z0-9_]+)"')
 NARRATIVE_RE = re.compile(
     r'(?:render_narrative|emit_narrative_by_key)\(\s*"([a-z0-9_]+)/'
 )
