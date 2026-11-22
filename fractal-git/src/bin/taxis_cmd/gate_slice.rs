@@ -202,30 +202,18 @@ fn load_head_tree(view: &RepoView) -> Result<(Option<Oid>, BTreeMap<String, Tree
     Ok((Some(oid), tree))
 }
 
-/// Loads stage-0 entries from `.git/index` or falls back to the native container index section.
+/// Loads stage-0 entries from the native container `INDX` section.
 fn load_active_index_map(git_dir: &Path) -> Result<BTreeMap<String, (Oid, FileMode)>, String> {
     let mut index_map = BTreeMap::new();
-    let index_file = git_dir.join("index");
-    if index_file.exists() {
-        let git_index = fg_index::GitIndex::load(&index_file)
-            .map_err(|err| format!("failed to load git index '{}': {err}", index_file.display()))?;
-        for entry in git_index.entries() {
-            if entry.stage == IndexStage::Normal {
-                insert_index_entry(&mut index_map, &entry.path, entry.oid, entry.mode);
-            }
-        }
-        return Ok(index_map);
-    }
-
     let container_path = fg_native::container_path(git_dir);
     if container_path.exists() {
-        let doc = RepoDocument::load(&container_path).map_err(|err| {
+        let indx = RepoDocument::load_indx_section(&container_path).map_err(|err| {
             format!(
-                "failed to load native container '{}': {err}",
+                "failed to load native container index '{}': {err}",
                 container_path.display()
             )
         })?;
-        for entry in doc.indx.entries() {
+        for entry in indx.entries() {
             if entry.stage == IndexStage::Normal {
                 insert_index_entry(&mut index_map, &entry.path, entry.oid, entry.mode);
             }

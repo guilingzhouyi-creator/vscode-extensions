@@ -25,7 +25,7 @@ use fg_algorithms::merge::{ConflictEntry, TextThreeWayMerge};
 use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{ConflictPresentationMode, FileMode, IndexStage, Oid};
 use fg_core::traits::OdbStore;
-use fg_index::{GitIndex, IndexEntry};
+use fg_index::IndexEntry;
 use fg_storage::LooseOdb;
 use fg_topology::conflict_tree::ConflictTreeManager;
 use fractal_git::constants::cli::CliTag;
@@ -63,7 +63,7 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
         .unwrap_or_default();
 
     let mut stale_candidates = BTreeMap::new();
-    if let Ok(current_index) = GitIndex::load(view.git_dir().join("index")) {
+    if let Ok(Some(current_index)) = view.index() {
         for entry in current_index.entries() {
             stale_candidates
                 .entry(entry.path.clone())

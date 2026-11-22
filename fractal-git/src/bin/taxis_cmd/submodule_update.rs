@@ -23,7 +23,6 @@ use std::path::{Path, PathBuf};
 use fg_core::models::{FileMode, Oid, SubmoduleEntry};
 use fg_index::config::{ConfigKey, ConfigWriteMode};
 use fg_index::submodules::GitModules;
-use fg_index::GitIndex;
 use fg_topology::submodule::SubmoduleController;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskRefStore;
@@ -209,9 +208,9 @@ fn register_single_submodule_config(
     }
 }
 
-/// Collects Stage-0 Gitlink entries from `.git/index` in addition to `HEAD`.
+/// Collects Stage-0 Gitlink entries from `repo.txc` `INDX` in addition to `HEAD`.
 fn collect_index_gitlinks(view: &RepoView, gitlinks: &mut BTreeMap<String, (FileMode, Oid)>) {
-    let Ok(index) = GitIndex::load(view.git_dir().join("index")) else {
+    let Ok(Some(index)) = view.index() else {
         return;
     };
     for entry in index.entries() {
@@ -306,7 +305,7 @@ fn update_single_submodule(
     };
 
     let sub_git_dir = SubmoduleController::resolve_submodule_git_dir(&sub_work_root)
-        .unwrap_or_else(|| sub_work_root.join(".git"));
+        .unwrap_or_else(|| sub_work_root.join(".taxis"));
     ensure_submodule_git_scaffold(&sub_work_root, &sub_git_dir, effective_url);
     if let Err(io_err) = super::remote_sync::copy_object_store_contents(
         &src_git_dir.join("objects"),
@@ -349,29 +348,26 @@ fn update_single_submodule(
     target_oid
 }
 
-/// Initializes a bare `.git` directory scaffold inside the submodule worktree if absent.
+/// Initializes a Taxis-native `.taxis` container inside the submodule worktree if absent.
 fn ensure_submodule_git_scaffold(sub_work_root: &Path, sub_git_dir: &Path, url: &str) {
     if let Err(err) = fs::create_dir_all(sub_work_root) {
         fail_io("create submodule directory", err);
     }
-    for subdir in ["objects/pack", "objects/info", "refs/heads", "refs/tags"] {
-        if let Err(err) = fs::create_dir_all(sub_git_dir.join(subdir)) {
-            fail_io("initialize submodule .git", err);
+    if !fg_native::container_path(sub_git_dir).is_file() {
+        let layout = fg_native::RepoLayout::release(sub_work_root, sub_git_dir);
+        if let Err(err) = layout.initialize() {
+            fail_fatal(format!(
+                "initialize native submodule repository '{}': {err}",
+                sub_work_root.display()
+            ));
         }
     }
-    let head_path = sub_git_dir.join("HEAD");
-    if !head_path.is_file() {
-        if let Err(err) = fs::write(&head_path, "ref: refs/heads/main\n") {
-            fail_io("initialize submodule HEAD", err);
+    for subdir in ["objects/pack", "objects/info"] {
+        if let Err(err) = fs::create_dir_all(sub_git_dir.join(subdir)) {
+            fail_io("initialize submodule object store", err);
         }
     }
     let config_path = sub_git_dir.join("config");
-    if !config_path.is_file() {
-        let base_cfg = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n";
-        if let Err(err) = fs::write(&config_path, base_cfg) {
-            fail_io("write submodule config", err);
-        }
-    }
     if let Ok(origin_key) = ConfigKey::new("remote", Some("origin"), "url") {
         let _ = set_value(&config_path, &origin_key, url, ConfigWriteMode::Replace);
     }

@@ -504,10 +504,10 @@ fn collect_workspace_plans(
     created_parents: &mut std::collections::HashSet<PathBuf>,
 ) -> Vec<(PathBuf, PathBuf, bool)> {
     let mut selected: Vec<(String, bool)> = Vec::new();
-    let index_file = git_dir.join("index");
-    let loaded_git_index = if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
+    let container_path = fg_native::container_path(git_dir);
+    if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
         let mut last_path: Option<&str> = None;
-        for entry in git_index.entries() {
+        for entry in indx.entries() {
             if last_path == Some(entry.path.as_str()) {
                 continue;
             }
@@ -515,21 +515,6 @@ fn collect_workspace_plans(
             let (include, in_scope) = should_materialize_path(projection, mode, &entry.path);
             if include {
                 selected.push((entry.path.clone(), in_scope));
-            }
-        }
-        true
-    } else {
-        false
-    };
-
-    if !loaded_git_index {
-        let container_path = fg_native::container_path(git_dir);
-        if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
-            for entry in indx.entries() {
-                let (include, in_scope) = should_materialize_path(projection, mode, &entry.path);
-                if include {
-                    selected.push((entry.path.clone(), in_scope));
-                }
             }
         }
     }

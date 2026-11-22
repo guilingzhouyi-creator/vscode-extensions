@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FileMode, IndexStage};
-use fg_index::{write_dirc_v2, IndexEntry};
+use fg_index::IndexEntry;
 use fg_storage::LooseOdb;
 use fractal_git::OdbStore;
 
@@ -223,9 +223,8 @@ pub fn execute_apply(
 
     if (opts.cached || opts.index) && !opts.check_only {
         staged_entries.sort_by(|a, b| a.path.cmp(&b.path));
-        let index_file = view.git_dir().join("index");
-        write_dirc_v2(&index_file, &staged_entries)
-            .map_err(|e| format!("failed updating index file: {e}"))?;
+        super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
+            .map_err(|e| format!("failed updating index: {e}"))?;
     }
 
     Ok(())

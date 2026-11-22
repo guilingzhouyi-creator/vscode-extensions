@@ -294,10 +294,9 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
     .unwrap_or_else(|isolate_error| fail_io("isolate file mutation", isolate_error));
 
     // Revert/clean contaminated workspace file
-    let index_file = ctx.git_dir.join("index");
     let mut reverted_from_index = false;
-    if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
-        if let Some(entry) = git_index.entries().iter().find(|e| e.path == *rel_path) {
+    if let Ok(Some(staged_index)) = super::native_index::StagingIndex::load(&ctx.git_dir) {
+        if let Some(entry) = staged_index.entries().iter().find(|e| e.path == *rel_path) {
             let dummy_ctx = CliContext {
                 git_dir: ctx.git_dir.clone(),
                 json_mode: false,

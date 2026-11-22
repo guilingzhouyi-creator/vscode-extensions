@@ -24,13 +24,15 @@ use std::path::{Path, PathBuf};
 
 use fg_core::models::Oid;
 use fg_core::traits::RefStore;
-use fg_index::config::{set_value, ConfigKey, ConfigWriteMode};
+use fg_index::config::{ConfigKey, ConfigWriteMode};
+use fg_native::RepoLayout;
 use fg_storage::in_place::{BundleConsumeOptions, InPlaceBundleConsumer};
 use fg_storage::{clone_file_cow, LooseOdb, OdbRouter};
 use fractal_git::DiskRefStore;
 
 use super::checkout::{materialize_files, update_dirc_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
+use super::config::set_repo_value as set_value;
 use super::repo_view::RepoView;
 use super::tree_view::flatten_commit_tree;
 
@@ -233,30 +235,34 @@ fn resolve_local_source_path(source: &str) -> Option<PathBuf> {
     Some(candidate.canonicalize().unwrap_or(candidate))
 }
 
-/// Creates the target `.git` (or bare root) directory scaffold.
+/// Creates the target Taxis-native `.taxis` (or bare root) container directory.
 fn initialize_clone_git_dir(destination: &Path, bare: bool) -> PathBuf {
-    let git_dir = if bare {
-        destination.to_path_buf()
+    let layout = if bare {
+        RepoLayout::release(destination, destination)
     } else {
-        destination.join(".git")
+        RepoLayout::dev(destination)
     };
-    for subdir in [
-        "objects/pack",
-        "objects/info",
-        "refs/heads",
-        "refs/tags",
-        "refs/remotes",
-    ] {
+    let created = match layout.initialize() {
+        Ok(initialized) => initialized,
+        Err(err) => fail_fatal(format!(
+            "initialize native clone repository '{}': {err}",
+            destination.display()
+        )),
+    };
+    let git_dir = created.repo_dir;
+    for subdir in ["objects/pack", "objects/info"] {
         if let Err(err) = fs::create_dir_all(git_dir.join(subdir)) {
-            fail_io("initialize clone directory", err);
+            fail_io("initialize clone object directories", err);
         }
     }
-    let config_body = format!(
-        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = {bare}\n\tlogallrefupdates = {}\n",
-        !bare
-    );
-    if let Err(err) = fs::write(git_dir.join("config"), config_body) {
-        fail_io("write clone config", err);
+    let config_path = git_dir.join("config");
+    if let Ok(bare_key) = ConfigKey::new("core", None, "bare") {
+        let _ = set_value(
+            &config_path,
+            &bare_key,
+            if bare { "true" } else { "false" },
+            ConfigWriteMode::Replace,
+        );
     }
     git_dir
 }
@@ -434,11 +440,9 @@ fn write_origin_head_symref(
     if bare || head_oid.is_none() {
         return;
     }
-    let remote_head_dir = dest_git_dir.join("refs/remotes").join(origin_name);
-    let _ = fs::create_dir_all(&remote_head_dir);
-    let remote_head_file = remote_head_dir.join("HEAD");
-    let content = format!("ref: refs/remotes/{origin_name}/{default_branch}\n");
-    let _ = fs::write(remote_head_file, content);
+    let symref = format!("refs/remotes/{origin_name}/HEAD");
+    let target = format!("refs/remotes/{origin_name}/{default_branch}");
+    let _ = DiskRefStore::new(dest_git_dir).write_symbolic_ref(&symref, &target);
 }
 
 /// Copies packfiles via CoW (`clone_file_cow`) and writes any unpacked objects via `OdbRouter`.

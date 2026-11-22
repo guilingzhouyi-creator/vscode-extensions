@@ -22,7 +22,7 @@ use std::io::{self, Read};
 
 use fg_core::models::{FileMode, IndexStage, ObjectKind, Oid};
 use fg_core::traits::OdbStore;
-use fg_index::{write_dirc_v2, IndexEntry};
+use fg_index::IndexEntry;
 use fg_object::tag::GitTag;
 use fg_object::tree::{GitTree, GitTreeEntry};
 use fractal_git::LooseOdb;
@@ -163,8 +163,8 @@ pub fn handle_read_tree(ctx: &CliContext) {
     }
 
     staged_entries.sort_by(|a, b| a.path.cmp(&b.path));
-    let index_path = view.git_dir().join("index");
-    if let Err(err) = write_dirc_v2(&index_path, &staged_entries) {
+    if let Err(err) = super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
+    {
         fail_fatal(format!("failed updating index: {err}"));
     }
 }

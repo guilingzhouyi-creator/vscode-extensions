@@ -28,7 +28,7 @@ use fg_core::models::{
 };
 use fg_core::traits::{OdbStore, RefStore};
 use fg_gate::{BranchGovernanceFloor, BranchGuard, CommitMessageGuard, PolicyFloor};
-use fg_index::{GitIndex, InMemoryIndexTree};
+use fg_index::InMemoryIndexTree;
 use fg_native::sections::indx::IndexEntry as NativeIndexEntry;
 use fg_native::sections::refs::RefRecord;
 use fg_native::RepoDocument;
@@ -48,7 +48,6 @@ struct DaemonHotCore {
     index_tree: InMemoryIndexTree,
     cache_generation: u64,
     request_count: AtomicU64,
-    index_mtime: Option<SystemTime>,
     container_mtime: Option<SystemTime>,
     pack_sig: (Option<SystemTime>, Option<SystemTime>, usize),
     odb_router: Option<Arc<OdbRouter>>,
@@ -61,11 +60,10 @@ pub struct DaemonHotSession {
 }
 
 impl DaemonHotSession {
-    /// Warms a new resident session from `.taxis/repo.txc`, `.git/index`, and `objects/pack`.
+    /// Warms a new resident session from `.taxis/repo.txc` and `objects/pack`.
     #[must_use]
     pub fn open(git_dir: &Path) -> Self {
-        let (container_doc, index_tree, index_mtime, container_mtime) =
-            load_session_from_disk(git_dir, false, false);
+        let (container_doc, index_tree, container_mtime) = load_session_from_disk(git_dir);
         Self {
             core: Arc::new(RwLock::new(DaemonHotCore {
                 git_dir: git_dir.to_path_buf(),
@@ -73,7 +71,6 @@ impl DaemonHotSession {
                 index_tree,
                 cache_generation: 1,
                 request_count: AtomicU64::new(0),
-                index_mtime,
                 container_mtime,
                 pack_sig: compute_pack_dir_signature(git_dir),
                 odb_router: OdbRouter::open(git_dir.join("objects")).ok().map(Arc::new),
@@ -81,10 +78,10 @@ impl DaemonHotSession {
         }
     }
 
-    /// Reloads `.git/index`, `.taxis/repo.txc`, and `objects/pack` if disk signatures changed.
+    /// Reloads `.taxis/repo.txc` and `objects/pack` if disk signatures changed.
     pub(crate) fn refresh_from_disk_if_stale(&self) -> bool {
         let stale = self.core.read().ok().map(|g| g.staleness_flags());
-        matches!(stale, Some((true, _, _) | (_, true, _) | (_, _, true)))
+        matches!(stale, Some((true, _) | (_, true)))
             && self
                 .core
                 .write()
@@ -271,31 +268,26 @@ impl DaemonHotCore {
         }
     }
 
-    fn staleness_flags(&self) -> (bool, bool, bool) {
+    fn staleness_flags(&self) -> (bool, bool) {
         (
-            path_mtime(&self.git_dir.join("index")) != self.index_mtime,
             path_mtime(&fg_native::container_path(&self.git_dir)) != self.container_mtime,
             self.pack_sig != compute_pack_dir_signature(&self.git_dir),
         )
     }
 
     fn apply_disk_refresh(&mut self) -> bool {
-        let (idx_changed, txc_changed, pack_changed) = self.staleness_flags();
+        let (txc_changed, pack_changed) = self.staleness_flags();
         if pack_changed {
             self.pack_sig = compute_pack_dir_signature(&self.git_dir);
             self.odb_router = OdbRouter::open(self.git_dir.join("objects"))
                 .ok()
                 .map(Arc::new);
         }
-        if !idx_changed && !txc_changed {
+        if !txc_changed {
             return false;
         }
-        (
-            self.container_doc,
-            self.index_tree,
-            self.index_mtime,
-            self.container_mtime,
-        ) = load_session_from_disk(&self.git_dir, idx_changed, txc_changed);
+        (self.container_doc, self.index_tree, self.container_mtime) =
+            load_session_from_disk(&self.git_dir);
         self.cache_generation += 1;
         true
     }
@@ -348,44 +340,13 @@ fn path_mtime(path: &Path) -> Option<SystemTime> {
 
 fn load_session_from_disk(
     git_dir: &Path,
-    idx_changed: bool,
-    txc_changed: bool,
-) -> (
-    Option<RepoDocument>,
-    InMemoryIndexTree,
-    Option<SystemTime>,
-    Option<SystemTime>,
-) {
-    let idx_path = git_dir.join("index");
+) -> (Option<RepoDocument>, InMemoryIndexTree, Option<SystemTime>) {
     let txc_path = fg_native::container_path(git_dir);
-    let idx_mtime = path_mtime(&idx_path);
     let txc_mtime = path_mtime(&txc_path);
     let container_doc = RepoDocument::load(&txc_path).ok();
     let mut index_tree = InMemoryIndexTree::new();
-
-    let prefer_git_index = (idx_changed && !txc_changed)
-        || match (idx_mtime, txc_mtime) {
-            (Some(idx_ts), Some(txc_ts)) => idx_ts > txc_ts,
-            _ => false,
-        };
-
-    if prefer_git_index {
-        apply_container_entries(container_doc.as_ref(), &mut index_tree);
-        apply_git_index_entries(&idx_path, &mut index_tree);
-    } else {
-        apply_git_index_entries(&idx_path, &mut index_tree);
-        apply_container_entries(container_doc.as_ref(), &mut index_tree);
-    }
-
-    (container_doc, index_tree, idx_mtime, txc_mtime)
-}
-
-fn apply_git_index_entries(idx_path: &Path, index_tree: &mut InMemoryIndexTree) {
-    if let Ok(git_idx) = GitIndex::load(idx_path) {
-        for entry in git_idx.entries() {
-            let _ = index_tree.stage_oid(&entry.path, entry.mode, entry.oid);
-        }
-    }
+    apply_container_entries(container_doc.as_ref(), &mut index_tree);
+    (container_doc, index_tree, txc_mtime)
 }
 
 fn apply_container_entries(doc_opt: Option<&RepoDocument>, index_tree: &mut InMemoryIndexTree) {
@@ -523,53 +484,40 @@ pub(crate) fn finalize_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fg_index::{write_dirc_v2, IndexEntry, IndexStage};
+    use fg_native::{LayoutMode, RepoLayout};
     use std::time::Duration;
 
-    fn dummy_entry(path: &str, oid: Oid, size: u32, mtime_seconds: u32) -> IndexEntry {
-        IndexEntry {
-            path: String::from(path),
-            mode: FileMode::RegularFile,
-            oid,
-            stage: IndexStage::Normal,
-            size,
-            mtime_seconds,
-            mtime_nanos: 0,
-            assume_valid: false,
-            skip_worktree: false,
-            intent_to_add: false,
-        }
-    }
-
     #[test]
-    fn refresh_from_disk_if_stale_picks_up_external_git_index_write() {
+    fn refresh_from_disk_if_stale_picks_up_external_container_index_write() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let git_dir = dir.path().join(".git");
-        std::fs::create_dir_all(&git_dir).expect("mkdir .git");
-        let idx_path = git_dir.join("index");
+        let layout = RepoLayout::dev(dir.path());
+        layout.initialize().expect("init native repo");
+        let taxis_dir = layout.repo_dir().to_path_buf();
+        let txc_path = fg_native::container_path(&taxis_dir);
 
         let blob_a = Oid::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").expect("oid a");
         let blob_b = Oid::from_hex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").expect("oid b");
-        write_dirc_v2(&idx_path, &[dummy_entry("src/a.rs", blob_a, 12, 1)]).expect("save idx 1");
+        RepoDocument::update_indx_atomic(&txc_path, |indx| {
+            indx.upsert(NativeIndexEntry::new("src/a.rs", FileMode::RegularFile, blob_a))
+        })
+        .expect("save indx 1");
 
-        let session = DaemonHotSession::open(&git_dir);
+        let session = DaemonHotSession::open(&taxis_dir);
         assert_eq!(session.entry_count(), 1);
         assert!(!session.refresh_from_disk_if_stale());
 
         std::thread::sleep(Duration::from_millis(25));
-        write_dirc_v2(
-            &idx_path,
-            &[
-                dummy_entry("src/a.rs", blob_a, 12, 1),
-                dummy_entry("src/b.rs", blob_b, 20, 2),
-            ],
-        )
-        .expect("save idx 2");
+        RepoDocument::update_indx_atomic(&txc_path, |indx| {
+            indx.upsert(NativeIndexEntry::new("src/b.rs", FileMode::RegularFile, blob_b))
+        })
+        .expect("save indx 2");
 
         assert!(session.refresh_from_disk_if_stale());
         assert_eq!(session.entry_count(), 2);
         let core = session.core.read().expect("read");
         assert!(core.index_tree.entries().contains_key("src/b.rs"));
+        assert!(!taxis_dir.join("index").exists());
+        let _ = LayoutMode::Dev;
     }
 
     #[test]

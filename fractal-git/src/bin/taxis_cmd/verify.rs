@@ -201,9 +201,8 @@ fn collect_verify_targets(ctx: &CliContext, work_root: &Path) -> Vec<String> {
         return explicit.into_iter().map(str::to_string).collect();
     }
     let mut staged = Vec::new();
-    let index_file = ctx.git_dir.join("index");
-    if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
-        for entry in git_index.entries() {
+    if let Ok(Some(staged_index)) = super::native_index::StagingIndex::load(&ctx.git_dir) {
+        for entry in staged_index.entries() {
             if work_root.join(&entry.path).is_file() {
                 staged.push(entry.path.clone());
             }

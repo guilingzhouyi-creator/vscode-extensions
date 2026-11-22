@@ -174,21 +174,22 @@ fn gate_slice_fails_closed_on_unreadable_repo_or_corrupt_index() {
     let corrupt_root =
         std::env::temp_dir().join(format!("taxis_gate_slice_corrupt_{}", std::process::id()));
     let _ = fs::remove_dir_all(&corrupt_root);
-    let git_dir = corrupt_root.join(".git");
-    fs::create_dir_all(git_dir.join("objects")).unwrap();
-    fs::create_dir_all(git_dir.join("refs")).unwrap();
-    fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::write(git_dir.join("index"), b"NOT_A_VALID_DIRC_INDEX").unwrap();
+    let taxis_dir = corrupt_root.join(".taxis");
+    fs::create_dir_all(taxis_dir.join("objects")).unwrap();
+    fs::write(fg_native::container_path(&taxis_dir), b"NOT_A_VALID_TAXC").unwrap();
 
     let ctx_corrupt = CliContext {
-        git_dir: git_dir.clone(),
+        git_dir: taxis_dir,
         json_mode: true,
         args: Vec::new(),
     };
     let corrupt_err = evaluate_slice_from_context(&ctx_corrupt)
         .err()
-        .expect("corrupt index must fail closed");
-    assert!(corrupt_err.contains("failed to load git index"));
+        .expect("corrupt container must fail closed");
+    assert!(
+        corrupt_err.contains("failed to") || corrupt_err.contains("corrupt"),
+        "expected fail-closed container error, got: {corrupt_err}"
+    );
 
     let _ = fs::remove_dir_all(&corrupt_root);
 }

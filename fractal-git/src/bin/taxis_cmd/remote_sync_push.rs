@@ -132,7 +132,7 @@ fn append_single_refspec_updates(
     updates: &mut Vec<(String, Oid, bool)>,
 ) {
     if let Some((src, dst)) = spec.split_once(':') {
-        let src_oid = resolve_push_source(view, src, head_oid);
+        let src_oid = resolve_push_source(view, effective_ref, src, head_oid);
         let dst_ref = normalize_dest_ref(dst);
         updates.push((dst_ref.clone(), src_oid, force));
         if let Some(branch) = dst_ref.strip_prefix("refs/heads/") {
@@ -144,7 +144,7 @@ fn append_single_refspec_updates(
         return;
     }
 
-    let src_oid = resolve_push_source(view, spec, head_oid);
+    let src_oid = resolve_push_source(view, effective_ref, spec, head_oid);
     let branch = spec
         .strip_prefix("refs/heads/")
         .unwrap_or_else(|| extract_branch_short_name(spec));
@@ -156,8 +156,12 @@ fn append_single_refspec_updates(
     }
 }
 
-fn resolve_push_source(view: &RepoView, src: &str, fallback_head: Oid) -> Oid {
+fn resolve_push_source(view: &RepoView, effective_ref: &str, src: &str, fallback_head: Oid) -> Oid {
     if src.is_empty() || src == "HEAD" || src == "@" {
+        return fallback_head;
+    }
+    let short_src = src.strip_prefix("refs/heads/").unwrap_or(src);
+    if short_src == extract_branch_short_name(effective_ref) {
         return fallback_head;
     }
     if let Ok(oid) = view.resolve(src) {
