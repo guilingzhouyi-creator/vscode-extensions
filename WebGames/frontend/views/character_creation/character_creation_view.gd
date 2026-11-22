@@ -2,7 +2,8 @@
 # 模块归属: 前端表现层 (Frontend · 权威角色创建与命途轮盘界面)
 # 文件路径: res://frontend/views/character_creation/character_creation_view.gd
 # 架构定位: BaseScreen Screen Controller
-# 依赖与触发: 上游: NavManager, WorldGatewayView | 下游: ServiceLocator(ICharacterService/IWorldService), UIIntermediary
+# 依赖与触发: 上游: NavManager, WorldGatewayView | 下游: ServiceLocator(ICharacterService/IWorldService),
+# UIIntermediary
 # 职责说明: 承载从世界网关分流进入的权威角色创建界面，获取创角快照、支持命途轮盘预览重骰、
 #           完成权威创角与进入世界握手并按 prologue_required 分流至序章或主界面。
 # 退出语义与设计依据: 表现层零业务计算与域边界隔离契约；支持经 NavManager.pop_screen 无损退回世界网关

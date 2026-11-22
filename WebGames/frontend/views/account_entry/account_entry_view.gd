@@ -14,6 +14,8 @@ extends BaseScreen
 
 const TabsClass = preload("res://frontend/views/account_entry/account_entry_tabs.gd")
 const BackendHelper = preload("res://frontend/views/account_entry/account_entry_backend_helper.gd")
+const KConfirmDialogClass = preload("res://frontend/presentation/modals/k_confirm_dialog.gd")
+const KTextViewerModalClass = preload("res://frontend/presentation/modals/k_text_viewer_modal.gd")
 
 var _tabs: AccountEntryTabs = null
 func _get_tabs() -> AccountEntryTabs:
@@ -310,6 +312,27 @@ func _on_login_forgot_pressed() -> void:
     UIIntermediary.resolve(login_error_label, "ui.fe01.login.forgot_placeholder")
     login_error_label.modulate = DesignTokens.COLOR_WARNING_DEFAULT
     NavManager.get_instance().show_toast(UIIntermediary.text("ui.fe01.login.forgot_placeholder"), NavTypes.ToastLevel.INFO)
+    if ModalManager.get_instance().has_bound_layer():
+        var dialog_modal := KConfirmDialogClass.new()
+        dialog_modal.apply_snapshot({
+            "title_key": "ui.fe01.login.forgot_btn",
+            "message_key": "ui.fe01.login.forgot_placeholder"
+        })
+        ModalManager.get_instance().open_modal(dialog_modal, true)
+
+## 打开用户服务条款只读文本模态框
+func open_eula_modal() -> void:
+    if ModalManager.get_instance().has_bound_layer():
+        var viewer_modal := KTextViewerModalClass.new()
+        viewer_modal.apply_snapshot({
+            "title_key": "ui.fe01.register.eula_title",
+            "body_key": "ui.fe01.register.eula_body"
+        })
+        ModalManager.get_instance().open_modal(viewer_modal, true)
+
+## 跳转至账号首页总览页面
+func open_account_home() -> void:
+    _push_screen_if_mounted("account_home", {"account_id": current_account_id, "token": current_session_token})
 
 func _on_register_submit_pressed() -> void:
     var username: String = register_username_edit.text

@@ -28,6 +28,8 @@ const ATTR_LABEL_KEYS := ["ui.fe03.attr.str", "ui.fe03.attr.agi", "ui.fe03.attr.
 const EQUIP_SLOT_KEYS := ["MAIN_HAND", "OFF_HAND", "HEAD", "CHEST", "LEGS", "FEET", "NECK", "RING_L", "RING_R"]
 ## 装备九大槽位 i18n key
 const EQUIP_SLOT_NAME_KEYS := ["ui.fe03.equip.slot.main_hand", "ui.fe03.equip.slot.off_hand", "ui.fe03.equip.slot.head", "ui.fe03.equip.slot.chest", "ui.fe03.equip.slot.legs", "ui.fe03.equip.slot.feet", "ui.fe03.equip.slot.neck", "ui.fe03.equip.slot.ring_l", "ui.fe03.equip.slot.ring_r"]
+## 基础百分比与状态槽上限默认值
+const DEFAULT_STAT_FULL_VALUE: float = 100.0
 
 # ==============================================================================
 # 枚举
@@ -160,12 +162,12 @@ var unallocated_points_preview: int = 5
 var potential_mode: PotentialMode = PotentialMode.DIRECTED
 
 # 三大生理指标（ATTRIBUTES Tab）
-var hp_current: float = 100.0
-var hp_max: float = 100.0
+var hp_current: float = DEFAULT_STAT_FULL_VALUE
+var hp_max: float = DEFAULT_STAT_FULL_VALUE
 var mp_current: float = 50.0
 var mp_max: float = 50.0
 var stamina_current: float = 80.0
-var stamina_max: float = 100.0
+var stamina_max: float = DEFAULT_STAT_FULL_VALUE
 
 # 生命体质指标（VITALITY Tab）
 var vitality_sf: float = 0.72
@@ -182,7 +184,7 @@ var inventory_items: Array = []
 var inventory_count: int = 0
 var inventory_max: int = 30
 var inventory_weight: float = 0.0
-var inventory_weight_max: float = 100.0
+var inventory_weight_max: float = DEFAULT_STAT_FULL_VALUE
 var inventory_current_filter: InventoryFilter = InventoryFilter.ALL
 
 # 称号数据（TITLES Tab）
@@ -252,8 +254,8 @@ func _load_character_snapshot() -> void:
 	unallocated_points_preview = 0
 	vitality_sf = 1.0
 	vitality_msf = 1.0
-	vitality_hunger = 100.0
-	vitality_energy = 100.0
+	vitality_hunger = DEFAULT_STAT_FULL_VALUE
+	vitality_energy = DEFAULT_STAT_FULL_VALUE
 	var character_snapshot := ServiceLocator.get_instance().snapshot_data().load_snapshot("character")
 	if not character_snapshot.is_empty():
 		apply_snapshot(character_snapshot)
