@@ -195,7 +195,7 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 | DoD 验收 | `bash scripts/sh/test-run.sh` | 全域测试套件 |
 | 架构护栏 | `bash scripts/sh/audit-arch.sh` | TC-ARCH-01~06：目录 / 配置表 / 测试注册 / 确定性 / 文档计数 / 键级漂移 |
 | 配置审查 | `python3 scripts/py/audit_config.py --strict` | JSON 可解析 / 键命名 / 必需表齐全 / 格式一致性（无 BOM · LF · 2 空格规范序列化） |
-| 全量审查聚合 | `bash scripts/sh/audit-all.sh` | 24 项静态门禁（配置 / 高级规范治理 / 简化防过度 / 硬编码 / 热点与堆分配 / 覆盖 / 死配置 / 密钥 / 上下界 / 物品三元组 / 文案 / 魔法维度 / 事件概率 / CDC / 头注释契约 / 信道审计 / 架构护栏 / 收口 / auto-refactor 十维静态度量 / 脚本对抗自检等）+ 文档四域基线棘轮门禁（`audit-docs.sh --baseline`，仅阻断新增违规；Agent 操作契约见 `docs/README.md`；bench/archive 须显式 `--group` 触发） |
+| 全量审查聚合 | `bash scripts/sh/audit-all.sh` | <!-- WG-SYNC:BEGIN wg_audit_task_count -->26<!-- WG-SYNC:END wg_audit_task_count --> 项默认静态门禁（配置 / 高级规范治理 / 简化防过度 / 硬编码 / 热点与堆分配 / 覆盖 / 死配置 / 密钥 / 上下界 / 物品三元组 / 文案 / 魔法维度 / 事件概率 / CDC / 头注释契约 / 信道审计 / 架构护栏 / 收口 / 文档数值防漂移 / auto-refactor 十维静态度量 / 脚本对抗自检等）+ 文档四域基线棘轮门禁（`audit-docs.sh --baseline`，仅阻断新增违规；Agent 操作契约见 `docs/README.md`；bench/archive 须显式 `--group` 触发） |
 
 后四条均套了**失败重试一次**，用于吸收读取撞上他人写入窗口的瞬时假红；
 真实问题会连续两次失败，仍然红。
@@ -212,11 +212,11 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 | 指标 | 数值 |
 |---|---|
 | backend .gd / 行数 | 463 / 56,958 行（全域 `.gd` 822 / 120,074 行；实时以审查扫描为准） |
-| 领域数 | 47 |
-| 测试项 | 1112（CLI 与 UI 共用同一注册表，<!-- METRICS:BEGIN wg-test-suite-count -->**153 套**<!-- METRICS:END wg-test-suite-count -->注册测试套件 / 覆盖 47 领域；实时以 `tests/reports/test_latest.json` 为准） |
-| 配置表 | 128（动态扫描 `config/**/*.json`，`audit_config.py` 口径） |
+| 领域数 | <!-- WG-SYNC:BEGIN wg_domains_biz -->47<!-- WG-SYNC:END wg_domains_biz --> |
+| 测试项 | 1130（CLI 与 UI 共用同一注册表，<!-- METRICS:BEGIN wg-test-suite-count -->**153 套**<!-- METRICS:END wg-test-suite-count -->注册测试套件 / 覆盖 <!-- WG-SYNC:BEGIN wg_domains_biz -->47<!-- WG-SYNC:END wg_domains_biz --> 领域；实时以 `tests/reports/test_latest.json` 为准） |
+| 配置表 | <!-- WG-SYNC:BEGIN wg_config_json -->128<!-- WG-SYNC:END wg_config_json -->（动态扫描 `config/**/*.json`，`audit_config.py` 口径） |
 | 配置调用点 | `backend/` + `frontend/` 全量 `GameConfig.get_*` 与 `GameConfig.msg*`（`GameConfig.get_value` 违禁调用 0） |
 | 函数 / 参数类型注解 | 全强类型注解（`audit_gd.py --strict` 校验全域核心源码 0 违规） |
 
 实时数据以审查产物为准：`bash scripts/sh/test-run.sh`（单测 JSON 汇总写入 `tests/reports/test_latest.json`）
-与 `bash scripts/sh/audit-all.sh`（24 项静态门禁含文档四域棘轮门禁，见 `docs/README.md` 契约）。
+与 `bash scripts/sh/audit-all.sh`（<!-- WG-SYNC:BEGIN wg_audit_task_count -->26<!-- WG-SYNC:END wg_audit_task_count --> 项默认静态门禁含文档四域棘轮门禁，见 `docs/README.md` 契约）。

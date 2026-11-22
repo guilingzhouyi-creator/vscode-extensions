@@ -20,13 +20,13 @@
 | 分卷目录 | 映射源码范围 | 核心内容 | 入口索引 |
 | :--- | :--- | :--- | :--- |
 | `00_架构总览/` | 全仓横切架构 | 四层单向依赖、配置驱动、确定性与并发基线、前后端解耦协议 | [00_架构总览/README.md](00_架构总览/README.md) |
-| `01_后端基础设施/` | `backend/infrastructure/`（72 个 `.gd`） | 配置与加载器、EventBusCore、日志脱敏审计、原子持久化、对象池与过场媒体 | [01_后端基础设施/README.md](01_后端基础设施/README.md) |
-| `02_后端跨域底座/` | `backend/domains/` 豁免基础设施域（3 目录，25 个 `.gd`） | 契约注册与完备性基线、全域生命周期治理、版本与灰度激活门禁 | [02_后端跨域底座/README.md](02_后端跨域底座/README.md) |
-| `03_后端业务领域/` | `backend/domains/` 47 个业务域（349 个 `.gd`） | 按四大能力集群 1:1 对齐源码目录的领域实体、求解器、状态机与配置契约 | [03_后端业务领域/README.md](03_后端业务领域/README.md) |
-| `04_前端表现层/` | `frontend/`（141 个 `.gd` + 18 个 `.tscn`） | 启动引导、导航状态机、领域边界容器、事件桥接、主题组件与 18 个业务视图目录 | [04_前端表现层/README.md](04_前端表现层/README.md) |
-| `05_配置与本地化体系/` | `config/`（131 个 JSON 配置表） | 基础设施表、领域核心/分表、物品原型、结构化文案、叙事模板与双语字典 | [05_配置与本地化体系/README.md](05_配置与本地化体系/README.md) |
-| `06_开发工具与模组SDK/` | `dev_harness/`（6 `.gd`）+ `mod_sdk/` | 快照调试捕获注入工具、`kalar-mod` CLI 工具链与模组 Schema 映射 | [06_开发工具与模组SDK/README.md](06_开发工具与模组SDK/README.md) |
-| `07_测试基准与工程脚本/` | `tests/`（152 `.gd`）+ `benchmarks/`（8 `.gd`）+ `scripts/`（103 非缓存文件） | 140 套注册测试与架构护栏、性能基准模型、跨平台门禁脚本库 | [07_测试基准与工程脚本/README.md](07_测试基准与工程脚本/README.md) |
+| `01_后端基础设施/` | `backend/infrastructure/`（<!-- WG-SYNC:BEGIN wg_infra_gd -->78<!-- WG-SYNC:END wg_infra_gd --> 个 `.gd`） | 配置与加载器、EventBusCore、日志脱敏审计、原子持久化、对象池与过场媒体 | [01_后端基础设施/README.md](01_后端基础设施/README.md) |
+| `02_后端跨域底座/` | `backend/domains/` 豁免基础设施域（<!-- WG-SYNC:BEGIN wg_domains_exempt -->3<!-- WG-SYNC:END wg_domains_exempt --> 目录，<!-- WG-SYNC:BEGIN wg_domains_exempt_gd -->25<!-- WG-SYNC:END wg_domains_exempt_gd --> 个 `.gd`） | 契约注册与完备性基线、全域生命周期治理、版本与灰度激活门禁 | [02_后端跨域底座/README.md](02_后端跨域底座/README.md) |
+| `03_后端业务领域/` | `backend/domains/` <!-- WG-SYNC:BEGIN wg_domains_biz -->47<!-- WG-SYNC:END wg_domains_biz --> 个业务域（<!-- WG-SYNC:BEGIN wg_domains_biz_gd -->357<!-- WG-SYNC:END wg_domains_biz_gd --> 个 `.gd`） | 按四大能力集群 1:1 对齐源码目录的领域实体、求解器、状态机与配置契约 | [03_后端业务领域/README.md](03_后端业务领域/README.md) |
+| `04_前端表现层/` | `frontend/`（<!-- WG-SYNC:BEGIN wg_frontend_gd -->213<!-- WG-SYNC:END wg_frontend_gd --> 个 `.gd` + <!-- WG-SYNC:BEGIN wg_frontend_tscn -->28<!-- WG-SYNC:END wg_frontend_tscn --> 个 `.tscn`） | 启动引导、导航状态机、领域边界容器、事件桥接、主题组件与业务视图目录 | [04_前端表现层/README.md](04_前端表现层/README.md) |
+| `05_配置与本地化体系/` | `config/`（<!-- WG-SYNC:BEGIN wg_config_json -->128<!-- WG-SYNC:END wg_config_json --> 个 JSON 配置表） | 基础设施表、领域核心/分表、物品原型、结构化文案、叙事模板与双语字典 | [05_配置与本地化体系/README.md](05_配置与本地化体系/README.md) |
+| `06_开发工具与模组SDK/` | `dev_harness/`（<!-- WG-SYNC:BEGIN wg_dev_harness_gd -->6<!-- WG-SYNC:END wg_dev_harness_gd --> `.gd`）+ `mod_sdk/` | 快照调试捕获注入工具、`kalar-mod` CLI 工具链与模组 Schema 映射 | [06_开发工具与模组SDK/README.md](06_开发工具与模组SDK/README.md) |
+| `07_测试基准与工程脚本/` | `tests/`（<!-- WG-SYNC:BEGIN wg_tests_gd -->173<!-- WG-SYNC:END wg_tests_gd --> `.gd`）+ `benchmarks/`（<!-- WG-SYNC:BEGIN wg_benchmarks_gd -->9<!-- WG-SYNC:END wg_benchmarks_gd --> `.gd`）+ `scripts/` | <!-- WG-SYNC:BEGIN wg_tests_suite_total -->157<!-- WG-SYNC:END wg_tests_suite_total --> 套注册测试与架构护栏、性能基准模型、跨平台门禁脚本库 | [07_测试基准与工程脚本/README.md](07_测试基准与工程脚本/README.md) |
 
 ---
 

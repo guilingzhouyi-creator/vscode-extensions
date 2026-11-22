@@ -1,6 +1,6 @@
 # 世界状态、统一协议调度与 Agent 遥测流 (`world_state`)
 
-> 对应源码：`backend/domains/world_state/`（**42 个** `.gd`，全后端体积最大的枢纽域，含 `dto/`、`guards/`、`resolvers/`、`services/`、`solvers/`）。承担**单机世界档案与实例连续性**、**运行时会话单源托管 (`WorldSessionRuntimeService`)**、**跨端统一协议分发 (`UnifiedProtocolDispatcher`)**、**前后端交互租约仲裁 (`HumanControlLeaseManager`)**、**主页 HUD 权威同步**及**面向无头 Agent 的结构化切片与二进制遥测管道**六大中枢职能。
+> 对应源码：`backend/domains/world_state/`（**<!-- WG-SYNC:BEGIN domain_gd:world_state -->39<!-- WG-SYNC:END domain_gd:world_state --> 个** `.gd`，含 `dto/`、`guards/`、`resolvers/`、`services/`、`solvers/`）。承担**单机世界档案与实例连续性**、**运行时会话单源托管 (`WorldSessionRuntimeService`)**、**跨端统一协议分发 (`UnifiedProtocolDispatcher`)**、**玩法与社交域协议路由**、**前后端交互租约仲裁 (`HumanControlLeaseManager`)**、**主页 HUD 权威同步**及**面向无头 Agent 的结构化切片与二进制遥测管道**七大中枢职能。
 
 ---
 
@@ -34,12 +34,14 @@ flowchart TD
 ### 2. 运行时中枢、协议派发与 HUD 同步（`services/` 关键服务）
 | 文件路径 | 核心类 | 职责与核心接口 |
 | :--- | :--- | :--- |
-| [world_session_runtime_service.gd](../../../../backend/domains/world_state/services/world_session_runtime_service.gd) | `WorldSessionRuntimeService` | 全域活跃账号/槽位/世界/角色与网关引用单一真源；通过 DIP 挂载令牌混淆回调；提供 `activate_authenticated_session()`、`bind_gateway()`、`bind_prologue_session()` 等 |
-| [unified_protocol_dispatcher.gd](../../../../backend/domains/world_state/services/unified_protocol_dispatcher.gd) | `UnifiedProtocolDispatcher` | 接收 `ClientRequestEnvelopeDTO` 执行令牌核验、租约检查与领域处理器路由（`register_domain_handler()`、`dispatch()`） |
+| [world_session_runtime_service.gd](../../../../backend/domains/world_state/services/world_session_runtime_service.gd) | `WorldSessionRuntimeService` | 全域活跃账号/槽位/世界/角色与网关引用单一真源；通过 DIP 挂载令牌混淆回调；提供 `activate_authenticated_session()`（清场残留世界与网关）、`activate_world_session()`、7 域 `SaveDataAccessLayer` 提供者/消费者注册、`AttributeConversionEngine` L3 属性重算、配置化历法进位同步 `WorldInstance`、`copywriting.bulletin` 缺省公告补齐、Agent 防重放序列校验与指令提交 |
+| [unified_protocol_dispatcher.gd](../../../../backend/domains/world_state/services/unified_protocol_dispatcher.gd) | `UnifiedProtocolDispatcher` | 接收 `ClientRequestEnvelopeDTO` 执行令牌核验、租约检查、Agent 单调时间戳防重放与领域处理器路由（`register_domain_handler()`、`dispatch()`、`dispatch_request()`）及 `commit_agent_directive_outcome()` 回写 |
 | [unified_protocol_factory.gd](../../../../backend/contracts/envelopes/unified_protocol_factory.gd) | `UnifiedProtocolFactory` | 池化构造 `create_human_request()`、`wrap_agent_action()`、`create_response()` 并自维护序列 |
 | [human_control_lease_manager.gd](../../../../backend/domains/world_state/services/human_control_lease_manager.gd) | `HumanControlLeaseManager` | 维护人类操作抢占窗口与失效判定（`renew_human_lease()`、`is_lease_active()`、`release_lease()`） |
-| [authoritative_hud_sync_service.gd](../../../../backend/domains/world_state/services/authoritative_hud_sync_service.gd) | `AuthoritativeHudSyncService` | 聚合 <= 4KB 轻量快照并按 `hud_sync/min_interval_ms` 节流推送变更与时钟流 |
-| [esc_menu_backend_service.gd](../../../../backend/domains/world_state/services/esc_menu_backend_service.gd) | `EscMenuBackendService` | 统一裁决 ESC 菜单安全存盘、网关退回清理与桌面安全退出（`handle_esc_action()`） |
+| [authoritative_hud_sync_service.gd](../../../../backend/domains/world_state/services/authoritative_hud_sync_service.gd) | `AuthoritativeHudSyncService` | 聚合 <= 4KB 轻量快照，按重载版本缓存 `hud_defaults/hp_max` / `mp_max` / `ap_max` 并按 `hud_sync/min_interval_ms` 节流推送变更与时钟流 |
+| [esc_menu_backend_service.gd](../../../../backend/domains/world_state/services/esc_menu_backend_service.gd) | `EscMenuBackendService` | 统一裁决 ESC 菜单安全存盘、账号槽位封面回写、网关退回清理（含暂停态复位）与 `ESC_QUIT_GAME` 停机守卫 |
+| [gameplay_domain_protocol_handler.gd](../../../../backend/domains/world_state/services/gameplay_domain_protocol_handler.gd) | `GameplayDomainProtocolHandler` | 分发战斗、经济、抽卡（保底与 `DeterministicRNG`）、任务（`ActiveQuestTrackerDTO` 与 `FactionBountyAndCausalityFSM`）、锻造拆解（`items.core` 查表）、魔导书、生态风险（`MapAndEcologySolver`）与行军协议；其中商店库存/拍卖与魔导书内容仍为轻量协议回执 |
+| [gameplay_social_protocol_handler.gd](../../../../backend/domains/world_state/services/gameplay_social_protocol_handler.gd) | `GameplaySocialProtocolHandler` | 分发邮件（本人未读计数同步）、公会（持久化 `OrganizationAggregate` 花名册）、杂项边缘、槽位存盘导出（真实 `WorldArchiveRepository` + `SaveDataAccessLayer` 落盘）与 GM 指令（联动 `ChatCommandParser` / `CommandRegistryEngine`） |
 
 ### 3. Agent 无头观测与零分配遥测流水线（`services/` & `solvers/`）
 | 文件路径 | 核心类 | 职责与核心接口 |
@@ -64,5 +66,5 @@ flowchart TD
 
 ## 三、配置契约与集成验证
 
-- **依赖域**：`world_navigation`；配置表 `domains.world_state.core` 与 `narratives.world_state`。
-- **单测与集成流水线**：[test_world_state.gd](../../../../tests/unit/domains/test_world_state.gd)、[test_unified_protocol_and_esc_pipeline.gd](../../../../tests/integration/pipelines/test_unified_protocol_and_esc_pipeline.gd)、[test_agent_hud_slice_and_action_space_pipeline.gd](../../../../tests/integration/pipelines/test_agent_hud_slice_and_action_space_pipeline.gd)、[test_agent_telemetry_high_throughput_pipeline.gd](../../../../tests/integration/pipelines/test_agent_telemetry_high_throughput_pipeline.gd)。
+- **依赖域**：`world_navigation`、`character_creation`、`inventory`、`lifecycle_physiology`、`game_settings`、`monster_ecology`、`quest_causality`、`gacha_wish`、`organization_guild`；配置表 `domains.world_state.core`、`infrastructure.clock`、`copywriting.bulletin`、`items.core` 与 `narratives.world_state`。
+- **单测与集成流水线**：[test_world_state.gd](../../../../tests/unit/domains/test_world_state.gd)、[test_unified_protocol_and_esc_pipeline.gd](../../../../tests/integration/pipelines/test_unified_protocol_and_esc_pipeline.gd)、[test_agent_hud_slice_and_action_space_pipeline.gd](../../../../tests/integration/pipelines/test_agent_hud_slice_and_action_space_pipeline.gd)、[test_agent_telemetry_high_throughput_pipeline.gd](../../../../tests/integration/pipelines/test_agent_telemetry_high_throughput_pipeline.gd)、[test_full_chain_backend_protocol_and_lifecycle_pipeline.gd](../../../../tests/integration/pipelines/test_full_chain_backend_protocol_and_lifecycle_pipeline.gd)。

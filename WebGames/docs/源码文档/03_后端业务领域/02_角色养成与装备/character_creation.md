@@ -1,6 +1,6 @@
 # 角色创生、权威命途解算与序章推演 (`character_creation`)
 
-> 对应源码：`backend/domains/character_creation/`（**35 个** `.gd`，含 `dto/`）。负责服务端权威属性派生、三层属性换算中枢、单机显性命途 MOD 预检与多包适配、四步不可逆创角状态机、新手行囊装配以及支持确定性回滚的 DAG 序章交互式推演。
+> 对应源码：`backend/domains/character_creation/`（**<!-- WG-SYNC:BEGIN domain_gd:character_creation -->36<!-- WG-SYNC:END domain_gd:character_creation --> 个** `.gd`，含 `dto/`）。负责服务端权威属性派生、三层属性换算中枢、单机显性命途 MOD 预检与多包适配、四步不可逆创角状态机、新手行囊装配以及支持确定性回滚的 DAG 序章交互式推演。
 
 ---
 
@@ -24,7 +24,7 @@
 | [world_character_creation_orchestrator.gd](../../../../backend/domains/character_creation/world_character_creation_orchestrator.gd) | `WorldCharacterCreationOrchestrator` | 权威创角全事务门面：`create_character_authoritative()`、`execute_creation_and_boot_prologue()` |
 | [save_slot_character_binder.gd](../../../../backend/domains/character_creation/save_slot_character_binder.gd) | `SaveSlotCharacterBinder` | `commit_creation_and_bind_slot()` 绑定档位与构造开局事件包 |
 | [starter_loadout_dispatcher.gd](../../../../backend/domains/character_creation/starter_loadout_dispatcher.gd) | `StarterLoadoutDispatcher` | 优先匹配模组定制套件或按 `race_id` 从 `domains.starter_loadout` 幂等装配入包：`dispatch_starter_kit()`、`hydrate_starter_loadout_into_profile()` |
-| [character_creation_protocol_handler.gd](../../../../backend/domains/character_creation/character_creation_protocol_handler.gd) | `CharacterCreationProtocolHandler` | 客户端协议入口：`dispatch_creation()`、`dispatch_prologue()` |
+| [character_creation_protocol_handler.gd](../../../../backend/domains/character_creation/character_creation_protocol_handler.gd) | `CharacterCreationProtocolHandler` | 客户端协议入口：`dispatch_creation()`（含 `_resolve_creation_slot_index()` 支持缺省 `slot_index` 时按 `slot_id` / 网关选中槽位解析）、`dispatch_prologue()` |
 
 ### 3. 命途 MOD 适配、序章 DAG 与伴侣黑匣子
 | 文件路径 | 核心类 | 职责与核心接口 |
@@ -35,6 +35,7 @@
 | [mod_adaptation_manifest_merger.gd](../../../../backend/domains/character_creation/mod_adaptation_manifest_merger.gd) | `ModAdaptationManifestMerger` | 基础创角资源池与多组已校验命途 MOD 清单的合并适配辅助类 |
 | [creation_ui_snapshot_builder.gd](../../../../backend/domains/character_creation/creation_ui_snapshot_builder.gd) | `CreationUiSnapshotBuilder` | 基于合并后的创角适配清单构造前端只读 `creation_ui_snapshot` |
 | [prologue_execution_kernel.gd](../../../../backend/domains/character_creation/prologue_execution_kernel.gd) | `PrologueExecutionKernel` | 序章启动、四阶段跃迁、DAG 节点文本渲染与交接：`boot_character_prologue()`、`create_dag_session()`、`apply_dag_mutations()`、`complete_prologue_to_handoff()` |
+| [prologue_dag_step_helper.gd](../../../../backend/domains/character_creation/prologue_dag_step_helper.gd) | `PrologueDagStepHelper` | 序章 DAG 节点跳转、分支条件判定与步进辅助 |
 | [prologue_headless_playthrough_runner.gd](../../../../backend/domains/character_creation/prologue_headless_playthrough_runner.gd) | `PrologueHeadlessPlaythroughRunner` | 无头 MOD 试玩仿真的候选包加载、DAG 步进循环与回放报告组装 |
 | [prologue_placeholder_resolver.gd](../../../../backend/domains/character_creation/prologue_placeholder_resolver.gd) | `ProloguePlaceholderResolver` | `{VARIABLE_NAME}` 动态上下文安全占位替换 |
 | [prologue_cutscene_port.gd](../../../../backend/domains/character_creation/prologue_cutscene_port.gd) | `PrologueCutscenePort` | 依赖倒置过场播放网关端口（由 `GameBootstrap` 注入运行时适配器） |
