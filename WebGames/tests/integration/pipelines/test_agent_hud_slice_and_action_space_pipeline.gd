@@ -1,13 +1,16 @@
 # ==============================================================================
 # 模块归属: 测试体系 (Tests · Integration Pipelines)
 # 文件路径: res://tests/integration/pipelines/test_agent_hud_slice_and_action_space_pipeline.gd
-# 架构定位: Integration Test Pipeline / Acceptance Harness 跨域依赖: 上游: TestRegistry | 下游: world_state, narrative_orchestration | 配置: config/domains/world_state/core.json
+# 架构定位: Integration Test Pipeline / Acceptance Harness 跨域依赖: 上游: TestRegistry | 下游: world_state,
+# narrative_orchestration | 配置: config/domains/world_state/core.json
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/, frontend/ | 下游: tests/reports/
-# 职责说明: 主页 HUD 面向 Agent 结构化切片流与动态行动空间无头集成测试流水线。 覆盖 TC-AHS-01 ~ TC-AHS-11，验证四段式标准包拓扑、因果差分贯穿、对象池守恒、专属动作通道与人类优先抢占只读租约。
+# 职责说明: 主页 HUD 面向 Agent 结构化切片流与动态行动空间无头集成测试流水线。 覆盖 TC-AHS-01 ~ TC-AHS-11，验证四段式标准包拓扑、因果差分贯穿、对象池守恒、
+# 专属动作通道与人类优先抢占只读租约。
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎验收测试矩阵规约与卡拉尔架构解耦契约
 # ==============================================================================
 
-## TestAgentHudSliceAndActionSpacePipeline：主页 HUD 面向 Agent 结构化切片流与动态行动空间无头集成测试流水线。 覆盖 TC-AHS-01 ~ TC-AH
+## TestAgentHudSliceAndActionSpacePipeline：主页 HUD 面向 Agent 结构化切片流与动态行动空间无头集成测试流水线。 覆盖 TC-AHS-01
+## ~ TC-AH
 class_name TestAgentHudSliceAndActionSpacePipeline
 extends TestCase
 
@@ -37,9 +40,9 @@ static func _setup_environment() -> Dictionary:
 		"action_channel": AgentActionChannel
 	}
 
-static func _teardown_environment(env: Dictionary = {}) -> void:
-	if env.has("bridge") and env["bridge"] != null:
-		env["bridge"].reset_state()
+static func _teardown_environment(environment: Dictionary = {}) -> void:
+	if environment.has("bridge") and environment["bridge"] != null:
+		environment["bridge"].reset_state()
 	AuthoritativeHudSyncService.clear_human_interacting_override()
 	CompanionObserverBus.reset_for_tests()
 
@@ -74,29 +77,29 @@ static func _create_base_context() -> Dictionary:
 ## TC-AHS-01: 标准遥测数据包四段式结构与体积极限验证 (Inv-PACKET-TOPOLOGY-PURITY-3)
 ## -----------------------------------------------------------------------------
 static func test_standard_telemetry_packet_topology_and_size() -> Dictionary:
-	var ctx := _create_base_context()
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 	var packet := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, 1, "INITIAL_SYNC")
 
-	var dto: Dictionary = packet.to_dto()
-	var has_envelope: bool = dto.has("envelope") and dto["envelope"].has("control_lease")
-	var has_observation: bool = dto.has("observation") and not dto["observation"].is_empty()
-	var has_causal_deltas: bool = dto.has("causal_deltas") and (dto["causal_deltas"] is Array)
-	var has_action_space: bool = dto.has("action_space") and (dto["action_space"] is Array)
+	var contract_envelope: Dictionary = packet.to_dto()
+	var has_envelope: bool = contract_envelope.has("envelope") and contract_envelope["envelope"].has("control_lease")
+	var has_observation: bool = contract_envelope.has("observation") and not contract_envelope["observation"].is_empty()
+	var has_causal_deltas: bool = contract_envelope.has("causal_deltas") and (contract_envelope["causal_deltas"] is Array)
+	var has_action_space: bool = contract_envelope.has("action_space") and (contract_envelope["action_space"] is Array)
 
 	if not (has_envelope and has_observation and has_causal_deltas and has_action_space):
 		return TestCase.make_result("test_standard_telemetry_packet_topology_and_size", false, {
 			"error": "顶层四段式结构不完备"
 		})
 
-	var json_str := JSON.stringify(dto)
-	var byte_size := json_str.length()
+	var json_string := JSON.stringify(contract_envelope)
+	var byte_size := json_string.length()
 	if byte_size > 2048:
 		return TestCase.make_result("test_standard_telemetry_packet_topology_and_size", false, {
 			"error": "序列化体积超过 2KB 限制: %d bytes" % byte_size
 		})
 
-	if json_str.contains("<color>") or json_str.contains("<b>"):
+	if json_string.contains("<color>") or json_string.contains("<b>"):
 		return TestCase.make_result("test_standard_telemetry_packet_topology_and_size", false, {
 			"error": "数据包中检测到非法表现层渲染标签"
 		})
@@ -107,14 +110,14 @@ static func test_standard_telemetry_packet_topology_and_size() -> Dictionary:
 ## TC-AHS-02: 时序信封单调递增性与物理时间戳验证 (Inv-MONOTONIC-SEQUENCE-4)
 ## -----------------------------------------------------------------------------
 static func test_envelope_monotonic_sequence_and_timestamp() -> Dictionary:
-	var ctx := _create_base_context()
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 
-	for seq in range(1, 6):
-		var packet := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, seq, "STEP_%d" % seq)
-		if packet.sequence_index != seq:
+	for sequence in range(1, 6):
+		var packet := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, sequence, "STEP_%d" % sequence)
+		if packet.sequence_index != sequence:
 			return TestCase.make_result("test_envelope_monotonic_sequence_and_timestamp", false, {
-				"error": "序号未单调匹配: expected %d, got %d" % [seq, packet.sequence_index]
+				"error": "序号未单调匹配: expected %d, got %d" % [sequence, packet.sequence_index]
 			})
 		if packet.timestamp_ms <= 0:
 			return TestCase.make_result("test_envelope_monotonic_sequence_and_timestamp", false, {
@@ -131,35 +134,35 @@ static func test_envelope_monotonic_sequence_and_timestamp() -> Dictionary:
 ## TC-AHS-03: 潜能加点行动空间动态裁决验证
 ## -----------------------------------------------------------------------------
 static func test_potential_allocation_action_space_pruning() -> Dictionary:
-	var ctx := _create_base_context()
-	ctx["unallocated_potential_points"] = 5
-	var snap1 := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	session_context["unallocated_potential_points"] = 5
+	var snap1 := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 	var actions1: Array[AgentActionDirectiveDTO] = []
 	HomeActionSpaceSolver.resolve_action_space_into(snap1, actions1, false)
 
-	var alloc_act1: AgentActionDirectiveDTO = null
-	for a in actions1:
-		if a.directive_id == "ALLOCATE_POTENTIAL_STAT":
-			alloc_act1 = a
+	var allocation_act1: AgentActionDirectiveDTO = null
+	for first_operand in actions1:
+		if first_operand.directive_id == "ALLOCATE_POTENTIAL_STAT":
+			allocation_act1 = first_operand
 			break
 
-	if alloc_act1 == null or not alloc_act1.is_executable:
+	if allocation_act1 == null or not allocation_act1.is_executable:
 		return TestCase.make_result("test_potential_allocation_action_space_pruning", false, {
 			"error": "潜能点 > 0 时加点指令应可用"
 		})
 
-	ctx["unallocated_potential_points"] = 0
-	var snap2 := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	session_context["unallocated_potential_points"] = 0
+	var snap2 := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 	var actions2: Array[AgentActionDirectiveDTO] = []
 	HomeActionSpaceSolver.resolve_action_space_into(snap2, actions2, false)
 
-	var alloc_act2: AgentActionDirectiveDTO = null
-	for a in actions2:
-		if a.directive_id == "ALLOCATE_POTENTIAL_STAT":
-			alloc_act2 = a
+	var allocation_act2: AgentActionDirectiveDTO = null
+	for next_first_operand in actions2:
+		if next_first_operand.directive_id == "ALLOCATE_POTENTIAL_STAT":
+			allocation_act2 = next_first_operand
 			break
 
-	if alloc_act2 == null or alloc_act2.is_executable or alloc_act2.blocked_reason != "ERR_NO_POTENTIAL_POINTS":
+	if allocation_act2 == null or allocation_act2.is_executable or allocation_act2.blocked_reason != "ERR_NO_POTENTIAL_POINTS":
 		return TestCase.make_result("test_potential_allocation_action_space_pruning", false, {
 			"error": "潜能点耗尽时加点指令未被正确阻断置灰"
 		})
@@ -170,16 +173,16 @@ static func test_potential_allocation_action_space_pruning() -> Dictionary:
 ## TC-AHS-04: AP 体能与历法推进动态裁决验证
 ## -----------------------------------------------------------------------------
 static func test_ap_and_rest_action_space_pruning() -> Dictionary:
-	var ctx := _create_base_context()
-	ctx["ap_current"] = 5.0
-	var snap1 := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	session_context["ap_current"] = 5.0
+	var snap1 := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 	var actions1: Array[AgentActionDirectiveDTO] = []
 	HomeActionSpaceSolver.resolve_action_space_into(snap1, actions1, false)
 
 	var rest_act1: AgentActionDirectiveDTO = null
-	for a in actions1:
-		if a.directive_id == "REST_AND_ADVANCE_TIME":
-			rest_act1 = a
+	for first_operand in actions1:
+		if first_operand.directive_id == "REST_AND_ADVANCE_TIME":
+			rest_act1 = first_operand
 			break
 
 	if rest_act1 == null or not rest_act1.is_executable:
@@ -187,15 +190,15 @@ static func test_ap_and_rest_action_space_pruning() -> Dictionary:
 			"error": "AP >= 2.0 时宿屋休息指令应可用"
 		})
 
-	ctx["ap_current"] = 1.0
-	var snap2 := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	session_context["ap_current"] = 1.0
+	var snap2 := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 	var actions2: Array[AgentActionDirectiveDTO] = []
 	HomeActionSpaceSolver.resolve_action_space_into(snap2, actions2, false)
 
 	var rest_act2: AgentActionDirectiveDTO = null
-	for a in actions2:
-		if a.directive_id == "REST_AND_ADVANCE_TIME":
-			rest_act2 = a
+	for next_first_operand in actions2:
+		if next_first_operand.directive_id == "REST_AND_ADVANCE_TIME":
+			rest_act2 = next_first_operand
 			break
 
 	if rest_act2 == null or rest_act2.is_executable or rest_act2.blocked_reason != "ERR_INSUFFICIENT_AP":
@@ -209,20 +212,20 @@ static func test_ap_and_rest_action_space_pruning() -> Dictionary:
 ## TC-AHS-05: 单机/联机模式行动空间自适应验证
 ## -----------------------------------------------------------------------------
 static func test_single_player_and_multiplayer_action_adaptation() -> Dictionary:
-	var ctx_sp := _create_base_context()
-	ctx_sp["game_mode"] = 0
-	var snap_sp := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx_sp)
-	var slice_sp := AgentHudSliceSolver.solve_slice(snap_sp)
+	var context_sp := _create_base_context()
+	context_sp["game_mode"] = 0
+	var snapshot_sp := AuthoritativeHudSyncService.get_authoritative_snapshot(context_sp)
+	var slice_sp := AgentHudSliceSolver.solve_slice(snapshot_sp)
 
 	if slice_sp.game_mode != "SINGLE_PLAYER" or slice_sp.is_multiplayer_ready:
 		return TestCase.make_result("test_single_player_and_multiplayer_action_adaptation", false, {
 			"error": "单机模式切片标识错误"
 		})
 
-	var ctx_mp := _create_base_context()
-	ctx_mp["game_mode"] = 1
-	var snap_mp := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx_mp)
-	var slice_mp := AgentHudSliceSolver.solve_slice(snap_mp)
+	var context_mana := _create_base_context()
+	context_mana["game_mode"] = 1
+	var snapshot_mana := AuthoritativeHudSyncService.get_authoritative_snapshot(context_mana)
+	var slice_mp := AgentHudSliceSolver.solve_slice(snapshot_mana)
 
 	if slice_mp.game_mode != "MULTIPLAYER" or not slice_mp.is_multiplayer_ready:
 		return TestCase.make_result("test_single_player_and_multiplayer_action_adaptation", false, {
@@ -235,10 +238,10 @@ static func test_single_player_and_multiplayer_action_adaptation() -> Dictionary
 ## TC-AHS-06: 单步因果差分精准溯源计算验证 (Inv-DELTA-INITIATOR-PROPAGATION-8)
 ## -----------------------------------------------------------------------------
 static func test_causal_deltas_precise_tracking() -> Dictionary:
-	var prev_slice := AgentHudContextSliceDTO.new()
-	prev_slice.hp_current = 50.0
-	prev_slice.wallet_gold = 200
-	prev_slice.day_phase_key = "DAWN"
+	var previous_slice := AgentHudContextSliceDTO.new()
+	previous_slice.hp_current = 50.0
+	previous_slice.wallet_gold = 200
+	previous_slice.day_phase_key = "DAWN"
 
 	var next_slice := AgentHudContextSliceDTO.new()
 	next_slice.hp_current = 100.0
@@ -247,7 +250,7 @@ static func test_causal_deltas_precise_tracking() -> Dictionary:
 
 	var deltas: Array[HudCausalDeltaDTO] = []
 	HudCausalDeltaSolver.compute_deltas_into(
-		prev_slice, next_slice, deltas, "REST_ACTION", "AGENT_ACTION_CHANNEL", "HEALED_AT_INN"
+		previous_slice, next_slice, deltas, "REST_ACTION", "AGENT_ACTION_CHANNEL", "HEALED_AT_INN"
 	)
 
 	if deltas.size() != 3:
@@ -259,13 +262,13 @@ static func test_causal_deltas_precise_tracking() -> Dictionary:
 	var gold_delta: HudCausalDeltaDTO = null
 	var phase_delta: HudCausalDeltaDTO = null
 
-	for d in deltas:
-		if d.target_field == "hp_current":
-			hp_delta = d
-		elif d.target_field == "wallet_gold":
-			gold_delta = d
-		elif d.target_field == "day_phase_key":
-			phase_delta = d
+	for entry_map in deltas:
+		if entry_map.target_field == "hp_current":
+			hp_delta = entry_map
+		elif entry_map.target_field == "wallet_gold":
+			gold_delta = entry_map
+		elif entry_map.target_field == "day_phase_key":
+			phase_delta = entry_map
 
 	if hp_delta == null or not is_equal_approx(hp_delta.delta_amount, 50.0) or hp_delta.initiator != "AGENT_ACTION_CHANNEL":
 		return TestCase.make_result("test_causal_deltas_precise_tracking", false, {
@@ -288,17 +291,17 @@ static func test_causal_deltas_precise_tracking() -> Dictionary:
 ## TC-AHS-07: 对象池复用与 reset_state 守恒验证 (Inv-ZERO-HEAP-ASSERT-5)
 ## -----------------------------------------------------------------------------
 static func test_object_pool_reuse_and_reset_conservation() -> Dictionary:
-	var ctx := _create_base_context()
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 	var packet_pool_instance := AgentHudTelemetryPacketDTO.new()
 
-	for i in range(1, 1001):
+	for slot_index in range(1, 1001):
 		AgentHudSliceSolver.assemble_telemetry_packet(
-			snapshot, null, i, "ITER_%d" % i, false, "SYSTEM_TICK_SIMULATION", packet_pool_instance
+			snapshot, null, slot_index, "ITER_%d" % slot_index, false, "SYSTEM_TICK_SIMULATION", packet_pool_instance
 		)
-		if packet_pool_instance.sequence_index != i:
+		if packet_pool_instance.sequence_index != slot_index:
 			return TestCase.make_result("test_object_pool_reuse_and_reset_conservation", false, {
-				"error": "第 %d 次复用状态紊乱" % i
+				"error": "第 %d 次复用状态紊乱" % slot_index
 			})
 
 	packet_pool_instance.reset_state()
@@ -313,18 +316,18 @@ static func test_object_pool_reuse_and_reset_conservation() -> Dictionary:
 ## TC-AHS-08: 端到端 LLM 逐包解读与决策流程模拟验证
 ## -----------------------------------------------------------------------------
 static func test_end_to_end_llm_packet_by_packet_decision_loop() -> Dictionary:
-	var ctx := _create_base_context()
-	ctx["unallocated_potential_points"] = 2
-	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(ctx)
+	var session_context := _create_base_context()
+	session_context["unallocated_potential_points"] = 2
+	var snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(session_context)
 
 	# 1. 下发 Step 1 遥测数据包
 	var pkt1 := AgentHudSliceSolver.assemble_telemetry_packet(snapshot, null, 1, "STEP_1_OBSERVE")
 
 	# 2. 模拟 LLM 解读行动空间并决策：选择加点 STR
 	var chosen_action: AgentActionDirectiveDTO = null
-	for d in pkt1.action_space:
-		if d.directive_id == "ALLOCATE_POTENTIAL_STAT" and d.is_executable:
-			chosen_action = d
+	for entry_map in pkt1.action_space:
+		if entry_map.directive_id == "ALLOCATE_POTENTIAL_STAT" and entry_map.is_executable:
+			chosen_action = entry_map
 			break
 
 	if chosen_action == null:
@@ -333,21 +336,21 @@ static func test_end_to_end_llm_packet_by_packet_decision_loop() -> Dictionary:
 		})
 
 	# 3. 构造上行动作包并通过专属动作通道派发
-	var act_pkt := AgentActionPacketDTO.new()
-	act_pkt.directive_id = chosen_action.directive_id
-	act_pkt.params = {"stat_target": "STR", "points": 1}
-	act_pkt.sequence_index = pkt1.sequence_index
+	var act_packet := AgentActionPacketDTO.new()
+	act_packet.directive_id = chosen_action.directive_id
+	act_packet.params = {"stat_target": "STR", "points": 1}
+	act_packet.sequence_index = pkt1.sequence_index
 
-	var res := AgentActionChannel.dispatch_action(act_pkt, ctx)
-	if not bool(res.get("success", false)):
+	var call_outcome := AgentActionChannel.dispatch_action(act_packet, session_context)
+	if not bool(call_outcome.get("success", false)):
 		return TestCase.make_result("test_end_to_end_llm_packet_by_packet_decision_loop", false, {
-			"error": "动作通道派发执行失败: %s" % str(res.get("error_code"))
+			"error": "动作通道派发执行失败: %s" % str(call_outcome.get("error_code"))
 		})
 
 	# 4. 验证返回的下一遥测包序号与状态突变
-	var next_pkt_dict: Dictionary = res.get("next_packet", {})
-	var env: Dictionary = next_pkt_dict.get("envelope", {})
-	if int(env.get("sequence_index", 0)) != 2:
+	var next_packet_mapping: Dictionary = call_outcome.get("next_packet", {})
+	var environment: Dictionary = next_packet_mapping.get("envelope", {})
+	if int(environment.get("sequence_index", 0)) != 2:
 		return TestCase.make_result("test_end_to_end_llm_packet_by_packet_decision_loop", false, {
 			"error": "次序索引未递增至 2"
 		})
@@ -358,8 +361,8 @@ static func test_end_to_end_llm_packet_by_packet_decision_loop() -> Dictionary:
 ## TC-AHS-09: UI 消息通知与模态对话框结构化切片装箱验证 (Inv-UI-NOTICE-SLICING-6)
 ## -----------------------------------------------------------------------------
 static func test_ui_notices_structural_slicing_and_actions() -> Dictionary:
-	var env := _setup_environment()
-	var bridge: AgentHudSliceBridge = env["bridge"]
+	var environment := _setup_environment()
+	var bridge: AgentHudSliceBridge = environment["bridge"]
 
 	# 模拟 UI 发出引导通知与模态对话框
 	var test_notice := HudUiNoticeDTO.new()
@@ -373,49 +376,49 @@ static func test_ui_notices_structural_slicing_and_actions() -> Dictionary:
 	var packet: AgentHudTelemetryPacketDTO = bridge.step_and_publish("TEST_INJECT_NOTICE")
 
 	if packet.observation == null or packet.observation.ui_notices.is_empty():
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_ui_notices_structural_slicing_and_actions", false, {
 			"error": "未能在切片中捕获注入的 UI 通知"
 		})
 
 	var first_notice: HudUiNoticeDTO = packet.observation.ui_notices[0]
 	if first_notice.notice_id != "notice_rest_recommendation_001":
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_ui_notices_structural_slicing_and_actions", false, {
 			"error": "捕获的 notice_id 不匹配: %s" % first_notice.notice_id
 		})
 
 	if first_notice.body_text.contains("<color>") or first_notice.body_text.contains("<b>"):
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_ui_notices_structural_slicing_and_actions", false, {
 			"error": "UI 通知包含表现层富文本标记"
 		})
 
 	if first_notice.action_directive_ids.size() != 2 or not first_notice.action_directive_ids.has("REST_AND_ADVANCE_TIME"):
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_ui_notices_structural_slicing_and_actions", false, {
 			"error": "actions 指令集未完整保留"
 		})
 
-	_teardown_environment(env)
+	_teardown_environment(environment)
 	return TestCase.make_result("test_ui_notices_structural_slicing_and_actions", true)
 
 ## -----------------------------------------------------------------------------
 ## TC-AHS-10: 专属动作通道零硬件冲突与越界熔断验证 (Inv-ACTION-CHANNEL-ZERO-CONFLICT-5)
 ## -----------------------------------------------------------------------------
 static func test_dedicated_action_channel_dispatch_and_guard() -> Dictionary:
-	var env := _setup_environment()
-	var ctx := _create_base_context()
-	ctx["unallocated_potential_points"] = 2
+	var environment := _setup_environment()
+	var session_context := _create_base_context()
+	session_context["unallocated_potential_points"] = 2
 
 	# 1. 验证合法指令成功直投
 	var valid_act := AgentActionPacketDTO.new()
 	valid_act.directive_id = "ALLOCATE_POTENTIAL_STAT"
 	valid_act.params = {"stat_target": "AGI", "points": 1}
-	var res1 := AgentActionChannel.dispatch_action(valid_act, ctx)
+	var res1 := AgentActionChannel.dispatch_action(valid_act, session_context)
 
 	if not bool(res1.get("success", false)):
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_dedicated_action_channel_dispatch_and_guard", false, {
 			"error": "合法加点指令未能正常执行"
 		})
@@ -423,38 +426,38 @@ static func test_dedicated_action_channel_dispatch_and_guard() -> Dictionary:
 	# 2. 验证伪造越界指令被即时阻断
 	var forged_act := AgentActionPacketDTO.new()
 	forged_act.directive_id = "ILLEGAL_ADMIN_KILL"
-	var res2 := AgentActionChannel.dispatch_action(forged_act, ctx)
+	var res2 := AgentActionChannel.dispatch_action(forged_act, session_context)
 
 	if bool(res2.get("success", false)) or str(res2.get("error_code")) != "ERR_UNKNOWN_OR_UNEXPOSED_DIRECTIVE":
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_dedicated_action_channel_dispatch_and_guard", false, {
 			"error": "伪造指令未被正确阻断: %s" % str(res2.get("error_code"))
 		})
 
 	# 3. 验证前置条件不满足指令被阻断
-	var blocked_ctx := _create_base_context()
-	blocked_ctx["unallocated_potential_points"] = 0
-	var empty_alloc := AgentActionPacketDTO.new()
-	empty_alloc.directive_id = "ALLOCATE_POTENTIAL_STAT"
-	empty_alloc.params = {"stat_target": "STR", "points": 1}
-	var res3 := AgentActionChannel.dispatch_action(empty_alloc, blocked_ctx)
+	var blocked_context := _create_base_context()
+	blocked_context["unallocated_potential_points"] = 0
+	var empty_allocation := AgentActionPacketDTO.new()
+	empty_allocation.directive_id = "ALLOCATE_POTENTIAL_STAT"
+	empty_allocation.params = {"stat_target": "STR", "points": 1}
+	var res3 := AgentActionChannel.dispatch_action(empty_allocation, blocked_context)
 
 	if bool(res3.get("success", false)) or str(res3.get("error_code")) != "ERR_NO_POTENTIAL_POINTS":
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_dedicated_action_channel_dispatch_and_guard", false, {
 			"error": "点数不足未被正确阻断: %s" % str(res3.get("error_code"))
 		})
 
-	_teardown_environment(env)
+	_teardown_environment(environment)
 	return TestCase.make_result("test_dedicated_action_channel_dispatch_and_guard", true)
 
 ## -----------------------------------------------------------------------------
 ## TC-AHS-11: 人类前台操作抢占与 Agent 行动空间强制退化只读验证 (Inv-PREEMPTION-READ-ONLY-ORACLE-8)
 ## -----------------------------------------------------------------------------
 static func test_human_preemption_and_agent_read_only_fallback() -> Dictionary:
-	var env := _setup_environment()
-	var bridge: AgentHudSliceBridge = env["bridge"]
-	var channel = env["action_channel"]
+	var environment := _setup_environment()
+	var bridge: AgentHudSliceBridge = environment["bridge"]
+	var channel = environment["action_channel"]
 
 	# 1. 模拟人类前台触发 UI 交互独占（激活人类租约）
 	bridge.set_human_interacting(true)
@@ -462,30 +465,30 @@ static func test_human_preemption_and_agent_read_only_fallback() -> Dictionary:
 
 	# 2. 断言控制权降级为只读
 	if packet.human_interaction_state != "ACTIVE" or packet.agent_control_mode != "READ_ONLY_OBSERVER" or not packet.preempted_by_human or packet.is_writable:
-		_teardown_environment(env)
+		_teardown_environment(environment)
 		return TestCase.make_result("test_human_preemption_and_agent_read_only_fallback", false, {
 			"error": "人类抢占态下信封控制租约未能正确定位为只读"
 		})
 
 	# 3. 断言行动空间全量指令置灰
-	for d in packet.action_space:
-		if d.is_executable or d.blocked_reason != "ERR_PREEMPTED_BY_HUMAN":
-			_teardown_environment(env)
+	for entry_map in packet.action_space:
+		if entry_map.is_executable or entry_map.blocked_reason != "ERR_PREEMPTED_BY_HUMAN":
+			_teardown_environment(environment)
 			return TestCase.make_result("test_human_preemption_and_agent_read_only_fallback", false, {
-				"error": "人类操作期间指令未被强制置灰: %s" % d.directive_id
+				"error": "人类操作期间指令未被强制置灰: %s" % entry_map.directive_id
 			})
 
 	# 4. 断言专属动作通道物理拒绝 Agent 提交上行动作
 	var act := AgentActionPacketDTO.new()
 	act.directive_id = "ALLOCATE_POTENTIAL_STAT"
 	act.params = {"stat_target": "STR", "points": 1}
-	var res: Dictionary = channel.dispatch_action(act, bridge.get_context())
+	var call_outcome: Dictionary = channel.dispatch_action(act, bridge.get_context())
 
-	_teardown_environment(env)
+	_teardown_environment(environment)
 
-	if bool(res.get("success", false)) or str(res.get("error_code")) != "ERR_PREEMPTED_BY_HUMAN":
+	if bool(call_outcome.get("success", false)) or str(call_outcome.get("error_code")) != "ERR_PREEMPTED_BY_HUMAN":
 		return TestCase.make_result("test_human_preemption_and_agent_read_only_fallback", false, {
-			"error": "人类租约活动期间动作通道未物理阻断: %s" % str(res.get("error_code"))
+			"error": "人类租约活动期间动作通道未物理阻断: %s" % str(call_outcome.get("error_code"))
 		})
 
 	return TestCase.make_result("test_human_preemption_and_agent_read_only_fallback", true)
