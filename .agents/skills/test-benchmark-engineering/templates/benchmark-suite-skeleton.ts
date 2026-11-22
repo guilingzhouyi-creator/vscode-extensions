@@ -1,6 +1,6 @@
 /**
  * Module: Test Engineering — Performance Benchmark Skeleton
- * File Path: templates/benchmark-suite-skeleton.js
+ * File Path: templates/benchmark-suite-skeleton.ts
  * Architecture Role: Standard blueprint for micro-benchmarks with monotonic ratchet
  *   comparisons and execution budget assertions.
  * Dependencies & Triggers: Zero external runtime dependencies; uses standard Node.js libraries.
@@ -10,25 +10,39 @@
  *   3. Enforce zero heap allocation in tight measurement loops.
  * Exit Semantics & Design Rationale: Exits 0 on performance budget compliance; exits 1 on regression.
  */
-'use strict';
 
-const { performance } = require('perf_hooks');
+import { performance } from 'node:perf_hooks';
+
+export interface BenchmarkOptions {
+  warmupRounds?: number;
+  sampleRounds?: number;
+  maxMeanMs?: number;
+}
+
+export interface BenchmarkResult {
+  suite: string;
+  sampleRounds: number;
+  meanMs: number;
+  maxMeanMs: number;
+  passed: boolean;
+}
 
 /**
  * Runs a micro-benchmark suite with warmup iterations and budget enforcement.
  *
- * @param {string} suiteName - Descriptive name of the benchmark.
- * @param {Function} workload - Target function to benchmark.
- * @param {object} options - Configuration options.
- * @param {number} [options.warmupRounds=100] - Pre-measurement warmup rounds.
- * @param {number} [options.sampleRounds=1000] - Active measurement iterations.
- * @param {number} [options.maxMeanMs=0.05] - Maximum allowable mean duration in ms.
- * @returns {{ suite: string, meanMs: number, passed: boolean }}
+ * @param suiteName - Descriptive name of the benchmark.
+ * @param workload - Target function to benchmark.
+ * @param options - Configuration options.
+ * @returns Measured micro-benchmark summary.
  */
-function runBenchmarkSuite(suiteName, workload, options = {}) {
-  const warmupRounds = options.warmupRounds || 100;
-  const sampleRounds = options.sampleRounds || 1000;
-  const maxMeanMs = options.maxMeanMs || 0.05;
+export function runBenchmarkSuite(
+  suiteName: string,
+  workload: () => void,
+  options: BenchmarkOptions = {},
+): BenchmarkResult {
+  const warmupRounds = options.warmupRounds ?? 100;
+  const sampleRounds = options.sampleRounds ?? 1000;
+  const maxMeanMs = options.maxMeanMs ?? 0.05;
 
   // Warmup phase
   for (let i = 0; i < warmupRounds; i++) {
@@ -52,5 +66,3 @@ function runBenchmarkSuite(suiteName, workload, options = {}) {
     passed,
   };
 }
-
-module.exports = { runBenchmarkSuite };

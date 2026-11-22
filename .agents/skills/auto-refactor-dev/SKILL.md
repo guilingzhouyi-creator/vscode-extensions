@@ -61,4 +61,4 @@ cd auto-refactor && npm run build && npm run gate && npm test && npm run hotpath
 
 - [praxis-client-and-diff-topology.md](references/praxis-client-and-diff-topology.md): Praxis SDK interfaces, 3-layer Diff topology, union-find clustering & Rust+TS parity.
 - [type-level-engineering-and-caching.md](references/type-level-engineering-and-caching.md): Nominal `Brand<T, B>` types, 4-tier cache invalidation & hot-path memory patterns.
-- [analyzer-boilerplate.ts](templates/analyzer-boilerplate.ts) / [validate-suite-boilerplate.js](templates/validate-suite-boilerplate.js): Analyzer & validation suite templates.
+- [analyzer-boilerplate.ts](templates/analyzer-boilerplate.ts) / [validate-suite-boilerplate.ts](templates/validate-suite-boilerplate.ts): Analyzer & validation suite templates.

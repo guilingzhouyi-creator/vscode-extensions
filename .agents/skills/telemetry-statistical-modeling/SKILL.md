@@ -29,7 +29,9 @@ Enforces zero-base quality scoring, CAI 2.0, Jeffreys $\text{Beta}(0.5, 0.5)$ in
 |---|---|---|
 | **Jeffreys $\text{Beta}(0.5, 0.5)$** ($n=s+f$) | $\mu=\frac{s+0.5}{n+1}$, $\sigma^2=\frac{(s+0.5)(f+0.5)}{(n+1)^2(n+2)}$, 95% CI ($z\approx 1.95996$): $[\max(0,\mu-z\sigma),\min(1,\mu+z\sigma)]$ | Posterior & CI |
 | **Popoviciu** (`calculatePolyglotGeneralizationIndex`) | $S_i\in[0,100]$, $w_i=\ln(\text{LOC}_i+10)$, $\sigma_{\max}=50.0$ ($\gamma=0.5$): $D=\max(0,1-\frac{\sigma}{100})$, $S_{\text{balanced}}=\mu\times D$ | Cross-stack balance |
-| **Hyperbolic & Geom Mean** | $S_i=100\cdot\frac{H}{H+\text{density}}$ ($H=30$); $S_{\text{composite}}=\exp\left(\frac{\sum w_i\ln(\max(15,S_i))}{\sum w_i}\right)$ | Axis & SQALE TDR A $\le 5\%$..E $>50\%$ ($30\text{ min/ELOC}$) |
+| **Hyperbolic & Geom Mean** | $S_i=100\cdot\frac{H}{H+P/\operatorname{scale}(s)}$ ($H=30$, smooth $[0.2,1)$ for $s<1$); opt-in `macro-jensen-free` / `strict-absolute` anti-dilution; $S_{\text{composite}}=\exp\left(\frac{\sum w_i\ln(\max(15,S_i))}{\sum w_i}\right)$ | 10D indices, Popoviciu exposure & SQALE TDR A $\le 5\%$..E $>50\%$ ($30\text{ min/ELOC}$, render `tdr * 100%`) |
+| **10D Delta-Method Uncertainty** | $\sigma^2_{\text{rule}}=\frac{\alpha\beta}{(\alpha+\beta)^2(\alpha+\beta+1)}$, $\operatorname{Var}(S_d)\approx (g'(P_d))^2\sum w_i^2\sigma_i^2$, $\operatorname{CI}_{95}=S\pm z\sigma$ | Calibrated 10D & composite credible intervals (`quality-uncertainty.ts`) |
+| **Simplex & Unmeasured Guard** | Largest-remainder rounding guarantees $W_s+W_d+W_f=1.00$; `notEvaluated` excludes unmeasured axes from $Q_s$; `CPX-TIME/SPACE/AMP` exact table matching | Prevent unmeasured 100-pt inflation & double-charging |
 
 ---
 

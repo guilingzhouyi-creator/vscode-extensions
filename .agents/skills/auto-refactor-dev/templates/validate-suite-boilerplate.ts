@@ -1,34 +1,38 @@
 #!/usr/bin/env node
 /**
  * Module: Verification Suite — Example Custom Rule
- * File Path: .agents/skills/auto-refactor-dev/templates/validate-suite-boilerplate.js
+ * File Path: .agents/skills/auto-refactor-dev/templates/validate-suite-boilerplate.ts
  * Architecture Role: Regression test suite boilerplate for custom analyzer rules.
- * Dependencies & Triggers: Invoked via test-parallel.js; depends on Node.js assert.
+ * Dependencies & Triggers: Executed with Node type-stripping or Vitest; depends on node built-ins.
  * Responsibilities: Verify positive rule detection on anti-patterns and zero false positives on clean fixtures.
- * Exit Semantics & Design Rationale: 0 = PASS, non-zero = FAIL; registered in test-parallel.js to prevent orphan suites.
+ * Exit Semantics & Design Rationale: 0 = PASS, non-zero = FAIL; register in suite manifest to prevent orphan suites.
  */
-'use strict';
 
-const assert = require('assert');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-// Resolved when this template is copied into auto-refactor/scripts/validate-*.js:
-const { rmSyncWithRetry } = require('./lib/resilient-fs-cleanup');
+import assert from 'node:assert';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+// Resolved when this template is adapted inside auto-refactor/scripts/:
+import { rmSyncWithRetry } from './lib/resilient-fs-cleanup';
 
-function runTests() {
+interface RuleEvalSample {
+  matched: boolean;
+  count: number;
+}
+
+function runTests(): void {
   console.log('=== Running Example Custom Rule Validation Suite ===');
 
   // Test 1: Positive match
   {
-    const result = { matched: true, count: 1 };
+    const result: RuleEvalSample = { matched: true, count: 1 };
     assert.strictEqual(result.matched, true, 'Rule must match target pattern');
     console.log('  [PASS] Test 1: Positive match detected');
   }
 
   // Test 2: Negative match
   {
-    const cleanResult = { matched: false, count: 0 };
+    const cleanResult: RuleEvalSample = { matched: false, count: 0 };
     assert.strictEqual(cleanResult.matched, false, 'Rule must not flag clean pattern');
     console.log('  [PASS] Test 2: Clean code stays silent');
   }

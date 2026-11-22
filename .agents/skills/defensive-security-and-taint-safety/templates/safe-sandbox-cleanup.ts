@@ -1,30 +1,39 @@
 /**
  * Module: Defensive Security — Taint-Guarded Sandbox Directory Cleanup Template
- * File Path: .agents/skills/defensive-security-and-taint-safety/templates/safe-sandbox-cleanup.js
+ * File Path: .agents/skills/defensive-security-and-taint-safety/templates/safe-sandbox-cleanup.ts
  * Architecture Role: Reference implementation of three-step taint verification before recursive deletion.
- * Dependencies & Triggers: Node.js standard libraries (fs, os, path); invoked by skill validation or test cleanup.
+ * Dependencies & Triggers: Node.js standard libraries (fs, os, path, url); invoked by skill validation or test cleanup.
  * Responsibilities:
  *   1. Reject empty, root, home-directory, or path-traversal targets before touching the filesystem (GUARD-DESTR-001).
  *   2. Assert the resolved target resides strictly inside an authorized sandbox root with depth >= 1 (EXT-DIR-001).
  *   3. Run built-in positive and negative self-probes proving dangerous paths are deterministically blocked.
  * Exit Semantics & Design Rationale: Exits 0 when self-probes pass; exits 1 if any guard fails to discriminate.
  */
-'use strict';
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+export interface SafeRemovalParams {
+  sandboxRoot: string;
+  candidatePath: string;
+}
+
+export interface SafeRemovalVerdict {
+  ok: boolean;
+  resolvedPath: string;
+  reason: string;
+}
 
 /**
  * Verifies whether `candidatePath` is safe for recursive deletion under `sandboxRoot`.
  *
- * @param {object} params - Validation parameters.
- * @param {string} params.sandboxRoot - Authorized parent directory (e.g. os.tmpdir() or repo scratch dir).
- * @param {string} params.candidatePath - Target directory requested for deletion.
- * @returns {{ ok: boolean, resolvedPath: string, reason: string }} Explicit validation verdict.
+ * @param params - Validation parameters.
+ * @returns Explicit validation verdict.
  */
-function verifySafeRemovalTarget(params) {
-  const { sandboxRoot, candidatePath } = params || {};
+export function verifySafeRemovalTarget(params: SafeRemovalParams): SafeRemovalVerdict {
+  const { sandboxRoot, candidatePath } = params || ({} as SafeRemovalParams);
   if (typeof sandboxRoot !== 'string' || sandboxRoot.trim().length === 0) {
     return { ok: false, resolvedPath: '', reason: 'sandboxRoot must be a non-empty string' };
   }
@@ -61,12 +70,10 @@ function verifySafeRemovalTarget(params) {
 /**
  * Executes a guarded recursive removal only after passing `verifySafeRemovalTarget`.
  *
- * @param {object} params - Removal parameters.
- * @param {string} params.sandboxRoot - Authorized parent directory.
- * @param {string} params.candidatePath - Target directory to remove.
- * @returns {string} The removed resolved path.
+ * @param params - Removal parameters.
+ * @returns The removed resolved path.
  */
-function removeSandboxSubdirSafely(params) {
+export function removeSandboxSubdirSafely(params: SafeRemovalParams): string {
   const verdict = verifySafeRemovalTarget(params);
   if (!verdict.ok) {
     throw new Error(`[GUARD-DESTR-001] Refusing destructive removal: ${verdict.reason}`);
@@ -77,9 +84,9 @@ function removeSandboxSubdirSafely(params) {
   return verdict.resolvedPath;
 }
 
-function runSelfProbes() {
+export function runSelfProbes(): void {
   const sandboxRoot = path.join(os.tmpdir(), 'agy-safe-sandbox-probe');
-  const blockedSamples = [
+  const blockedSamples: SafeRemovalParams[] = [
     { sandboxRoot, candidatePath: '' },
     { sandboxRoot, candidatePath: '/' },
     { sandboxRoot, candidatePath: '~' },
@@ -101,13 +108,8 @@ function runSelfProbes() {
   }
 }
 
-if (require.main === module) {
+const isEntrypoint = Boolean(process.argv[1]) && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+if (isEntrypoint) {
   runSelfProbes();
   console.log('✔ [PASS] Safe sandbox cleanup taint probes verified successfully.');
 }
-
-module.exports = Object.freeze({
-  verifySafeRemovalTarget,
-  removeSandboxSubdirSafely,
-  runSelfProbes,
-});

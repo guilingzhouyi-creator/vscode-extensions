@@ -57,4 +57,4 @@ pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```
 
 - [deterministic-test-isolation.md](references/deterministic-test-isolation.md): Clock/PRNG stubs & `TB-REGRESSION` guide.
-- [deterministic-unit-test.ts](templates/deterministic-unit-test.ts) / [benchmark-suite-skeleton.js](templates/benchmark-suite-skeleton.js): Test & micro-benchmark templates.
+- [deterministic-unit-test.ts](templates/deterministic-unit-test.ts) / [benchmark-suite-skeleton.ts](templates/benchmark-suite-skeleton.ts): Test & micro-benchmark templates.

@@ -43,8 +43,8 @@ Enforces recursive-delete taint guards (`GUARD-DESTR-001`), read-only auto-var p
 
 ```powershell
 node scripts/common/validate-destructive-ops.js && node scripts/common/validate-shell-parity.js
-node .agents/skills/defensive-security-and-taint-safety/templates/safe-sandbox-cleanup.js
+node .agents/skills/defensive-security-and-taint-safety/templates/safe-sandbox-cleanup.ts
 ```
 
 - [taint-dataflow-and-exposure-boundaries.md](references/taint-dataflow-and-exposure-boundaries.md): Assignment/loop-alias taint rules, sandbox guards & exposure checklist.
-- [safe-sandbox-cleanup.js](templates/safe-sandbox-cleanup.js): 3-step taint-verified sandbox cleanup scaffold with `runSelfProbes()`.
+- [safe-sandbox-cleanup.ts](templates/safe-sandbox-cleanup.ts): 3-step taint-verified sandbox cleanup scaffold with `runSelfProbes()`.
