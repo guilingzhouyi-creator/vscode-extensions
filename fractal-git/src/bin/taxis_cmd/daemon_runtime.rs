@@ -92,22 +92,6 @@ impl DaemonHotSession {
                 .is_some_and(|mut g| g.apply_disk_refresh())
     }
 
-    /// Returns the monotonic generation counter of the in-memory session cache.
-    #[allow(dead_code)]
-    #[must_use]
-    pub fn cache_generation(&self) -> u64 {
-        self.core.read().map_or(0, |g| g.cache_generation)
-    }
-
-    /// Returns the total number of IPC requests processed by this warm session.
-    #[allow(dead_code)]
-    #[must_use]
-    pub fn request_count(&self) -> u64 {
-        self.core
-            .read()
-            .map_or(0, |g| g.request_count.load(Ordering::Relaxed))
-    }
-
     /// Returns the number of resolved entries currently held in the hot index tree.
     #[must_use]
     pub fn entry_count(&self) -> usize {

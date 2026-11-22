@@ -18,10 +18,8 @@
 //! - `FGT-ALG-001`: DAG traversal and generation pruning
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-use std::collections::HashMap;
-
 use fg_algorithms::traverse::FlattenedTreeEntry;
-use fg_core::models::{Oid, ProjectionScope};
+use fg_core::models::{FastOidMap, Oid, ProjectionScope};
 
 use super::commit_walk::CommitRecord;
 use super::repo_view::RepoView;
@@ -75,8 +73,8 @@ pub(crate) fn classify_records(
     records: &[CommitRecord],
     scope: &ProjectionScope,
 ) -> SliceReport {
-    let mut flattened: HashMap<Oid, std::collections::BTreeMap<String, FlattenedTreeEntry>> =
-        HashMap::new();
+    let mut flattened: FastOidMap<std::collections::BTreeMap<String, FlattenedTreeEntry>> =
+        FastOidMap::default();
     let mut verdicts = Vec::with_capacity(records.len());
     let mut visible = 0usize;
 
@@ -117,7 +115,7 @@ pub(crate) fn classify_records(
 /// pruning belongs to enumeration ("what is in my slice"), not to authorship.
 fn flatten_full(
     view: &RepoView,
-    cache: &mut HashMap<Oid, std::collections::BTreeMap<String, FlattenedTreeEntry>>,
+    cache: &mut FastOidMap<std::collections::BTreeMap<String, FlattenedTreeEntry>>,
     tree: &Oid,
 ) {
     if cache.contains_key(tree) {
@@ -198,7 +196,7 @@ where
 }
 
 fn classify_one(
-    cache: &HashMap<Oid, std::collections::BTreeMap<String, FlattenedTreeEntry>>,
+    cache: &FastOidMap<std::collections::BTreeMap<String, FlattenedTreeEntry>>,
     record: &CommitRecord,
     parent_trees: &[Oid],
     scope: &ProjectionScope,

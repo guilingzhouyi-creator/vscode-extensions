@@ -28,6 +28,13 @@ struct QueueItem {
     oid: Oid,
 }
 
+struct MergeBaseWalkState<'a> {
+    flags_map: &'a mut FastOidMap<u8>,
+    queue: &'a mut BinaryHeap<QueueItem>,
+    non_stale_in_queue: &'a mut usize,
+    node_cache: &'a mut FastOidMap<(CorrectedCommitDate, SmallParentList)>,
+}
+
 impl Ord for QueueItem {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.gen.cmp(&other.gen)
@@ -361,22 +368,18 @@ impl DagWalker {
         Some(ccd)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn propagate_merge_base_parents<F>(
         parents: &[Oid],
         flags_to_propagate: u8,
-        flag_stale: u8,
-        flag_in_queue: u8,
-        flags_map: &mut FastOidMap<u8>,
-        queue: &mut BinaryHeap<QueueItem>,
-        non_stale_in_queue: &mut usize,
+        flag_bits: (u8, u8),
+        state: &mut MergeBaseWalkState<'_>,
         get_node: &mut F,
-        node_cache: &mut FastOidMap<(CorrectedCommitDate, SmallParentList)>,
     ) where
         F: FnMut(&Oid) -> Option<(CorrectedCommitDate, Vec<Oid>)>,
     {
+        let (flag_stale, flag_in_queue) = flag_bits;
         for &parent in parents {
-            let old_flags = flags_map.get(&parent).copied().unwrap_or(0);
+            let old_flags = state.flags_map.get(&parent).copied().unwrap_or(0);
             let old_bits = old_flags & !flag_in_queue;
             let new_bits = old_bits | flags_to_propagate;
             if new_bits == old_bits {
@@ -385,21 +388,22 @@ impl DagWalker {
             let was_queued_non_stale =
                 (old_flags & flag_in_queue) != 0 && (old_flags & flag_stale) == 0;
             if (old_flags & flag_in_queue) != 0 {
-                flags_map.insert(parent, new_bits | flag_in_queue);
+                state.flags_map.insert(parent, new_bits | flag_in_queue);
                 if was_queued_non_stale && (new_bits & flag_stale) != 0 {
-                    *non_stale_in_queue = non_stale_in_queue.saturating_sub(1);
+                    *state.non_stale_in_queue = state.non_stale_in_queue.saturating_sub(1);
                 }
-            } else if let Some(p_ccd) = Self::ensure_cached_ccd(&parent, get_node, node_cache) {
-                flags_map.insert(parent, new_bits | flag_in_queue);
-                queue.push(QueueItem {
+            } else if let Some(p_ccd) = Self::ensure_cached_ccd(&parent, get_node, state.node_cache)
+            {
+                state.flags_map.insert(parent, new_bits | flag_in_queue);
+                state.queue.push(QueueItem {
                     gen: p_ccd.0,
                     oid: parent,
                 });
                 if (new_bits & flag_stale) == 0 {
-                    *non_stale_in_queue += 1;
+                    *state.non_stale_in_queue += 1;
                 }
             } else {
-                flags_map.insert(parent, new_bits);
+                state.flags_map.insert(parent, new_bits);
             }
         }
     }
@@ -476,16 +480,18 @@ impl DagWalker {
             } else {
                 current_flags
             };
+            let mut walk_state = MergeBaseWalkState {
+                flags_map: &mut flags_map,
+                queue: &mut queue,
+                non_stale_in_queue: &mut non_stale_in_queue,
+                node_cache,
+            };
             Self::propagate_merge_base_parents(
                 parents.as_slice(),
                 flags_to_propagate,
-                FLAG_STALE,
-                FLAG_IN_QUEUE,
-                &mut flags_map,
-                &mut queue,
-                &mut non_stale_in_queue,
+                (FLAG_STALE, FLAG_IN_QUEUE),
+                &mut walk_state,
                 &mut get_node,
-                node_cache,
             );
         }
 

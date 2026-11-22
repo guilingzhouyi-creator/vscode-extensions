@@ -19,11 +19,10 @@
 //!   - `show` without a patch flag prints the patch, because that is what the command means. A
 //!     `--stat` request prints the summary instead; printing both would double-count the change.
 
-use std::collections::HashSet;
 use std::io::Write;
 
 use fg_core::error::FractalResult;
-use fg_core::models::{HorizonSpan, ObjectKind, Oid, ProjectionScope};
+use fg_core::models::{FastOidSet, HorizonSpan, ObjectKind, Oid, ProjectionScope};
 use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
@@ -252,7 +251,7 @@ fn load_range_log_records(view: &RepoView, revision: &str) -> Option<Vec<CommitR
         Ok(w) => w,
         Err(walk_err) => reject(CliTag::ERROR, walk_err),
     };
-    let excluded: HashSet<Oid> = walk_commits(view, &[from_oid])
+    let excluded: FastOidSet = walk_commits(view, &[from_oid])
         .unwrap_or_default()
         .into_iter()
         .map(|c| c.oid)
@@ -343,7 +342,7 @@ fn filter_log_records(
 pub(crate) fn collect_all_starts(view: &RepoView) -> FractalResult<Vec<Oid>> {
     let references = DiskRefStore::new(view.git_dir()).list_all()?;
     let mut starts: Vec<Oid> = Vec::new();
-    let mut seen: HashSet<Oid> = HashSet::new();
+    let mut seen: FastOidSet = FastOidSet::default();
     for (_name, oid) in references {
         let peeled = view.peel(&oid)?;
         let object = view.object(&peeled)?;

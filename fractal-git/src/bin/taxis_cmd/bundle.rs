@@ -9,13 +9,13 @@
 //!   - Git Bundle v2 specification compliance: interoperable with Git CLI (`git bundle verify`).
 //!   - Supports `create`, `verify`, and `list-heads` subcommands.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::path::PathBuf;
 
 use fg_algorithms::pack::{compute_basename_hash, find_pack_deltas, PackDeltaItem};
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{FileMode, ObjectKind, Oid};
+use fg_core::models::{FastOidSet, FileMode, ObjectKind, Oid};
 use fg_object::GitTreeRef;
 use fg_storage::bundle::BundleEngine;
 use fg_storage::in_place::{BundleConsumeOptions, InPlaceBundleConsumer};
@@ -502,7 +502,7 @@ fn collect_reachable_objects(
     let prerequisite_oids: Vec<Oid> = prerequisites.iter().map(|(oid, _)| *oid).collect();
     let excluded = collect_excluded_objects(view, &prerequisite_oids)?;
 
-    let mut visited: HashSet<Oid> = HashSet::new();
+    let mut visited: FastOidSet = FastOidSet::default();
     let mut items: Vec<PackDeltaItem> = Vec::new();
     let mut commit_queue: VecDeque<Oid> = VecDeque::new();
 
@@ -559,8 +559,8 @@ fn collect_reachable_objects(
 }
 
 /// Collects the complete object closure of the prerequisite commits.
-fn collect_excluded_objects(view: &RepoView, prerequisites: &[Oid]) -> FractalResult<HashSet<Oid>> {
-    let mut excluded: HashSet<Oid> = HashSet::new();
+fn collect_excluded_objects(view: &RepoView, prerequisites: &[Oid]) -> FractalResult<FastOidSet> {
+    let mut excluded: FastOidSet = FastOidSet::default();
     let mut queue: VecDeque<Oid> = prerequisites.iter().copied().collect();
     while let Some(current) = queue.pop_front() {
         if !excluded.insert(current) {
@@ -580,7 +580,7 @@ fn collect_excluded_objects(view: &RepoView, prerequisites: &[Oid]) -> FractalRe
 }
 
 /// Inserts a tree and every object below it into `oids`.
-fn add_tree_oids(view: &RepoView, root: Oid, oids: &mut HashSet<Oid>) -> FractalResult<()> {
+fn add_tree_oids(view: &RepoView, root: Oid, oids: &mut FastOidSet) -> FractalResult<()> {
     let mut stack = vec![root];
     while let Some(tree_oid) = stack.pop() {
         if !oids.insert(tree_oid) {
@@ -610,8 +610,8 @@ fn add_tree_oids(view: &RepoView, root: Oid, oids: &mut HashSet<Oid>) -> Fractal
 fn add_tree_closure(
     view: &RepoView,
     root: Oid,
-    excluded: &HashSet<Oid>,
-    visited: &mut HashSet<Oid>,
+    excluded: &FastOidSet,
+    visited: &mut FastOidSet,
     items: &mut Vec<PackDeltaItem>,
 ) -> FractalResult<()> {
     let mut stack = vec![root];

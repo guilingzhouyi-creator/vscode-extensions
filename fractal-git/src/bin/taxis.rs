@@ -96,7 +96,7 @@ Native Fractal Commands (with Git Alias Mappings):
   symbolic-ref       Read or set HEAD's symbolic target
   merge-base         Find the best common ancestor; --is-ancestor for a predicate
   reflog             Show reference update history from the operation ledger
-  diff,     di       Show tree diff or pass through to git diff
+  diff,     di       Show working tree, index, or revision tree diffs
   checkout, co       Switch fractal worktree or git reference (-b to create branch)
   merge,    mg       3-Way hierarchical branch merge with fast-forward and conflict markers
   reset              Reset HEAD, index, or worktree (--soft | --mixed | --hard)

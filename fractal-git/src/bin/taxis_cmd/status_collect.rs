@@ -136,7 +136,7 @@ fn compare_index_to_head(
 }
 
 /// Classifies every path as staged-added, staged-modified, or staged-deleted.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn classify_staged(
     index: &GitIndex,
     head_tree: &BTreeMap<String, TreeEntry>,

@@ -57,16 +57,6 @@ pub(crate) fn open_and_begin_commit_wal(git_dir: &Path, tx_id: &str) -> Option<W
     Some(wal)
 }
 
-/// Synchronizes `.taxis/index`, native container `doc.indx`/`doc.refs`, and WAL records.
-#[allow(dead_code)]
-pub(crate) fn sync_committed_index_and_container(
-    ctx: &CliContext,
-    tx: (&str, Option<&WalJournal>, &FractalRef),
-    materialized: (&[String], Oid, &[Oid], &[FileMode]),
-) {
-    sync_committed_index_and_container_cached(ctx, tx, materialized, None, None);
-}
-
 /// Synchronizes `.taxis/index`, native container `doc.indx`/`doc.refs`, and WAL records,
 /// reusing already-loaded index and container snapshots when provided.
 pub(crate) fn sync_committed_index_and_container_cached(
@@ -481,33 +471,6 @@ pub(crate) fn touch_affected_project_ids(git_dir: &Path, affected_projects: &[St
     let store = DiskProjectStore::new(git_dir);
     for project_id in affected_projects {
         let _ = store.touch_project(project_id, now_secs);
-    }
-}
-
-/// Touches affected project leases to record commit activity and reset dormant counter.
-#[allow(dead_code)]
-pub(crate) fn touch_affected_project_leases(git_dir: &Path, staged_files: &[String]) {
-    let now_secs = current_unix_seconds() as u64;
-    let store = DiskProjectStore::new(git_dir);
-    let work_root = git_dir.parent().unwrap_or_else(|| Path::new("."));
-
-    let cache = match store.load_or_discover(Some(work_root), now_secs) {
-        Ok(loaded_cache) => loaded_cache,
-        Err(err) => reject(
-            CliTag::AUTHORITY_BREACH,
-            format!("project lease store unavailable or corrupted: {err}"),
-        ),
-    };
-
-    let files_to_check: Vec<&str> = if staged_files.is_empty() {
-        vec![DEFAULT_COMMIT_FILE]
-    } else {
-        staged_files.iter().map(|path| path.as_str()).collect()
-    };
-
-    let affected_projects = store.resolve_affected_projects(&cache, &files_to_check);
-    for project_id in affected_projects {
-        let _ = store.touch_project(&project_id, now_secs);
     }
 }
 

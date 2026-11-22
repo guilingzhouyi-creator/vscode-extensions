@@ -26,7 +26,7 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-PRF-001`: Zero transient heap allocation on hot paths
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use fg_core::error::FractalResult;
 use fg_core::models::{FastOidMap, Oid, ProjectionScope};
@@ -165,7 +165,7 @@ pub fn project_history<S: CommitSource>(
     // Flattening is scope-pruned: a directory the scope cannot reach is never opened. Without that,
     // a card holding one crate would still read every tree object in the repository just to discard
     // the entries, which makes the whole notion of a slice pointless on a large history.
-    let mut flattened: HashMap<Oid, BTreeMap<String, FlattenedTreeEntry>> = HashMap::new();
+    let mut flattened: FastOidMap<BTreeMap<String, FlattenedTreeEntry>> = FastOidMap::default();
     for (_, tree) in reached.values() {
         if !flattened.contains_key(tree) {
             let mut entries = BTreeMap::new();
@@ -192,7 +192,7 @@ fn classify(
     tree: Oid,
     parents: &[Oid],
     reached: &FastOidMap<(Vec<Oid>, Oid)>,
-    flattened: &HashMap<Oid, BTreeMap<String, FlattenedTreeEntry>>,
+    flattened: &FastOidMap<BTreeMap<String, FlattenedTreeEntry>>,
     scope: &ProjectionScope,
 ) -> ProjectionVerdict {
     // A commit whose tree equals its *only* parent's is reusing that snapshot and cannot have

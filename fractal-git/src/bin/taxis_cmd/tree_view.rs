@@ -22,10 +22,7 @@ use fg_core::error::FractalResult;
 use fg_core::models::{FileMode, Oid};
 use fg_index::IndexEntry;
 
-#[allow(unused_imports)]
-pub use fg_algorithms::traverse::{
-    commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, FlattenedTreeEntry,
-};
+use fg_algorithms::traverse::{flatten_commit_tree_with, flatten_tree_with, FlattenedTreeEntry};
 
 use super::repo_view::RepoView;
 

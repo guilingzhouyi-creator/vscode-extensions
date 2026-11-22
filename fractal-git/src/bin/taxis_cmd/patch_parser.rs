@@ -36,11 +36,9 @@ impl FilePatch {
 
 /// A single hunk inside a unified diff.
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct DiffHunk {
     pub old_start: usize,
     pub old_count: usize,
-    pub new_start: usize,
     pub new_count: usize,
     pub lines: Vec<HunkLine>,
 }
@@ -236,12 +234,11 @@ fn parse_hunk_header(line: &str) -> Option<DiffHunk> {
     }
 
     let (old_start, old_count) = parse_range_part(parts[0].strip_prefix('-')?)?;
-    let (new_start, new_count) = parse_range_part(parts[1].strip_prefix('+')?)?;
+    let (_new_start, new_count) = parse_range_part(parts[1].strip_prefix('+')?)?;
 
     Some(DiffHunk {
         old_start,
         old_count,
-        new_start,
         new_count,
         lines: Vec::new(),
     })

@@ -13,11 +13,9 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use std::collections::HashSet;
-
 use fg_algorithms::PatchGenerator;
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::Oid;
+use fg_core::models::{FastOidSet, Oid};
 use sha1::{Digest, Sha1};
 
 use super::commit_walk::{walk_commits, CommitRecord};
@@ -68,8 +66,8 @@ pub fn handle_cherry(ctx: &CliContext) {
     let upstream_commits = walk_commits(&view, &[upstream_oid]).unwrap_or_default();
     let head_commits = walk_commits(&view, &[head_oid]).unwrap_or_default();
 
-    let upstream_set: HashSet<Oid> = upstream_commits.iter().map(|c| c.oid).collect();
-    let upstream_patch_ids: HashSet<Oid> = upstream_commits
+    let upstream_set: FastOidSet = upstream_commits.iter().map(|c| c.oid).collect();
+    let upstream_patch_ids: FastOidSet = upstream_commits
         .iter()
         .filter_map(|c| compute_commit_patch_id(&view, c).ok())
         .collect();
@@ -162,7 +160,7 @@ fn resolve_commits_between(
     tip_oid: Oid,
 ) -> FractalResult<Vec<CommitRecord>> {
     let walked = walk_commits(view, &[tip_oid])?;
-    let excluded: HashSet<Oid> = walk_commits(view, &[base_oid])?
+    let excluded: FastOidSet = walk_commits(view, &[base_oid])?
         .into_iter()
         .map(|c| c.oid)
         .collect();

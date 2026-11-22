@@ -11,11 +11,11 @@
 //!   - Deterministic tie-breaking: identical commit graphs always choose identical midpoints.
 //!   - Crash-resilient persistence in BISECT_STATE.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 
 use fg_core::error::FractalError;
-use fg_core::models::Oid;
+use fg_core::models::{FastOidSet, Oid};
 use serde::{Deserialize, Serialize};
 
 /// State file name within the repository storage directory.
@@ -131,7 +131,7 @@ impl BisectEngine {
         }
 
         // 3. Compute candidate weights (number of ancestors of c within the candidate set)
-        let skipped_set: HashSet<Oid> = skipped.iter().copied().collect();
+        let skipped_set: FastOidSet = skipped.iter().copied().collect();
         let total_candidates = candidates.len();
         let target_weight = total_candidates / 2;
 
@@ -175,11 +175,11 @@ fn collect_ancestors<F>(
     seeds: &[Oid],
     allowed: Option<&BTreeSet<Oid>>,
     parent_fn: &mut F,
-) -> HashSet<Oid>
+) -> FastOidSet
 where
     F: FnMut(&Oid) -> Option<Vec<Oid>>,
 {
-    let mut ancestors = HashSet::new();
+    let mut ancestors = FastOidSet::default();
     let mut queue = VecDeque::new();
     for seed in seeds {
         if ancestors.insert(*seed) {

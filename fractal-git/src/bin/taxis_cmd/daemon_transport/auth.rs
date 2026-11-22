@@ -10,7 +10,6 @@ use std::io::Read;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::authority::ct_eq_bytes;
-use fractal_git::server::MAX_IPC_FRAME_PAYLOAD_BYTES;
 use fractal_git::{IpcCodec, IpcMessage};
 
 pub(super) fn generate_session_token_hex() -> FractalResult<String> {
@@ -81,13 +80,6 @@ fn process_decoded_auth_frame(
             Ok(Some(other))
         }
     }
-}
-
-#[allow(dead_code)]
-fn err_ipc_frame_limit() -> FractalError {
-    FractalError::ObjectCodec(format!(
-        "IPC request exceeded {MAX_IPC_FRAME_PAYLOAD_BYTES} byte frame limit"
-    ))
 }
 
 fn err_invalid_daemon_token() -> FractalError {

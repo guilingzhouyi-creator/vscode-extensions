@@ -26,7 +26,7 @@ use super::common::{fail_io, print_json, reject, CliContext};
 /// Upper bound on projected entries walked while measuring a worktree.
 const PROJECTION_SCAN_LIMIT: usize = 20_000;
 
-/// Dispatches worktree subcommands (list, add, prune, or falls back to passthrough).
+/// Dispatches native worktree subcommands (list, add, remove, prune, lock, unlock).
 pub fn handle_worktree(ctx: &CliContext) {
     if ctx.args.is_empty() || ctx.args[0] == "list" {
         handle_worktree_list(ctx);

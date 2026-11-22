@@ -788,12 +788,6 @@ struct StagedSnapshot {
     active_head: Option<String>,
 }
 
-/// Collects every path the caller declares as part of this commit, or reads changed paths from index.
-#[allow(dead_code)]
-pub(crate) fn collect_staged_files(ctx: &CliContext) -> Vec<String> {
-    collect_staged_snapshot(ctx, None).files
-}
-
 fn collect_staged_snapshot(
     ctx: &CliContext,
     repo_view: Option<&super::repo_view::RepoView>,
