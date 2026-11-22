@@ -26,7 +26,6 @@ use fg_object::GitCommit;
 use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree};
 use fg_storage::LooseOdb;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::DiskRefStore;
 
 use super::checkout::{materialize_files, remove_stale_files, update_dirc_index};
 use super::commit_walk::parse_commit_record;
@@ -38,7 +37,7 @@ use super::stash_merge::{
 };
 use super::stash_stack::{
     handle_stash_clear, handle_stash_drop, handle_stash_list, parse_stash_slot_arg,
-    read_stash_stack, remove_stash_slot, sync_native_stash_ref,
+    read_stash_stack, remove_stash_slot,
 };
 use super::status::collect_status;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff};
@@ -224,14 +223,8 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
         stash_msg
     );
 
-    // Update refs/stash and append to logs/refs/stash stack.
-    let ref_store = DiskRefStore::new(view.git_dir());
-    if let Err(err) =
-        ref_store.update_ref_with_message("refs/stash", &stash_commit_oid, None, &stash_msg)
-    {
-        fail_io("update refs/stash", err);
-    }
-    sync_native_stash_ref(view.git_dir(), Some(stash_commit_oid));
+    // Update refs/stash and push onto the multi-slot stash stack.
+    super::stash_stack::push_stash_slot(view.git_dir(), stash_commit_oid, &stash_msg);
     fg_core::diag_debug!(
         "stash",
         "advanced refs/stash to {}",

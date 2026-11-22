@@ -14,20 +14,24 @@
 use std::path::{Path, PathBuf};
 
 use fg_core::models::Oid;
+use fg_topology::DiskRefStore;
+use fractal_git::RefStore;
 use serde_json::json;
 
 use super::common::{print_json, CliContext};
 pub use super::remote_sync_push::{sync_local_repository_push, LocalPushParams};
 
-/// Resolves the Git metadata directory for a local file URL or path.
+/// Resolves the repository metadata directory for a local file URL or path.
 pub fn resolve_source_git_dir(target_url: &str) -> Option<PathBuf> {
     let clean_url = target_url.strip_prefix("file://").unwrap_or(target_url);
     let candidate_path = Path::new(clean_url);
-    if candidate_path.join(".git").is_dir() {
-        Some(candidate_path.join(".git"))
-    } else if candidate_path.join(".taxis").is_dir() {
+    if candidate_path.join(".taxis").is_dir() {
         Some(candidate_path.join(".taxis"))
-    } else if candidate_path.join("HEAD").is_file() {
+    } else if candidate_path.join(".git").is_dir() {
+        Some(candidate_path.join(".git"))
+    } else if fg_native::container_path(candidate_path).is_file()
+        || candidate_path.join("HEAD").is_file()
+    {
         Some(candidate_path.to_path_buf())
     } else {
         None
@@ -57,63 +61,25 @@ pub fn sync_local_repository_fetch(
 }
 
 fn discover_local_remote_refs(source_git_dir: &Path) -> Vec<(String, Oid)> {
+    let ref_store = DiskRefStore::new(source_git_dir);
     let mut discovered_refs: Vec<(String, Oid)> = Vec::new();
-    collect_loose_heads_refs(&source_git_dir.join("refs/heads"), &mut discovered_refs);
-    collect_packed_heads_refs(&source_git_dir.join("packed-refs"), &mut discovered_refs);
-    if discovered_refs.is_empty() {
-        let default_cell = source_git_dir.join(format!(
-            "refs/fractal/cell/{}/main",
-            fg_core::constants::policy::DEFAULT_CELL_ID
-        ));
-        if let Ok(content) = std::fs::read_to_string(default_cell) {
-            if let Ok(oid) = Oid::from_hex(content.trim()) {
-                discovered_refs.push(("main".to_string(), oid));
+    if let Ok(all_refs) = ref_store.list_all() {
+        for (full_name, oid) in all_refs {
+            if let Some(branch) = full_name.strip_prefix("refs/heads/") {
+                discovered_refs.push((branch.to_string(), oid));
             }
         }
     }
+    if discovered_refs.is_empty() {
+        let default_cell_ref = format!(
+            "refs/fractal/cell/{}/main",
+            fg_core::constants::policy::DEFAULT_CELL_ID
+        );
+        if let Ok(Some(oid)) = ref_store.get_ref(&default_cell_ref) {
+            discovered_refs.push(("main".to_string(), oid));
+        }
+    }
     discovered_refs
-}
-
-fn collect_loose_heads_refs(heads_dir: &Path, discovered_refs: &mut Vec<(String, Oid)>) {
-    let Ok(entries) = std::fs::read_dir(heads_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let branch_name = entry.file_name().to_string_lossy().to_string();
-        let Ok(content) = std::fs::read_to_string(entry.path()) else {
-            continue;
-        };
-        if let Ok(oid) = Oid::from_hex(content.trim()) {
-            discovered_refs.push((branch_name, oid));
-        }
-    }
-}
-
-fn collect_packed_heads_refs(packed_refs_path: &Path, discovered_refs: &mut Vec<(String, Oid)>) {
-    let Ok(content) = std::fs::read_to_string(packed_refs_path) else {
-        return;
-    };
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('^') {
-            continue;
-        }
-        let Some((oid_hex, ref_name)) = trimmed.split_once(' ') else {
-            continue;
-        };
-        let Some(branch) = ref_name.strip_prefix("refs/heads/") else {
-            continue;
-        };
-        if discovered_refs
-            .iter()
-            .any(|(existing, _)| existing == branch)
-        {
-            continue;
-        }
-        if let Ok(oid) = Oid::from_hex(oid_hex) {
-            discovered_refs.push((branch.to_string(), oid));
-        }
-    }
 }
 
 pub(crate) fn copy_object_store_contents(
@@ -172,21 +138,25 @@ fn record_fetched_tracking_refs(
             format!("invalid remote name '{remote_target}'"),
         );
     }
-    let remotes_dir = fg_core::safe_join(git_dir, &remote_ref_prefix).unwrap_or_else(|err| {
-        super::common::reject(
-            fractal_git::constants::cli::CliTag::ERROR,
-            format!("unsafe remote tracking directory '{remote_target}': {err}"),
-        )
-    });
-    if let Err(io_err) = std::fs::create_dir_all(&remotes_dir) {
-        super::common::fail_io(
-            format!(
-                "create remote tracking directory '{}'",
-                remotes_dir.display()
-            ),
-            io_err,
-        );
+    let is_native_container = fg_native::container_path(git_dir).is_file();
+    if !is_native_container {
+        let remotes_dir = fg_core::safe_join(git_dir, &remote_ref_prefix).unwrap_or_else(|err| {
+            super::common::reject(
+                fractal_git::constants::cli::CliTag::ERROR,
+                format!("unsafe remote tracking directory '{remote_target}': {err}"),
+            )
+        });
+        if let Err(io_err) = std::fs::create_dir_all(&remotes_dir) {
+            super::common::fail_io(
+                format!(
+                    "create remote tracking directory '{}'",
+                    remotes_dir.display()
+                ),
+                io_err,
+            );
+        }
     }
+    let ref_store = DiskRefStore::new(git_dir);
     let mut fetch_head_lines = Vec::new();
     let mut report_refs = Vec::new();
 
@@ -198,30 +168,9 @@ fn record_fetched_tracking_refs(
                 format!("unsafe remote branch ref '{full_tracking_ref}': {err}"),
             );
         }
-        let tracking_ref_file =
-            fg_core::safe_join(git_dir, &full_tracking_ref).unwrap_or_else(|err| {
-                super::common::reject(
-                    fractal_git::constants::cli::CliTag::ERROR,
-                    format!("unsafe tracking ref path '{full_tracking_ref}': {err}"),
-                )
-            });
-        if let Some(parent) = tracking_ref_file.parent() {
-            if let Err(io_err) = std::fs::create_dir_all(parent) {
-                super::common::fail_io(
-                    format!("create tracking ref directory '{}'", parent.display()),
-                    io_err,
-                );
-            }
-        }
-        let was_old = std::fs::read_to_string(&tracking_ref_file)
-            .ok()
-            .and_then(|s| Oid::from_hex(s.trim()).ok());
-
-        if let Err(io_err) = std::fs::write(&tracking_ref_file, format!("{}\n", oid.to_hex())) {
-            super::common::fail_io(
-                format!("write tracking ref '{}'", tracking_ref_file.display()),
-                io_err,
-            );
+        let was_old = ref_store.get_ref(&full_tracking_ref).ok().flatten();
+        if let Err(io_err) = ref_store.update_ref(&full_tracking_ref, oid, None) {
+            super::common::fail_io(format!("write tracking ref '{full_tracking_ref}'"), io_err);
         }
         fetch_head_lines.push(format!(
             "{}\t\tbranch '{branch}' of {target_url}\n",
@@ -236,7 +185,15 @@ fn record_fetched_tracking_refs(
         report_refs.push((branch.clone(), oid.to_hex(), status_desc));
     }
 
-    if let Err(io_err) = std::fs::write(git_dir.join("FETCH_HEAD"), fetch_head_lines.join("")) {
+    if is_native_container {
+        if let Some((_, first_oid)) = discovered_refs.first() {
+            if let Err(io_err) = ref_store.update_ref("FETCH_HEAD", first_oid, None) {
+                super::common::fail_io("write FETCH_HEAD", io_err);
+            }
+        }
+    } else if let Err(io_err) =
+        std::fs::write(git_dir.join("FETCH_HEAD"), fetch_head_lines.join(""))
+    {
         super::common::fail_io("write FETCH_HEAD", io_err);
     }
     report_refs

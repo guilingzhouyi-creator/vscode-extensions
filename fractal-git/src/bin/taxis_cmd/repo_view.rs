@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FileMode, ObjectKind, Oid};
+use fg_core::traits::RefStore;
 use fg_index::{AttributeSet, GitIndex, IgnoreMatcher};
 use fg_object::GitTreeRef;
 use fg_storage::{OdbRouter, PackedObject};
@@ -610,6 +611,9 @@ impl RepoView {
                 "symbolic reference '{name}' exceeds maximum depth ({MAX_SYMREF_DEPTH}) or forms a cycle"
             )));
         }
+        if let Ok(Some(oid)) = self.refs.get_ref(name) {
+            return Ok(Some(oid));
+        }
         if let Ok(body) = std::fs::read_to_string(self.git_dir.join(name)) {
             let trimmed = body.trim();
             if let Some(target) = trimmed.strip_prefix(SYMBOLIC_PREFIX) {
@@ -617,11 +621,6 @@ impl RepoView {
             }
             let first_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
             if let Ok(oid) = Oid::from_hex(first_token) {
-                return Ok(Some(oid));
-            }
-        }
-        for (listed, oid) in self.refs.list_all()? {
-            if listed == name {
                 return Ok(Some(oid));
             }
         }

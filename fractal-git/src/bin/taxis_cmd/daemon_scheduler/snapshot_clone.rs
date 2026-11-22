@@ -38,17 +38,9 @@ pub(super) fn build_snapshot_outside_lock(
     snap: AuditSessionSnapshot,
 ) -> FractalResult<ClonedSnapshotData> {
     let odb = LooseOdb::new(git_dir);
-    let head_ref = std::fs::read_to_string(git_dir.join("HEAD"))
-        .ok()
-        .map(|raw| {
-            raw.trim()
-                .strip_prefix("ref:")
-                .map_or(raw.trim(), str::trim)
-                .to_owned()
-        });
-    let head_commit_oid = head_ref
-        .as_deref()
-        .and_then(|ref_name| DiskRefStore::new(git_dir).get_ref(ref_name).ok().flatten());
+    let ref_store = DiskRefStore::new(git_dir);
+    let head_ref = ref_store.read_symbolic_ref("HEAD").ok().flatten();
+    let head_commit_oid = ref_store.get_ref("HEAD").ok().flatten();
     let mut tree_oid = snap
         .index_tree
         .write_tree_with_payload_persister(|payload| {

@@ -208,7 +208,8 @@ fn cherry_pick_conflict_and_abort_restores_worktree_index_and_orig_head() {
         "shared/data.txt must contain conflict markers:\n{conflicted}"
     );
     assert!(repo.join(".taxis/CHERRY_PICK_HEAD").is_file());
-    assert!(repo.join(".taxis/ORIG_HEAD").is_file());
+    assert!(!repo.join(".taxis/ORIG_HEAD").exists());
+    assert_eq!(run_taxis_ok(repo, &["rev-parse", "ORIG_HEAD"]), main_oid);
     assert!(repo.join("shared/pick_extra.txt").is_file());
 
     // Abort must restore shared/data.txt, index, remove shared/pick_extra.txt, clear CHERRY_PICK_HEAD, and match ORIG_HEAD

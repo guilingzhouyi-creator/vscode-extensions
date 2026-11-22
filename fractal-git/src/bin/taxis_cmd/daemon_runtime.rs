@@ -476,14 +476,12 @@ fn append_parent_line(header: &mut String, parent_oid: &Oid) {
 }
 
 fn resolve_head_ref(git_dir: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    let trimmed = raw.trim();
-    Some(
-        trimmed
-            .strip_prefix("ref:")
-            .map_or(trimmed, str::trim)
-            .to_owned(),
-    )
+    let store = DiskRefStore::new(git_dir);
+    match store.head().ok()? {
+        fg_topology::HeadState::Symbolic { name, .. } => Some(name),
+        fg_topology::HeadState::Detached(oid) => Some(oid.to_hex()),
+        fg_topology::HeadState::Absent => None,
+    }
 }
 
 pub(crate) fn empty_receipt(command: &str, entry_count: usize, detail: String) -> IpcDaemonReceipt {

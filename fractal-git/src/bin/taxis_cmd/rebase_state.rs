@@ -163,7 +163,7 @@ fn clear_state(git_dir: &Path) {
 
 /// Records the original tip so an abort can restore it and tools can diff against it.
 pub(crate) fn write_orig_head(git_dir: &Path, oid: Oid) {
-    if let Err(err) = fs::write(git_dir.join("ORIG_HEAD"), format!("{}\n", oid.to_hex())) {
+    if let Err(err) = fg_topology::DiskRefStore::new(git_dir).write_orig_head(&oid) {
         fail_io("write ORIG_HEAD", err);
     }
 }

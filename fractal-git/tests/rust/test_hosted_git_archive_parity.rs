@@ -264,7 +264,7 @@ fn test_bidirectional_git_import_export_and_maintenance_accelerators() {
         &[
             "commit",
             "-m",
-            &compliant_msg("feat(native): initialize README and gitignore", "README"),
+            &compliant_msg("feat(core): initialize README and gitignore", "README"),
         ],
     );
 

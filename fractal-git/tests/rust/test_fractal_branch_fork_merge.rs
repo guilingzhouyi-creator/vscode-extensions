@@ -24,7 +24,7 @@ fn fractal_branch_derivation_and_switch_enforced() {
         String::from_utf8_lossy(&int_br.stderr)
     );
 
-    let skip_br = run_taxis(repo, &["branch", "cell/fractal-git/card/k1"]);
+    let skip_br = run_taxis(repo, &["branch", "feat/fractal-git/k1"]);
     assert!(
         !skip_br.status.success(),
         "main -> card tier skip must be rejected"
@@ -63,7 +63,7 @@ fn fractal_branch_derivation_and_switch_enforced() {
         &[
             "checkout",
             "-b",
-            "cell/webgames/card/k2",
+            "feat/webgames/k2",
             "cell/fractal-git/main",
         ],
     );

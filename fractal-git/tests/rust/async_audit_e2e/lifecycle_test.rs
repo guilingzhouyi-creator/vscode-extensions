@@ -10,6 +10,7 @@
 use std::fs;
 use std::time::Duration;
 
+use fractal_git::{DiskRefStore, RefStore};
 use serde_json::Value;
 
 use crate::cli_harness::scratch_scoped_dir;
@@ -35,7 +36,6 @@ fn test_taxis_persistent_async_audit_lifecycle_and_sealed_promotion() {
     let repo_dir = guard.path();
     let taxis_dir = repo_dir.join(".taxis");
     init_dev_repo(repo_dir);
-    let _ = fs::create_dir_all(taxis_dir.join("refs/heads"));
 
     let mut daemon_guard = spawn_persistent_daemon(repo_dir, "80", "600");
     let meta_path = taxis_dir.join("daemon.json");
@@ -64,7 +64,12 @@ fn test_taxis_persistent_async_audit_lifecycle_and_sealed_promotion() {
     assert!(status["last_composite_score"]
         .as_f64()
         .is_some_and(|s| s >= 90.0));
-    assert!(taxis_dir.join("refs/fractal/audit/trunk").is_file());
+    assert!(!taxis_dir.join("refs").exists());
+    assert!(DiskRefStore::new(&taxis_dir)
+        .get_ref("refs/fractal/audit/trunk")
+        .ok()
+        .flatten()
+        .is_some());
     assert!(!repo_dir.join(".audit-logs").exists() && !taxis_dir.join(".audit-logs").exists());
 
     let latest_out = run_taxis_cli(repo_dir, &["--json", "audit", "latest"], TEST_AUTHORITY_HEX);

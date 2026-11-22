@@ -368,27 +368,16 @@ fn is_ancestor(view: &RepoView, ancestor: Oid, descendant: Oid) -> bool {
 }
 
 fn update_local_tracking_ref(git_dir: &Path, remote_target: &str, branch: &str, oid: Oid) {
-    let tracking_file = git_dir
-        .join("refs/remotes")
-        .join(remote_target)
-        .join(branch);
-    if let Some(parent) = tracking_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(tracking_file, format!("{}\n", oid.to_hex()));
+    let tracking_ref = format!("refs/remotes/{remote_target}/{branch}");
+    let _ = DiskRefStore::new(git_dir).update_ref(&tracking_ref, &oid, None);
 }
 
 fn ensure_remote_head_resolvable(dest_git_dir: &Path, pushed_head_ref: &str) {
-    let head_path = dest_git_dir.join("HEAD");
-    let current_target = std::fs::read_to_string(&head_path)
-        .ok()
-        .and_then(|s| s.trim().strip_prefix("ref:").map(|t| t.trim().to_string()));
-    if let Some(target) = current_target {
-        if dest_git_dir.join(&target).is_file() {
-            return;
-        }
+    let store = DiskRefStore::new(dest_git_dir);
+    if let Ok(fg_topology::HeadState::Symbolic { target: Some(_), .. }) = store.head() {
+        return;
     }
-    let _ = std::fs::write(&head_path, format!("ref: {pushed_head_ref}\n"));
+    let _ = store.update_head_symbolic(pushed_head_ref);
 }
 
 fn report_push_outcome(

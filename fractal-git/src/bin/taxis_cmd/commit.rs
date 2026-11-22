@@ -551,26 +551,16 @@ fn collect_staged_snapshot(
 
 /// Resolves the symbolic reference currently pointed to by HEAD.
 fn resolve_active_head_ref(git_dir: &Path, cached_doc: Option<&RepoDocument>) -> Option<String> {
-    let head_file = git_dir.join("HEAD");
-    if let Ok(content) = fs::read_to_string(&head_file) {
-        let trimmed = content.trim();
-        if let Some(target) = trimmed.strip_prefix("ref:") {
-            return Some(target.trim().to_string());
-        }
-    }
     if let Some(doc) = cached_doc {
         if let NativeHeadState::Symbolic { ref target } = doc.head {
             return Some(target.clone());
         }
         return None;
     }
-    let container_path = fg_native::container_path(git_dir);
-    if let Ok(doc) = RepoDocument::load(&container_path) {
-        if let NativeHeadState::Symbolic { target } = doc.head {
-            return Some(target);
-        }
-    }
-    None
+    DiskRefStore::new(git_dir)
+        .read_symbolic_ref("HEAD")
+        .ok()
+        .flatten()
 }
 
 /// Verifies commit message against policy constraints, exiting on failure.

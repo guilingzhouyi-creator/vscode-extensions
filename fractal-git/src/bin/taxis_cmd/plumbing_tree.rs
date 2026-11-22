@@ -19,7 +19,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
 
 use fg_core::models::{FileMode, IndexStage, ObjectKind, Oid};
 use fg_core::traits::OdbStore;
@@ -236,46 +235,18 @@ pub fn handle_name_rev(ctx: &CliContext) {
 /// Collects (ref_name, commit_oid) pairs for name resolution.
 fn collect_all_ref_pointers(view: &RepoView, tags_only: bool) -> Vec<(String, Oid)> {
     let mut out = Vec::new();
-    let refs_dir = view.git_dir().join("refs");
-    if !refs_dir.exists() {
+    let Ok(all_refs) = fractal_git::DiskRefStore::new(view.git_dir()).list_all() else {
         return out;
-    }
-
-    collect_refs_recursive(&refs_dir, "refs", tags_only, &mut out, view);
-    out
-}
-
-fn collect_refs_recursive(
-    dir: &Path,
-    prefix: &str,
-    tags_only: bool,
-    out: &mut Vec<(String, Oid)>,
-    view: &RepoView,
-) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let full_ref = format!("{prefix}/{name}");
-
-        if path.is_dir() {
-            collect_refs_recursive(&path, &full_ref, tags_only, out, view);
-        } else if path.is_file() {
-            if tags_only && !full_ref.starts_with("refs/tags") {
-                continue;
-            }
-            if let Ok(content) = fs::read_to_string(&path) {
-                let trimmed = content.trim();
-                if let Ok(oid) = Oid::from_hex(trimmed) {
-                    if let Ok(peeled) = view.peel(&oid) {
-                        out.push((full_ref, peeled));
-                    }
-                }
-            }
+    for (full_ref, oid) in all_refs {
+        if tags_only && !full_ref.starts_with("refs/tags") {
+            continue;
+        }
+        if let Ok(peeled) = view.peel(&oid) {
+            out.push((full_ref, peeled));
         }
     }
+    out
 }
 
 /// Formats a symbolic name for a direct tip match.

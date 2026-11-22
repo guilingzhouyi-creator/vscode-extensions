@@ -14,7 +14,6 @@
 use std::fs;
 use std::path::Path;
 
-use fg_native::sections::refs::RefRecord;
 use fg_native::RepoDocument;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, Oid, RefStore};
@@ -120,8 +119,64 @@ pub(crate) fn parse_stash_slot_arg(args: &[String]) -> usize {
     fail_usage(format!("invalid stash reference '{raw}'"))
 }
 
+/// Pushes one newly created stash commit onto `refs/stash` and the ordered stash stack.
+pub(crate) fn push_stash_slot(git_dir: &Path, oid: Oid, message: &str) {
+    let ref_store = DiskRefStore::new(git_dir);
+    if let Err(err) = ref_store.update_ref("refs/stash", &oid, None) {
+        fail_io("update refs/stash", err);
+    }
+    let container_path = fg_native::container_path(git_dir);
+    if container_path.is_file() {
+        let entry = format!("{}\t{message}", oid.to_hex());
+        if let Err(err) = RepoDocument::update_conf_atomic(&container_path, |conf| {
+            conf.add("stash", None, "entry", entry)
+        }) {
+            fail_io("record stash slot in repo.txc", err);
+        }
+        return;
+    }
+    let log_path = git_dir.join("logs/refs/stash");
+    if let Some(parent) = log_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut existing = fs::read_to_string(&log_path).unwrap_or_default();
+    let slot = StashSlot {
+        raw_line: None,
+        oid,
+        message: message.to_owned(),
+    };
+    existing.push_str(&format_stash_log_entry(&slot));
+    existing.push('\n');
+    if let Err(err) = fg_core::write_file_atomic(&log_path, existing.as_bytes(), false) {
+        fail_io("append logs/refs/stash", err);
+    }
+}
+
 /// Reads the stash stack in reverse chronological order (`stash@{0}` first).
 pub(crate) fn read_stash_stack(view: &RepoView) -> Vec<StashSlot> {
+    let container_path = fg_native::container_path(view.git_dir());
+    if container_path.is_file() {
+        if let Ok(conf) = RepoDocument::load_conf_section(&container_path) {
+            let mut parsed: Vec<StashSlot> = conf
+                .get_all("stash", None, "entry")
+                .into_iter()
+                .filter_map(|raw| {
+                    let (hex, msg) = raw.split_once('\t')?;
+                    let oid = Oid::from_hex(hex).ok()?;
+                    Some(StashSlot {
+                        raw_line: None,
+                        oid,
+                        message: msg.to_owned(),
+                    })
+                })
+                .collect();
+            if !parsed.is_empty() {
+                parsed.reverse();
+                return parsed;
+            }
+        }
+    }
+
     let log_path = view.git_dir().join("logs/refs/stash");
     if let Ok(contents) = fs::read_to_string(&log_path) {
         let mut parsed: Vec<StashSlot> = contents
@@ -178,7 +233,7 @@ fn read_stash_commit_subject(view: &RepoView, oid: Oid) -> String {
         .unwrap_or_else(|| "WIP".to_string())
 }
 
-/// Removes `index` from `stack`, atomically updating `refs/stash` and `logs/refs/stash`.
+/// Removes `index` from `stack`, atomically updating `refs/stash` and the stash stack.
 pub(crate) fn remove_stash_slot(git_dir: &Path, mut stack: Vec<StashSlot>, index: usize) -> Oid {
     let removed = stack.remove(index);
     if stack.is_empty() {
@@ -187,15 +242,28 @@ pub(crate) fn remove_stash_slot(git_dir: &Path, mut stack: Vec<StashSlot>, index
     }
 
     let top_oid = stack[0].oid;
-    let ref_path = git_dir.join("refs/stash");
-    if let Err(err) = fg_core::write_file_atomic(
-        &ref_path,
-        format!("{}\n", top_oid.to_hex()).as_bytes(),
-        false,
-    ) {
+    if let Err(err) = DiskRefStore::new(git_dir).update_ref("refs/stash", &top_oid, None) {
         fail_io("update refs/stash", err);
     }
-    sync_native_stash_ref(git_dir, Some(top_oid));
+
+    let container_path = fg_native::container_path(git_dir);
+    if container_path.is_file() {
+        if let Err(err) = RepoDocument::update_conf_atomic(&container_path, |conf| {
+            conf.unset("stash", None, "entry", None);
+            for slot in stack.iter().rev() {
+                conf.add(
+                    "stash",
+                    None,
+                    "entry",
+                    format!("{}\t{}", slot.oid.to_hex(), slot.message),
+                )?;
+            }
+            Ok(())
+        }) {
+            fail_io("update stash stack in repo.txc", err);
+        }
+        return removed.oid;
+    }
 
     let log_lines: Vec<String> = stack.iter().rev().map(format_stash_log_entry).collect();
     let log_path = git_dir.join("logs/refs/stash");
@@ -220,38 +288,15 @@ pub(crate) fn format_stash_log_entry(slot: &StashSlot) -> String {
     )
 }
 
-/// Deletes `refs/stash`, its reflog, and removes `refs/stash` from `repo.txc`.
+/// Deletes `refs/stash` and clears all stored stash slots.
 pub(crate) fn clear_stash_refs(git_dir: &Path) {
-    let _ = fs::remove_file(git_dir.join("refs/stash"));
-    let _ = fs::remove_file(git_dir.join("logs/refs/stash"));
-    sync_native_stash_ref(git_dir, None);
-}
-
-/// Synchronizes `refs/stash` inside `repo.txc` when the native container is present.
-pub(crate) fn sync_native_stash_ref(git_dir: &Path, oid_opt: Option<Oid>) {
+    let _ = DiskRefStore::new(git_dir).delete_ref("refs/stash");
     let container_path = fg_native::container_path(git_dir);
-    if !container_path.is_file() {
-        return;
+    if container_path.is_file() {
+        let _ = RepoDocument::update_conf_atomic(&container_path, |conf| {
+            conf.unset("stash", None, "entry", None);
+            Ok(())
+        });
     }
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
-        match oid_opt {
-            Some(oid) => {
-                let _ = doc.refs.upsert(RefRecord {
-                    name: "refs/stash".to_string(),
-                    oid,
-                    peeled: None,
-                });
-            }
-            None => {
-                let mut rebuilt = fg_native::sections::refs::RefsSection::new();
-                for record in doc.refs.records() {
-                    if record.name != "refs/stash" {
-                        let _ = rebuilt.upsert(record.clone());
-                    }
-                }
-                doc.refs = rebuilt;
-            }
-        }
-        let _ = doc.save_atomic(&container_path);
-    }
+    let _ = fs::remove_file(git_dir.join("logs/refs/stash"));
 }

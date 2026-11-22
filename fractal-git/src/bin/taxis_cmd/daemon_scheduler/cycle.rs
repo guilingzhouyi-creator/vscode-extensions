@@ -137,25 +137,16 @@ fn load_committed_ref_snapshot_with_router(
     router_opt: Option<&OdbRouter>,
 ) -> FractalResult<Option<ClonedSnapshotData>> {
     let odb = LooseOdb::new(git_dir);
+    let ref_store = DiskRefStore::new(git_dir);
     let resolved_head_ref = if source_ref == "HEAD" {
-        std::fs::read_to_string(git_dir.join("HEAD"))
-            .ok()
-            .map(|raw| {
-                raw.trim()
-                    .strip_prefix("ref:")
-                    .map_or(raw.trim(), str::trim)
-                    .to_owned()
-            })
+        ref_store.read_symbolic_ref("HEAD").ok().flatten()
     } else {
         None
     };
     let commit_oid = if let Some(ref head_target) = resolved_head_ref {
-        DiskRefStore::new(git_dir)
-            .get_ref(head_target)
-            .ok()
-            .flatten()
+        ref_store.get_ref(head_target).ok().flatten()
     } else {
-        DiskRefStore::new(git_dir).get_ref(source_ref)?
+        ref_store.get_ref(source_ref)?
     };
     let Some(commit_id) = commit_oid else {
         return Ok(None);

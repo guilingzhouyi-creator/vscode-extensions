@@ -7,19 +7,14 @@
 //!   and multi-agent fractal ref hierarchy verification.
 //! Exit Semantics & Design Rationale:
 //!   - Exits 0 on successful query or mutation; exits non-zero on illegal topology or missing ref.
-//!   - Synchronizes ref changes across both native TAXC container and `.git/refs/heads/`.
+//!   - Persists branch reference mutations atomically through `DiskRefStore`.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use std::path::Path;
-
 use fg_algorithms::traverse::DagWalker;
-use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::sections::refs::{RefRecord, RefsSection};
-use fg_native::RepoDocument;
 use fg_topology::lineage::LineageEventKind;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
@@ -288,17 +283,6 @@ pub(super) fn create_branch(
         reject(CliTag::ERROR, format!("failed to write branch ref: {write_err}"));
     }
 
-    // Also persist into native container if present
-    let container_path = fg_native::container_path(git_dir);
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
-        let _ = doc.refs.upsert(RefRecord {
-            name: full_ref.clone(),
-            oid: target_oid,
-            peeled: None,
-        });
-        let _ = doc.save_atomic(&container_path);
-    }
-
     record_branch_lineage(
         git_dir,
         BranchLineageEntry {
@@ -361,19 +345,6 @@ fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
         Ok(true) => {}
         Ok(false) => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
         Err(delete_err) => reject(CliTag::ERROR, format!("delete branch '{name}': {delete_err}")),
-    }
-
-    // Remove from native container if present
-    let container_path = fg_native::container_path(git_dir);
-    if let Ok(mut doc) = RepoDocument::load(&container_path) {
-        let mut new_refs = fg_native::sections::refs::RefsSection::new();
-        for r in doc.refs.records() {
-            if r.name != full_ref {
-                let _ = new_refs.upsert(r.clone());
-            }
-        }
-        doc.refs = new_refs;
-        let _ = doc.save_atomic(&container_path);
     }
 
     if ctx.json_mode {
@@ -467,15 +438,6 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
             reject(CliTag::ERROR, format!("write symbolic HEAD: {err}"));
         }
     }
-    sync_container_ref_move(
-        git_dir,
-        &ContainerRefMove {
-            old_full_ref: &old_full_ref,
-            new_full_ref: &new_full_ref,
-            oid,
-            update_head: is_active,
-        },
-    );
 
     record_branch_lineage(
         git_dir,
@@ -495,36 +457,4 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
             "new": new_name,
         }));
     }
-}
-
-struct ContainerRefMove<'a> {
-    old_full_ref: &'a str,
-    new_full_ref: &'a str,
-    oid: Oid,
-    update_head: bool,
-}
-
-fn sync_container_ref_move(git_dir: &Path, spec: &ContainerRefMove<'_>) {
-    let container_path = fg_native::container_path(git_dir);
-    let Ok(mut doc) = RepoDocument::load(&container_path) else {
-        return;
-    };
-    let mut new_refs = RefsSection::new();
-    for record in doc.refs.records() {
-        if record.name != spec.old_full_ref {
-            let _ = new_refs.upsert(record.clone());
-        }
-    }
-    let _ = new_refs.upsert(RefRecord {
-        name: spec.new_full_ref.to_string(),
-        oid: spec.oid,
-        peeled: None,
-    });
-    doc.refs = new_refs;
-    if spec.update_head {
-        doc.head = NativeHeadState::Symbolic {
-            target: spec.new_full_ref.to_string(),
-        };
-    }
-    let _ = doc.save_atomic(&container_path);
 }

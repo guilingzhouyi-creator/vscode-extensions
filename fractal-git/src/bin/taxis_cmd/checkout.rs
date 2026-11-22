@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use fg_core::models::FileMode;
 use fg_core::models::{safe_join, IndexStage};
 use fg_index::{write_dirc_v2, DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
-use fg_native::sections::head::HeadState as NativeHeadState;
+use fg_topology::DiskRefStore;
 use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, StatCache};
 use fg_native::RepoDocument;
 use fractal_git::constants::cli::CliTag;
@@ -130,17 +130,11 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
             if let Some(ref new_b) = opts.new_branch {
                 if opts.target == "HEAD" && view.effective_head_commit().ok().flatten().is_none() {
                     validate_branch_fork(&view, new_b, Some(&opts.target), &opts);
-                    let head_path = view.git_dir().join("HEAD");
                     let sym_target = format!("refs/heads/{new_b}");
-                    if let Err(io_err) = fs::write(&head_path, format!("ref: {sym_target}\n")) {
-                        fail_io("update HEAD reference", io_err);
-                    }
-                    let container_path = fg_native::container_path(view.git_dir());
-                    if container_path.is_file() {
-                        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-                            doc.head = NativeHeadState::Symbolic { target: sym_target };
-                            let _ = doc.save_atomic(&container_path);
-                        }
+                    if let Err(err) =
+                        DiskRefStore::new(view.git_dir()).update_head_symbolic(&sym_target)
+                    {
+                        fail_io("update HEAD reference", err);
                     }
                     if !opts.quiet {
                         eprintln!("Switched to a new branch '{new_b}'");

@@ -113,12 +113,6 @@ pub fn handle_reset(ctx: &CliContext) {
         (&current_files, &target_files),
     );
 
-    // The branch update logs the branch it rewrote; Git keeps the matching entry on HEAD too.
-    if let Some(previous) = previous_head.as_ref() {
-        let message = format!("reset: moving to {}", opts.target);
-        DiskRefStore::new(view.git_dir()).record_head_move(previous, &target_commit, &message);
-    }
-
     print_reset_feedback(ctx, &opts, target_commit, effective_branch.as_deref());
 }
 

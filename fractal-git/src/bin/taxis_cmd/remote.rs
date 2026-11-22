@@ -593,9 +593,9 @@ fn execute_local_pull_with_flags(
     merge_flags: &[String],
 ) {
     execute_local_fetch(ctx, remote_target, target_url);
-    let fetch_head = ctx.git_dir.join("FETCH_HEAD");
-    if fetch_head.is_file() {
-        if try_pull_into_unborn_head(ctx, &fetch_head) {
+    let fetched_oid = read_fetch_head_oid(&ctx.git_dir);
+    if let Some(target_oid) = fetched_oid {
+        if try_pull_into_unborn_head(ctx, target_oid) {
             return;
         }
         let mut merge_args = Vec::with_capacity(1 + merge_flags.len());
@@ -614,8 +614,23 @@ fn execute_local_pull_with_flags(
     }
 }
 
+/// Resolves the first fetched commit OID from `DiskRefStore` (`repo.txc`) or loose `FETCH_HEAD`.
+fn read_fetch_head_oid(git_dir: &Path) -> Option<fg_core::models::Oid> {
+    if let Ok(Some(oid)) =
+        <fractal_git::DiskRefStore as fractal_git::RefStore>::get_ref(
+            &fractal_git::DiskRefStore::new(git_dir),
+            "FETCH_HEAD",
+        )
+    {
+        return Some(oid);
+    }
+    let content = std::fs::read_to_string(git_dir.join("FETCH_HEAD")).ok()?;
+    let first_hex = content.split_whitespace().next()?;
+    fg_core::models::Oid::from_hex(first_hex).ok()
+}
+
 /// Fast-forwards an unborn repository directly to the first commit listed in `FETCH_HEAD`.
-fn try_pull_into_unborn_head(ctx: &CliContext, fetch_head_path: &Path) -> bool {
+fn try_pull_into_unborn_head(ctx: &CliContext, target_oid: fg_core::models::Oid) -> bool {
     let Ok(view) = RepoView::open(ctx) else {
         return false;
     };
@@ -637,15 +652,6 @@ fn try_pull_into_unborn_head(ctx: &CliContext, fetch_head_path: &Path) -> bool {
         );
         return false;
     }
-    let Ok(content) = std::fs::read_to_string(fetch_head_path) else {
-        return false;
-    };
-    let Some(first_hex) = content.split_whitespace().next() else {
-        return false;
-    };
-    let Ok(target_oid) = fg_core::models::Oid::from_hex(first_hex) else {
-        return false;
-    };
     let Ok(files) = super::tree_view::flatten_commit_tree(&view, &target_oid) else {
         return false;
     };
@@ -662,17 +668,17 @@ fn try_pull_into_unborn_head(ctx: &CliContext, fetch_head_path: &Path) -> bool {
         != fg_core::models::BranchEnforcementTier::Strict
         && branch == "main"
     {
-        let cell_ref = view
-            .git_dir()
-            .join(format!(
-                "refs/fractal/cell/{}",
-                fg_core::constants::policy::DEFAULT_CELL_ID
-            ))
-            .join(&branch);
-        if let Some(parent) = cell_ref.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(cell_ref, format!("{}\n", target_oid.to_hex()));
+        let cell_ref = format!(
+            "refs/fractal/cell/{}/{}",
+            fg_core::constants::policy::DEFAULT_CELL_ID,
+            branch
+        );
+        let _ = <fractal_git::DiskRefStore as fractal_git::RefStore>::update_ref(
+            &fractal_git::DiskRefStore::new(view.git_dir()),
+            &cell_ref,
+            &target_oid,
+            None,
+        );
     }
 
     if !ctx.json_mode {

@@ -82,16 +82,17 @@ fn handle_worktree_list(ctx: &CliContext) {
             .unwrap_or_else(|| Path::new("."))
             .to_string_lossy()
             .replace('\\', "/");
-        let head_ref = std::fs::read_to_string(ctx.git_dir.join("HEAD"))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        let head_state = fg_topology::DiskRefStore::new(&ctx.git_dir)
+            .head()
+            .unwrap_or(fg_topology::HeadState::Absent);
         println!("worktree {work_root}");
-        if let Some(sym_target) = head_ref.strip_prefix("ref: ") {
-            println!("branch {sym_target}");
-        } else if !head_ref.is_empty() {
-            println!("HEAD {head_ref}");
-            println!("detached");
+        match head_state {
+            fg_topology::HeadState::Symbolic { name, .. } => println!("branch {name}"),
+            fg_topology::HeadState::Detached(oid) => {
+                println!("HEAD {}", oid.to_hex());
+                println!("detached");
+            }
+            fg_topology::HeadState::Absent => {}
         }
         for record in &registered {
             let p = record.path.replace('\\', "/");
