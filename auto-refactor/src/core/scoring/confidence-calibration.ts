@@ -9,7 +9,7 @@
  *   proposes, this module adjudicates from observed outcomes.
  * Dependencies & Triggers: consumes the exact Beta credible interval solver from ../math;
  *   consumed by FindingConfidenceArbiter, the AAS reporter, and
- *   scripts/validate-confidence-calibration.js.
+ *   tests/unit/scoring/confidence-calibration-ratchet.test.ts.
  * Responsibilities:
  *   1. Maintain a per-rule Beta(truePositives + 0.5, falsePositives + 0.5) Jeffreys posterior.
  *   2. Shrink the posterior toward the analyzer's raw score while the sample is small, so a

@@ -23,8 +23,7 @@ import type {
     PolyglotGeneralizationMetrics,
 } from './scoringTypes';
 import { calculatePolyglotGeneralizationIndex } from './modernization-formulas';
-import { nativeStatisticalMoments } from '../native/native-bridge';
-import { computePopoviciuDispersionPenalty } from '../math';
+import { computePopoviciuDispersionPenalty, computeStatisticalMoments } from '../math';
 import {
     ALL_QUALITY_DIMENSIONS,
     DEFAULT_QUALITY_WEIGHTS,
@@ -342,7 +341,7 @@ export class QualityScorer {
         const technicalDebt = evaluateTechnicalDebtAssessment(allIssues ?? [], totalWeight);
 
         const fileScores = Object.values(fileQualityScores).map((f) => f.compositeScore);
-        const moments = nativeStatisticalMoments(fileScores);
+        const moments = computeStatisticalMoments(fileScores);
         const penaltyFactor = computePopoviciuDispersionPenalty(moments.standardDeviation);
         const dispersionMetrics = {
             mean: Math.round(moments.mean * SCORE_ROUNDING) / SCORE_ROUNDING,
@@ -417,7 +416,7 @@ export class QualityScorer {
         if (activeLangKeys.length === 0) return undefined;
 
         const index = calculatePolyglotGeneralizationIndex(langScores);
-        const moments = nativeStatisticalMoments(Object.values(langScores));
+        const moments = computeStatisticalMoments(Object.values(langScores));
         const meanScore = Math.round(moments.mean * SCORE_ROUNDING) / SCORE_ROUNDING;
         const standardDeviation =
             Math.round(moments.standardDeviation * SCORE_ROUNDING) / SCORE_ROUNDING;

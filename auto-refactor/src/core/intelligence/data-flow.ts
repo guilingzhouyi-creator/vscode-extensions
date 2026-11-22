@@ -19,7 +19,7 @@
  * PROVENANCE — read before relying on this module's parts:
  *   - `detectUnboundedGrowth`, `computeCoupling`, `computeEffectiveLoc`, `computeComplexityProxy`,
  *     `countDuplicateLines` and `computeIncrementalMetrics` ARE wired: the performance analyzer and
- *     the consumer coupling gate call them, and `scripts/validate-data-flow.js` asserts them.
+ *     the consumer coupling gate call them, and `npm run validate-data-flow` asserts them.
  *   - `DataFlowGraph` (with `traceLifecycle` / `findPipelines` / `stats`) is **Unwired**: nothing
  *     but the verification harness builds one, because no traversal yet constructs a graph from
  *     real source. Per the work-order rule that a capability needs "entry reachable + real data in

@@ -41,7 +41,8 @@ const ADAPTER_ID_SHELL = 'shell';
  * Resolving an extension through this table keeps a scan from CONSTRUCTING every adapter just to
  * learn which one claims the file: construction order used to load the TypeScript compiler and
  * tree-sitter even for a Python-only scan. The table is asserted against each adapter's own
- * `extensions` list by scripts/validate-language-support.js, so it cannot drift silently; anything
+ * `extensions` list by `npm run validate-language-support`
+ * (`tests/unit/core/language-support-failclosed.test.ts`), so it cannot drift silently; anything
  * not listed here (including runtime-registered adapters) takes the registry or construction-order
  * path.
  */

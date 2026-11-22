@@ -99,8 +99,14 @@ fn scan_anchor_bucket(
     if bucket.is_empty() || bucket[0] >= end_b || bucket[bucket.len() - 1] < start_b {
         return None;
     }
-    let start_idx = if bucket.len() <= BINARY_SEARCH_MIN_BUCKET || bucket[0] >= start_b {
+    let start_idx = if bucket[0] >= start_b {
         0
+    } else if bucket.len() <= BINARY_SEARCH_MIN_BUCKET {
+        let mut idx = 0;
+        while idx < bucket.len() && bucket[idx] < start_b {
+            idx += 1;
+        }
+        idx
     } else {
         bucket.partition_point(|&pos| pos < start_b)
     };
@@ -178,11 +184,13 @@ fn append_suffix_equals(ops: &mut Vec<DiffOp>, end_a: usize, end_b: usize, suffi
 }
 
 fn execute_histogram_recursion(ctx: &mut HistogramContext<'_>, span: Span, depth: usize) {
-    if span.0 == span.1 {
-        ctx.ops.extend((span.2..span.3).map(DiffOp::Insert));
+    if span.0 >= span.1 {
+        if span.2 < span.3 {
+            ctx.ops.extend((span.2..span.3).map(DiffOp::Insert));
+        }
         return;
     }
-    if span.2 == span.3 {
+    if span.2 >= span.3 {
         ctx.ops.extend((span.0..span.1).map(DiffOp::Delete));
         return;
     }
@@ -815,5 +823,79 @@ mod tests {
         assert!(hunks[0].lines.iter().any(|l| l == "+LEFT_HEAD_NEW"));
         assert!(hunks[1].lines.iter().any(|l| l == "-RIGHT_TAIL_OLD"));
         assert!(hunks[1].lines.iter().any(|l| l == "+RIGHT_TAIL_NEW"));
+    }
+
+    #[test]
+    fn test_histogram_small_bucket_respects_span_start_b() {
+        let mut old_lines: Vec<String> = (0..35).map(|i| format!("old_{i}")).collect();
+        old_lines.push("ANCHOR".to_string());
+        for i in 0..34 {
+            old_lines.push(if i == 16 {
+                "DUP".to_string()
+            } else {
+                format!("old_r_{i}")
+            });
+        }
+
+        let mut new_lines: Vec<String> = (0..35)
+            .map(|i| {
+                if i == 5 {
+                    "DUP".to_string()
+                } else {
+                    format!("new_{i}")
+                }
+            })
+            .collect();
+        new_lines.push("ANCHOR".to_string());
+        for i in 0..34 {
+            new_lines.push(if i == 9 {
+                "DUP".to_string()
+            } else {
+                format!("new_r_{i}")
+            });
+        }
+
+        let old_text = old_lines.join("\n");
+        let new_text = new_lines.join("\n");
+        let hunks = run_histogram_diff(&old_text, &new_text);
+
+        // Anchor (35, 35) and DUP (52, 45) are separated by changed spans with only 1 equal line
+        // between them (<= 2*context), so assemble_hunks emits 1 merged hunk containing both
+        // " ANCHOR" and " DUP" as context lines rather than panicking or matching DUP at new[5].
+        assert_eq!(hunks.len(), 1);
+        assert!(hunks[0].lines.iter().any(|l| l == " ANCHOR"));
+        assert!(hunks[0].lines.iter().any(|l| l == " DUP"));
+
+        // Verify exact reconstruction of new_lines from hunks + unchanged spans.
+        let mut cursor_old = 0usize;
+        let mut reconstructed = Vec::new();
+        for hunk in &hunks {
+            let start_old = (hunk.old_start as usize) - 1;
+            while cursor_old < start_old {
+                reconstructed.push(old_lines[cursor_old].clone());
+                cursor_old += 1;
+            }
+            for line in &hunk.lines {
+                let (tag, body) = line.split_at(1);
+                match tag {
+                    " " => {
+                        assert_eq!(body, old_lines[cursor_old]);
+                        reconstructed.push(body.to_string());
+                        cursor_old += 1;
+                    }
+                    "-" => {
+                        assert_eq!(body, old_lines[cursor_old]);
+                        cursor_old += 1;
+                    }
+                    "+" => reconstructed.push(body.to_string()),
+                    other => panic!("unexpected hunk line prefix: {other}"),
+                }
+            }
+        }
+        while cursor_old < old_lines.len() {
+            reconstructed.push(old_lines[cursor_old].clone());
+            cursor_old += 1;
+        }
+        assert_eq!(reconstructed, new_lines);
     }
 }

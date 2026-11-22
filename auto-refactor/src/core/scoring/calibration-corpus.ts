@@ -6,7 +6,7 @@
  *   the arbiter accepted `ruleCalibrationStats` and no caller ever supplied any, so every rule
  *   stayed at its self-reported score no matter how much evidence the project had accumulated.
  * Dependencies & Triggers: consumes the on-disk corpus written by
- *   scripts/harvest-calibration-outcomes.js; called by reportFinalizer before the arbitration
+ *   src/cli/harvest-calibration-outcomes.ts; called by reportFinalizer before the arbitration
  *   pass runs.
  * Responsibilities:
  *   1. Parse and validate a corpus document into `RuleCalibrationStats[]`.

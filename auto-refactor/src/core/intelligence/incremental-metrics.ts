@@ -6,7 +6,7 @@
  *     change deleting lines while raising coupling.
  * Dependencies & Triggers: Shared source-mask and line-hash primitives plus node builtins only;
  *     called by `templates/consumer/run.mjs --coupling-gate`, re-exported through `api.ts`, and
- *     asserted by `scripts/validate-data-flow.js`.
+ *     asserted by `npm run validate-data-flow`.
  * Responsibilities: Mask content whose language is unknown, count code lines and dependencies from
  *     that view, count duplicated lines on the shared hash substrate, and combine the four deltas
  *     into one verdict with documented weights.
