@@ -35,6 +35,9 @@ const STAGE_BASE: u8 = 1;
 const STAGE_OURS: u8 = 2;
 const STAGE_THEIRS: u8 = 3;
 
+const PARALLEL_STAT_THRESHOLD: usize = 128;
+const MAX_STAT_WORKERS: usize = 4;
+
 /// Resolves the repository index or produces an empty placeholder.
 fn resolve_status_index(view: &RepoView) -> FractalResult<GitIndex> {
     match view.index()? {
@@ -51,15 +54,40 @@ fn resolve_head_tree(view: &RepoView) -> FractalResult<BTreeMap<String, TreeEntr
     }
 }
 
+/// Verifies in O(1) whether the index matches `HEAD` via the DIRC `TREE` cache-tree extension.
+fn index_matches_head_via_cache_tree(view: &RepoView, index: &GitIndex) -> bool {
+    let Some((covered, cached_root_oid)) = index.cache_tree_root() else {
+        return false;
+    };
+    if covered != index.entries().len()
+        || index
+            .entries()
+            .iter()
+            .any(|entry| entry.stage != IndexStage::Normal || entry.intent_to_add)
+    {
+        return false;
+    }
+    let Ok(Some((_, head_commit))) = view.effective_head_commit() else {
+        return false;
+    };
+    let Ok(commit_object) = view.object(&head_commit) else {
+        return false;
+    };
+    let Ok(commit_ref) = fg_object::GitCommitRef::parse(&commit_object.payload) else {
+        return false;
+    };
+    *commit_ref.tree_oid() == cached_root_oid
+}
+
 /// Merges worktree changes into the accumulated status changes map.
 fn merge_worktree_changes(
     view: &RepoView,
-    index_map: &BTreeMap<String, IndexEntry>,
+    stage_zero: &[&IndexEntry],
     matcher: &IgnoreMatcher,
     attributes: &AttributeSet,
     changes: &mut BTreeMap<String, StatusEntry>,
 ) -> FractalResult<()> {
-    for (path, entry) in compare_worktree_to_index(view, index_map, matcher, attributes)? {
+    for (path, entry) in compare_worktree_to_index_slice(view, stage_zero, matcher, attributes)? {
         merge_side(changes, path, entry);
     }
     Ok(())
@@ -75,18 +103,28 @@ fn merge_conflict_entries(index: &GitIndex, changes: &mut BTreeMap<String, Statu
 /// Builds the complete status report for `view`.
 pub fn collect_status(view: &RepoView) -> FractalResult<Vec<StatusEntry>> {
     let index = resolve_status_index(view)?;
-    let head_tree = resolve_head_tree(view)?;
     let matcher = view.ignore_matcher()?;
     let attributes = view.attributes()?;
-    let index_map = stage_zero_map(&index);
-    let tracked: BTreeSet<String> = index
+
+    let stage_zero: Vec<&IndexEntry> = index.entries_at_stage(IndexStage::Normal).collect();
+    let mut tracked: Vec<&str> = index
         .entries()
         .iter()
-        .map(|entry| entry.path.clone())
+        .map(|entry| entry.path.as_str())
         .collect();
+    if !tracked.windows(2).all(|pair| pair[0] <= pair[1]) {
+        tracked.sort_unstable();
+    }
 
-    let mut changes = compare_index_to_head(view, &index_map, &head_tree)?;
-    merge_worktree_changes(view, &index_map, &matcher, &attributes, &mut changes)?;
+    let mut changes = if index_matches_head_via_cache_tree(view, &index) {
+        BTreeMap::new()
+    } else {
+        let head_tree = resolve_head_tree(view)?;
+        let index_map = stage_zero_map(&index);
+        compare_index_to_head(view, &index_map, &head_tree)?
+    };
+
+    merge_worktree_changes(view, &stage_zero, &matcher, &attributes, &mut changes)?;
     merge_conflict_entries(&index, &mut changes);
 
     let mut ordered: Vec<StatusEntry> = changes.into_values().collect();
@@ -295,84 +333,148 @@ fn apply_rename_pairs(
     }
 }
 
-fn inspect_worktree_entry(
-    view: &RepoView,
-    path: &str,
+enum StatProbeOutcome {
+    Clean,
+    Missing,
+    Modified,
+    NeedsHash,
+    IoError(std::io::Error),
+}
+
+fn probe_worktree_stat(
+    work_root: &std::path::Path,
     staged: &IndexEntry,
-    matcher: &IgnoreMatcher,
-    attributes: &AttributeSet,
+    trust_exec: bool,
     index_timestamp: Option<u64>,
-) -> FractalResult<Option<StatusEntry>> {
+) -> StatProbeOutcome {
     if staged.mode == FileMode::Gitlink {
-        return Ok(None);
+        return StatProbeOutcome::Clean;
     }
-    let absolute = view.work_root().join(path);
+    let absolute = work_root.join(&staged.path);
     let metadata = match fs::symlink_metadata(&absolute) {
         Ok(found) => found,
         Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
-            if matcher.is_ignored(path, false) {
-                return Ok(None);
-            }
-            return Ok(Some(StatusEntry::new(CODE_UNCHANGED, CODE_DELETED, path)));
+            return StatProbeOutcome::Missing;
         }
-        Err(io_err) => return Err(FractalError::Io(io_err)),
+        Err(io_err) => return StatProbeOutcome::IoError(io_err),
     };
-
-    let mode_changed =
-        worktree_mode(&metadata, staged.mode, view.config().trust_executable_bit()) != staged.mode;
-    let content_changed =
-        worktree_content_changed(view, staged, &metadata, attributes, index_timestamp)?;
-
-    if mode_changed || content_changed {
-        Ok(Some(StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, path)))
-    } else {
-        Ok(None)
+    let mode_changed = worktree_mode(&metadata, staged.mode, trust_exec) != staged.mode;
+    if mode_changed {
+        return StatProbeOutcome::Modified;
     }
+    if stat_cache_trusted(staged, &metadata, index_timestamp) {
+        return StatProbeOutcome::Clean;
+    }
+    if metadata.len() != u64::from(staged.size) && staged.size != 0 {
+        return StatProbeOutcome::Modified;
+    }
+    if metadata.len() == u64::from(staged.size)
+        && mtime_matches(staged, &metadata)
+        && !entry_is_racy(staged, index_timestamp)
+    {
+        return StatProbeOutcome::Clean;
+    }
+    StatProbeOutcome::NeedsHash
 }
 
-/// Compares the worktree against the index.
-fn compare_worktree_to_index(
+fn probe_chunk_candidates(
+    work_root: &std::path::Path,
+    chunk: &[&IndexEntry],
+    base_offset: usize,
+    trust_exec: bool,
+    index_timestamp: Option<u64>,
+) -> Vec<(usize, StatProbeOutcome)> {
+    let mut candidates = Vec::new();
+    for (local_idx, staged) in chunk.iter().enumerate() {
+        let outcome = probe_worktree_stat(work_root, staged, trust_exec, index_timestamp);
+        if !matches!(outcome, StatProbeOutcome::Clean) {
+            candidates.push((base_offset + local_idx, outcome));
+        }
+    }
+    candidates
+}
+
+fn collect_stat_candidates(
     view: &RepoView,
-    index_map: &BTreeMap<String, IndexEntry>,
+    stage_zero: &[&IndexEntry],
+) -> Vec<(usize, StatProbeOutcome)> {
+    let work_root = view.work_root();
+    let trust_exec = view.config().trust_executable_bit();
+    let index_timestamp = view.index_file_timestamp();
+    let workers = if stage_zero.len() >= PARALLEL_STAT_THRESHOLD {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, MAX_STAT_WORKERS)
+    } else {
+        1
+    };
+    if workers <= 1 {
+        return probe_chunk_candidates(work_root, stage_zero, 0, trust_exec, index_timestamp);
+    }
+
+    let chunk_size = stage_zero.len().div_ceil(workers);
+    let mut per_worker: Vec<Vec<(usize, StatProbeOutcome)>> = Vec::with_capacity(workers);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for (chunk_idx, chunk) in stage_zero.chunks(chunk_size).enumerate() {
+            let base_offset = chunk_idx * chunk_size;
+            handles.push(scope.spawn(move || {
+                probe_chunk_candidates(work_root, chunk, base_offset, trust_exec, index_timestamp)
+            }));
+        }
+        for handle in handles {
+            if let Ok(found) = handle.join() {
+                per_worker.push(found);
+            }
+        }
+    });
+    let mut merged = Vec::new();
+    for part in per_worker {
+        merged.extend(part);
+    }
+    merged
+}
+
+/// Compares the worktree against stage-0 index entries using parallel `lstat` probing.
+fn compare_worktree_to_index_slice(
+    view: &RepoView,
+    stage_zero: &[&IndexEntry],
     matcher: &IgnoreMatcher,
     attributes: &AttributeSet,
 ) -> FractalResult<BTreeMap<String, StatusEntry>> {
-    let index_timestamp = view.index_file_timestamp();
-    let items: Vec<(String, StatusEntry)> = index_map
-        .iter()
-        .filter_map(|(path, staged)| {
-            match inspect_worktree_entry(view, path, staged, matcher, attributes, index_timestamp) {
-                Ok(Some(entry)) => Some(Ok((path.clone(), entry))),
-                Ok(None) => None,
-                Err(err) => Some(Err(err)),
+    let candidates = collect_stat_candidates(view, stage_zero);
+    let mut results = BTreeMap::new();
+    for (idx, outcome) in candidates {
+        let staged = stage_zero[idx];
+        match outcome {
+            StatProbeOutcome::Clean => {}
+            StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
+            StatProbeOutcome::Missing => {
+                if !matcher.is_ignored(&staged.path, false) {
+                    results.insert(
+                        staged.path.clone(),
+                        StatusEntry::new(CODE_UNCHANGED, CODE_DELETED, &staged.path),
+                    );
+                }
             }
-        })
-        .collect::<FractalResult<Vec<_>>>()?;
-
-    Ok(items.into_iter().collect())
-}
-
-/// Decides whether the worktree file differs from what the index records.
-fn worktree_content_changed(
-    view: &RepoView,
-    staged: &IndexEntry,
-    metadata: &fs::Metadata,
-    attributes: &AttributeSet,
-    index_timestamp: Option<u64>,
-) -> FractalResult<bool> {
-    if stat_cache_trusted(staged, metadata, index_timestamp) {
-        return Ok(false);
+            StatProbeOutcome::Modified => {
+                results.insert(
+                    staged.path.clone(),
+                    StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
+                );
+            }
+            StatProbeOutcome::NeedsHash => {
+                if !hash_matches(view, staged, attributes)? {
+                    results.insert(
+                        staged.path.clone(),
+                        StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
+                    );
+                }
+            }
+        }
     }
-    if metadata.len() != u64::from(staged.size) && staged.size != 0 {
-        return Ok(true);
-    }
-    if metadata.len() == u64::from(staged.size)
-        && mtime_matches(staged, metadata)
-        && !entry_is_racy(staged, index_timestamp)
-    {
-        return Ok(false);
-    }
-    Ok(!hash_matches(view, staged, attributes)?)
+    Ok(results)
 }
 
 /// Reports whether a worktree file still hashes to the staged id.

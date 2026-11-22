@@ -350,6 +350,12 @@ impl GitIndex {
         &self.extensions
     }
 
+    /// Returns `(covered_entry_count, root_tree_oid)` from a valid DIRC `TREE` cache-tree
+    /// extension when present, allowing callers to verify index-to-HEAD equality in O(1).
+    pub fn cache_tree_root(&self) -> Option<(usize, Oid)> {
+        crate::index_tail::parse_cache_tree_root(&self.extensions)
+    }
+
     /// Writes this index to path in the version 2 on-disk format.
     ///
     /// The stat sidecar and the trailing extension records are not encoded here; use

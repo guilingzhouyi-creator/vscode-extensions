@@ -21,9 +21,12 @@ use super::status::{StatusEntry, CODE_UNTRACKED};
 const SCAN_SKIP_NAMES: [&str; 2] = [".git", ".taxis"];
 
 /// Finds worktree paths that are neither staged nor ignored.
+///
+/// Expects `tracked` to be sorted in ascending lexicographical order so membership and prefix
+/// checks run in O(log N) over borrowed slices without cloning tracked paths into a `BTreeSet`.
 pub fn find_untracked(
     view: &RepoView,
-    tracked: &BTreeSet<String>,
+    tracked: &[&str],
     matcher: &IgnoreMatcher,
 ) -> FractalResult<BTreeMap<String, StatusEntry>> {
     let mut untracked = BTreeMap::new();
@@ -65,7 +68,7 @@ pub fn find_untracked(
 fn scan_directory_entries(
     directory: &Path,
     relative: &str,
-    tracked: &BTreeSet<String>,
+    tracked: &[&str],
     matcher: &IgnoreMatcher,
     child_dirs: &mut Vec<(PathBuf, String)>,
     untracked: &mut BTreeMap<String, StatusEntry>,
@@ -95,7 +98,7 @@ fn scan_directory_entries(
 fn step_process_entry(
     entry: fs::DirEntry,
     path: String,
-    tracked: &BTreeSet<String>,
+    tracked: &[&str],
     matcher: &IgnoreMatcher,
     child_dirs: &mut Vec<(PathBuf, String)>,
     untracked: &mut BTreeMap<String, StatusEntry>,
@@ -108,7 +111,7 @@ fn step_process_entry(
         return Ok(());
     }
 
-    if !tracked.contains(&path) && !matcher.is_ignored(&path, false) {
+    if tracked.binary_search(&path.as_str()).is_err() && !matcher.is_ignored(&path, false) {
         untracked.insert(
             path.clone(),
             StatusEntry::new(CODE_UNTRACKED, CODE_UNTRACKED, path),
@@ -119,7 +122,7 @@ fn step_process_entry(
 
 fn filter_untracked_children(
     child_dirs: &mut Vec<(PathBuf, String)>,
-    tracked: &BTreeSet<String>,
+    tracked: &[&str],
     matcher: &IgnoreMatcher,
     pending: &mut Vec<(PathBuf, String)>,
     recorded: &mut BTreeSet<String>,
@@ -129,13 +132,11 @@ fn filter_untracked_children(
         prefix_with_slash.clear();
         prefix_with_slash.push_str(&path);
         prefix_with_slash.push('/');
+        let probe = prefix_with_slash.as_str();
+        let idx = tracked.partition_point(|item| *item < probe);
         let holds_tracked = tracked
-            .range::<str, _>((
-                std::ops::Bound::Included(prefix_with_slash.as_str()),
-                std::ops::Bound::Unbounded,
-            ))
-            .next()
-            .is_some_and(|first| first.starts_with(&prefix_with_slash));
+            .get(idx)
+            .is_some_and(|first| first.starts_with(probe));
 
         if holds_tracked {
             pending.push((absolute, path));

@@ -130,3 +130,64 @@ pub(crate) fn read_u32(bytes: &[u8], start: usize) -> u32 {
         None => 0,
     }
 }
+
+/// Parses the root entry of a DIRC `TREE` (cache-tree) extension, returning `(entry_count, oid)`
+/// when the root tree entry is valid (non-negative entry count).
+pub(crate) fn parse_cache_tree_root(
+    extensions: &[IndexExtension],
+) -> Option<(usize, fg_core::models::Oid)> {
+    let ext = extensions.iter().find(|item| &item.signature == b"TREE")?;
+    let payload = ext.data.as_slice();
+    // Root cache-tree entry has empty path component terminated by NUL.
+    if payload.first() != Some(&0) {
+        return None;
+    }
+    let rest = &payload[1..];
+    let space_pos = rest.iter().position(|byte| *byte == b' ')?;
+    let count_str = std::str::from_utf8(&rest[..space_pos]).ok()?;
+    if count_str.starts_with('-') {
+        return None;
+    }
+    let entry_count = count_str.parse::<usize>().ok()?;
+    let after_space = &rest[space_pos + 1..];
+    let newline_pos = after_space.iter().position(|byte| *byte == b'\n')?;
+    let oid_start = newline_pos + 1;
+    let oid_slice = after_space.get(oid_start..oid_start + OID_LEN)?;
+    let mut raw = [0u8; OID_LEN];
+    raw.copy_from_slice(oid_slice);
+    Some((entry_count, fg_core::models::Oid::from_bytes(raw)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_cache_tree_root, IndexExtension};
+    use fg_core::models::Oid;
+
+    #[test]
+    fn parses_valid_root_cache_tree_entry() {
+        let oid = Oid::from_bytes([0x42; 20]);
+        let mut data = Vec::new();
+        data.extend_from_slice(b"\x005000 50\n");
+        data.extend_from_slice(oid.as_bytes());
+        let exts = [IndexExtension {
+            signature: *b"TREE",
+            data,
+        }];
+        assert_eq!(parse_cache_tree_root(&exts), Some((5000, oid)));
+    }
+
+    #[test]
+    fn rejects_invalidated_and_truncated_cache_tree_entries() {
+        let invalidated = [IndexExtension {
+            signature: *b"TREE",
+            data: b"\x00-1 0\n".to_vec(),
+        }];
+        assert_eq!(parse_cache_tree_root(&invalidated), None);
+
+        let truncated = [IndexExtension {
+            signature: *b"TREE",
+            data: b"\x005 0\nshort".to_vec(),
+        }];
+        assert_eq!(parse_cache_tree_root(&truncated), None);
+    }
+}
