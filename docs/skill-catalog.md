@@ -142,7 +142,7 @@ Workspace carries `29` engineering skills across 3 orthogonal layers:
 
 **Verification**:
 
-- `node auto-refactor/scripts/bench-hot-paths.js`
+- `npm --prefix auto-refactor run build && npm --prefix auto-refactor run hotpath-bench`
 - `node auto-refactor/scripts/validate-native-benchmark.js`
 
 ### coding-craft
@@ -272,8 +272,8 @@ Workspace carries `29` engineering skills across 3 orthogonal layers:
 
 **Verification**:
 
-- `node auto-refactor/scripts/validate-facade-governance.js`
-- `node auto-refactor/scripts/validate-redundancy-governance.js`
+- `npm --prefix auto-refactor run validate-facade-governance`
+- `npm --prefix auto-refactor run gate:redundancy`
 
 ### interaction-design-physics
 
@@ -358,7 +358,7 @@ Workspace carries `29` engineering skills across 3 orthogonal layers:
 
 **Verification**:
 
-- `node auto-refactor/scripts/validate-autonomy-scorer.js && node auto-refactor/scripts/validate-project-neutrality.js`
+- `npm --prefix auto-refactor run validate-autonomy-scorer && npm --prefix auto-refactor run validate-project-neutrality`
 
 ### tiered-cache-and-wal-persistence
 
@@ -625,7 +625,7 @@ Workspace carries `29` engineering skills across 3 orthogonal layers:
 **Verification**:
 
 - `cd auto-refactor && npm test`
-- `node auto-refactor/scripts/validate-trajectory-learning.js`
+- `npm --prefix auto-refactor run validate-trajectory-learning`
 
 ### rust-engineering
 
@@ -668,7 +668,7 @@ Workspace carries `29` engineering skills across 3 orthogonal layers:
 
 **Verification**:
 
-- `cd auto-refactor && npm test && node scripts/bench-hot-paths.js`
+- `cd auto-refactor && npm test && npm run hotpath-bench`
 
 ### taxis-daemon-and-agent-control
 
