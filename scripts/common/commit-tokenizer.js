@@ -285,6 +285,42 @@ function normalizeSectionKey(name) {
   return lower;
 }
 
+const STOP_MASK_TOKENS = new Set(['url', 'code', 'code_block', 'file', 'path', 'rule', 'id']);
+const DOUBLE_STEM_CONSONANTS = ['mm', 'pp', 'dd', 'tt'];
+
+function extractEnglishTokens(masked) {
+  const engTokens = [];
+  const engMatches = masked.match(ENG_WORD_RE) || [];
+  for (const w of engMatches) {
+    const lower = w.toLowerCase();
+    if (!STOP_MASK_TOKENS.has(lower)) {
+      engTokens.push(lower);
+    }
+  }
+  return engTokens;
+}
+
+function extractCjkTokens(masked, vocabularyTrie) {
+  const cjkTokens = [];
+  const cjkBlocks = masked.match(CJK_BLOCK_RE) || [];
+  for (const block of cjkBlocks) {
+    const len = block.length;
+    let i = 0;
+    while (i < len) {
+      const prefixMatch = vocabularyTrie ? searchLongestPrefix(vocabularyTrie, block, i) : null;
+      if (prefixMatch && prefixMatch.matched.length >= 2) {
+        cjkTokens.push(prefixMatch.matched);
+        i += prefixMatch.matched.length;
+      } else {
+        const step = i + 2 <= len ? 2 : 1;
+        cjkTokens.push(block.substring(i, i + step));
+        i += step;
+      }
+    }
+  }
+  return cjkTokens;
+}
+
 /**
  * Extracts candidate tokens from text using Trie dictionary and linear forward matching.
  * Replaces combinatorial n-gram explosion with single-pass FMM, eliminating heap churn.
@@ -298,43 +334,8 @@ function extractBilingualTokens(text, vocabularyTrie = null) {
   const codeMasked = maskMultilineCodeBlocks(normalized);
   const masked = maskTechnicalTokens(codeMasked);
 
-  const engTokens = [];
-  const cjkTokens = [];
-
-  // 1. English tokens
-  const engMatches = masked.match(ENG_WORD_RE) || [];
-  for (const w of engMatches) {
-    const lower = w.toLowerCase();
-    if (lower !== 'url' && lower !== 'code' && lower !== 'code_block' && lower !== 'file' && lower !== 'path' && lower !== 'rule' && lower !== 'id') {
-      engTokens.push(lower);
-    }
-  }
-
-  // 2. Chinese tokens via Forward Maximum Matching (FMM) + linear fallback
-  const cjkBlocks = masked.match(CJK_BLOCK_RE) || [];
-  for (const block of cjkBlocks) {
-    const len = block.length;
-    let i = 0;
-    while (i < len) {
-      if (vocabularyTrie) {
-        const prefixMatch = searchLongestPrefix(vocabularyTrie, block, i);
-        if (prefixMatch && prefixMatch.matched.length >= 2) {
-          cjkTokens.push(prefixMatch.matched);
-          i += prefixMatch.matched.length;
-          continue;
-        }
-      }
-
-      // Linear token segmentation: take 2 characters if available, else 1
-      if (i + 2 <= len) {
-        cjkTokens.push(block.substring(i, i + 2));
-        i += 2;
-      } else {
-        cjkTokens.push(block[i]);
-        i++;
-      }
-    }
-  }
+  const engTokens = extractEnglishTokens(masked);
+  const cjkTokens = extractCjkTokens(masked, vocabularyTrie);
 
   return {
     engTokens,
@@ -377,6 +378,25 @@ function extractLeadingActionVerb(summary) {
   return { verb: '', remainder: trimmed };
 }
 
+function normalizeVerbStem(stem) {
+  const trimmed = DOUBLE_STEM_CONSONANTS.some((pair) => stem.endsWith(pair)) ? stem.slice(0, -1) : stem;
+  return SILENT_E_VERBS.has(trimmed) ? `${trimmed}e` : trimmed;
+}
+
+function analyzeThirdSingularVerb(lower) {
+  if (lower.endsWith('es') && lower.length >= 5) {
+    if (/([xs]|sh|ch|zz)es$/i.test(lower)) {
+      return { baseForm: lower.slice(0, -2), tense: 'third_singular' };
+    }
+    const baseForm = SILENT_E_VERBS.has(lower.slice(0, -2)) ? lower.slice(0, -1) : lower.slice(0, -2);
+    return { baseForm, tense: 'third_singular' };
+  }
+  if (lower.endsWith('s') && !lower.endsWith('ss') && lower.length >= 4) {
+    return { baseForm: lower.slice(0, -1), tense: 'third_singular' };
+  }
+  return null;
+}
+
 /**
  * Infers base imperative candidates from an inflected English verb token.
  * Detects present participles (-ing), third-person singulars (-s, -es), and past tenses (-ed).
@@ -388,50 +408,13 @@ function analyzeEnglishVerbInflection(verb) {
   if (!verb || typeof verb !== 'string') return null;
   const lower = verb.toLowerCase();
 
-  // Present participle (-ing)
   if (lower.endsWith('ing') && lower.length >= 5) {
-    let base = lower.slice(0, -3);
-    if (base.endsWith('mm') || base.endsWith('pp') || base.endsWith('dd') || base.endsWith('tt')) {
-      base = base.slice(0, -1);
-    }
-    if (SILENT_E_VERBS.has(base)) {
-      base += 'e';
-    }
-    return { baseForm: base, tense: 'participle' };
+    return { baseForm: normalizeVerbStem(lower.slice(0, -3)), tense: 'participle' };
   }
-
-  // Past tense (-ed)
   if (lower.endsWith('ed') && lower.length >= 5 && lower !== 'embed') {
-    let base = lower.slice(0, -2);
-    if (base.endsWith('mm') || base.endsWith('pp') || base.endsWith('dd') || base.endsWith('tt')) {
-      base = base.slice(0, -1);
-    }
-    if (SILENT_E_VERBS.has(base)) {
-      base += 'e';
-    }
-    return { baseForm: base, tense: 'past' };
+    return { baseForm: normalizeVerbStem(lower.slice(0, -2)), tense: 'past' };
   }
-
-  // Third-person singular (-es, -s)
-  if (lower.endsWith('es') && lower.length >= 5) {
-    // Sibilant stems (-x, -ss, -sh, -ch, -zz) drop 'es' (fixes -> fix, pushes -> push)
-    if (/([xs]|sh|ch|zz)es$/i.test(lower)) {
-      return { baseForm: lower.slice(0, -2), tense: 'third_singular' };
-    }
-    // Silent 'e' verbs + 's' (updates -> update, creates -> create)
-    const baseWithoutS = lower.slice(0, -1);
-    const stemCandidate = lower.slice(0, -2);
-    if (SILENT_E_VERBS.has(stemCandidate)) {
-      return { baseForm: baseWithoutS, tense: 'third_singular' };
-    }
-    return { baseForm: lower.slice(0, -2), tense: 'third_singular' };
-  }
-  if (lower.endsWith('s') && !lower.endsWith('ss') && lower.length >= 4) {
-    let base = lower.slice(0, -1);
-    return { baseForm: base, tense: 'third_singular' };
-  }
-
-  return null;
+  return analyzeThirdSingularVerb(lower);
 }
 
 module.exports = {

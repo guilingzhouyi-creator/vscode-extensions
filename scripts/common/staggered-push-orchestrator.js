@@ -149,8 +149,11 @@ function getLastPushEntry() {
         if (parsed.action === 'PUSH') {
           return parsed;
         }
-      } catch {
-        // Continue seeking previous lines
+      } catch (parseErr) {
+        if (parseErr && !(parseErr instanceof SyntaxError)) {
+          return null;
+        }
+        continue;
       }
     }
     return null;

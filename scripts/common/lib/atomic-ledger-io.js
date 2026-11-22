@@ -148,8 +148,10 @@ function rotateHistoryLedgerIfNeeded(ledgerPath, options = {}) {
     }
     const retained = lines.slice(-retainLines);
     writeAtomicFileSync(ledgerPath, `${retained.join('\n')}\n`);
-  } catch {
-    // Fail soft without disrupting primary gate or commit workflows.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      process.stderr.write(`[atomic-ledger-io] rotation skipped: ${err.message || String(err)}\n`);
+    }
   }
 }
 

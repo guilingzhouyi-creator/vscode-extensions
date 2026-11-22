@@ -82,8 +82,8 @@ async function runTests() {
   try {
     // 1. Taxis ownership detection: missing, dead PID, live PID with manages_async_audit
     check('taxis ownership false when .taxis/daemon.json absent', !inspectTaxisKernelOwnership(repo).active);
-    fs.mkdirSync(path.join(repo, '.taxis'), { recursive: true });
-    fs.writeFileSync(
+    await fs.promises.mkdir(path.join(repo, '.taxis'), { recursive: true });
+    await fs.promises.writeFile(
       path.join(repo, '.taxis', 'daemon.json'),
       JSON.stringify({ pid: process.pid, manages_async_audit: true }),
       'utf8',
@@ -92,7 +92,7 @@ async function runTests() {
     const yieldResult = await runAsyncAuditCycle(repo, { noAutoCommit: true });
     check('audit cycle yields to live Taxis daemon', yieldResult.status === 'yielded-to-taxis');
 
-    fs.writeFileSync(
+    await fs.promises.writeFile(
       path.join(repo, '.taxis', 'daemon.json'),
       JSON.stringify({ pid: 999999999, manages_async_audit: true }),
       'utf8',
@@ -101,17 +101,17 @@ async function runTests() {
 
     // 2. Pause flag behavior & isolated envelope writes
     const logDir = resolveAuditLogDir(repo);
-    fs.mkdirSync(logDir, { recursive: true });
-    fs.writeFileSync(path.join(logDir, FILE_PAUSE_ALL), 'paused\n', 'utf8');
+    await fs.promises.mkdir(logDir, { recursive: true });
+    await fs.promises.writeFile(path.join(logDir, FILE_PAUSE_ALL), 'paused\n', 'utf8');
     const pausedResult = await runAsyncAuditCycle(repo, { noAutoCommit: true });
     check('audit cycle honors pause sentinel', pausedResult.status === 'paused');
-    fs.unlinkSync(path.join(logDir, FILE_PAUSE_ALL));
+    await fs.promises.unlink(path.join(logDir, FILE_PAUSE_ALL));
 
     // 3. Full --once style cycle computes 10D/Quant & leaves tracked volatile files untouched
     const trackedGov = path.join(repo, 'auto-refactor', '.refactor-trajectory', 'governance-supervisor.json');
-    fs.mkdirSync(path.dirname(trackedGov), { recursive: true });
+    await fs.promises.mkdir(path.dirname(trackedGov), { recursive: true });
     const sentinelGov = '{"sentinel":true}\n';
-    fs.writeFileSync(trackedGov, sentinelGov, 'utf8');
+    await fs.promises.writeFile(trackedGov, sentinelGov, 'utf8');
     const completed = await runAsyncAuditCycle(repo, { noAutoCommit: true });
     check('async cycle completes cleanly', completed.status === 'completed');
     check(
@@ -131,11 +131,11 @@ async function runTests() {
     check('latest markdown written to .audit-logs', fs.existsSync(latestMdPath));
     check(
       'latest markdown includes 5D ELOC cumulative report section',
-      fs.readFileSync(latestMdPath, 'utf8').includes('5D ELOC'),
+      (await fs.promises.readFile(latestMdPath, 'utf8')).includes('5D ELOC'),
     );
     check(
       'tracked governance-supervisor.json untouched',
-      fs.readFileSync(trackedGov, 'utf8') === sentinelGov,
+      (await fs.promises.readFile(trackedGov, 'utf8')) === sentinelGov,
     );
     check(
       'manual last-failure.json not created on pass',
@@ -148,7 +148,7 @@ async function runTests() {
     for (let i = 0; i < 505; i++) {
       persistAsyncAuditEnvelope(repo, completed.envelope, { maxHistory: 10 });
     }
-    const historyLines = fs.readFileSync(path.join(logDir, FILE_HISTORY_JSONL), 'utf8').split(/\r?\n/).filter(Boolean);
+    const historyLines = (await fs.promises.readFile(path.join(logDir, FILE_HISTORY_JSONL), 'utf8')).split(/\r?\n/).filter(Boolean);
     check('history ring respects maxHistory cap', historyLines.length === 10, `got ${historyLines.length}`);
 
     // 5. Commit message synthesizer conformance & hybrid auto-commit staged + idle paths
@@ -156,7 +156,7 @@ async function runTests() {
     check('synthesized commit message passes offline validator', synth.valid, JSON.stringify(synth.findings));
 
     const stagedTarget = path.join(repo, 'scripts', 'common', 'staged-note.js');
-    fs.writeFileSync(stagedTarget, "'use strict';\nmodule.exports = 2;\n", 'utf8');
+    await fs.promises.writeFile(stagedTarget, "'use strict';\nmodule.exports = 2;\n", 'utf8');
     execFileSync('git', ['add', 'scripts/common/staged-note.js'], { cwd: repo, env, stdio: 'ignore' });
     const headBefore = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, env, encoding: 'utf8' }).trim();
     const waitRes = evaluateAndRunAutoCommit(repo, {
@@ -176,14 +176,14 @@ async function runTests() {
     check('pre-staged commit advances HEAD after quiet window', commitRes.action === 'committed' && headAfter !== headBefore, JSON.stringify({ commitRes, headBefore, headAfter }));
 
     // 6. Idle auto-stage excludes blackboard leased paths and hot (<10m) files
-    fs.writeFileSync(
+    await fs.promises.writeFile(
       path.join(repo, '.taxis', 'blackboard.json'),
       JSON.stringify({ leases: [{ status: 'active', ownedPaths: ['scripts/common/leased.js'] }] }),
       'utf8',
     );
-    fs.writeFileSync(path.join(repo, 'scripts', 'common', 'leased.js'), "'use strict';\n", 'utf8');
+    await fs.promises.writeFile(path.join(repo, 'scripts', 'common', 'leased.js'), "'use strict';\n", 'utf8');
     const hotIdlePath = path.join(repo, 'scripts', 'common', 'idle-ok.js');
-    fs.writeFileSync(hotIdlePath, "'use strict';\nmodule.exports = 3;\n", 'utf8');
+    await fs.promises.writeFile(hotIdlePath, "'use strict';\nmodule.exports = 3;\n", 'utf8');
     const futureMs = Date.now() + 2 * 60 * 60 * 1000;
     const idleWait = evaluateAndRunAutoCommit(repo, {
       idleCommitMs: 30 * 60 * 1000,

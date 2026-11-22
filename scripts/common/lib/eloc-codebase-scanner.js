@@ -10,7 +10,7 @@
  *   2. Classify source paths into canonical project buckets;
  *   3. Aggregate per-project and repository-wide live ELOC and weighted TSPR.
  * Exit Semantics & Design Rationale: Read-only filesystem scanner with shallow nesting and
- *   symbolic-link exclusion (`GUARD-SYMLINK-001`).
+ *   symbolic-link exclusion.
  */
 'use strict';
 
@@ -47,8 +47,12 @@ function readNdjsonRecords(filePath) {
     for (const line of lines) {
       try {
         parsed.push(JSON.parse(line));
-      } catch {
-        // Skip corrupt lines without discarding intact ledger records.
+      } catch (err) {
+        if (err && !(err instanceof SyntaxError)) {
+          process.stderr.write(`[eloc-scanner] ledger parse error: ${err.message}\n`);
+        } else {
+          continue;
+        }
       }
     }
     return parsed;

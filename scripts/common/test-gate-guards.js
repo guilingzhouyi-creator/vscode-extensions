@@ -46,8 +46,10 @@ function makeScratch(prefix) {
   process.on('exit', () => {
     try {
       fs.rmSync(dir, { recursive: true, force: true });
-    } catch {
-      // 清理失败不影响测试结论
+    } catch (err) {
+      if (err && err.code !== 'ENOENT' && err.code !== 'EBUSY') {
+        process.stderr.write(`[test-gate-guards] temp cleanup warning: ${err.message || String(err)}\n`);
+      }
     }
   });
   return dir;
@@ -335,10 +337,16 @@ check(
   'docs consistency guard leaves session-capacity figures alone',
   DOCS_CONSISTENCY.scanTextForClaims('单日会话记录超过 20 条时按 FIFO 淘汰', claimDetectors).length === 0,
 );
+const catalogParsed = JSON.parse(
+  fs.readFileSync(path.join(__dirname, 'rule-catalog.json'), 'utf8'),
+);
+const liveAutoRefactor = catalogParsed.counts.autoRefactor;
+const liveWebGames = catalogParsed.counts.webGames;
+
 check(
   'docs consistency guard judges a project row against its own total',
   DOCS_CONSISTENCY.scanTextForClaims('| **`WebGames`** | 29 条 | Godot 专属契约 |', claimDetectors).length === 1 &&
-    DOCS_CONSISTENCY.scanTextForClaims('| **`WebGames`** | 50 条 | Godot 专属契约 |', claimDetectors).length === 0,
+    DOCS_CONSISTENCY.scanTextForClaims(`| **\`WebGames\`** | ${liveWebGames} 条 | Godot 专属契约 |`, claimDetectors).length === 0,
 );
 check(
   'docs consistency guard judges a family figure against its own family',
@@ -402,10 +410,6 @@ check(
 
 // 三种形态曾同时逃过全部既有探测器：覆盖率比值、按项目分解、规范/别名拆分。它们都不把
 // 「条」写在数字旁边，因此旧正则连匹配都匹配不到，PASS 只证明守卫没看懂这些写法。
-const catalogParsed = JSON.parse(
-  fs.readFileSync(path.join(__dirname, 'rule-catalog.json'), 'utf8'),
-);
-const liveAutoRefactor = catalogParsed.counts.autoRefactor;
 const CANONICAL_RULE_ID_PATTERN = /^[A-Z][A-Z0-9]{1,5}(?:-[A-Z0-9]{2,10}){1,3}-\d{3}$/;
 const liveCanonical = (catalogParsed.rules || []).filter(
   (r) => r.project === 'auto-refactor' && CANONICAL_RULE_ID_PATTERN.test(r.id),
@@ -428,9 +432,9 @@ check(
 );
 check(
   'docs consistency guard reads a per-project decomposition',
-  DOCS_CONSISTENCY.scanTextForClaims('收录规则 (autoRefactor: 362, webGames: 50)', claimDetectors).length === 1 &&
+  DOCS_CONSISTENCY.scanTextForClaims(`收录规则 (autoRefactor: 362, webGames: ${liveWebGames})`, claimDetectors).length === 1 &&
     DOCS_CONSISTENCY.scanTextForClaims(
-      `收录规则 (autoRefactor: ${liveAutoRefactor}, webGames: 50)`,
+      `收录规则 (autoRefactor: ${liveAutoRefactor}, webGames: ${liveWebGames})`,
       claimDetectors,
     ).length === 0,
 );

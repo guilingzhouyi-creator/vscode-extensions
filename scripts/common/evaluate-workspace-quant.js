@@ -169,8 +169,11 @@ function resolveQuantEngine() {
         if (fs.existsSync(distPath)) {
             return require(distPath);
         }
-    } catch {
-        // Fallback to internal computation below
+    } catch (err) {
+        if (err && err.code !== 'MODULE_NOT_FOUND') {
+            process.stderr.write(`[evaluate-workspace-quant] quant dist fallback: ${err.message || String(err)}\n`);
+        }
+        return null;
     }
     return null;
 }

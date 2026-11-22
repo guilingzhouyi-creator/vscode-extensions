@@ -59,8 +59,10 @@ function removeLockDirSafely(lockPath) {
       }
     }
     fs.rmdirSync(lockPath);
-  } catch {
-    // Best effort removal
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && err.code !== 'EBUSY') {
+      process.stderr.write(`[file-lock] lock cleanup skipped: ${err.message || String(err)}\n`);
+    }
   }
 }
 
@@ -120,8 +122,10 @@ function acquireLockSync(lockName, options = {}) {
           lockName,
         };
         fs.writeFileSync(path.join(lockPath, 'meta.json'), JSON.stringify(meta), 'utf8');
-      } catch {
-        // Meta write is non-fatal
+      } catch (metaErr) {
+        if (metaErr && metaErr.code !== 'ENOENT') {
+          process.stderr.write(`[file-lock] meta write skipped: ${metaErr.message || String(metaErr)}\n`);
+        }
       }
 
       let released = false;

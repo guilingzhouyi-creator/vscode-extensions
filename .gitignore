@@ -65,6 +65,7 @@ auto-refactor/bench/
 **/.audit-logs/
 sarif/
 **/sarif/
+workspace-timing/out-test/
 workspace-timing/reports/
 WebGames/reports/
 tests/reports/

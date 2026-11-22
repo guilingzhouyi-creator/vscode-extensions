@@ -147,7 +147,12 @@ function detectChangedFiles() {
         const items = out.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
         if (items.length > 0) return Array.from(new Set(items));
       }
-    } catch {}
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        process.stderr.write(`[remote-sandbox-gate] diff probe skipped (${cand}): ${err.message || String(err)}\n`);
+      }
+      continue;
+    }
   }
 
   try {

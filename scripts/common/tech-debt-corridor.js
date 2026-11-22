@@ -155,8 +155,8 @@ function writeDebtLedger(ledgerData, logDir = DEFAULT_LOG_DIR) {
     };
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), UTF8);
     fs.renameSync(tmpPath, ledgerPath);
-  } catch {
-    // Fail soft without disrupting primary workflow
+  } catch (err) {
+    process.stderr.write(`[tech-debt-corridor] ledger write failed: ${err && err.message ? err.message : String(err)}\n`);
   }
 }
 

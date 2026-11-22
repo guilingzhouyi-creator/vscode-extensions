@@ -273,6 +273,10 @@ function applyAasBaseline(aas, acc) {
   if (aas.dimensions) acc.tenDimensions = aas.dimensions;
 }
 
+function firstDefined(...values) {
+  return values.find((v) => v !== undefined && v !== null);
+}
+
 /**
  * Applies legacy self-audit-baseline.json fallback fields into the accumulator.
  *
@@ -283,10 +287,10 @@ function applyAasBaseline(aas, acc) {
 function applyJsonBaseline(base, acc) {
   if (!base) return;
   const m = base.metrics || {};
-  if (acc.compositeScore === null) acc.compositeScore = m.compositeScore ?? base.compositeScore ?? null;
-  if (acc.grade === null) acc.grade = m.grade || null;
-  if (acc.totalDebt === null) acc.totalDebt = m.totalIssues ?? m.unsuppressedIssues ?? null;
-  if (acc.autonomyRate === null) acc.autonomyRate = base.autonomyRate ?? m.autonomyRate ?? base.cai ?? null;
+  acc.compositeScore = firstDefined(acc.compositeScore, m.compositeScore, base.compositeScore) ?? null;
+  acc.grade = acc.grade ?? (m.grade || null);
+  acc.totalDebt = firstDefined(acc.totalDebt, m.totalIssues, m.unsuppressedIssues) ?? null;
+  acc.autonomyRate = firstDefined(acc.autonomyRate, base.autonomyRate, m.autonomyRate, base.cai) ?? null;
   if (!acc.tenDimensions && base.tenDimensions) acc.tenDimensions = base.tenDimensions;
 }
 
@@ -381,8 +385,10 @@ function samplePolyglotMetrics(rootDir, fastMode) {
         polyglotBreakdown: pJson.breakdown || null,
       };
     }
-  } catch (_) {
-    // Non-fatal: missing language stack score will trigger Fail-Closed downstream if required.
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      process.stderr.write(`[audit-all-summary] polyglot sample fallback: ${err.message || String(err)}\n`);
+    }
   }
   return { polyglotIndex: null, polyglotBreakdown: null };
 }
@@ -577,8 +583,10 @@ function enrichAndPersistAuditSummary(rootDir, summary, commitLedger) {
   try {
     const { recordAuditRun } = require(path.join(rootDir, 'scripts', 'common', 'record-workspace-audit.js'));
     recordAuditRun(summary);
-  } catch (_) {
-    // Audit log persistence failure does not mask gate verdict.
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') {
+      process.stderr.write(`[audit-all-summary] audit persistence skipped: ${err.message || String(err)}\n`);
+    }
   }
 
   const trajScript = path.join(rootDir, 'scripts', 'common', 'record-workspace-trajectory.js');
@@ -588,8 +596,10 @@ function enrichAndPersistAuditSummary(rootDir, summary, commitLedger) {
       if (failed) trajArgs.push('--failed');
       if (commitLedger) trajArgs.push('--commit-ledger');
       execFileSync(process.execPath, trajArgs, { cwd: rootDir, stdio: 'ignore' });
-    } catch (_) {
-      // Trajectory persistence failure does not mask gate verdict.
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        process.stderr.write(`[audit-all-summary] trajectory persistence skipped: ${err.message || String(err)}\n`);
+      }
     }
   }
 }
@@ -650,6 +660,32 @@ function emitAuditOutput(state, summary, elapsedSec) {
   process.exit(exitCode);
 }
 
+function resolveAutoRefactorPillarScore(state, arBase) {
+  let baseAr = arBase.compositeScore !== null ? Number(arBase.compositeScore) : null;
+  if (baseAr === null) {
+    state.statusAr = 'BLOCK';
+    state.failed = true;
+    baseAr = SCORE_FLOOR;
+  }
+  return state.statusAr === 'PASS'
+    ? Math.min(THEORETICAL_SCORE_CEILING, baseAr)
+    : Math.max(SCORE_FLOOR, Number((baseAr - 60.0).toFixed(1)));
+}
+
+function computeWorkspaceHealthComposite(pillarScores) {
+  const weightedLogSum =
+    0.1 * Math.log(Math.max(SCORE_FLOOR, pillarScores.hygiene)) +
+    0.1 * Math.log(Math.max(SCORE_FLOOR, pillarScores.rulesCatalog)) +
+    0.25 * Math.log(Math.max(SCORE_FLOOR, pillarScores.autoRefactor)) +
+    0.2 * Math.log(Math.max(SCORE_FLOOR, pillarScores.workspaceTiming)) +
+    0.2 * Math.log(Math.max(SCORE_FLOOR, pillarScores.webGames)) +
+    0.15 * Math.log(Math.max(SCORE_FLOOR, pillarScores.fractalGit));
+  const rawGeometric = Math.exp(weightedLogSum);
+  const minCorner = Math.min(...Object.values(pillarScores));
+  const damping = minCorner < 70.0 ? Math.max(0.5, minCorner / 70.0) : 1.0;
+  return Math.min(THEORETICAL_SCORE_CEILING, Number((rawGeometric * damping).toFixed(2)));
+}
+
 /**
  * Entry point orchestrating 6-pillar scoring, persistence, and dashboard rendering.
  *
@@ -672,53 +708,35 @@ function main() {
   const catalogRuleCount = Number(catalogObj?.totalRules || 0);
   const { polyglotIndex, polyglotBreakdown } = samplePolyglotMetrics(state.rootDir, state.fastMode);
 
-  const catalogCountConsistent = state.codeCatalog === 0;
-  const scoreRules = computeRulesCatalogScore(state, catalogRuleCount, catalogCountConsistent);
+  const scoreRules = computeRulesCatalogScore(state, catalogRuleCount, state.codeCatalog === 0);
+  const scoreAr = resolveAutoRefactorPillarScore(state, arBase);
+  const projectScores = {
+    hygiene: scoreHygiene,
+    rulesCatalog: scoreRules,
+    autoRefactor: scoreAr,
+    workspaceTiming: Math.min(THEORETICAL_SCORE_CEILING, evaluateWorkspaceTimingScore(state)),
+    webGames: Math.min(THEORETICAL_SCORE_CEILING, evaluateWebGamesScore(state, polyglotBreakdown)),
+    fractalGit: Math.min(THEORETICAL_SCORE_CEILING, evaluateFractalGitScore(state)),
+  };
 
-  let baseAr = arBase.compositeScore !== null ? Number(arBase.compositeScore) : null;
-  if (baseAr === null) {
-    state.statusAr = 'BLOCK';
-    state.failed = true;
-    baseAr = SCORE_FLOOR;
-  }
-  const scoreAr =
-    state.statusAr === 'PASS'
-      ? Math.min(THEORETICAL_SCORE_CEILING, baseAr)
-      : Math.max(SCORE_FLOOR, Number((baseAr - 60.0).toFixed(1)));
-  const scoreWt = Math.min(THEORETICAL_SCORE_CEILING, evaluateWorkspaceTimingScore(state));
-  const scoreWg = Math.min(THEORETICAL_SCORE_CEILING, evaluateWebGamesScore(state, polyglotBreakdown));
-  const scoreFg = Math.min(THEORETICAL_SCORE_CEILING, evaluateFractalGitScore(state));
-
-  const weightedLogSum =
-    0.1 * Math.log(Math.max(SCORE_FLOOR, scoreHygiene)) +
-    0.1 * Math.log(Math.max(SCORE_FLOOR, scoreRules)) +
-    0.25 * Math.log(Math.max(SCORE_FLOOR, scoreAr)) +
-    0.2 * Math.log(Math.max(SCORE_FLOOR, scoreWt)) +
-    0.2 * Math.log(Math.max(SCORE_FLOOR, scoreWg)) +
-    0.15 * Math.log(Math.max(SCORE_FLOOR, scoreFg));
-  const rawGeometric = Math.exp(weightedLogSum);
-  const minCorner = Math.min(scoreHygiene, scoreRules, scoreAr, scoreWt, scoreWg, scoreFg);
-  const damping = minCorner < 70.0 ? Math.max(0.5, minCorner / 70.0) : 1.0;
-  const workspaceHealthScore = Math.min(THEORETICAL_SCORE_CEILING, Number((rawGeometric * damping).toFixed(2)));
+  const workspaceHealthScore = computeWorkspaceHealthComposite(projectScores);
   const wsGrade = getGradeTag(workspaceHealthScore).replace('[', '').replace(']', '').trim();
 
   const tenDimensions = computeDynamicDimensions(arBase.tenDimensions, {
     scoreHygiene,
     scoreRules,
     scoreAr,
-    scoreWt,
-    scoreWg,
-    scoreFg,
+    scoreWt: projectScores.workspaceTiming,
+    scoreWg: projectScores.webGames,
+    scoreFg: projectScores.fractalGit,
     polyglotIndex,
     failed: state.failed,
   });
 
-  const gitRevision = resolveGitRevision(state.rootDir);
-
   const summary = {
     protocolVersion: '1.0.0',
     timestamp: new Date().toISOString(),
-    gitRevision,
+    gitRevision: resolveGitRevision(state.rootDir),
     fastMode: state.fastMode,
     status: state.failed ? 'BLOCK' : 'PASS',
     exitCode: state.failed ? 1 : 0,
@@ -731,7 +749,7 @@ function main() {
     polyglotBreakdown,
     totalDebt: arBase.totalDebt != null ? Number(arBase.totalDebt) : null,
     catalogRuleCount: catalogRuleCount || null,
-    catalogCountConsistent,
+    catalogCountConsistent: state.codeCatalog === 0,
     projects: {
       hygiene: state.statusHygiene,
       rulesCatalog: state.statusRules,
@@ -740,14 +758,7 @@ function main() {
       webGames: state.statusWg,
       fractalGit: state.statusFg,
     },
-    projectScores: {
-      hygiene: scoreHygiene,
-      rulesCatalog: scoreRules,
-      autoRefactor: scoreAr,
-      workspaceTiming: scoreWt,
-      webGames: scoreWg,
-      fractalGit: scoreFg,
-    },
+    projectScores,
     arCompositeScore: arBase.compositeScore,
     rawTenDimensions: arBase.tenDimensions || null,
     tenDimensions,

@@ -131,8 +131,11 @@ function queryTaxisCli() {
     if (Array.isArray(parsedCliOutput)) {
       return parsedCliOutput;
     }
-  } catch {
-    // Fall through if binary invocation fails
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      process.stderr.write(`[project-registry-resolver] daemon CLI fallback: ${err.message || String(err)}\n`);
+    }
+    return null;
   }
 
   return null;

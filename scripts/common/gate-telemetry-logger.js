@@ -83,6 +83,47 @@ function rotateHistoryLedgerIfNeeded(ledgerPath) {
   });
 }
 
+const GATE_PILLAR_MAP = {
+  'pre-commit': 'hygiene-01',
+  'commit-msg': 'rules-02',
+};
+
+const FAST_RECHECK_COMMAND_MAP = {
+  'pre-commit': 'pwsh -File scripts/ps1/pre-commit-gate.ps1 -Agent',
+  'commit-msg': 'pwsh -File scripts/ps1/commit-msg-gate.ps1 -Agent <msg-file>',
+  'audit-all': 'pwsh -File scripts/ps1/audit-all.ps1 -Fast',
+};
+
+function formatDefaultGateCommand(gate) {
+  if (gate === 'commit-msg' || gate === 'audit-all') {
+    return `pwsh -File scripts/ps1/${gate}${gate === 'commit-msg' ? '-gate' : ''}.ps1`;
+  }
+  return `pwsh -File scripts/ps1/${gate}-gate.ps1`;
+}
+
+function appendDiagnosticFailureLines(lines, failures) {
+  if (!Array.isArray(failures) || failures.length === 0) return;
+  lines.push('\n[FAILED STEPS]');
+  failures.forEach((f, idx) => {
+    const ruleTag = f.ruleId ? `(${f.ruleId}) ` : '';
+    lines.push(`  ${idx + 1}. [${f.stepId || 'STEP'}] ${ruleTag}${f.summary || 'Step failed'}`);
+    if (f.command) lines.push(`     Command: ${f.command}`);
+    if (f.actionableFix) lines.push(`     Fix:     ${f.actionableFix}`);
+    if (f.verificationCommand) lines.push(`     Verify:  ${f.verificationCommand}`);
+  });
+}
+
+function mapFailureViolations(failures, fallbackRuleId) {
+  return (failures || []).map((f) => ({
+    ruleId: f.ruleId || fallbackRuleId,
+    severity: STATUS_BLOCK,
+    file: (f.targetFiles && f.targetFiles[0]) || '.',
+    message: f.summary || `Step ${f.stepId} failed with exit code ${f.exitCode ?? 1}`,
+    actionableFix: f.actionableFix || 'Resolve reported errors.',
+    verificationCommand: f.verificationCommand || f.command || '',
+  }));
+}
+
 /**
  * Formats diagnostic report lines for last-<gate>.log.
  *
@@ -92,50 +133,36 @@ function rotateHistoryLedgerIfNeeded(ledgerPath) {
 function buildGateDiagnosticLog(payload) {
   const gate = payload.gate;
   const isBlock = payload.status === STATUS_BLOCK;
-  const timestamp = payload.timestamp || new Date().toISOString();
-  const rev = payload.gitRevision || DEFAULT_GIT_REV;
   const elapsed = Number(payload.durationMs || 0);
-
-  const pillarId = gate === 'pre-commit' ? 'hygiene-01' : gate === 'commit-msg' ? 'rules-02' : 'governance';
-  const defaultCmd = gate === 'commit-msg'
-    ? 'pwsh -File scripts/ps1/commit-msg-gate.ps1'
-    : gate === 'audit-all'
-    ? 'pwsh -File scripts/ps1/audit-all.ps1'
-    : `pwsh -File scripts/ps1/${gate}-gate.ps1`;
+  const firstFailure = payload.failures?.[0] || {};
 
   const header = buildFailureLogHeader({
-    pillarId,
-    stepId: payload.failures?.[0]?.stepId || `${gate}-runner`,
-    ruleId: payload.failures?.[0]?.ruleId || (isBlock ? 'GUARD-SYS-001' : 'RULE-PASS'),
-    command: payload.failures?.[0]?.command || defaultCmd,
-    workingDir: payload.failures?.[0]?.targetFiles?.[0] || '.',
+    pillarId: GATE_PILLAR_MAP[gate] || 'governance',
+    stepId: firstFailure.stepId || `${gate}-runner`,
+    ruleId: firstFailure.ruleId || (isBlock ? 'GUARD-SYS-001' : 'RULE-PASS'),
+    command: firstFailure.command || formatDefaultGateCommand(gate),
+    workingDir: firstFailure.targetFiles?.[0] || '.',
     exitCode: isBlock ? 1 : 0,
     elapsedMs: elapsed,
-    recordedAt: timestamp,
-    gitRevision: rev,
+    recordedAt: payload.timestamp || new Date().toISOString(),
+    gitRevision: payload.gitRevision || DEFAULT_GIT_REV,
     stream: 'err',
   });
 
-  const lines = [header];
-  lines.push(`Gate:       ${gate}`);
-  lines.push(`Status:     ${payload.status}`);
-  lines.push(`Files:      ${payload.filesCount ?? 0}`);
-  lines.push(`Duration:   ${elapsed} ms`);
+  const lines = [
+    header,
+    `Gate:       ${gate}`,
+    `Status:     ${payload.status}`,
+    `Files:      ${payload.filesCount ?? 0}`,
+    `Duration:   ${elapsed} ms`,
+  ];
 
   if (payload.stepsSummary) {
     const s = payload.stepsSummary;
     lines.push(`Steps:      Total=${s.total ?? 0}, Passed=${s.passed?.length ?? 0}, Failed=${s.failed?.length ?? 0}, Skipped=${s.skipped?.length ?? 0}`);
   }
 
-  if (Array.isArray(payload.failures) && payload.failures.length > 0) {
-    lines.push('\n[FAILED STEPS]');
-    payload.failures.forEach((f, idx) => {
-      lines.push(`  ${idx + 1}. [${f.stepId || 'STEP'}] ${f.ruleId ? '(' + f.ruleId + ') ' : ''}${f.summary || 'Step failed'}`);
-      if (f.command) lines.push(`     Command: ${f.command}`);
-      if (f.actionableFix) lines.push(`     Fix:     ${f.actionableFix}`);
-      if (f.verificationCommand) lines.push(`     Verify:  ${f.verificationCommand}`);
-    });
-  }
+  appendDiagnosticFailureLines(lines, payload.failures);
 
   if (payload.rawLogOutput) {
     lines.push('\n[RAW DIAGNOSTIC OUTPUT]');
@@ -162,29 +189,9 @@ function buildAgentFailureEnvelope(payload) {
   const exitCode = Number.isInteger(primaryFailure.exitCode) ? primaryFailure.exitCode : 1;
   const targetFiles = Array.isArray(primaryFailure.targetFiles) ? primaryFailure.targetFiles : [];
 
-  const violations = (payload.failures || []).map((f) => ({
-    ruleId: f.ruleId || ruleId,
-    severity: STATUS_BLOCK,
-    file: (f.targetFiles && f.targetFiles[0]) || '.',
-    message: f.summary || `Step ${f.stepId} failed with exit code ${f.exitCode ?? 1}`,
-    actionableFix: f.actionableFix || 'Resolve reported errors.',
-    verificationCommand: f.verificationCommand || f.command || '',
-  }));
-
-  const verificationCommand = primaryFailure.verificationCommand || failedCommand || (
-    gate === 'commit-msg'
-      ? 'pwsh -File scripts/ps1/commit-msg-gate.ps1'
-      : gate === 'audit-all'
-      ? 'pwsh -File scripts/ps1/audit-all.ps1'
-      : `pwsh -File scripts/ps1/${gate}-gate.ps1`
-  );
-  const fastRecheckCommand = gate === 'pre-commit'
-    ? 'pwsh -File scripts/ps1/pre-commit-gate.ps1 -Agent'
-    : gate === 'commit-msg'
-    ? 'pwsh -File scripts/ps1/commit-msg-gate.ps1 -Agent <msg-file>'
-    : gate === 'audit-all'
-    ? 'pwsh -File scripts/ps1/audit-all.ps1 -Fast'
-    : 'pwsh -File scripts/ps1/pre-push-gate.ps1 -Agent';
+  const violations = mapFailureViolations(payload.failures, ruleId);
+  const verificationCommand = primaryFailure.verificationCommand || failedCommand || formatDefaultGateCommand(gate);
+  const fastRecheckCommand = FAST_RECHECK_COMMAND_MAP[gate] || 'pwsh -File scripts/ps1/pre-push-gate.ps1 -Agent';
 
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -327,8 +334,10 @@ function archiveAndResolveFailureSnapshot(logDir, gate, gitRevision, timestamp) 
       };
       writeAtomicFileSync(failurePath, ensureLf(JSON.stringify(resolvedEnvelope, null, 2)));
     }
-  } catch {
-    // Fail soft without throwing
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      process.stderr.write(`[gate-telemetry] resolve cleanup warning: ${err.message || String(err)}\n`);
+    }
   }
 }
 
@@ -540,7 +549,13 @@ function handleRecordFileCli(args) {
       const raw = fs.readFileSync(filePath, UTF8);
       const payload = JSON.parse(raw);
       const ok = recordGateTelemetry(payload);
-      try { fs.unlinkSync(filePath); } catch {}
+      try {
+        fs.unlinkSync(filePath);
+      } catch (unlinkErr) {
+        if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+          process.stderr.write(`[gate-telemetry] temp file cleanup skipped: ${unlinkErr.message || String(unlinkErr)}\n`);
+        }
+      }
       process.exit(ok ? 0 : 1);
     } catch (err) {
       process.stderr.write(`✖ [Gate-Telemetry] 读取或写入失败: ${err.message}\n`);

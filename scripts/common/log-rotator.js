@@ -93,8 +93,10 @@ function safeUnlinkStagedFile(tmpPath) {
     if (fs.existsSync(tmpPath)) {
       fs.unlinkSync(tmpPath);
     }
-  } catch {
-    // Suppress secondary cleanup error
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && err.code !== 'EPERM') {
+      process.stderr.write(`[log-rotator] temp unlink skipped: ${err.message || String(err)}\n`);
+    }
   }
 }
 
@@ -145,6 +147,34 @@ function removeZeroByteFileSafely(fullPath) {
 }
 
 /**
+ * Scans one directory for valid log descriptors while removing stale temp/empty clutter.
+ */
+function scanDirectoryAuditLogs(dir, entries) {
+  try {
+    const fileNames = fs.readdirSync(dir);
+    for (const name of fileNames) {
+      if (PROTECTED_SNAPSHOT_FILES.has(name) || name === 'resolved-failures') continue;
+      const fullPath = path.join(dir, name);
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      if (stat.size === 0) {
+        removeZeroByteFileSafely(fullPath);
+        continue;
+      }
+      if (name.endsWith('.tmp') && Date.now() - stat.mtimeMs > 600000) {
+        safeUnlinkStagedFile(fullPath);
+        continue;
+      }
+      entries.push({ name, fullPath, size: stat.size, mtimeMs: stat.mtimeMs, group: resolveLogGroupKey(name) });
+    }
+  } catch (err) {
+    if (err && err.code !== 'ENOENT' && err.code !== 'EACCES') {
+      process.stderr.write(`[log-rotator] scan directory skipped (${dir}): ${err.message || String(err)}\n`);
+    }
+  }
+}
+
+/**
  * Collect valid log file entries from the target audit directory and its isolated subdirectories.
  * Excludes protected long-term audit snapshots and history ledgers.
  * Purges zero-byte garbage files on discovery to preserve physical hygiene.
@@ -153,52 +183,15 @@ function removeZeroByteFileSafely(fullPath) {
  * @returns {Array<object>} Collected log entry descriptors.
  */
 function collectAuditLogEntries(targetDir) {
-  if (!fs.existsSync(targetDir)) {
-    return [];
-  }
+  if (!fs.existsSync(targetDir)) return [];
   const entries = [];
   const dirsToScan = [targetDir];
-
-  const subFailures = path.join(targetDir, FAILURES_SUBDIR);
-  if (fs.existsSync(subFailures)) {
-    dirsToScan.push(subFailures);
+  for (const sub of [FAILURES_SUBDIR, TIMEOUTS_SUBDIR]) {
+    const subDir = path.join(targetDir, sub);
+    if (fs.existsSync(subDir)) dirsToScan.push(subDir);
   }
-  const subTimeouts = path.join(targetDir, TIMEOUTS_SUBDIR);
-  if (fs.existsSync(subTimeouts)) {
-    dirsToScan.push(subTimeouts);
-  }
-
   for (const dir of dirsToScan) {
-    try {
-      const fileNames = fs.readdirSync(dir);
-      for (const name of fileNames) {
-        if (PROTECTED_SNAPSHOT_FILES.has(name) || name === 'resolved-failures') {
-          continue;
-        }
-        const fullPath = path.join(dir, name);
-        const stat = fs.statSync(fullPath);
-        if (!stat.isFile()) {
-          continue;
-        }
-        if (stat.size === 0) {
-          removeZeroByteFileSafely(fullPath);
-          continue;
-        }
-        if (name.endsWith('.tmp') && Date.now() - stat.mtimeMs > 600000) {
-          safeUnlinkStagedFile(fullPath);
-          continue;
-        }
-        entries.push({
-          name,
-          fullPath,
-          size: stat.size,
-          mtimeMs: stat.mtimeMs,
-          group: resolveLogGroupKey(name),
-        });
-      }
-    } catch {
-      // Continue next directory on scan failure
-    }
+    scanDirectoryAuditLogs(dir, entries);
   }
   return entries;
 }

@@ -156,35 +156,46 @@ function extractCanonicalVector(baseline) {
  * @returns {{proc: number|null, uniq: number|null, chg: number|null, sem: number|null, reloc: number, cosm: number, available: boolean}}
  *   Counters plus an availability flag.
  */
-function resolveElocCounters(baseline, root) {
-  if (root) {
-    try {
-      const { collectLiveDiff5DEloc } = require('./lib/workspace-eloc-rollup');
-      const live = collectLiveDiff5DEloc(root);
-      if (live && live.available) {
-        return {
-          proc: Number(live.processedEloc) || 0,
-          uniq: Number(live.uniqueEloc) || 0,
-          chg: Number(live.changedEloc) || 0,
-          sem: Number(live.semanticEloc) || 0,
-          reloc: Number(live.relocatedEloc) || 0,
-          cosm: Number(live.cosmeticEloc) || 0,
-          available: true,
-        };
-      }
-    } catch {
-      // Fallback to baseline snapshot counters if live diff inspection fails.
+function toSafeInt(value) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
+
+function readLiveElocCounters(root) {
+  if (!root) return null;
+  try {
+    const { collectLiveDiff5DEloc } = require('./lib/workspace-eloc-rollup');
+    const live = collectLiveDiff5DEloc(root);
+    if (!live || !live.available) return null;
+    return {
+      proc: toSafeInt(live.processedEloc),
+      uniq: toSafeInt(live.uniqueEloc),
+      chg: toSafeInt(live.changedEloc),
+      sem: toSafeInt(live.semanticEloc),
+      reloc: toSafeInt(live.relocatedEloc),
+      cosm: toSafeInt(live.cosmeticEloc),
+      available: true,
+    };
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') {
+      process.stderr.write(`[record-workspace-trajectory] live diff fallback: ${err.message || String(err)}\n`);
     }
+    return null;
   }
+}
+
+function resolveElocCounters(baseline, root) {
+  const live = readLiveElocCounters(root);
+  if (live) return live;
   const runEloc = baseline?.trajectory?.runEloc;
   if (!runEloc) {
     return { proc: null, uniq: null, chg: null, sem: null, reloc: 0, cosm: 0, available: false };
   }
   return {
-    proc: Number(runEloc.processed) || 0,
-    uniq: Number(runEloc.unique) || 0,
-    chg: Number(runEloc.changed) || 0,
-    sem: Number(runEloc.semantic) || 0,
+    proc: toSafeInt(runEloc.processed),
+    uniq: toSafeInt(runEloc.unique),
+    chg: toSafeInt(runEloc.changed),
+    sem: toSafeInt(runEloc.semantic),
     reloc: 0,
     cosm: 0,
     available: true,

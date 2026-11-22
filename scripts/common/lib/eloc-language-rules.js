@@ -54,8 +54,11 @@ function loadQualityBudgetContract() {
         density: Object.freeze({ ...DEFAULT_QUALITY_BUDGET.density, ...(loaded.density || {}) }),
       });
     }
-  } catch {
-    // Fallback to DEFAULT_QUALITY_BUDGET when contract JSON is unavailable during parallel runs.
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') {
+      process.stderr.write(`[eloc-language-rules] budget contract fallback: ${err.message || String(err)}\n`);
+    }
+    return DEFAULT_QUALITY_BUDGET;
   }
   return DEFAULT_QUALITY_BUDGET;
 }

@@ -257,8 +257,10 @@ function mirrorPhysicalHooks(root) {
       ].join("\n");
       fs.writeFileSync(dest, content, { encoding: "utf8", mode: 0o755 });
     }
-  } catch {
-    // Non-fatal physical mirror failure
+  } catch (err) {
+    if (err && err.code !== "EACCES" && err.code !== "EPERM") {
+      process.stderr.write(`[install-hooks] physical mirror skipped: ${err.message || String(err)}\n`);
+    }
   }
 }
 

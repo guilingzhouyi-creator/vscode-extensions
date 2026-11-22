@@ -51,8 +51,10 @@ function resolveFullAnalyzerMap(repoRoot) {
         for (const name of BUILTIN_ANALYZERS) map[name] = { enabled: true };
         return map;
       }
-    } catch {
-      // Fallback to daemon default analyzer selection when dist config cannot be required.
+    } catch (err) {
+      if (err && err.code !== 'MODULE_NOT_FOUND') {
+        process.stderr.write(`[async-auto-audit] config load warning: ${err.message || String(err)}\n`);
+      }
     }
   }
   return undefined;
