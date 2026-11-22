@@ -24,32 +24,32 @@ func _initialize() -> void:
 	var scan_dirs: Array[String] = SCAN_DIRS
 	# 审查收敛：--scope 单域批处理模式——命令行用户参数（-- 后的 res:// 目录）优先，
 	# 使单域检查同样走单进程批处理（消除逐文件冷启动）；参数非 res:// 前缀时忽略回退全量。
-	var user_args := OS.get_cmdline_user_args()
-	if not user_args.is_empty():
-		var custom: Array[String] = []
-		for a in user_args:
-			var s := String(a)
-			if s.begins_with("res://"):
-				custom.append(s)
-		if not custom.is_empty():
-			scan_dirs = custom
+	var command_arguments := OS.get_cmdline_user_args()
+	if not command_arguments.is_empty():
+		var custom_directories: Array[String] = []
+		for command_argument in command_arguments:
+			var argument_text := String(command_argument)
+			if argument_text.begins_with("res://"):
+				custom_directories.append(argument_text)
+		if not custom_directories.is_empty():
+			scan_dirs = custom_directories
 
 	var files: Array[String] = []
-	for d in scan_dirs:
-		_collect_files(d, files)
+	for scan_directory in scan_dirs:
+		_collect_files(scan_directory, files)
 
 	files.sort()
 	var checked := 0
 	var fails := 0
 
-	for res_path in files:
-		if res_path.ends_with(".uid") or "/.godot/" in res_path or res_path.ends_with("batch_syntax_checker.gd"):
+	for script_path in files:
+		if script_path.ends_with(".uid") or "/.godot/" in script_path or script_path.ends_with("batch_syntax_checker.gd"):
 			continue
 		checked += 1
-		var script: Resource = load(res_path)
+		var script: Resource = load(script_path)
 		if script == null:
 			fails += 1
-			print("✗ %s (load failed)" % res_path)
+			print("✗ %s (load failed)" % script_path)
 		elif script is GDScript:
 			var gd_script := script as GDScript
 			# GDS 审查收敛：load() 对存在语法错误的脚本返回非 null 的 GDScript 对象，
@@ -57,23 +57,23 @@ func _initialize() -> void:
 			# 避免对已实例化脚本重复调用 reload() 导致 ERR_ALREADY_IN_USE (22) 误报及重复告警。
 			if not gd_script.can_instantiate():
 				fails += 1
-				print("✗ %s (script did not compile)" % res_path)
+				print("✗ %s (script did not compile)" % script_path)
 
 	print("【batch-syntax-check】批量检查 %d 个 .gd 文件，失败 %d 个（扫描目录: %s）" % [checked, fails, ", ".join(scan_dirs)])
 	quit(0 if fails == 0 else 1)
 
-func _collect_files(dir_path: String, out_files: Array[String]) -> void:
-	var dir := DirAccess.open(dir_path)
-	if dir == null:
+func _collect_files(directory_path: String, out_files: Array[String]) -> void:
+	var directory_handle := DirAccess.open(directory_path)
+	if directory_handle == null:
 		return
-	dir.list_dir_begin()
-	var file_name := dir.get_next()
+	directory_handle.list_dir_begin()
+	var file_name := directory_handle.get_next()
 	while file_name != "":
 		if not file_name.begins_with("."):
-			var full_path := dir_path + "/" + file_name
-			if dir.current_is_dir():
+			var full_path := directory_path + "/" + file_name
+			if directory_handle.current_is_dir():
 				_collect_files(full_path, out_files)
 			elif file_name.ends_with(".gd"):
 				out_files.append(full_path)
-		file_name = dir.get_next()
-	dir.list_dir_end()
+		file_name = directory_handle.get_next()
+	directory_handle.list_dir_end()

@@ -2,7 +2,8 @@
 # 模块归属: 单元测试层 (Unit · 跨端协议契约目录治理)
 # 文件路径: res://tests/unit/infrastructure/test_backend_contracts_catalog.gd
 # 架构定位: Backend Protocol Contracts & Envelope Pool Unit Test Suite
-# 依赖与触发: 上游: TestRegistry | 下游: BackendProtocolCatalog, ProtocolEndpointDescriptor, UnifiedProtocolFactory, HudEventContract, LifecycleEventContract
+# 依赖与触发: 上游: TestRegistry | 下游: BackendProtocolCatalog, ProtocolEndpointDescriptor,
+# UnifiedProtocolFactory, HudEventContract, LifecycleEventContract
 # 职责说明: 验证跨端协议目录唯一性与策略完整性、config/infrastructure/contracts.json 端点对等、迁移后信封对象池守恒及事件通道契约非空约束。
 # 退出语义与设计依据: 跨端单源协议契约与零堆分配对象池守恒规范 (Inv-UNIFIED-ENVELOPE-1, Inv-ZERO-HEAP-POOL-3)
 # ==============================================================================
@@ -56,8 +57,8 @@ static func test_catalog_uniqueness_and_policy_integrity() -> Dictionary:
 	var esc_state := BackendProtocolCatalog.find_endpoint(EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_GET_MENU_STATE)
 	if esc_state == null:
 		violations.append("Missing EscMenuProtocol.ACTION_GET_MENU_STATE in BackendProtocolCatalog")
-	elif esc_state.ui_wiring_policy != ProtocolEndpointDescriptor.UI_WIRING_DEFERRED or esc_state.deferred_phase.is_empty():
-		violations.append("ESC_GET_MENU_STATE must be marked DEFERRED with non-empty deferred_phase")
+	elif esc_state.ui_wiring_policy != ProtocolEndpointDescriptor.UI_WIRING_REQUIRED or not esc_state.deferred_phase.is_empty():
+		violations.append("ESC_GET_MENU_STATE must be marked REQUIRED with empty deferred_phase")
 	var auth_login := BackendProtocolCatalog.find_endpoint(AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_LOCAL)
 	if auth_login == null or auth_login.auth_policy != ProtocolEndpointDescriptor.AUTH_ANONYMOUS_ALLOWED:
 		violations.append("LOGIN_LOCAL must be registered with AUTH_ANONYMOUS_ALLOWED")
@@ -92,17 +93,17 @@ static func test_contracts_json_endpoint_parity() -> Dictionary:
 	if not (parsed is Dictionary):
 		violations.append("Failed to parse res://config/infrastructure/contracts.json")
 		return _make_outcome("TC-BPC-03: contracts.json endpoints 双向一致性", violations)
-	var contracts_dict := parsed as Dictionary
-	var json_endpoints: Array = contracts_dict.get("endpoints", []) if contracts_dict.get("endpoints") is Array else []
+	var contracts_mapping := parsed as Dictionary
+	var json_endpoints: Array = contracts_mapping.get("endpoints", []) if contracts_mapping.get("endpoints") is Array else []
 	var catalog_endpoints := BackendProtocolCatalog.get_all_endpoints()
 	if json_endpoints.size() != catalog_endpoints.size():
 		violations.append("Endpoint count mismatch: json=%d vs catalog=%d" % [json_endpoints.size(), catalog_endpoints.size()])
 	var json_by_key: Dictionary = {}
 	for entry in json_endpoints:
 		if entry is Dictionary:
-			var entry_dict := entry as Dictionary
-			var key := "%s:%s" % [str(entry_dict.get("domain", "")), str(entry_dict.get("action_type", ""))]
-			json_by_key[key] = entry_dict
+			var entry_mapping := entry as Dictionary
+			var key := "%s:%s" % [str(entry_mapping.get("domain", "")), str(entry_mapping.get("action_type", ""))]
+			json_by_key[key] = entry_mapping
 	for descriptor in catalog_endpoints:
 		var composite_key := descriptor.endpoint_key()
 		if not json_by_key.has(composite_key):
@@ -157,10 +158,10 @@ static func test_strict_action_rejection_no_wildcard_pass() -> Dictionary:
 	for probe in domain_probes:
 		var handler_kind := String(probe[0])
 		var domain_name := String(probe[1])
-		var req := UnifiedProtocolFactory.create_human_request(domain_name, "PROBE_UNKNOWN_ACTION", {})
-		var resp: UnifiedResponseEnvelopeDTO = GameplayDomainProtocolHandler.dispatch(req) if handler_kind == "GameplayDomainProtocolHandler" else GameplaySocialProtocolHandler.dispatch(req)
-		if resp.success or resp.error_code != BackendErrorCodes.ERR_UNHANDLED_ACTION:
-			violations.append("%s:%s accepted unknown action (%s/%s)" % [domain_name, req.action_type, str(resp.success), resp.error_code])
+		var request_envelope := UnifiedProtocolFactory.create_human_request(domain_name, "PROBE_UNKNOWN_ACTION", {})
+		var response_envelope: UnifiedResponseEnvelopeDTO = GameplayDomainProtocolHandler.dispatch(request_envelope) if handler_kind == "GameplayDomainProtocolHandler" else GameplaySocialProtocolHandler.dispatch(request_envelope)
+		if response_envelope.success or response_envelope.error_code != BackendErrorCodes.ERR_UNHANDLED_ACTION:
+			violations.append("%s:%s accepted unknown action (%s/%s)" % [domain_name, request_envelope.action_type, str(response_envelope.success), response_envelope.error_code])
 	return _make_outcome("TC-BPC-05: 全玩法与社交协议域严拒未注册动作（零通配放行）", violations)
 
 ## TC-BPC-06: 验证邮件/悬赏/魔导书/称谓名录/首领遭遇随 world_state 快照持久化往返及退世界清零
@@ -176,16 +177,16 @@ static func test_world_state_protocol_snapshot_roundtrip() -> Dictionary:
 		"character_name": "PersistTester"
 	}, false)
 
-	var req_quest := UnifiedProtocolFactory.create_human_request("quest", "ACCEPT_BOUNTY", {"quest_id": "Q_RT_1", "next_status": "ACTIVE"})
-	GameplayDomainProtocolHandler.dispatch(req_quest)
-	var req_book := UnifiedProtocolFactory.create_human_request("grimoire", "PUBLISH_GRIMOIRE", {"book_id": "BOOK_RT_1"})
-	GameplayDomainProtocolHandler.dispatch(req_book)
-	var req_combat := UnifiedProtocolFactory.create_human_request("combat", "CAST_SKILL", {"target_id": "BOSS_RT_1", "skill_multiplier": 2.0})
-	GameplayDomainProtocolHandler.dispatch(req_combat)
-	var req_mail := UnifiedProtocolFactory.create_human_request("mail", "SEND_MAIL", {"recipient": "ally", "subject": "Hi", "body": "Body"})
-	GameplaySocialProtocolHandler.dispatch(req_mail)
-	var req_name := UnifiedProtocolFactory.create_human_request("misc_edge", "REGISTER_NAME", {"candidate_name": "UniqueHeroRT", "fee": 0})
-	GameplaySocialProtocolHandler.dispatch(req_name)
+	var request_quest := UnifiedProtocolFactory.create_human_request("quest", "ACCEPT_BOUNTY", {"quest_id": "Q_RT_1", "next_status": "ACTIVE"})
+	GameplayDomainProtocolHandler.dispatch(request_quest)
+	var request_book := UnifiedProtocolFactory.create_human_request("grimoire", "PUBLISH_GRIMOIRE", {"book_id": "BOOK_RT_1"})
+	GameplayDomainProtocolHandler.dispatch(request_book)
+	var request_combat := UnifiedProtocolFactory.create_human_request("combat", "CAST_SKILL", {"target_id": "BOSS_RT_1", "skill_multiplier": 2.0})
+	GameplayDomainProtocolHandler.dispatch(request_combat)
+	var request_mail := UnifiedProtocolFactory.create_human_request("mail", "SEND_MAIL", {"recipient": "ally", "subject": "Hi", "body": "Body"})
+	GameplaySocialProtocolHandler.dispatch(request_mail)
+	var request_name := UnifiedProtocolFactory.create_human_request("misc_edge", "REGISTER_NAME", {"candidate_name": "UniqueHeroRT", "fee": 0})
+	GameplaySocialProtocolHandler.dispatch(request_name)
 
 	var save_built := WorldSessionRuntimeService.assemble_runtime_save_payload()
 	var domains_data: Dictionary = save_built.get("data", {})
@@ -199,10 +200,10 @@ static func test_world_state_protocol_snapshot_roundtrip() -> Dictionary:
 	if not bool(name_check_cleared.data.get("available", false)):
 		violations.append("Registered disguise names leaked across deactivate_world_session()")
 
-	var restore_res := SaveDataAccessLayer.apply_save_data(domains_data, ["world_state"])
-	var restored_map: Dictionary = restore_res.get("restored", {})
+	var restore_outcome := SaveDataAccessLayer.apply_save_data(domains_data, ["world_state"])
+	var restored_map: Dictionary = restore_outcome.get("restored", {})
 	if not restored_map.has("world_state"):
-		violations.append("SaveDataAccessLayer.apply_save_data failed to restore world_state: %s" % str(restore_res))
+		violations.append("SaveDataAccessLayer.apply_save_data failed to restore world_state: %s" % str(restore_outcome))
 
 	var quest_after := GameplayDomainProtocolHandler.dispatch(UnifiedProtocolFactory.create_human_request("quest", "GET_QUESTS", {}))
 	var quest_states: Dictionary = quest_after.data.get("quest_states", {})

@@ -26,14 +26,15 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_fsm_slot_divergence_guard())
 
 	var all_passed := true
-	for r in results:
-		if not r.get("passed", false):
+	for case_outcome in results:
+		if not case_outcome.get("passed", false):
 			all_passed = false
 			break
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 	return { "domain": "Domain 18: 战备配装与穿戴力学", "all_passed": all_passed, "results": results }
 
+## 执行测试断言：test_slot_equipping_and_swapping
 static func test_slot_equipping_and_swapping() -> Dictionary:
 	var loadout := EquipmentLoadoutAggregate.new()
 	var sword := ItemEntity.new()
@@ -41,9 +42,10 @@ static func test_slot_equipping_and_swapping() -> Dictionary:
 	sword.mass_kg = 3.5
 
 	loadout.equip("MAIN_HAND", sword)
-	var passed = (loadout.get_equipped_item("MAIN_HAND") == sword)
+	var passed: Variant = (loadout.get_equipped_item("MAIN_HAND") == sword)
 	return { "test": "TC-EQUIP-01: 10 大战备槽位装备与快速提取", "passed": passed }
 
+## 执行测试断言：test_modifier_evaluation
 static func test_modifier_evaluation() -> Dictionary:
 	var loadout := EquipmentLoadoutAggregate.new()
 	var armor := ItemEntity.new()
@@ -54,9 +56,10 @@ static func test_modifier_evaluation() -> Dictionary:
 
 	loadout.equip("CHEST", armor)
 	var mods = EquipmentModifierEvaluator.evaluate_total_modifiers(loadout)
-	var passed = (mods["total_armor"] == 25.0) and (mods["bonus_str"] == 5.0) and (mods["total_mass_kg"] == 15.0)
+	var passed: Variant = (mods["total_armor"] == 25.0) and (mods["bonus_str"] == 5.0) and (mods["total_mass_kg"] == 15.0)
 	return { "test": "TC-EQUIP-02: 装备战备词缀、符文与护甲综合重算", "passed": passed }
 
+## 执行测试断言：test_equipment_fsm_inventory_sync
 static func test_equipment_fsm_inventory_sync() -> Dictionary:
 	var loadout := EquipmentLoadoutAggregate.new()
 	var inv := WearableInventoryAggregate.new()
@@ -66,10 +69,11 @@ static func test_equipment_fsm_inventory_sync() -> Dictionary:
 	helm.custom_name = "圣堂头盔"
 	inv.add_item(helm)
 
-	var eq_res = EquipmentFSM.equip_from_inventory("HEAD", helm, loadout, inv)
-	var passed = eq_res.success and (loadout.get_equipped_item("HEAD") == helm) and (inv.storage_items.size() == 0)
+	var eq_outcome = EquipmentFSM.equip_from_inventory("HEAD", helm, loadout, inv)
+	var passed: Variant = eq_outcome.success and (loadout.get_equipped_item("HEAD") == helm) and (inv.storage_items.size() == 0)
 	return { "test": "TC-EQUIP-03: 穿戴状态机背包槽位互换与同步", "passed": passed }
 
+## 执行测试断言：test_equipment_fsm_capacity_guard
 static func test_equipment_fsm_capacity_guard() -> Dictionary:
 	var loadout := EquipmentLoadoutAggregate.new()
 	var inv := WearableInventoryAggregate.new()
@@ -80,8 +84,8 @@ static func test_equipment_fsm_capacity_guard() -> Dictionary:
 	loadout.equip("CHEST", plate)
 
 	# 尝试卸下到空背包（但负重/容量超标）
-	var res := EquipmentFSM.unequip_to_inventory("CHEST", loadout, inv)
-	var passed = (not res.success) and (res.get("error_code") == "INVENTORY_CAPACITY_EXCEEDED") and (loadout.get_equipped_item("CHEST") == plate)
+	var call_outcome := EquipmentFSM.unequip_to_inventory("CHEST", loadout, inv)
+	var passed: Variant = (not call_outcome.success) and (call_outcome.get("error_code") == "INVENTORY_CAPACITY_EXCEEDED") and (loadout.get_equipped_item("CHEST") == plate)
 	return { "test": "TC-EQUIP-04: 穿脱状态机负重与背包容量防御性拦截", "passed": passed }
 
 ## 穿容量护甲 → calculate_total_capacity 扩容且
@@ -96,8 +100,8 @@ static func test_fsm_wear_armor_expands_capacity() -> Dictionary:
 	var backpack := ItemEntity.new()
 	backpack.custom_name = "容量背包"
 	backpack.volume_slots = 5
-	var pack_ok := inv.equip_item("BACKPACK", backpack)
-	var before_cap := inv.calculate_total_capacity() # 期望 5（容量唯一事实源反映背包穿戴）
+	var pack_passed := inv.equip_item("BACKPACK", backpack)
+	var before_capacity := inv.calculate_total_capacity() # 期望 5（容量唯一事实源反映背包穿戴）
 
 	var armor := ItemEntity.new()
 	armor.custom_name = "扩容胸甲"
@@ -106,9 +110,9 @@ static func test_fsm_wear_armor_expands_capacity() -> Dictionary:
 	armor.mass_kg = 2.0
 	inv.add_item(armor)
 
-	var eq_res = EquipmentFSM.equip_from_inventory("CHEST", armor, loadout, inv)
-	var after_cap := inv.calculate_total_capacity()
-	var passed = pack_ok and before_cap == 5 and eq_res.success and after_cap == 10 \
+	var eq_outcome = EquipmentFSM.equip_from_inventory("CHEST", armor, loadout, inv)
+	var after_capacity := inv.calculate_total_capacity()
+	var passed: Variant = pack_passed and before_capacity == 5 and eq_outcome.success and after_capacity == 10 \
 		and loadout.get_equipped_item("CHEST") == armor \
 		and inv.equipped_slots.get("CHEST") == armor \
 		and inv.storage_items.size() == 0
@@ -129,12 +133,12 @@ static func test_fsm_unequip_full_storage_rejected_rollback() -> Dictionary:
 	armor.volume_slots = 5
 	armor.mass_kg = 2.0
 	inv.add_item(armor)
-	var eq_res = EquipmentFSM.equip_from_inventory("CHEST", armor, loadout, inv) # 容量 5→10
+	var eq_outcome = EquipmentFSM.equip_from_inventory("CHEST", armor, loadout, inv) # 容量 5→10
 	# 储物 10/10（10 件 1 格杂物）
 	var full := true
-	for i in range(10):
+	for slot_index in range(10):
 		var clutter := ItemEntity.new()
-		clutter.custom_name = "杂物%d" % i
+		clutter.custom_name = "杂物%d" % slot_index
 		clutter.volume_slots = 1
 		clutter.mass_kg = 0.1
 		if not inv.add_item(clutter):
@@ -143,11 +147,11 @@ static func test_fsm_unequip_full_storage_rejected_rollback() -> Dictionary:
 	# 卸下扩容护甲：脱装后容量回落 5，10 件杂物无法装回护甲 → 拒斥且双侧回滚
 	# （回滚中 inventory 走深快照重建新实例、loadout 走浅快照——断言按语义等价：
 	#   穿戴槽仍持有该护甲、容量恢复 10、储物 10 件不丢）
-	var res := EquipmentFSM.unequip_to_inventory("CHEST", loadout, inv)
+	var call_outcome := EquipmentFSM.unequip_to_inventory("CHEST", loadout, inv)
 	var chest_kept: ItemEntity = inv.equipped_slots.get("CHEST", null)
 	var loadout_kept: ItemEntity = loadout.get_equipped_item("CHEST")
-	var passed = full and eq_res.success and (not res.success) \
-		and res.get("error_code") == "INVENTORY_CAPACITY_EXCEEDED" \
+	var passed: Variant = full and eq_outcome.success and (not call_outcome.success) \
+		and call_outcome.get("error_code") == "INVENTORY_CAPACITY_EXCEEDED" \
 		and loadout_kept != null and loadout_kept.custom_name == "满载胸甲" \
 		and chest_kept != null and chest_kept.custom_name == "满载胸甲" \
 		and inv.calculate_total_capacity() == 10 \
@@ -172,16 +176,16 @@ static func test_fsm_slot_divergence_guard() -> Dictionary:
 	incoming.volume_slots = 1
 	incoming.mass_kg = 1.0
 	inv.add_item(incoming)
-	var res := EquipmentFSM.equip_from_inventory("CHEST", incoming, loadout, inv)
+	var call_outcome := EquipmentFSM.equip_from_inventory("CHEST", incoming, loadout, inv)
 	var chest_after: ItemEntity = inv.equipped_slots.get("CHEST", null)
-	var passed = (not res.success) and res.get("error_code") == "EQUIP_STATE_DIVERGENCE" \
+	var passed: Variant = (not call_outcome.success) and call_outcome.get("error_code") == "EQUIP_STATE_DIVERGENCE" \
 		and chest_after != null and chest_after.custom_name == "分歧残留盔（仅 inventory 侧）" \
 		and _storage_has_id(inv, "NEW_CHEST_ARMOR") \
 		and loadout.get_equipped_item("CHEST") == null
 	return { "test": "TC-EQUIP-07: 槽位分歧守卫（单侧残留受控失败 + 快照回滚不丢物）", "passed": passed }
 
 static func _storage_has_id(inv: WearableInventoryAggregate, item_id: String) -> bool:
-	for it in inv.storage_items:
-		if it is ItemEntity and it.item_id == item_id:
+	for iteration_entry in inv.storage_items:
+		if iteration_entry is ItemEntity and iteration_entry.item_id == item_id:
 			return true
 	return false
