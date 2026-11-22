@@ -182,24 +182,29 @@ pub fn handle_push(ctx: &CliContext) {
     let target_url = resolve_remote_url(&config_path, remote_target);
 
     let scheme = require_transport(ctx, "push", remote_target, &target_url);
-    if scheme == TransportScheme::LocalFile && !dry_run {
-        if let Some(dest_git_dir) = super::remote_sync::resolve_source_git_dir(&target_url) {
-            super::remote_sync::sync_local_repository_push(&super::remote_sync::LocalPushParams {
-                ctx,
-                dest_git_dir: &dest_git_dir,
-                remote_target,
-                target_url: &target_url,
-                refspecs,
-                force,
-            });
-            if set_upstream {
-                super::remote_upstream::configure_upstream_tracking(ctx, remote_target, refspecs);
-            }
-            return;
-        }
+    if scheme != TransportScheme::LocalFile {
+        fail_fatal(format!(
+            "'{remote_target}' does not appear to be a local repository ({target_url})"
+        ));
     }
-    execute_loopback_push(ctx, scheme, remote_target, &target_url, refspecs, dry_run);
-    if set_upstream && !dry_run {
+    let Some(dest_git_dir) = super::remote_sync::resolve_source_git_dir(&target_url) else {
+        fail_fatal(format!(
+            "'{remote_target}' does not appear to be a repository ({target_url})"
+        ));
+    };
+    if dry_run {
+        report_local_push_dry_run(ctx, remote_target, &target_url, refspecs);
+        return;
+    }
+    super::remote_sync::sync_local_repository_push(&super::remote_sync::LocalPushParams {
+        ctx,
+        dest_git_dir: &dest_git_dir,
+        remote_target,
+        target_url: &target_url,
+        refspecs,
+        force,
+    });
+    if set_upstream {
         super::remote_upstream::configure_upstream_tracking(ctx, remote_target, refspecs);
     }
 }
@@ -616,21 +621,17 @@ fn execute_loopback_fetch(
     }
 }
 
-/// Executes local loopback push without network sockets.
-fn execute_loopback_push(
+/// Reports the refs that a local push would publish without mutating the destination store.
+fn report_local_push_dry_run(
     ctx: &CliContext,
-    scheme: TransportScheme,
     remote_target: &str,
     target_url: &str,
     refspecs: &[String],
-    dry_run: bool,
 ) {
-    let mut loopback = LoopbackTransport::new(target_url);
     let repo_view = match RepoView::open(ctx) {
         Ok(opened_view) => opened_view,
         Err(open_error) => reject(CliTag::ERROR, format!("open repository view: {open_error}")),
     };
-
     let (effective_ref, head_oid) = match repo_view.effective_head_commit() {
         Ok(Some(resolved)) => resolved,
         Ok(None) => reject(
@@ -640,79 +641,43 @@ fn execute_loopback_push(
         Err(head_error) => reject(CliTag::ERROR, format!("read HEAD: {head_error}")),
     };
 
-    let mut push_updates = Vec::new();
+    let mut targets = Vec::new();
     if refspecs.is_empty() {
-        push_updates.push(("refs/heads/main".to_string(), head_oid, None));
-        if effective_ref != "refs/heads/main" && effective_ref != "HEAD" {
-            push_updates.push((effective_ref, head_oid, None));
-        }
+        targets.push(if effective_ref == "HEAD" {
+            "refs/heads/main".to_string()
+        } else {
+            effective_ref
+        });
     } else {
         for spec in refspecs {
             let clean = spec.strip_prefix('+').unwrap_or(spec.as_str());
             let dst = clean.split_once(':').map(|(_, d)| d).unwrap_or(clean);
-            let full_dst = if dst.starts_with("refs/") {
+            targets.push(if dst.starts_with("refs/") {
                 dst.to_string()
             } else {
                 format!("refs/heads/{dst}")
-            };
-            push_updates.push((full_dst, head_oid, None));
+            });
         }
     }
 
-    let push_results = match loopback.push(&push_updates, None) {
-        Ok(report_list) => report_list,
-        Err(push_error) => reject(CliTag::ERROR, format!("loopback push error: {push_error}")),
-    };
-
-    let rejected_refs: Vec<&String> = push_results
-        .iter()
-        .filter(|(_, status)| status.is_err())
-        .map(|(name, _)| name)
-        .collect();
-
     if ctx.json_mode {
-        let reports_json: Vec<serde_json::Value> = push_results
+        let reports_json: Vec<serde_json::Value> = targets
             .iter()
-            .map(|(ref_name, result_status)| {
-                json!({
-                    "ref": ref_name,
-                    "success": result_status.is_ok(),
-                    "error": result_status.as_ref().err()
-                })
-            })
+            .map(|ref_name| json!({ "ref": ref_name, "success": true, "error": null }))
             .collect();
-
         print_json(&json!({
-            "status": if rejected_refs.is_empty() { "ok" } else { "rejected" },
-            "transport": scheme.as_str(),
+            "status": "ok",
+            "transport": "local_file",
             "remote": remote_target,
             "url": target_url,
-            "dry_run": dry_run,
+            "dry_run": true,
             "reports": reports_json
         }));
     } else {
-        let prefix = if dry_run { "[dry-run] " } else { "" };
-        println!(
-            "{prefix}Pushing to {} endpoint '{remote_target}' ({target_url})...",
-            scheme.as_str()
-        );
-        let tag = if dry_run { "[dry-run]" } else { "[pushed]" };
-        for (ref_name, result_status) in &push_results {
-            match result_status {
-                Ok(_) => println!("  * {tag} {ref_name} -> {}", head_oid.to_hex()),
-                Err(err_msg) => println!("  ! [rejected] {ref_name} ({err_msg})"),
-            }
+        println!("[dry-run] Pushing to local_file endpoint '{remote_target}' ({target_url})...");
+        for ref_name in &targets {
+            println!("  * [dry-run] {ref_name} -> {}", head_oid.to_hex());
         }
-    }
-
-    if !rejected_refs.is_empty() {
-        reject(
-            CliTag::ERROR,
-            format!(
-                "{} reference(s) were rejected by the remote",
-                rejected_refs.len()
-            ),
-        );
     }
 }
 
