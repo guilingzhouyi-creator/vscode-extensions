@@ -35,6 +35,7 @@ pub mod clone;
 pub mod commit;
 pub mod commit_amend;
 pub mod commit_flags;
+pub mod commit_identity;
 pub mod commit_ops;
 pub mod commit_walk;
 pub mod common;

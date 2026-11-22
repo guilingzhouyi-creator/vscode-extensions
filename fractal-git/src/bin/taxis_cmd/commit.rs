@@ -16,10 +16,7 @@
 use std::fs;
 use std::path::Path;
 
-use fg_core::models::{
-    current_unix_seconds, AuthoritySecret, BranchEnforcementTier, FileMode, Oid,
-};
-use fg_core::OdbStore;
+use fg_core::models::{current_unix_seconds, BranchEnforcementTier, FileMode, Oid};
 use fg_gate::authority::verify_human_authority;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::RepoDocument;
@@ -27,9 +24,8 @@ use fg_storage::commit_materializer::write_commit_objects_with_parents;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
 use fractal_git::{
-    ActorIdentity, AgentPushContext, CommitMaterializationRequest, CommitMessageGuard,
-    DiskRefStore, FractalRef, GitSignature, LooseOdb, PolicyFloor, PreReceiveGuard, TaxisPolicy,
-    ValidatedCommitWitness,
+    ActorIdentity, CommitMaterializationRequest, CommitMessageGuard, DiskRefStore, FractalRef,
+    GitSignature, LooseOdb, PolicyFloor, PreReceiveGuard, TaxisPolicy, ValidatedCommitWitness,
 };
 
 use super::commit_amend::{load_amend_state, materialize_amend_commit, AmendState};
@@ -37,6 +33,11 @@ use super::commit_flags::{
     append_signoff_trailer, has_taxis_governance_flags, parse_commit_cli_flags,
     resolve_commit_message_with_flags, strip_message_file_flags,
 };
+use super::commit_identity::{
+    engineering_default_target, human_email, persist_commit_bypass_audit_ref, record_bypass_audit,
+    resolve_bypass_grant, resolve_commit_policy, unvalidated_witness,
+};
+pub(crate) use super::commit_identity::{is_protected_trunk, resolve_actor_identity};
 pub(crate) use super::commit_ops::verify_project_lease_authorization;
 use super::commit_ops::*;
 use super::common::{fail_io, find_all_arg_values, find_arg_value, reject, CliContext};
@@ -473,314 +474,6 @@ fn authorize_commit_actor(
     actor
 }
 
-/// Returns true if the reference designates a protected system trunk (`main`, `master`, `trunk`).
-#[inline]
-pub(crate) fn is_protected_trunk(ref_name: &str) -> bool {
-    let clean = ref_name.strip_prefix("refs/heads/").unwrap_or(ref_name);
-    clean == "main" || clean == "master" || clean == "trunk"
-}
-
-/// Chooses the destination for a commit that named no `--target`.
-///
-/// Only two situations get the sandbox treatment, and both are deliberate: the engineering edition,
-/// where the product's stated purpose is unattended local work, and a Taxis-governed repository
-/// whose HEAD points at a protected trunk.
-///
-/// A `git-native` repository (no native container) is left alone, because it is not a Taxis
-/// governance scenario and redirecting it would be surprising.
-///
-/// The redirection is *announced* rather than silent. A commit that landed somewhere other than HEAD
-/// without saying so would be its own kind of dishonesty, and the reader needs the ref name to find
-/// the work afterwards.
-fn engineering_default_target(head_ref: String, cell_id: &str, taxis_governed: bool) -> String {
-    let edition = fg_core::constants::Edition::CURRENT;
-    let is_trunk = is_protected_trunk(&head_ref);
-    if !taxis_governed || !is_trunk || edition != fg_core::constants::Edition::Engineering {
-        return head_ref;
-    }
-
-    let sandbox_ref = format!("refs/fractal/cell/{cell_id}/main");
-    fg_core::diag_info!(
-        "commit",
-        "HEAD '{}' is a protected trunk; landing on sandbox '{}' in the {} edition",
-        head_ref,
-        sandbox_ref,
-        edition.as_str()
-    );
-    eprintln!(
-        "note: HEAD points at the protected trunk '{head_ref}', which requires a human authority token."
-    );
-    eprintln!("      Committing to sandbox '{sandbox_ref}' instead (engineering edition default).");
-    eprintln!(
-        "      Pass --target {head_ref} with --human/--token to advance the trunk deliberately."
-    );
-    sandbox_ref
-}
-
-/// Resolves commit governance policy based on requested policy name.
-fn resolve_commit_policy(policy_name: &str) -> TaxisPolicy {
-    match policy_name {
-        "conventional" | "conventional-semantic" => TaxisPolicy::conventional_semantic(),
-        "native" | "git-native" => TaxisPolicy::git_native(),
-        "rust-strict" => TaxisPolicy::rust_strict(),
-        _ => TaxisPolicy::workspace_strict(),
-    }
-}
-
-/// Constructs actor identity differentiating human authority from agent sub-processes.
-pub(crate) fn resolve_actor_identity(
-    human_author: Option<&str>,
-    auth_token: Option<String>,
-    agent_id: &str,
-    cell_id: &str,
-    authority_secret: Option<&AuthoritySecret>,
-) -> ActorIdentity {
-    match human_author {
-        Some(human_name) => {
-            let token = match auth_token {
-                Some(presented) if !presented.trim().is_empty() => presented,
-                _ => reject(
-                    CliTag::AUTHORITY_BREACH,
-                    concat!(
-                        "--human requires a verified --token; a bare name is a claim, ",
-                        "not a credential"
-                    ),
-                ),
-            };
-            let secret = authority_secret.unwrap_or_else(|| {
-                reject(
-                    CliTag::AUTHORITY_BREACH,
-                    concat!(
-                        "--human requires a configured authority secret; set ",
-                        "TAXIS_AUTHORITY_SECRET or core.authoritysecret"
-                    ),
-                )
-            });
-            let identity = ActorIdentity::human(human_name, human_email(human_name), token);
-            identity
-                .verify_authority(Some(secret), current_unix_seconds())
-                .unwrap_or_else(|verify_err| {
-                    reject(
-                        CliTag::AUTHORITY_BREACH,
-                        format!("--token rejected: {verify_err}"),
-                    )
-                });
-            identity
-        }
-        None => ActorIdentity::agent(AgentPushContext {
-            agent_uid: agent_id.into(),
-            cell_id: cell_id.into(),
-            role: "worker".into(),
-            is_force_push: false,
-        }),
-    }
-}
-/// Derives the corporate email address for a human author name.
-fn human_email(human_name: &str) -> String {
-    format!(
-        "{}@company.internal",
-        human_name.to_lowercase().replace(' ', ".")
-    )
-}
-
-/// A recorded decision to skip commit-message validation.
-///
-/// Constructed only by [`resolve_bypass_grant`], so the presence of this value is itself the proof
-/// that a reason was supplied. Callers cannot fabricate one from the argument vector.
-pub(crate) struct BypassGrant {
-    /// Why the message contract could not be met, as supplied by the author.
-    reason: String,
-    /// Opaque digest of the skipped message, so the audit entry names what was skipped without
-    /// copying the text into a governance record.
-    message_digest: String,
-}
-
-/// Resolves a bypass grant from the argument vector, rejecting an unexplained one.
-///
-/// A bypass is legitimate when it is deliberate and recorded. Without a reason the call is
-/// indistinguishable from an accident, so it is refused rather than honoured.
-///
-/// The grant is only resolvable in governance mode. Under a native-format repository there is no
-/// message contract to skip, so the flag would imply an exemption that does not exist.
-fn resolve_bypass_grant(
-    args: &[String],
-    git_native_default: bool,
-    message: &str,
-) -> Option<BypassGrant> {
-    if !args.iter().any(|arg| arg == "--bypass-message-guard") {
-        return None;
-    }
-    let reason = find_arg_value(args, &["--reason"])
-        .map(str::trim)
-        .unwrap_or_default();
-    if reason.chars().count() < 10 {
-        reject(
-            CliTag::COMMIT_GOVERNANCE_FAIL,
-            concat!(
-                "--bypass-message-guard requires --reason with at least 10 characters. ",
-                "A message guard exception must state why the contract cannot be met."
-            ),
-        );
-    }
-    if git_native_default {
-        reject(
-            CliTag::COMMIT_GOVERNANCE_FAIL,
-            concat!(
-                "--bypass-message-guard applies only to a governed repository; ",
-                "a native-format repository has no message contract to exempt."
-            ),
-        );
-    }
-    Some(BypassGrant {
-        reason: reason.to_string(),
-        message_digest: fg_core::crypto::sm3_hash(message.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
-    })
-}
-
-/// Writes a durable blob receipt and telemetry ref `refs/fractal/telemetry/commit-bypass/<oid>`.
-fn persist_commit_bypass_audit_ref(
-    git_dir: &Path,
-    commit_oid: Oid,
-    grant: &BypassGrant,
-    policy: &TaxisPolicy,
-    message: &str,
-) {
-    let payload = serde_json::json!({
-        "rule": fg_core::constants::rules::RULE_FGT_MSG_011,
-        "commit": commit_oid.to_hex(),
-        "policy": policy.name,
-        "tier": policy.enforcement_tier(),
-        "reason": grant.reason,
-        "message_digest": grant.message_digest,
-        "message_chars": message.chars().count(),
-        "recorded_at": current_unix_seconds(),
-    });
-    let serialized = match serde_json::to_vec_pretty(&payload) {
-        Ok(bytes) => bytes,
-        Err(err) => reject(
-            CliTag::ERROR,
-            format!("serialize commit bypass audit receipt: {err}"),
-        ),
-    };
-    let odb = LooseOdb::new(git_dir);
-    let receipt_oid = match odb.write_object("blob", &serialized) {
-        Ok(oid) => oid,
-        Err(err) => fail_io("write commit bypass audit blob", err),
-    };
-    let audit_ref = FractalRef::CommitBypassAudit { commit_oid }.to_git_ref();
-    let ref_store = DiskRefStore::new(git_dir);
-    if let Err(err) = ref_store.update_ref(&audit_ref, &receipt_oid, Some(&Oid::ZERO)) {
-        fail_io("write commit bypass audit ref", err);
-    }
-}
-
-/// Appends the bypass decision to the telemetry audit ledger.
-///
-/// The entry is written as a durable diagnostic event rather than only to the terminal: a bypass
-/// that leaves no trace is indistinguishable from a gate that never ran. Failure to record is
-/// reported but does not abort the commit, because the commit itself has already been decided and
-/// losing the audit line should not silently turn into a failed operation the user cannot explain.
-fn record_bypass_audit(grant: &BypassGrant, policy: &TaxisPolicy, message: &str) {
-    fg_core::diagnostics::record_event(
-        fg_core::diagnostics::LogLevel::Warn,
-        "taxis::gate",
-        "commit_guard_bypass",
-        &format!(
-            "{}: commit message guard bypassed under policy '{}': {}",
-            fg_core::constants::rules::RULE_FGT_MSG_011,
-            policy.name,
-            grant.reason
-        ),
-        Some(fg_core::constants::rules::RULE_FGT_MSG_011),
-        Some(serde_json::json!({
-            "policy": policy.name,
-            "tier": policy.enforcement_tier(),
-            "reason": grant.reason,
-            "message_digest": grant.message_digest,
-            "message_chars": message.chars().count(),
-        })),
-    );
-}
-
-/// Builds the witness for a commit whose message validation was deliberately skipped.
-///
-/// The `commit_type` is recorded as `"bypassed"` rather than as the message's apparent conventional
-/// type. A witness that looked identical to a validated one would make a skipped check
-/// indistinguishable from a passed one in every downstream consumer, including the commit output.
-fn unvalidated_witness(message: &str, _policy: &TaxisPolicy) -> ValidatedCommitWitness {
-    let header = message.lines().next().unwrap_or_default().trim();
-    ValidatedCommitWitness::new(
-        "bypassed",
-        None,
-        header,
-        message.trim().chars().count(),
-        std::collections::HashMap::new(),
-        message,
-    )
-}
-
-/// Resolves the committer signature used for commit headers and `--signoff`.
-fn resolve_commit_committer(
-    ctx: &CliContext,
-    git_native_default: bool,
-    human_author: Option<&str>,
-    agent_id: &str,
-    cell_id: &str,
-    repo_view: Option<&super::repo_view::RepoView>,
-) -> GitSignature {
-    let timestamp_sec = chrono::Utc::now().timestamp();
-    if git_native_default {
-        if let Some(view) = repo_view {
-            return super::index_plumbing::resolve_git_signature(
-                view,
-                "GIT_COMMITTER_NAME",
-                "GIT_COMMITTER_EMAIL",
-                "GIT_COMMITTER_DATE",
-            );
-        }
-        if let Ok(view) = super::repo_view::RepoView::open(ctx) {
-            return super::index_plumbing::resolve_git_signature(
-                &view,
-                "GIT_COMMITTER_NAME",
-                "GIT_COMMITTER_EMAIL",
-                "GIT_COMMITTER_DATE",
-            );
-        }
-        return resolve_git_native_signature(ctx, repo_view);
-    }
-    match human_author {
-        Some(human_name) => GitSignature::new(human_name, human_email(human_name), timestamp_sec),
-        None => GitSignature::for_agent(agent_id, cell_id, timestamp_sec),
-    }
-}
-
-/// Resolves author signature from Git environment variables or `.git/config`.
-fn resolve_git_native_signature(
-    ctx: &CliContext,
-    repo_view: Option<&super::repo_view::RepoView>,
-) -> GitSignature {
-    if let Some(view) = repo_view {
-        return super::index_plumbing::resolve_git_signature(
-            view,
-            "GIT_AUTHOR_NAME",
-            "GIT_AUTHOR_EMAIL",
-            "GIT_AUTHOR_DATE",
-        );
-    }
-    if let Ok(view) = super::repo_view::RepoView::open(ctx) {
-        return super::index_plumbing::resolve_git_signature(
-            &view,
-            "GIT_AUTHOR_NAME",
-            "GIT_AUTHOR_EMAIL",
-            "GIT_AUTHOR_DATE",
-        );
-    }
-    GitSignature::new("Taxis User", "taxis@local", current_unix_seconds())
-}
-
 struct StagedSnapshot {
     files: Vec<String>,
     git_index: Option<fg_index::GitIndex>,
@@ -1175,4 +868,63 @@ fn materialize_staged_files(
     let _ = super::git_hooks::run_reference_transaction(&hook_runner, "committed", branch_rows);
     clear_merge_state(&ctx.git_dir, !merge_heads.is_empty());
     materialized
+}
+
+/// Resolves the committer signature used for commit headers and `--signoff`.
+fn resolve_commit_committer(
+    ctx: &CliContext,
+    git_native_default: bool,
+    human_author: Option<&str>,
+    agent_id: &str,
+    cell_id: &str,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> GitSignature {
+    let timestamp_sec = chrono::Utc::now().timestamp();
+    if git_native_default {
+        if let Some(view) = repo_view {
+            return super::index_plumbing::resolve_git_signature(
+                view,
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "GIT_COMMITTER_DATE",
+            );
+        }
+        if let Ok(view) = super::repo_view::RepoView::open(ctx) {
+            return super::index_plumbing::resolve_git_signature(
+                &view,
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "GIT_COMMITTER_DATE",
+            );
+        }
+        return resolve_git_native_signature(ctx, repo_view);
+    }
+    match human_author {
+        Some(human_name) => GitSignature::new(human_name, human_email(human_name), timestamp_sec),
+        None => GitSignature::for_agent(agent_id, cell_id, timestamp_sec),
+    }
+}
+
+/// Resolves author signature from Git environment variables or `.git/config`.
+fn resolve_git_native_signature(
+    ctx: &CliContext,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> GitSignature {
+    if let Some(view) = repo_view {
+        return super::index_plumbing::resolve_git_signature(
+            view,
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+        );
+    }
+    if let Ok(view) = super::repo_view::RepoView::open(ctx) {
+        return super::index_plumbing::resolve_git_signature(
+            &view,
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+        );
+    }
+    GitSignature::new("Taxis User", "taxis@local", current_unix_seconds())
 }
