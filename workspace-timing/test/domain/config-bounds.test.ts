@@ -8,10 +8,11 @@
  *  retention [0,3650]、maxSessions ≥0、weeklyLimit [1,168]）；
  * 枚举净化器对手写漂移值回退默认。
  */
-'use strict';
-
-const assert = require('assert');
-const m = require('../../out/domain/models.js');
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadCompiled } from '../fixtures/fakes';
+const m = loadCompiled('domain/models.js');
 
 describe('ConfigBounds（配置边界单一真源）', () => {
     it('ringBufferCapacity：钳制到 [64, 65536]', () => {
@@ -92,7 +93,7 @@ describe('ConfigBounds（配置边界单一真源）', () => {
     });
 
     it('边界常量与 package.json contributes 三方一致（防双真源漂移回归）', () => {
-        const pkg = require('../../package.json');
+        const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../../package.json'), 'utf8'));
         const props = pkg.contributes.configuration.properties;
         const bounds = {
             'workspaceTiming.storage.ringBufferCapacity': [m.MIN_RING_BUFFER_CAPACITY, m.MAX_RING_BUFFER_CAPACITY],

@@ -2,15 +2,14 @@
  * AffineViewport 算子单元测试套件
  * 运行环境：Node.js Mocha，验证光标不动点、0.7 边界溢出阻尼与 4px 移动死区
  */
-'use strict';
-
-const assert = require('assert');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
 const {
     isWithinDeadzone,
     computeAffineScaleTransform,
     computeAffinePan,
     clampAffineTranslate,
-} = require('../../out/presentation/affine-viewport.js');
+} = loadCompiled('presentation/affine-viewport.js');
 
 describe('AffineViewport（光标不动点仿射变换与阻尼算子）', () => {
     describe('isWithinDeadzone（4px 移动死区防抖）', () => {
@@ -55,7 +54,7 @@ describe('AffineViewport（光标不动点仿射变换与阻尼算子）', () =>
         });
 
         it('当平移量溢出边界时，应用 0.7 物理阻尼系数柔化手感', () => {
-            const result = computeAffineScaleTransform({
+            computeAffineScaleTransform({
                 currentScale: 1.0,
                 targetScale: 2.0,
                 currentTranslate: { x: 0, y: 0 },

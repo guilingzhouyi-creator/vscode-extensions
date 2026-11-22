@@ -2,11 +2,10 @@
  * DataValidator — 还原校验器单测
  * 结构非法 → 拒绝；条目级脏数据 → 过滤；正常数据 → 通过且字段净化。
  */
-'use strict';
-
-const assert = require('assert');
-const { validateTimingData } = require('../../out/persistence/data-validator.js');
-const { LATEST_VERSION } = require('../../out/domain/models.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { validateTimingData } = loadCompiled('persistence/data-validator.js');
+const { LATEST_VERSION } = loadCompiled('domain/models.js');
 
 function validFile(overrides = {}) {
     return Object.assign({

@@ -2,10 +2,9 @@
  * Module: edit-dynamics.test — 文本编辑动力学启发式分类器单测
  * Architecture Role: Integration layer unit test validating keystroke vs AI burst classifications
  */
-'use strict';
-
-const assert = require('assert');
-const { classifyTextDocumentChange } = require('../../out/integration/edit-dynamics.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { classifyTextDocumentChange } = loadCompiled('integration/edit-dynamics.js');
 
 describe('EditDynamics（文本编辑动力学与突发速率分类）', function () {
     it('空变动返回 empty', function () {

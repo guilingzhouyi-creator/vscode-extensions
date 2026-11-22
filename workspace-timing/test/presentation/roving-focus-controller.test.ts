@@ -2,17 +2,18 @@
  * RovingFocusController 单元测试套件
  * 运行环境：Node.js Mocha，验证 WAI-ARIA 焦点漫游与键盘状态机
  */
-'use strict';
-
-const assert = require('assert');
-const { RovingFocusController } = require('../../out/presentation/roving-focus-controller.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { RovingFocusController } = loadCompiled('presentation/roving-focus-controller.js');
 
 class MockDomItem {
+    id;
+    tabIndex = -1;
+    isFocused = false;
+    attributes = new Map();
+
     constructor(id) {
         this.id = id;
-        this.tabIndex = -1;
-        this.isFocused = false;
-        this.attributes = new Map();
     }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.get(k) || null; }
@@ -22,10 +23,8 @@ class MockDomItem {
 }
 
 class MockDomContainer {
-    constructor() {
-        this.listeners = new Map();
-        this.items = [];
-    }
+    listeners = new Map();
+    items = [];
     addEventListener(evt, fn) {
         if (!this.listeners.has(evt)) this.listeners.set(evt, []);
         this.listeners.get(evt).push(fn);
@@ -72,7 +71,7 @@ describe('RovingFocusController（全键盘盲操漫游控制器）', () => {
         });
 
         // ArrowDown -> item 1
-        const handledDown = controller.handleKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
+        const handledDown = controller.handleKeyDown({ key: 'ArrowDown', preventDefault: () => undefined });
         assert.strictEqual(handledDown, true);
         assert.strictEqual(controller.activeIndex, 1);
         assert.strictEqual(item1.tabIndex, -1);
@@ -80,7 +79,7 @@ describe('RovingFocusController（全键盘盲操漫游控制器）', () => {
         assert.strictEqual(item2.isFocused, true);
 
         // ArrowUp -> back to item 0
-        const handledUp = controller.handleKeyDown({ key: 'ArrowUp', preventDefault: () => {} });
+        const handledUp = controller.handleKeyDown({ key: 'ArrowUp', preventDefault: () => undefined });
         assert.strictEqual(handledUp, true);
         assert.strictEqual(controller.activeIndex, 0);
         assert.strictEqual(item1.tabIndex, 0);
@@ -97,11 +96,11 @@ describe('RovingFocusController（全键盘盲操漫游控制器）', () => {
         });
 
         // At index 0, ArrowUp wraps to index 1 (last)
-        controller.handleKeyDown({ key: 'ArrowUp', preventDefault: () => {} });
+        controller.handleKeyDown({ key: 'ArrowUp', preventDefault: () => undefined });
         assert.strictEqual(controller.activeIndex, 1);
 
         // At index 1, ArrowDown wraps to index 0 (first)
-        controller.handleKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
+        controller.handleKeyDown({ key: 'ArrowDown', preventDefault: () => undefined });
         assert.strictEqual(controller.activeIndex, 0);
     });
 
@@ -116,10 +115,10 @@ describe('RovingFocusController（全键盘盲操漫游控制器）', () => {
             container, itemSelector: '.roving-item', initialIndex: 0,
         });
 
-        controller.handleKeyDown({ key: 'End', preventDefault: () => {} });
+        controller.handleKeyDown({ key: 'End', preventDefault: () => undefined });
         assert.strictEqual(controller.activeIndex, 2);
 
-        controller.handleKeyDown({ key: 'Home', preventDefault: () => {} });
+        controller.handleKeyDown({ key: 'Home', preventDefault: () => undefined });
         assert.strictEqual(controller.activeIndex, 0);
     });
 
@@ -136,7 +135,7 @@ describe('RovingFocusController（全键盘盲操漫游控制器）', () => {
         });
 
         // From index 0, ArrowDown skips item2 (disabled) and lands on item3 (index 2)
-        controller.handleKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
+        controller.handleKeyDown({ key: 'ArrowDown', preventDefault: () => undefined });
         assert.strictEqual(controller.activeIndex, 2);
         assert.strictEqual(item3.tabIndex, 0);
     });

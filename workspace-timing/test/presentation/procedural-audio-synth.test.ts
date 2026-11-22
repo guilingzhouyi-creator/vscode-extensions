@@ -2,15 +2,16 @@
  * ProceduralAudioSynth 单元测试套件
  * 运行环境：Node.js Mocha，零外部 Web Audio 硬件依赖
  */
-'use strict';
-
-const assert = require('assert');
-const { ProceduralAudioSynth } = require('../../out/presentation/procedural-audio-synth.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { ProceduralAudioSynth } = loadCompiled('presentation/procedural-audio-synth.js');
 
 class MockAudioParam {
+    value;
+    events = [];
+
     constructor(val = 0) {
         this.value = val;
-        this.events = [];
     }
     setValueAtTime(val, time) {
         this.events.push({ type: 'setValueAtTime', val, time });
@@ -23,23 +24,25 @@ class MockAudioParam {
 }
 
 class MockGainNode {
+    gain = new MockAudioParam(1.0);
+    connectedTo = null;
+
     constructor() {
-        this.gain = new MockAudioParam(1.0);
-        this.connectedTo = null;
     }
     connect(dest) { this.connectedTo = dest; }
     disconnect() { this.connectedTo = null; }
 }
 
 class MockOscillatorNode {
+    frequency = new MockAudioParam(440);
+    type = 'sine';
+    connectedTo = null;
+    started = false;
+    stopped = false;
+    startTime = 0;
+    stopTime = 0;
+
     constructor() {
-        this.frequency = new MockAudioParam(440);
-        this.type = 'sine';
-        this.connectedTo = null;
-        this.started = false;
-        this.stopped = false;
-        this.startTime = 0;
-        this.stopTime = 0;
     }
     connect(dest) { this.connectedTo = dest; }
     disconnect() { this.connectedTo = null; }
@@ -48,14 +51,15 @@ class MockOscillatorNode {
 }
 
 class MockAudioContext {
+    state = 'suspended';
+    currentTime = 100.0;
+    destination = {};
+    resumed = false;
+    closed = false;
+    createdGains = [];
+    createdOscillators = [];
+
     constructor() {
-        this.state = 'suspended';
-        this.currentTime = 100.0;
-        this.destination = {};
-        this.resumed = false;
-        this.closed = false;
-        this.createdGains = [];
-        this.createdOscillators = [];
     }
     async resume() {
         this.resumed = true;

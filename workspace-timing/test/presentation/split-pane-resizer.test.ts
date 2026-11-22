@@ -2,18 +2,19 @@
  * SplitPaneResizer 单元测试套件
  * 运行环境：Node.js Mocha，基于轻量 MockElement 验证手势物理模型
  */
-'use strict';
-
-const assert = require('assert');
-const { SplitPaneResizer } = require('../../out/presentation/split-pane-resizer.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { SplitPaneResizer } = loadCompiled('presentation/split-pane-resizer.js');
 
 class MockElement {
+    tagName;
+    attributes = new Map();
+    style: Record<string, string> = {};
+    listeners = new Map();
+    children = [];
+
     constructor(tagName = 'div') {
         this.tagName = tagName;
-        this.attributes = new Map();
-        this.style = {};
-        this.listeners = new Map();
-        this.children = [];
     }
     setAttribute(k, v) { this.attributes.set(k, String(v)); }
     getAttribute(k) { return this.attributes.get(k) || null; }

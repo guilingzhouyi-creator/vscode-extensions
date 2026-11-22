@@ -2,18 +2,21 @@
  * ScrollPinningController 单元测试套件
  * 运行环境：Node.js Mocha，验证 150ms 冷却图钉、40px 吸附容差与 120px 微胶囊状态机
  */
-'use strict';
-
-const assert = require('assert');
-const { ScrollPinningController } = require('../../out/presentation/scroll-pinning.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { ScrollPinningController } = loadCompiled('presentation/scroll-pinning.js');
 
 class MockScrollContainer {
+    scrollTop;
+    clientHeight;
+    scrollHeight;
+    scrollToCalls = [];
+    listeners = new Map();
+
     constructor(scrollTop = 0, clientHeight = 300, scrollHeight = 300) {
         this.scrollTop = scrollTop;
         this.clientHeight = clientHeight;
         this.scrollHeight = scrollHeight;
-        this.scrollToCalls = [];
-        this.listeners = new Map();
     }
 
     scrollTo(opts) {
@@ -54,7 +57,7 @@ describe('ScrollPinningController（150ms 冷却视口图钉控制器）', () =>
 
     it('用户主动向上滚动脱离底部（distance > 40px）时解除吸附', () => {
         const container = new MockScrollContainer(100, 300, 500); // 距离底部 100px
-        let pinnedEvents = [];
+        const pinnedEvents = [];
         const controller = new ScrollPinningController({
             container,
             onPinnedStateChange: p => pinnedEvents.push(p),
@@ -66,11 +69,12 @@ describe('ScrollPinningController（150ms 冷却视口图钉控制器）', () =>
         assert.strictEqual(controller.pinned, false);
         assert.strictEqual(controller.getDistanceFromBottom(), 100);
         assert.strictEqual(controller.capsuleVisible, false); // 100px <= 120px，微胶囊不显示
+        assert.deepStrictEqual(pinnedEvents, [false]);
     });
 
     it('当脱离底部距离 > 120px 时，快速直达悬浮微胶囊进入显示态', () => {
         const container = new MockScrollContainer(50, 300, 600); // 距离底部 250px
-        let capsuleEvents = [];
+        const capsuleEvents = [];
         const controller = new ScrollPinningController({
             container,
             onCapsuleVisibilityChange: v => capsuleEvents.push(v),
