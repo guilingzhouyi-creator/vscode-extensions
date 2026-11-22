@@ -2,7 +2,8 @@
 # 模块归属: 测试体系 (Tests · Architecture & Robustness Guards)
 # 文件路径: res://tests/guards/test_frontend_boundary_guard.gd
 # 架构定位: Static Guard & Architecture Verification Suite
-# 依赖与触发: 触发方: TestRegistry / audit-arch | 上游: backend/, frontend/, config/ | 下游: audit_arch / tests/reports/
+# 依赖与触发: 触发方: TestRegistry / audit-arch | 上游: backend/, frontend/, config/ | 下游: audit_arch /
+# tests/reports/
 # 职责说明: 静态审查 frontend 下所有视图与模块的基类继承、后端直连、裸随机、节点路径、 配置语义白名单外零直读、Color字面量单一真源、legacy清零、对象池契约与音效桥接
 # 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 卡拉尔世界引擎 (Kalar World Engine) - 前端可视化边界长效全域架构护栏
 # ==============================================================================
@@ -88,24 +89,24 @@ static func run_all_tests() -> Dictionary:
 # 文件遍历助手
 # ==============================================================================
 
-static func _collect(dir_path: String, out_files: Array[String], exts: Array = [".gd"]) -> void:
-	var dir := DirAccess.open(dir_path)
-	if dir == null:
+static func _collect(directory_path: String, out_files: Array[String], exts: Array = [".gd"]) -> void:
+	var directory_handle := DirAccess.open(directory_path)
+	if directory_handle == null:
 		return
-	dir.list_dir_begin()
-	var file_name := dir.get_next()
+	directory_handle.list_dir_begin()
+	var file_name := directory_handle.get_next()
 	while file_name != "":
 		if not file_name.begins_with("."):
-			var full_path := dir_path + "/" + file_name
-			if dir.current_is_dir():
+			var full_path := directory_path + "/" + file_name
+			if directory_handle.current_is_dir():
 				_collect(full_path, out_files, exts)
 			else:
-				for ext in exts:
-					if file_name.ends_with(str(ext)):
+				for extension in exts:
+					if file_name.ends_with(str(extension)):
 						out_files.append(full_path)
 						break
-		file_name = dir.get_next()
-	dir.list_dir_end()
+		file_name = directory_handle.get_next()
+	directory_handle.list_dir_end()
 
 static func _view_files() -> Array[String]:
 	var files: Array[String] = []
@@ -130,8 +131,8 @@ static func _test_views_extend_base() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if not (text.contains("extends BaseScreen") or text.contains("extends BaseModal")):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图必须继承 BaseScreen/BaseModal: %s" % str(offenders))
-	return TestCase.make_result("views_extend_base", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图必须继承 BaseScreen/BaseModal: %s" % str(offenders))
+	return TestCase.make_result("views_extend_base", is_passed, {"offenders": offenders})
 
 ## 2. 视图零后端业务类直连与零 EventBus 订阅
 static func _test_views_no_backend_direct_coupling() -> Dictionary:
@@ -141,8 +142,8 @@ static func _test_views_no_backend_direct_coupling() -> Dictionary:
 		for token in FORBIDDEN_TOKENS:
 			if text.contains(token):
 				offenders.append("%s -> %s" % [path, token])
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图禁止直连后端类: %s" % str(offenders))
-	return TestCase.make_result("views_no_backend_direct_coupling", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图禁止直连后端类: %s" % str(offenders))
+	return TestCase.make_result("views_no_backend_direct_coupling", is_passed, {"offenders": offenders})
 
 ## 3. 视图零裸随机（随机性必须经 domain_boundary 服务或 DeterministicRNG 边界层）
 static func _test_views_no_bare_random() -> Dictionary:
@@ -152,8 +153,8 @@ static func _test_views_no_bare_random() -> Dictionary:
 		for token in RANDOM_TOKENS:
 			if text.contains(token):
 				offenders.append("%s -> %s" % [path, token])
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图禁止裸随机: %s" % str(offenders))
-	return TestCase.make_result("views_no_bare_random", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图禁止裸随机: %s" % str(offenders))
+	return TestCase.make_result("views_no_bare_random", is_passed, {"offenders": offenders})
 
 ## 4. 原子组件生产落地（全量 K-组件在视图有真实消费）
 static func _test_component_landing() -> Dictionary:
@@ -189,17 +190,17 @@ static func _test_component_landing() -> Dictionary:
 			ksearch_uses += 1
 		if text.contains("k_state_panel.gd") and text.contains("KStatePanelClass"):
 			kstate_uses += 1
-	var ok := TestCase.assert_gte(kbutton_uses, 1, "KButton 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(kbadge_uses, 1, "KBadge 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(kitem_uses, 1, "KItemSlot 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(kvirtual_uses, 3, "KVirtualList 组件需在至少3个视图落地")
-	ok = ok and TestCase.assert_gte(kheader_uses, 3, "KPageHeader 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(kstatus_uses, 2, "KStatusBar 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(kcurrency_uses, 2, "KCurrencyBar 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(ksplit_uses, 3, "KSplitPanel 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(ksearch_uses, 3, "KSearchBar 组件需在生产视图落地")
-	ok = ok and TestCase.assert_gte(kstate_uses, 3, "KStatePanel 组件需在生产视图落地")
-	return TestCase.make_result("component_landing", ok, {
+	var is_passed := TestCase.assert_gte(kbutton_uses, 1, "KButton 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kbadge_uses, 1, "KBadge 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kitem_uses, 1, "KItemSlot 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kvirtual_uses, 3, "KVirtualList 组件需在至少3个视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kheader_uses, 3, "KPageHeader 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kstatus_uses, 2, "KStatusBar 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kcurrency_uses, 2, "KCurrencyBar 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(ksplit_uses, 3, "KSplitPanel 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(ksearch_uses, 3, "KSearchBar 组件需在生产视图落地")
+	is_passed = is_passed and TestCase.assert_gte(kstate_uses, 3, "KStatePanel 组件需在生产视图落地")
+	return TestCase.make_result("component_landing", is_passed, {
 		"kbutton_files": kbutton_uses,
 		"kbadge_files": kbadge_uses,
 		"kitem_files": kitem_uses,
@@ -220,8 +221,8 @@ static func _test_views_no_relative_node_paths() -> Dictionary:
 		for token in RELATIVE_NODE_TOKENS:
 			if text.contains(token):
 				offenders.append("%s -> %s" % [path, token])
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图禁止相对/模糊节点路径: %s" % str(offenders))
-	return TestCase.make_result("views_no_relative_node_paths", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图禁止相对/模糊节点路径: %s" % str(offenders))
+	return TestCase.make_result("views_no_relative_node_paths", is_passed, {"offenders": offenders})
 
 # ==============================================================================
 # 6~12 深入边界加固 (配置/颜色/事件总线/legacy删除/对象池/音频桥接)
@@ -229,21 +230,21 @@ static func _test_views_no_relative_node_paths() -> Dictionary:
 
 ## 6. 白名单外「视图直读 GameConfig 业务数值点 = 0」(B1)
 static func _test_no_view_reads_config_business_values() -> Dictionary:
-	var re := RegEx.new()
-	re.compile("GameConfig\\.get_\\w+\\(\\s*\"frontend\\.views\"\\s*,\\s*\"([^\"]+)\"")
+	var compiled_regex := RegEx.new()
+	compiled_regex.compile("GameConfig\\.get_\\w+\\(\\s*\"frontend\\.views\"\\s*,\\s*\"([^\"]+)\"")
 	var offenders: Array[String] = []
 	var whitelist_hits := 0
 	for path in _view_files():
 		var text := FileAccess.get_file_as_string(path)
-		for m in re.search_all(text):
-			var key := m.get_string(1)
+		for matched_entry in compiled_regex.search_all(text):
+			var key := matched_entry.get_string(1)
 			if key in CONFIG_SEMANTIC_WHITELIST:
 				whitelist_hits += 1
 			else:
 				offenders.append("%s -> %s" % [path, key])
-	var ok := TestCase.assert_eq(offenders.size(), 0, "白名单外视图直读 GameConfig 业务数值须为 0: %s" % str(offenders))
-	ok = ok and TestCase.assert_gte(whitelist_hits, 1, "白名单配置语义读取应被识别")
-	return TestCase.make_result("no_view_reads_config_business_values", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "白名单外视图直读 GameConfig 业务数值须为 0: %s" % str(offenders))
+	is_passed = is_passed and TestCase.assert_gte(whitelist_hits, 1, "白名单配置语义读取应被识别")
+	return TestCase.make_result("no_view_reads_config_business_values", is_passed, {"offenders": offenders})
 
 ## 7. 视图内零 EventBusCore 订阅
 static func _test_no_eventbus_subscribe_in_views() -> Dictionary:
@@ -252,28 +253,28 @@ static func _test_no_eventbus_subscribe_in_views() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if text.contains("EventBusCore"):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图禁止 EventBusCore 订阅: %s" % str(offenders))
-	return TestCase.make_result("no_eventbus_subscribe_in_views", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图禁止 EventBusCore 订阅: %s" % str(offenders))
+	return TestCase.make_result("no_eventbus_subscribe_in_views", is_passed, {"offenders": offenders})
 
 ## 8. frontend 内 Color(r,g,b,a) 字面量（DesignTokens 除外）须为 0
 static func _test_no_hardcoded_color_outside_tokens() -> Dictionary:
-	var re := RegEx.new()
-	re.compile("Color\\(\\s*[-+0-9.]")
+	var compiled_regex := RegEx.new()
+	compiled_regex.compile("Color\\(\\s*[-+0-9.]")
 	var offenders: Array[String] = []
 	for path in _frontend_gd_files():
 		if path.ends_with(DESIGN_TOKENS_FILE):
 			continue
 		var text := FileAccess.get_file_as_string(path)
-		if re.search(text) != null:
+		if compiled_regex.search(text) != null:
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "DesignTokens 之外禁止硬编码 Color 字面量: %s" % str(offenders))
-	return TestCase.make_result("no_hardcoded_color_outside_tokens", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "DesignTokens 之外禁止硬编码 Color 字面量: %s" % str(offenders))
+	return TestCase.make_result("no_hardcoded_color_outside_tokens", is_passed, {"offenders": offenders})
 
 ## 9. frontend/legacy 目录不存在 (B2)
 static func _test_legacy_dir_absent() -> Dictionary:
-	var dir := DirAccess.open("res://frontend/legacy")
-	var ok := TestCase.assert_null(dir, "frontend/legacy 目录必须不存在 (B2)")
-	return TestCase.make_result("legacy_dir_absent", ok)
+	var directory_handle := DirAccess.open("res://frontend/legacy")
+	var is_passed := TestCase.assert_null(directory_handle, "frontend/legacy 目录必须不存在 (B2)")
+	return TestCase.make_result("legacy_dir_absent", is_passed)
 
 ## 10. 全库 .gd/.tscn/.uid 零 main_dashboard 引用；legacy 场景不可解析 (B2)
 static func _test_no_main_dashboard_reference() -> Dictionary:
@@ -290,82 +291,82 @@ static func _test_no_main_dashboard_reference() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if text.contains("main_dashboard"):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "全库禁止 main_dashboard 残留引用: %s" % str(offenders))
-	ok = ok and TestCase.assert_false(ResourceLoader.exists("res://frontend/legacy/main_dashboard/main_dashboard.tscn"), "legacy 场景不可解析")
-	return TestCase.make_result("no_main_dashboard_reference", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "全库禁止 main_dashboard 残留引用: %s" % str(offenders))
+	is_passed = is_passed and TestCase.assert_false(ResourceLoader.exists("res://frontend/legacy/main_dashboard/main_dashboard.tscn"), "legacy 场景不可解析")
+	return TestCase.make_result("no_main_dashboard_reference", is_passed, {"offenders": offenders})
 
 ## 11. KVirtualList 行对象池契约 (B4 / ADV-POOL-001)
 static func _test_kvirtual_list_pool_contract() -> Dictionary:
-	var list := KVirtualList.new()
-	var ok := TestCase.assert_true(
-		list.has_method("acquire_row") and list.has_method("release_row") and list.has_method("reset_state"),
+	var local_entry := KVirtualList.new()
+	var is_passed := TestCase.assert_true(
+		local_entry.has_method("acquire_row") and local_entry.has_method("release_row") and local_entry.has_method("reset_state"),
 		"KVirtualList 具备 acquire_row/release_row/reset_state 契约")
-	var row := list.acquire_row()
-	ok = ok and TestCase.assert_true(row.has_method("reset_state"), "池化行实现 reset_state()")
-	ok = ok and TestCase.assert_true(row is KVirtualList.KVirtualRow, "acquire_row 返回具体池化行 KVirtualRow")
+	var row := local_entry.acquire_row()
+	is_passed = is_passed and TestCase.assert_true(row.has_method("reset_state"), "池化行实现 reset_state()")
+	is_passed = is_passed and TestCase.assert_true(row is KVirtualList.KVirtualRow, "acquire_row 返回具体池化行 KVirtualRow")
 	# 复用命中池
-	list.release_row(row)
-	ok = ok and TestCase.assert_eq(list.get_pool_size(), 1, "释放后行入池")
-	var reused := list.acquire_row()
-	ok = ok and TestCase.assert_true(reused == row, "acquire->release->acquire 复用命中池")
-	ok = ok and TestCase.assert_eq(list.get_pool_size(), 0, "复用后池深归零（无重复入池）")
+	local_entry.release_row(row)
+	is_passed = is_passed and TestCase.assert_eq(local_entry.get_pool_size(), 1, "释放后行入池")
+	var reused := local_entry.acquire_row()
+	is_passed = is_passed and TestCase.assert_true(reused == row, "acquire->release->acquire 复用命中池")
+	is_passed = is_passed and TestCase.assert_eq(local_entry.get_pool_size(), 0, "复用后池深归零（无重复入池）")
 	# 清态幂等
 	(reused as KVirtualList.KVirtualRow).reset_state()
 	(reused as KVirtualList.KVirtualRow).reset_state()
-	ok = ok and TestCase.assert_true(true, "reset_state 幂等")
+	is_passed = is_passed and TestCase.assert_true(true, "reset_state 幂等")
 	# 回收复用测试行并验证池受硬上限约束
-	list.release_row(reused)
+	local_entry.release_row(reused)
 	var burst: Array[Control] = []
-	for i in range(KVirtualList.POOL_HARD_CAP + 16):
-		burst.append(list.acquire_row())
-	for r in burst:
-		list.release_row(r)
-	ok = ok and TestCase.assert_lte(list.get_pool_size(), KVirtualList.POOL_HARD_CAP, "池受 POOL_HARD_CAP 约束")
+	for slot_index in range(KVirtualList.POOL_HARD_CAP + 16):
+		burst.append(local_entry.acquire_row())
+	for case_outcome in burst:
+		local_entry.release_row(case_outcome)
+	is_passed = is_passed and TestCase.assert_lte(local_entry.get_pool_size(), KVirtualList.POOL_HARD_CAP, "池受 POOL_HARD_CAP 约束")
 	# 组件级 reset_state 幂等且清空
-	list.reset_state()
-	list.reset_state()
-	ok = ok and TestCase.assert_eq(list.get_pool_size(), 0, "reset_state 清空行对象池（幂等）")
-	ok = ok and TestCase.assert_eq(list.get_active_row_count(), 0, "reset_state 清空活跃登记")
-	list.free()
-	return TestCase.make_result("kvirtual_list_pool_contract", ok)
+	local_entry.reset_state()
+	local_entry.reset_state()
+	is_passed = is_passed and TestCase.assert_eq(local_entry.get_pool_size(), 0, "reset_state 清空行对象池（幂等）")
+	is_passed = is_passed and TestCase.assert_eq(local_entry.get_active_row_count(), 0, "reset_state 清空活跃登记")
+	local_entry.free()
+	return TestCase.make_result("kvirtual_list_pool_contract", is_passed)
 
 ## 12. UIAudioBridge 单例存活 (B3)
 static func _test_ui_audio_bridge_placeholder_alive() -> Dictionary:
 	var bridge := UIAudioBridge.get_instance()
-	var ok := TestCase.assert_not_null(bridge, "UIAudioBridge 单例可用 (B3)")
+	var is_passed := TestCase.assert_not_null(bridge, "UIAudioBridge 单例可用 (B3)")
 	var hits: Array = []
-	bridge.play_sfx.connect(func(_t: int, _v: float) -> void: hits.append(1))
+	bridge.play_sfx.connect(func(_tick_sample: int, _entry_value: float) -> void: hits.append(1))
 	bridge.play_click()
-	ok = ok and TestCase.assert_gte(hits.size(), 1, "play_sfx 信号可发射且零运行时报错")
-	return TestCase.make_result("ui_audio_bridge_placeholder_alive", ok)
+	is_passed = is_passed and TestCase.assert_gte(hits.size(), 1, "play_sfx 信号可发射且零运行时报错")
+	return TestCase.make_result("ui_audio_bridge_placeholder_alive", is_passed)
 
 ## 13. 前端兼容层退役与快照单一真源断言 (兼容层退役与快照单一真源)
 static func _test_frontend_compatibility_retirement() -> Dictionary:
 	# 1. 断言 frontend/mocks 目录不存在
-	var dir := DirAccess.open("res://frontend/mocks")
-	var dir_ok := TestCase.assert_null(dir, "frontend/mocks 目录必须彻底删除")
+	var directory_handle := DirAccess.open("res://frontend/mocks")
+	var directory_passed := TestCase.assert_null(directory_handle, "frontend/mocks 目录必须彻底删除")
 
 	# 2. 断言 frontend/ 全域零 skeleton_mock / MOCK_PATH / _fill_params 引用
 	#    经 TestArchitectureGuardDomain._strip_comments 去注释后扫描（剥离单源复用，
 	#    零复制零护栏分裂）——注释中的历史词形不是真实引用，杜绝子串误报脆弱点。
 	var frontend_files := _frontend_gd_files()
 	var skeleton_hits := 0
-	var fill_params_hits := 0
+	var fill_parameters_hits := 0
 	for file_path in frontend_files:
 		var content := TestArchitectureGuardDomain._strip_comments(FileAccess.get_file_as_string(file_path))
 		if content.contains("skeleton_mock") or content.contains("MOCK_PATH"):
 			skeleton_hits += 1
 		if content.contains("_fill_params"):
-			fill_params_hits += 1
-	var skeleton_ok := TestCase.assert_eq(skeleton_hits, 0, "frontend/ 全域零 skeleton_mock/MOCK_PATH 引用")
-	var fill_ok := TestCase.assert_eq(fill_params_hits, 0, "frontend/ 全域零 _fill_params 死委托引用")
+			fill_parameters_hits += 1
+	var skeleton_passed := TestCase.assert_eq(skeleton_hits, 0, "frontend/ 全域零 skeleton_mock/MOCK_PATH 引用")
+	var fill_passed := TestCase.assert_eq(fill_parameters_hits, 0, "frontend/ 全域零 _fill_params 死委托引用")
 
 	var view_mock_hits := 0
 	for view_path in _view_files():
 		var view_code := TestArchitectureGuardDomain._strip_comments(FileAccess.get_file_as_string(view_path))
 		if view_code.contains("_mock_"):
 			view_mock_hits += 1
-	var view_mock_ok := TestCase.assert_eq(view_mock_hits, 0, "frontend/views 全域零 _mock_ 内联字段或残留方法")
+	var view_mock_passed := TestCase.assert_eq(view_mock_hits, 0, "frontend/views 全域零 _mock_ 内联字段或残留方法")
 
 	var boundary_files: Array[String] = []
 	_collect("res://frontend/domain_boundary", boundary_files, [".gd"])
@@ -374,17 +375,17 @@ static func _test_frontend_compatibility_retirement() -> Dictionary:
 		var boundary_code := TestArchitectureGuardDomain._strip_comments(FileAccess.get_file_as_string(boundary_path))
 		if boundary_code.contains("\"installed_packs\""):
 			boundary_drift_hits += 1
-	var boundary_drift_ok := TestCase.assert_eq(boundary_drift_hits, 0, "frontend/domain_boundary 禁止残留 installed_packs 协议键漂移")
+	var boundary_drift_passed := TestCase.assert_eq(boundary_drift_hits, 0, "frontend/domain_boundary 禁止残留 installed_packs 协议键漂移")
 
 	# 3. 断言 MockDataCatalog 包含完整 character 与 economy 扩展字段
-	var char_data: Dictionary = MockDataCatalog.get_domain_data("character")
-	var char_ok := TestCase.assert_true(char_data.has("attributes"), "MockDataCatalog 必须包含 character.attributes")
+	var character_data: Dictionary = MockDataCatalog.get_domain_data("character")
+	var character_passed := TestCase.assert_true(character_data.has("attributes"), "MockDataCatalog 必须包含 character.attributes")
 	var eco_data: Dictionary = MockDataCatalog.get_domain_data("economy")
-	var eco_wallet_ok := TestCase.assert_true(eco_data.has("wallet"), "MockDataCatalog 必须包含 economy.wallet")
-	var eco_trend_ok := TestCase.assert_true(eco_data.has("price_trend"), "MockDataCatalog 必须包含 economy.price_trend")
+	var eco_wallet_passed := TestCase.assert_true(eco_data.has("wallet"), "MockDataCatalog 必须包含 economy.wallet")
+	var eco_trend_passed := TestCase.assert_true(eco_data.has("price_trend"), "MockDataCatalog 必须包含 economy.price_trend")
 
-	var all_ok: bool = dir_ok and skeleton_ok and fill_ok and view_mock_ok and boundary_drift_ok and char_ok and eco_wallet_ok and eco_trend_ok
-	return TestCase.make_result("frontend_compatibility_retirement", all_ok)
+	var all_passed: bool = directory_passed and skeleton_passed and fill_passed and view_mock_passed and boundary_drift_passed and character_passed and eco_wallet_passed and eco_trend_passed
+	return TestCase.make_result("frontend_compatibility_retirement", all_passed)
 
 ## 14. 视图业务交互按钮防抖纪律断言 (GDM-DEB-001)
 static func _test_ui_buttons_debounce_discipline() -> Dictionary:
@@ -394,8 +395,8 @@ static func _test_ui_buttons_debounce_discipline() -> Dictionary:
 		if text.contains(".pressed.connect(_on_submit") or text.contains(".pressed.connect(_on_buy"):
 			if not text.contains("debounced") and not text.contains("KButtonClass"):
 				offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图关键业务交互按钮须接入防抖/KButton: %s" % str(offenders))
-	return TestCase.make_result("ui_buttons_debounce_discipline", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图关键业务交互按钮须接入防抖/KButton: %s" % str(offenders))
+	return TestCase.make_result("ui_buttons_debounce_discipline", is_passed, {"offenders": offenders})
 
 ## 15. 视图零野指针状态机就地突变断言 (GDM-FSM-001)
 static func _test_fsm_zero_wild_state_mutations() -> Dictionary:
@@ -404,8 +405,8 @@ static func _test_fsm_zero_wild_state_mutations() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if text.contains("_current_state =") and not text.contains("transition_to"):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图禁止绕过 transition_to 直接修改状态变量: %s" % str(offenders))
-	return TestCase.make_result("fsm_zero_wild_state_mutations", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图禁止绕过 transition_to 直接修改状态变量: %s" % str(offenders))
+	return TestCase.make_result("fsm_zero_wild_state_mutations", is_passed, {"offenders": offenders})
 
 ## 16. UI 动态绑定与弱引用防悬挂断言 (GDM-WEAK-001)
 static func _test_ui_binding_registry_weakref_compliance() -> Dictionary:
@@ -416,8 +417,8 @@ static func _test_ui_binding_registry_weakref_compliance() -> Dictionary:
 			var text := FileAccess.get_file_as_string(path)
 			if text.contains("append(node)") and not text.contains("weakref"):
 				offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "UI 动态绑定注册表必须使用 weakref 弱引用包装 Node: %s" % str(offenders))
-	return TestCase.make_result("ui_binding_registry_weakref_compliance", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "UI 动态绑定注册表必须使用 weakref 弱引用包装 Node: %s" % str(offenders))
+	return TestCase.make_result("ui_binding_registry_weakref_compliance", is_passed, {"offenders": offenders})
 
 ## 17. 表现层快照 DTO 零就地逆向篡改断言 (GDM-UNI-001)
 static func _test_presentation_no_dto_in_place_mutation() -> Dictionary:
@@ -426,8 +427,8 @@ static func _test_presentation_no_dto_in_place_mutation() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if text.contains("snapshot.gold +=") or text.contains("snapshot.hp -="):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "表现层视图禁止对只读 Snapshot DTO 属性就地逆向赋值: %s" % str(offenders))
-	return TestCase.make_result("presentation_no_dto_in_place_mutation", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "表现层视图禁止对只读 Snapshot DTO 属性就地逆向赋值: %s" % str(offenders))
+	return TestCase.make_result("presentation_no_dto_in_place_mutation", is_passed, {"offenders": offenders})
 
 ## 18. 视图响应式自适应布局纪律断言 (GDM-RES-001)
 static func _test_views_responsive_layout_discipline() -> Dictionary:
@@ -436,8 +437,8 @@ static func _test_views_responsive_layout_discipline() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if text.contains("custom_minimum_size = Vector2(1920, 1080)"):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "视图禁止硬编码全屏固定像素尺寸 Vector2(1920, 1080): %s" % str(offenders))
-	return TestCase.make_result("views_responsive_layout_discipline", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "视图禁止硬编码全屏固定像素尺寸 Vector2(1920, 1080): %s" % str(offenders))
+	return TestCase.make_result("views_responsive_layout_discipline", is_passed, {"offenders": offenders})
 
 ## 19. frontend/systems 与视图零模拟容器耦合断言
 static func _test_systems_zero_mock_container_coupling() -> Dictionary:
@@ -449,13 +450,13 @@ static func _test_systems_zero_mock_container_coupling() -> Dictionary:
 		var text := FileAccess.get_file_as_string(path)
 		if text.contains("MockServiceContainer") or text.contains("MockDataCatalog"):
 			offenders.append(path)
-	var ok := TestCase.assert_eq(offenders.size(), 0, "frontend/systems 禁止耦合模拟容器或模拟数据目录: %s" % str(offenders))
-	return TestCase.make_result("systems_zero_mock_container_coupling", ok, {"offenders": offenders})
+	var is_passed := TestCase.assert_eq(offenders.size(), 0, "frontend/systems 禁止耦合模拟容器或模拟数据目录: %s" % str(offenders))
+	return TestCase.make_result("systems_zero_mock_container_coupling", is_passed, {"offenders": offenders})
 
 ## 20. 默认服务模式为 real 且 RealServiceContainer 全域 21 项服务零模拟回退
 static func _test_real_service_mode_and_container_complete() -> Dictionary:
 	var configured_mode := GameConfig.get_string("frontend.ui", "service_mode", "")
-	var ok := TestCase.assert_eq(configured_mode, "real", "config/frontend/ui.json 的 service_mode 必须为 real")
+	var is_passed := TestCase.assert_eq(configured_mode, "real", "config/frontend/ui.json 的 service_mode 必须为 real")
 	var required_keys := [
 		"auth", "world", "character", "esc_menu", "prologue", "hud_sync", "lifecycle", "game_settings",
 		"version", "combat", "chat_command", "crafting", "economy", "gacha", "grimoire",
@@ -468,10 +469,10 @@ static func _test_real_service_mode_and_container_complete() -> Dictionary:
 		if service_instance == null:
 			missing_or_mock.append("%s:null" % service_key)
 			continue
-		var script_res: Script = service_instance.get_script() as Script
-		var script_path := script_res.resource_path if script_res != null else ""
+		var script_outcome: Script = service_instance.get_script() as Script
+		var script_path := script_outcome.resource_path if script_outcome != null else ""
 		if script_path.is_empty() or script_path.contains("/mocks/"):
 			missing_or_mock.append("%s:%s" % [service_key, script_path])
-	ok = ok and TestCase.assert_eq(missing_or_mock.size(), 0, "RealServiceContainer 不得缺失服务或回退至 mocks: %s" % str(missing_or_mock))
+	is_passed = is_passed and TestCase.assert_eq(missing_or_mock.size(), 0, "RealServiceContainer 不得缺失服务或回退至 mocks: %s" % str(missing_or_mock))
 	RealServiceContainer.reset_instance()
-	return TestCase.make_result("real_service_mode_and_container_complete", ok, {"missing_or_mock": missing_or_mock})
+	return TestCase.make_result("real_service_mode_and_container_complete", is_passed, {"missing_or_mock": missing_or_mock})
