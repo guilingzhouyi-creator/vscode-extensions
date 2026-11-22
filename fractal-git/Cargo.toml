@@ -84,56 +84,103 @@ opt-level = 2
 # ------------------------------------------------------------------------------
 # Build profiles.
 #
-# Size-tiered optimization: cold CLI dispatch, serde/JSON glue, governance lexers,
-# and AST parsers compile at `opt-level = "s"` to eliminate aggressive inlining bloat,
-# while all hot Git kernel, compression, crypto, diff, and bitmap crates stay at
-# `opt-level = 3` with Fat LTO so 100% of kernel micro-benchmark throughput is preserved.
-#
-# `panic = "abort"` is NOT set on default `release` (preserving unwind tables for library
-# and test consumers), and is offered via the dedicated `release-compact` profile for
-# minimal single-binary production CLI distributions.
+# Two-tier release strategy:
+# - `release` (speed-first default): keeps the root CLI hot loops (`status`, `diff`,
+#   `ls-files`, `worktree`, `checkout`), all Git kernel/storage/crypto/compression/diff
+#   crates, and allocator/hashing crates at `opt-level = 3` with Fat LTO, while compiling
+#   cold governance/IPC/JSON/AST crates at `opt-level = "s"` to strip monomorphization
+#   bloat without sacrificing CLI or kernel latency.
+# - `release-compact` (minimum-size distribution): switches the root CLI dispatch crate
+#   to `opt-level = "s"` and sets `panic = "abort"` (dropping `.eh_frame` unwind tables)
+#   while retaining `opt-level = 3` on all hot kernel, crypto, compression, diff, and
+#   allocator crates.
 # ------------------------------------------------------------------------------
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 debug-assertions = false
 overflow-checks = false
 strip = "symbols"
 
-# Keep all hot Git kernel, storage, crypto, compression, and diff crates at max speed.
-[profile.release.package.fg-core]
-opt-level = 3
-[profile.release.package.fg-object]
-opt-level = 3
-[profile.release.package.fg-index]
-opt-level = 3
-[profile.release.package.fg-algorithms]
-opt-level = 3
-[profile.release.package.fg-pools]
-opt-level = 3
-[profile.release.package.fg-native]
-opt-level = 3
-[profile.release.package.fg-storage]
-opt-level = 3
-[profile.release.package.zlib-rs]
-opt-level = 3
-[profile.release.package.flate2]
-opt-level = 3
-[profile.release.package.sha1]
-opt-level = 3
-[profile.release.package.sha2]
-opt-level = 3
-[profile.release.package.roaring]
-opt-level = 3
-[profile.release.package.imara-diff]
-opt-level = 3
+# Cold governance, IPC, JSON codec, time formatting, and JS/TS AST crates optimize for size.
+[profile.release.package.fg-gate]
+opt-level = "s"
+[profile.release.package.fg-transport]
+opt-level = "s"
+[profile.release.package.fg-topology]
+opt-level = "s"
+[profile.release.package.serde]
+opt-level = "s"
+[profile.release.package.serde_core]
+opt-level = "s"
+[profile.release.package.serde_json]
+opt-level = "s"
+[profile.release.package.serde_json_canonicalizer]
+opt-level = "s"
+[profile.release.package.chrono]
+opt-level = "s"
+[profile.release.package.oxc_parser]
+opt-level = "s"
+[profile.release.package.oxc_ast]
+opt-level = "s"
+[profile.release.package.oxc_allocator]
+opt-level = "s"
+[profile.release.package.oxc_span]
+opt-level = "s"
+[profile.release.package.oxc_syntax]
+opt-level = "s"
+[profile.release.package.oxc_diagnostics]
+opt-level = "s"
 
-# Maximum-compactness CLI distribution profile: drops .eh_frame unwind tables (~800 KiB)
-# while keeping all hot kernel crates at `opt-level = 3` + Fat LTO.
+# Maximum-compactness CLI distribution profile: root CLI at `opt-level = "s"` + `panic = "abort"`,
+# while explicitly keeping all hot Git kernel, storage, crypto, compression, diff, hash, and
+# allocator crates at `opt-level = 3` + Fat LTO.
 [profile.release-compact]
 inherits = "release"
+opt-level = "s"
 panic = "abort"
+
+[profile.release-compact.package.fg-core]
+opt-level = 3
+[profile.release-compact.package.fg-object]
+opt-level = 3
+[profile.release-compact.package.fg-index]
+opt-level = 3
+[profile.release-compact.package.fg-algorithms]
+opt-level = 3
+[profile.release-compact.package.fg-pools]
+opt-level = 3
+[profile.release-compact.package.fg-native]
+opt-level = 3
+[profile.release-compact.package.fg-storage]
+opt-level = 3
+[profile.release-compact.package.zlib-rs]
+opt-level = 3
+[profile.release-compact.package.flate2]
+opt-level = 3
+[profile.release-compact.package.sha1]
+opt-level = 3
+[profile.release-compact.package.sha2]
+opt-level = 3
+[profile.release-compact.package.roaring]
+opt-level = 3
+[profile.release-compact.package.imara-diff]
+opt-level = 3
+[profile.release-compact.package.memchr]
+opt-level = 3
+[profile.release-compact.package.hashbrown]
+opt-level = 3
+[profile.release-compact.package.foldhash]
+opt-level = 3
+[profile.release-compact.package.smallvec]
+opt-level = 3
+[profile.release-compact.package.parking_lot]
+opt-level = 3
+[profile.release-compact.package.mimalloc]
+opt-level = 3
+[profile.release-compact.package.libmimalloc-sys]
+opt-level = 3
 
 # Fast, low-memory release profile for 4-core / 4 GiB RAM cloud boxes and local iteration.
 # Uses ThinLTO + parallel codegen (~2x faster cold build, ~3x faster relink, ~1/3 peak RAM).
