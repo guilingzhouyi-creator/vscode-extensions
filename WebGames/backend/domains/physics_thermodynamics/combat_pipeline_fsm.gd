@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/combat_pipeline_fsm.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 正负 AP 动态势能博弈、防反架招打断/僵直状态机与战报文字流生成。 参与者默认属性、打断惩罚、减伤系数与叙事文案由 config/domains/combat.json、 config/narratives/combat.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
+# 职责说明: 正负 AP 动态势能博弈、防反架招打断/僵直状态机与战报文字流生成。 参与者默认属性、打断惩罚、减伤系数与叙事文案由 config/domains/combat.json、
+# config/narratives/combat.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -22,6 +24,7 @@ const DEFAULT_INTERRUPT_PENALTY: int = 2
 const DEFAULT_BLOCK_MULTIPLIER: float = 0.35
 const DEFAULT_PARRY_MULTIPLIER: float = 0.50
 
+## CombatParticipantDefaults：战斗参与者初始战斗参数只读缓存结构
 class CombatParticipantDefaults extends RefCounted:
 	var name: String = "Warrior"
 	var health_points: float = CombatPipelineFSM.DEFAULT_HEALTH_POINTS

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/pending_timeline_modifier_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
 # 职责说明: 显式承载上一回合对下一回合时间轴的干预（事件密度/最小间距）， 包含来源、生命周期与单次消费标记——严禁通过隐式全局内存变量泄漏（Inv-TR-5）
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================

@@ -2,8 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/equipment_loadout/equipment_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/equipment.json | 信号: EventBus 领域广播
-# 职责说明: 穿戴与背包物品互换、负重过载拦截与战备预设切换状态机，文案由 config/narratives/equipment.json 驱动。容量唯一事实源为 WearableInventoryAggregate.equipped_slots：本状态机在穿/脱/换时同步 loadout.slots 与 inventory.equipped_slots（仅容量相关槽位交集；HANDS/NECK/RING_* 容忍不同步），任一步失败按快照整体回滚，槽位分歧返回 EQUIP_STATE_DIVERGENCE。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/equipment.json | 信号: EventBus 领域广播
+# 职责说明: 穿戴与背包物品互换、负重过载拦截与战备预设切换状态机，文案由 config/narratives/equipment.json 驱动。容量唯一事实源为
+# WearableInventoryAggregate.equipped_slots：本状态机在穿/脱/换时同步 loadout.slots 与
+# inventory.equipped_slots（仅容量相关槽位交集；HANDS/NECK/RING_* 容忍不同步），任一步失败按快照整体回滚，槽位分歧返回
+# EQUIP_STATE_DIVERGENCE。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 

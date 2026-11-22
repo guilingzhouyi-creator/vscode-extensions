@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/account_profile.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/account.json | 信号: EventBus 领域广播
-# 职责说明: 离线自洽账户、设备指纹绑定、多角色冒险插槽映射与天命传承点。 默认值/槽位上限由 config/domains/account.json 驱动；权限经 EntitlementService 密封鉴权（存档反序列化 fail-safe 校验）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/account.json | 信号: EventBus 领域广播
+# 职责说明: 离线自洽账户、设备指纹绑定、多角色冒险插槽映射与天命传承点。 默认值/槽位上限由 config/domains/account.json 驱动；权限经
+# EntitlementService 密封鉴权（存档反序列化 fail-safe 校验）。
 # 退出语义与设计依据: 业务域第一性原理 / 账号与槽位生命周期契约
 # ==============================================================================
 

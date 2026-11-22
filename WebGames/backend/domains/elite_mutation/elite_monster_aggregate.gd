@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/elite_mutation/elite_monster_aggregate.gd
 # 架构定位: Domain Entity / Aggregate Root
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/elite.json | 信号: EventBus 领域广播
-# 职责说明: 继承 MonsterAggregateEntity 微观生理模型，动态注入精英词缀与狂暴/召唤 状态字段；精英等级/词缀/血线阈值/小怪数量默认值由 config/domains/elite.json 的 entity_defaults 段驱动（全配置驱动）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/elite.json | 信号: EventBus 领域广播
+# 职责说明: 继承 MonsterAggregateEntity 微观生理模型，动态注入精英词缀与狂暴/召唤 状态字段；精英等级/词缀/血线阈值/小怪数量默认值由
+# config/domains/elite.json 的 entity_defaults 段驱动（全配置驱动）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -41,7 +43,7 @@ var minion_count: int = GameConfig.get_int("domains.elite", "entity_defaults/min
 # 三、精英词缀注入（角色归位）
 # ==============================================================================
 
-const _ELITE_STAT_MOD_KEYS: Array[Array] = [
+const ELITE_STAT_MOD_KEYS: Array[Array] = [
 	["str", "STR"],
 	["con", "CON"],
 	["agi", "AGI"],
@@ -68,7 +70,7 @@ func _apply_single_affix(affix_id: String) -> void:
 	if not (stat_modifiers is Dictionary):
 		return
 	var stat_modifiers_map: Dictionary = stat_modifiers as Dictionary
-	for pair in _ELITE_STAT_MOD_KEYS:
+	for pair in ELITE_STAT_MOD_KEYS:
 		var raw_key: String = pair[0]
 		var stat_key: String = pair[1]
 		if stat_modifiers_map.has(raw_key):

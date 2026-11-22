@@ -2,8 +2,14 @@
 # 模块归属: 业务领域层 (Domains · 治理、权限与持久化集群 (Governance & Persistence))
 # 文件路径: res://backend/domains/persistence_protocol/game_save_assembler.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: infrastructure.persistence.json | 信号: EventBus 领域广播
-# 职责说明: 以 config/infrastructure/domains.json 领域清单为唯一事实来源，把各领域 聚合的 serialize() 产物按清单顺序组装成 SaveManager 的 payload.data， 读取时校验 format_version、经迁移链后回写各领域静态 deserialize。 清单顺序输出保证 data 键序稳定——这是存档 SHA-256 字节稳定的前提。  扩展约定（新增可存档领域 = 三步，零改动扩散到本文件）: 1. 领域聚合实现实例方法 serialize() -> Dictionary； 2. 领域类实现静态方法 deserialize(data: Dictionary)； 3. 调用方把聚合实例注册进 providers、把 Callable(ItemEntity, "deserialize") 形态的静态反序列化器注册进 consumers。 未注册的领域自然不参与存档；providers 中注册但聚合缺 serialize 的记入 skipped。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# infrastructure.persistence.json | 信号: EventBus 领域广播
+# 职责说明: 以 config/infrastructure/domains.json 领域清单为唯一事实来源，把各领域 聚合的 serialize() 产物按清单顺序组装成
+# SaveManager 的 payload.data， 读取时校验 format_version、经迁移链后回写各领域静态 deserialize。 清单顺序输出保证 data
+# 键序稳定——这是存档 SHA-256 字节稳定的前提。  扩展约定（新增可存档领域 = 三步，零改动扩散到本文件）: 1. 领域聚合实现实例方法 serialize() ->
+# Dictionary； 2. 领域类实现静态方法 deserialize(data: Dictionary)； 3. 调用方把聚合实例注册进 providers、把
+# Callable(ItemEntity, "deserialize") 形态的静态反序列化器注册进 consumers。 未注册的领域自然不参与存档；providers 中注册但聚合缺
+# serialize 的记入 skipped。
 # 退出语义与设计依据: 业务域第一性原理 / 存档清单组装与链式迁移规范
 # ==============================================================================
 

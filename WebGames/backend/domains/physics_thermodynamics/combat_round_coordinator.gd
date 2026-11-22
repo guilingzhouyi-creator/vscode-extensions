@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/physics_thermodynamics/combat_round_coordinator.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/combat.json | 信号: EventBus 领域广播
-# 职责说明: 协调玩家操作轴、小回合轴与第三时间轴的三轴联动，判定小回合终点， 支持回合开局预排期离散事件与 0 手牌持续推演保活，防止时间轴中断。 配置由 config/domains/combat.json round_lifecycle 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/combat.json | 信号: EventBus 领域广播
+# 职责说明: 协调玩家操作轴、小回合轴与第三时间轴的三轴联动，判定小回合终点， 支持回合开局预排期离散事件与 0 手牌持续推演保活，防止时间轴中断。 配置由
+# config/domains/combat.json round_lifecycle 驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
@@ -147,6 +149,7 @@ func step_coordinator(
 
 	# 2. 处理单回合开局预排期离散事件（hand_capacity 循环外一次读取，回合内常量）
 	var hand_capacity := GameConfig.get_int("domains.combat", "round_hand/hand_cap", 5)
+	var add_draw_message := GameConfig.resolve_i18n_text("protocol.gameplay.round_add_draw")
 	var empty_pulse_context: Dictionary = {}
 	if current_schedule != null:
 		for scheduled_point in current_schedule.scheduled_points:
@@ -168,7 +171,7 @@ func step_coordinator(
 						"kind": "ADD_DRAW",
 						"bonus_count": bonus_cards,
 						"drawn": bonus_cards,
-						"public_message": GameConfig.resolve_i18n_text("protocol.gameplay.round_add_draw")
+						"public_message": add_draw_message
 					})
 				elif scheduled_point.event_kind == TimelineEventScheduleDTO.EventKind.TENSION_PULSE:
 					if _record_tension_pulse(processed_events, scheduled_point.point_id, scheduled_point.payload, empty_pulse_context):

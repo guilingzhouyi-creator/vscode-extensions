@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/localization_i18n/localization_i18n_service.gd
 # 架构定位: Domain Service / Application Facade
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, SettingsCenter | 下游: LocalizationRegistryCatalog, LocalizationSolver, I18nHotReloadPipeline | 配置: config/domains/localization_i18n.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, SettingsCenter | 下游: LocalizationRegistryCatalog,
+# LocalizationSolver, I18nHotReloadPipeline | 配置: config/domains/localization_i18n.json | 信号:
+# EventBus 领域广播
 # 职责说明: 承接 CT-LOCA-SETT-11 契约门面，统一提供全域多语言状态快照、翻译检索与语言热切换服务
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================

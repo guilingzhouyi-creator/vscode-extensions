@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/hardware_input/text_interaction_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/hardware_input.json | 信号: EventBus 领域广播
-# 职责说明: 文字版完备版第一交互：鼠标点击热区命中与键盘快捷键分发，全部配置驱动。 鼠标灵敏度与热区扩展比经 hardware_input.json 的 mouse/* 驱动； 快捷键绑定表经 keyboard_shortcuts/* 驱动，可经 ActionRebindingService 热更； 设备热切换经 AdaptiveInputFilterSolver 统一入口。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/hardware_input.json | 信号: EventBus 领域广播
+# 职责说明: 文字版完备版第一交互：鼠标点击热区命中与键盘快捷键分发，全部配置驱动。 鼠标灵敏度与热区扩展比经 hardware_input.json 的 mouse/* 驱动；
+# 快捷键绑定表经 keyboard_shortcuts/* 驱动，可经 ActionRebindingService 热更； 设备热切换经 AdaptiveInputFilterSolver
+# 统一入口。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 

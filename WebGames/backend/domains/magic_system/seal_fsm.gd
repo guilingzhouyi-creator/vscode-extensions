@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 核心战斗与魔法集群 (Combat & Magic))
 # 文件路径: res://backend/domains/magic_system/seal_fsm.gd
 # 架构定位: Domain FSM / State Advancer (角色归位：apply_/cleanup_ 状态推进，允许实例与注入状态)
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/magic_rules.json | 信号: EventBus 领域广播
-# 职责说明: 魔法封印（打出封印行动卡 → 魔法进入封印状态）与魔法解放（释放已封印魔法）。将封印至解放的语义常驻建模为 MagicRuleState 持续状态（禁止复制新卡），持有对象、时长、可封印数量、重复封印、解放清理、异常回退及升格叠加规则均由配置与状态实体承载，并对外部注入的 seals 状态容器执行 apply_ / cleanup_ 状态推进。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/magic_rules.json | 信号: EventBus 领域广播
+# 职责说明: 魔法封印（打出封印行动卡 → 魔法进入封印状态）与魔法解放（释放已封印魔法）。将封印至解放的语义常驻建模为 MagicRuleState 持续状态（禁止复制新卡），持有对象、
+# 时长、可封印数量、重复封印、解放清理、异常回退及升格叠加规则均由配置与状态实体承载，并对外部注入的 seals 状态容器执行 apply_ / cleanup_ 状态推进。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 

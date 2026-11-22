@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lattice_skill_book/manuscript_item_entity.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GrimoireAuthoringPipeline | 下游: SkillSubgraphAST, GameConfig | 配置: config/domains/lattice.json
+# 依赖与触发: 上游: GrimoireAuthoringPipeline | 下游: SkillSubgraphAST, GameConfig | 配置:
+# config/domains/lattice.json
 # 职责说明: 技能书手稿物品实体模型，承载作者标识、刻印子图 AST 与版税定价契约。
 # 退出语义与设计依据: 业务领域第一性原理与单文件单类映射契约
 # ==============================================================================

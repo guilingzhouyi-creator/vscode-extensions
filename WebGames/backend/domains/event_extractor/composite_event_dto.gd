@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/event_extractor/composite_event_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: item_statistics, telemetry_account_lifecycle | 配置: config/domains/event_extractor.json | 信号: EventBus 领域广播
-# 职责说明: 组合事件数据契约：一次业务事务（同一 transaction_id）的全部原始事件 折叠为一个 CompositeEventDTO（物品流 + 货币增量 + 元数据）； 提供 DTO 与分组规则表的 Schema 校验（全配置驱动，规则由 event_extractor.json 提供）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: item_statistics,
+# telemetry_account_lifecycle | 配置: config/domains/event_extractor.json | 信号: EventBus 领域广播
+# 职责说明: 组合事件数据契约：一次业务事务（同一 transaction_id）的全部原始事件 折叠为一个 CompositeEventDTO（物品流 + 货币增量 + 元数据）； 提供
+# DTO 与分组规则表的 Schema 校验（全配置驱动，规则由 event_extractor.json 提供）。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -45,17 +47,20 @@ static func validate_dto(event_record: CompositeEventDTO) -> Dictionary:
 	if event_record.event_name.is_empty():
 		violations.append(GameConfig.resolve_i18n_text("protocol.events.event_name_empty"))
 	for flow in event_record.item_flows:
-		var flow_dictionary: Dictionary = flow as Dictionary
-		if flow_dictionary.is_empty() or flow_dictionary.get("canonical_id", "") == "":
-			violations.append(GameConfig.resolve_i18n_text("protocol.events.item_flow_missing_id"))
-			continue
-		if not is_valid_event_type(str(flow_dictionary.get("event_type", ""))):
-			violations.append(GameConfig.resolve_i18n_text("protocol.events.item_flow_invalid_type", {"event_type": str(flow_dictionary.get("event_type", ""))}))
-		if int(flow_dictionary.get("quantity", 0)) <= 0:
-			violations.append(GameConfig.resolve_i18n_text("protocol.events.item_flow_non_positive", {"canonical_id": str(flow_dictionary.get("canonical_id", ""))}))
+		_validate_single_item_flow(flow as Dictionary, violations)
 	if not violations.is_empty():
 		return { "valid": false, "violations": violations }
 	return { "valid": true }
+
+## 校验单条物品流载荷标识、事件类型与数量正值约束
+static func _validate_single_item_flow(flow_dictionary: Dictionary, violations: Array[String]) -> void:
+	if flow_dictionary.is_empty() or flow_dictionary.get("canonical_id", "") == "":
+		violations.append(GameConfig.resolve_i18n_text("protocol.events.item_flow_missing_id"))
+		return
+	if not is_valid_event_type(str(flow_dictionary.get("event_type", ""))):
+		violations.append(GameConfig.resolve_i18n_text("protocol.events.item_flow_invalid_type", {"event_type": str(flow_dictionary.get("event_type", ""))}))
+	if int(flow_dictionary.get("quantity", 0)) <= 0:
+		violations.append(GameConfig.resolve_i18n_text("protocol.events.item_flow_non_positive", {"canonical_id": str(flow_dictionary.get("canonical_id", ""))}))
 
 ## 分组规则表条目校验：source_event 合法、group_key 非空、composite_event 非空
 static func validate_grouping_rule(rule: Dictionary) -> Dictionary:

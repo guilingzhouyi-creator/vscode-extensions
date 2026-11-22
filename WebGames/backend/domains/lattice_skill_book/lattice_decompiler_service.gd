@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lattice_skill_book/lattice_decompiler_service.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/lattice.json | 信号: EventBus 领域广播
-# 职责说明: 空间测地线拓扑剪枝降能损、DAG 环路检测与拓扑哈希生成。 剪枝率/能损系数/签名格式由 config/lattice.json 驱动（签名格式 变化会破坏跨版本指纹兼容，改配置需谨慎）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/lattice.json | 信号: EventBus 领域广播
+# 职责说明: 空间测地线拓扑剪枝降能损、DAG 环路检测与拓扑哈希生成。 剪枝率/能损系数/签名格式由 config/lattice.json 驱动（签名格式 变化会破坏跨版本指纹兼容，
+# 改配置需谨慎）。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 

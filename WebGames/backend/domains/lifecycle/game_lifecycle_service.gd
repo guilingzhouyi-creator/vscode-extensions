@@ -13,6 +13,7 @@ class_name GameLifecycleService
 extends RefCounted
 
 const SHUTDOWN_STAGE_KEYS = ["freeze_inputs", "flush_saves", "execute_resource_descriptors", "revoke_session", "teardown_bootstrap"]
+const CATEGORY_LIFECYCLE: String = "lifecycle"
 
 static var _shutdown_resources: Array[ShutdownResourceDescriptor] = []
 static var _is_shutdown_execution_active: bool = false
@@ -209,7 +210,7 @@ static func _revoke_runtime_and_gateway_session(raw_token: String, bus: Variant 
 		AuthService.revoke_token(effective_token)
 		if bus != null:
 			bus.emit_domain_event("lifecycle.session_revoked", {
-				"category_key": "lifecycle",
+				"category_key": CATEGORY_LIFECYCLE,
 				"token_prefix": effective_token.substr(0, min(8, effective_token.length()))
 			})
 	var active_gateway: Variant = WorldSessionRuntimeService.get_gateway()
@@ -240,7 +241,7 @@ static func _stage_flush_saves(stage_context: ShutdownStageContext) -> Dictionar
 	# 3. 广播停机存档阶段完成事件
 	if stage_context.bus != null:
 		stage_context.bus.emit_domain_event("lifecycle.save_completed", {
-			"category_key": "lifecycle",
+			"category_key": CATEGORY_LIFECYCLE,
 			"success": stage_context.response.is_save_completed,
 			"slot": stage_context.request.target_save_slot,
 			"sha256": stage_context.response.save_sha256,
@@ -343,7 +344,7 @@ static func execute_graceful_shutdown(
 	# 3. 广播停机开始事件并构造阶段上下文
 	if bus != null:
 		bus.emit_domain_event("lifecycle.shutdown_started", {
-			"category_key": "lifecycle",
+			"category_key": CATEGORY_LIFECYCLE,
 			"reason": request.exit_reason,
 			"reason_name": GameLifecycleModel.get_reason_name(request.exit_reason),
 			"idempotency_key": request.idempotency_key,
@@ -393,7 +394,7 @@ static func execute_graceful_shutdown(
 
 	if bus != null:
 		bus.emit_domain_event("lifecycle.shutdown_completed", {
-			"category_key": "lifecycle",
+			"category_key": CATEGORY_LIFECYCLE,
 			"elapsed_ms": response.elapsed_milliseconds,
 			"success": response.success,
 			"error_code": response.error_code,
@@ -433,7 +434,7 @@ static func _freeze_world_and_inputs() -> void:
 	if bus == null:
 		return
 	bus.emit_domain_event("lifecycle.inputs_frozen", {
-		"category_key": "lifecycle",
+		"category_key": CATEGORY_LIFECYCLE,
 		"timestamp_utc": int(Time.get_unix_time_from_system())
 	})
 
@@ -543,7 +544,7 @@ static func execute_logout_to_menu(request: GameShutdownDTO.Request, providers: 
 	var bus := EventBusCore.get_instance()
 	if bus != null:
 		bus.emit_domain_event("lifecycle.logout_to_menu_completed", {
-			"category_key": "lifecycle",
+			"category_key": CATEGORY_LIFECYCLE,
 			"account_id": request.account_id if request != null else "",
 			"is_save_completed": response.is_save_completed,
 			"current_phase": response.current_phase

@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/account/auth_service.gd
 # 架构定位: Domain Service / State Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置: config/domains/account.json | 信号: EventBus 领域广播
-# 职责说明: 离线游客免密快捷创建、加盐哈希密码鉴权与会话 Token 签发。 盐/默认值/错误码/会话 TTL 由 config/domains/account.json 与 config/infrastructure/admin.json（session.*）驱动，代码零硬编码。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: world_navigation | 配置:
+# config/domains/account.json | 信号: EventBus 领域广播
+# 职责说明: 离线游客免密快捷创建、加盐哈希密码鉴权与会话 Token 签发。 盐/默认值/错误码/会话 TTL 由 config/domains/account.json 与
+# config/infrastructure/admin.json（session.*）驱动，代码零硬编码。
 # 退出语义与设计依据: 业务域第一性原理 / 账号与槽位生命周期契约
 # ==============================================================================
 

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_navigation/map_and_ecology_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/world.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/world.json | 信号: EventBus 领域广播
 # 职责说明: 多介质阻抗 A* 最短路径求解、魔素畸变与兽潮爆发概率自平衡模型。 地形阻抗/A* 哨兵值/兽潮系数由 config/world.json 驱动。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
@@ -19,6 +20,7 @@ const DEFAULT_SWARM_MANA_FACTOR: float = 0.2
 const DEFAULT_SWARM_ORDER_NORMALIZE: float = 100.0
 const DEFAULT_SWARM_ORDER_FACTOR: float = 0.3
 
+## WorldNavCache：按配置版本缓存的世界导航图地形阻抗参数快照
 class WorldNavCache extends RefCounted:
 	var terrain_impedances: Dictionary = {}
 	var infinity: float = DEFAULT_INFINITY_COST

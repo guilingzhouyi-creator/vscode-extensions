@@ -166,6 +166,11 @@ static func _dispatch_list_characters(request_id: String, request_account_id: St
 static func _dispatch_clear_slot(request_id: String, request_account_id: String, request_payload: Dictionary) -> UnifiedResponseEnvelopeDTO:
 	var clear_account_id := str(request_payload.get("account_id", request_account_id))
 	var clear_slot_id := str(request_payload.get("slot_id", ""))
+	if not clear_slot_id.is_empty() and WorldSessionRuntimeService.has_active_world() \
+		and WorldSessionRuntimeService.get_active_slot_id() == clear_slot_id:
+		return UnifiedProtocolFactory.create_error_from_code(
+			request_id, BackendErrorCodes.ERR_DELETE_WHILE_ACTIVE, {}, {"slot_id": clear_slot_id}
+		)
 	var clear_account := _load_account_or_null(clear_account_id)
 	if clear_account == null:
 		return UnifiedProtocolFactory.create_error_from_code(
@@ -173,6 +178,13 @@ static func _dispatch_clear_slot(request_id: String, request_account_id: String,
 		)
 	var clear_result := AccountSlotBindingSolver.clear_slot(clear_account, clear_slot_id)
 	if bool(clear_result.get("success", false)):
+		var active_gateway := WorldSessionRuntimeService.get_gateway() as WorldGatewayFSM
+		if active_gateway != null and active_gateway.context != null \
+			and active_gateway.context.account_id == clear_account_id \
+			and active_gateway.context.selected_slot_id == clear_slot_id:
+			active_gateway.context.selected_slot_id = ""
+			active_gateway.context.active_character_id = ""
+			active_gateway.context.is_first_time_creation = false
 		return UnifiedProtocolFactory.create_ok_with_key(
 			request_id, clear_result, "protocol.account.clear_slot_ok"
 		)
@@ -197,6 +209,9 @@ static func _dispatch_logout(
 			active_gateway.logout()
 		WorldSessionRuntimeService.revoke_account_session()
 		HumanControlLeaseManager.release_lease()
+		var lifecycle_fsm: Variant = GameLifecycleManager.get_instance()
+		if lifecycle_fsm != null and int(lifecycle_fsm.get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED:
+			GameLifecycleService.set_paused_state(false, "LOGOUT_ACCOUNT")
 	var home_view_model := AccountHomeViewModelBuilder.build_account_home_view_model("", str(request_payload.get("locale", "")))
 	logout_result["account_home_vm"] = home_view_model
 	if is_logout_succeeded:

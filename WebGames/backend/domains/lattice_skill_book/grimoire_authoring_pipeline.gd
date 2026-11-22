@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/lattice_skill_book/grimoire_authoring_pipeline.gd
 # 架构定位: Business Pipeline / Transaction Safe Orchestrator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/lattice.json | 信号: EventBus 领域广播
-# 职责说明: 招式手稿物品实例化、藏经阁流通与作者版税分润结算。 ID/名称前缀、默认价格版税与叙事文案由 config/lattice.json、 config/narratives/lattice.json 驱动。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/lattice.json | 信号: EventBus 领域广播
+# 职责说明: 招式手稿物品实例化、藏经阁流通与作者版税分润结算。 ID/名称前缀、默认价格版税与叙事文案由 config/lattice.json、
+# config/narratives/lattice.json 驱动。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 

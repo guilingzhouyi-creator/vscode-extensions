@@ -1,7 +1,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/deterministic_sandbox/replay_validation_context.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: DeterministicReplayEngine, WorldGateway | 下游: GameConfig | 配置: config/domains/deterministic.json
+# 依赖与触发: 上游: DeterministicReplayEngine, WorldGateway | 下游: GameConfig | 配置:
+# config/domains/deterministic.json
 # 职责说明: 确定性沙盒回放校验会话上下文（含初始状态快照、输入序列与状态指纹）。
 # 退出语义与设计依据: 业务领域第一性原理与单文件单类映射契约
 ## ReplayValidationContext：确定性沙盒回放校验会话上下文（含初始状态快照、输入序列与状态指纹）。

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 系统设置集群 (Game Settings Domain))
 # 文件路径: res://backend/domains/game_settings/game_settings_protocol_handler.gd
 # 架构定位: Domain Protocol Action Handler
-# 依赖与触发: 上游: UnifiedProtocolDispatcher, EscMenuBackendService | 下游: GameSettingsAggregate, SettingsApplyDriver, SettingsPersistenceService
+# 依赖与触发: 上游: UnifiedProtocolDispatcher, EscMenuBackendService | 下游: GameSettingsAggregate,
+# SettingsApplyDriver, SettingsPersistenceService
 # 职责说明: 承接游戏设置域统一协议动作（拉取、热应用与防黑屏回滚、分辨率确认、重置与持久化落盘）
 # 退出语义与设计依据: 卡拉尔领域第一性原理 (Zero-View-Math & Atomic Settings Persistence)
 # ==============================================================================
@@ -20,6 +21,23 @@ static func _ensure_runtime() -> void:
 		_active_settings = GameSettingsAggregate.new()
 	if _apply_driver == null:
 		_apply_driver = SettingsApplyDriver.new()
+
+## 获取当前活跃的游戏设置聚合实体（供跨区存档装配服务复用）
+static func get_active_settings() -> GameSettingsAggregate:
+	_ensure_runtime()
+	return _active_settings
+
+## 导出当前游戏设置运行时快照（供 SaveDataAccessLayer 序列化）
+static func export_runtime_settings_snapshot() -> Dictionary:
+	_ensure_runtime()
+	return _active_settings.serialize()
+
+## 从存档快照恢复当前游戏设置运行时状态（供 SaveDataAccessLayer 反序列化）
+static func restore_runtime_settings_snapshot(raw_snapshot: Variant) -> void:
+	_ensure_runtime()
+	if raw_snapshot is Dictionary:
+		_active_settings.deserialize(raw_snapshot as Dictionary)
+		_apply_driver.validate_and_sanitize(_active_settings)
 
 ## 重置游戏设置协议处理器静态运行时状态（供测试隔离调用）
 static func reset_for_tests() -> void:

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/contract_registry/contract_completeness_guard.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/contract_registry.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/contract_registry.json | 信号: EventBus 领域广播
 # 职责说明: 46 域 × 17 视图映射的双向校验、MISSING/PARTIAL 运行时可见化、破坏性变更与孤儿视图审计
 # 退出语义与设计依据: 业务域第一性原理 / 契约完备性守卫规范
 # ==============================================================================
@@ -228,7 +229,7 @@ static func audit_full_registry() -> Dictionary:
 		if by_status.has(coverage_status):
 			by_status[coverage_status].append(domain_name)
 
-	# 3. 汇总正向/反向孤儿、待处理破坏性变更与 INFRA 豁免清单
+	# 3. 汇总正向/反向孤儿、未豁免破坏性变更与 INFRA 豁免清单
 	return {
 		"total_domains": domains_seen.size(),
 		"total_views": views_seen.size(),

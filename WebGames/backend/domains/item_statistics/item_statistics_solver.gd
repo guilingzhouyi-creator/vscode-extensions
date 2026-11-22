@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 通用业务集群 (General Domain))
 # 文件路径: res://backend/domains/item_statistics/item_statistics_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/item_statistics.json | 信号: EventBus 领域广播
-# 职责说明: 物品全生命周期事件契约（获得/消耗/销毁/交易/锻造/追缴）： - 事件接入 record_item_event：更新账号 UID 物品 ID 库（递归挂载/落账）+ 旁路遥测 TelemetrySidecarEngine 落点； - 查询按账号 UID 隔离（直接操作该账号的库）；跨账号全局聚合需 RBAC 门禁； - 事件名约定 "<域>.<事件>"（与 EventBus 领域事件约定一致）。
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/item_statistics.json | 信号: EventBus 领域广播
+# 职责说明: 物品全生命周期事件契约（获得/消耗/销毁/交易/锻造/追缴）： - 事件接入 record_item_event：更新账号 UID 物品 ID 库（递归挂载/落账）+ 旁路遥测
+# TelemetrySidecarEngine 落点； - 查询按账号 UID 隔离（直接操作该账号的库）；跨账号全局聚合需 RBAC 门禁； - 事件名约定 "<域>.<事件>"（与
+# EventBus 领域事件约定一致）。
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================
 
