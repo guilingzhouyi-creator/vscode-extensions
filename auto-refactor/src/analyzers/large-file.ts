@@ -558,6 +558,38 @@ function isTauSafelyInsideBand(
     return { tau: Number(approxTau.toFixed(2)), denseLines };
 }
 
+function computeEffectiveLineCap(t: LargeFileThresholds): number {
+    return Math.min(
+        positiveOrInf(t.fileLinesWarn),
+        positiveOrInf(t.fileLinesFail),
+        positiveOrInf(t.effectiveLocWarn),
+        positiveOrInf(t.effectiveLocFail),
+        t.maxEloc ?? DEFAULT_VOLUME_MAX_ELOC,
+        t.maxLoc ?? DEFAULT_VOLUME_MAX_LOC,
+    );
+}
+
+function resolveBandEarlyExit(
+    ctx: AnalyzerContext,
+    t: LargeFileThresholds,
+    lineCount: number,
+): { skip: boolean; tau?: number } {
+    const band =
+        ctx.lines && ctx.maskedLines ? isTauSafelyInsideBand(ctx.lines, ctx.maskedLines) : null;
+    if (lineCount <= DYNAMIC_MIN_PHYSICAL_LOC) {
+        return { skip: band !== null, tau: band?.tau };
+    }
+    if (lineCount >= HIGH_LOAD_ELOC_THRESHOLD || !band) {
+        return { skip: false, tau: band?.tau };
+    }
+    const content = ctx.content || '';
+    if (EMBEDDED_TEST_HEADER_RE.test(content) || content.includes('@generated')) {
+        return { skip: false, tau: band.tau };
+    }
+    const ratioTarget = t.densityRatioTarget ?? DEFAULT_DENSITY_RATIO_TARGET;
+    return { skip: band.denseLines * ratioTarget >= lineCount * 1.25, tau: band.tau };
+}
+
 function canEarlyExitSmallFile(
     ctx: AnalyzerContext,
     lineCount: number,
@@ -566,33 +598,16 @@ function canEarlyExitSmallFile(
 ): { skip: boolean; tau?: number } {
     const t = (ctx.options || {}) as LargeFileThresholds;
     if (t.enableElasticBudget === true || t.flagZonePartitioner === true) return { skip: false };
-    const minLineCap = Math.min(
-        positiveOrInf(t.fileLinesWarn),
-        positiveOrInf(t.fileLinesFail),
-        positiveOrInf(t.effectiveLocWarn),
-        positiveOrInf(t.effectiveLocFail),
-        t.maxEloc ?? DEFAULT_VOLUME_MAX_ELOC,
-        t.maxLoc ?? DEFAULT_VOLUME_MAX_LOC,
-    );
-    if (
-        Math.max(1, lineCount) >= minLineCap ||
-        functionCount >= positiveOrInf(t.fileFunctionsWarn)
-    ) {
+    const exceedsCaps =
+        Math.max(1, lineCount) >= computeEffectiveLineCap(t) ||
+        functionCount >= positiveOrInf(t.fileFunctionsWarn);
+    if (exceedsCaps) {
         return { skip: false };
     }
     if (lineCount <= DYNAMIC_MIN_PHYSICAL_LOC && nonBlankLines < MIN_TAU_SAMPLE_ELOC) {
         return { skip: true };
     }
-    const band =
-        ctx.lines && ctx.maskedLines ? isTauSafelyInsideBand(ctx.lines, ctx.maskedLines) : null;
-    if (lineCount <= DYNAMIC_MIN_PHYSICAL_LOC) return { skip: band !== null, tau: band?.tau };
-    if (lineCount >= HIGH_LOAD_ELOC_THRESHOLD || !band) return { skip: false, tau: band?.tau };
-    const content = ctx.content || '';
-    if (EMBEDDED_TEST_HEADER_RE.test(content) || content.includes('@generated')) {
-        return { skip: false, tau: band.tau };
-    }
-    const ratioTarget = t.densityRatioTarget ?? DEFAULT_DENSITY_RATIO_TARGET;
-    return { skip: band.denseLines * ratioTarget >= lineCount * 1.25, tau: band.tau };
+    return resolveBandEarlyExit(ctx, t, lineCount);
 }
 
 function buildEvaluationContext(

@@ -139,6 +139,28 @@ function buildAtomicConstantEdits(
     return { edits, insertedDeclaration: !alreadyDeclared };
 }
 
+function verifyExtractionBindingSafety(
+    sourceFile: ts.SourceFile,
+    input: SafeExtractConstantInput,
+    startOffset: number,
+    endOffset: number,
+    sliceText: string,
+): { readonly reuseExisting: boolean } | null {
+    const literalNode = findSafeLiteralNodeAtSpan(sourceFile, startOffset, endOffset);
+    if (!literalNode || !checkLiteralValueMatch(literalNode, sliceText, input.literalValue)) {
+        return null;
+    }
+    const topStatus = inspectTopLevelBinding(sourceFile, input.targetSymbol, sliceText);
+    if (topStatus.conflict || hasEnclosingScopeShadow(literalNode, input.targetSymbol)) {
+        return null;
+    }
+    const batchExisting = input.plannedSymbolLiteralMap?.get(input.targetSymbol);
+    if (batchExisting !== undefined && batchExisting !== sliceText) return null;
+    const matchingEnd = topStatus.matchingConstEndOffset;
+    if (matchingEnd !== null && matchingEnd > startOffset) return null;
+    return { reuseExisting: matchingEnd !== null || batchExisting === sliceText };
+}
+
 /**
  * Resolves an AST-verified, fail-closed FixDescriptor for `after_imports` constant hoisting.
  * Prevents duplicate declarations, TDZ references, enclosing-scope shadowing, and unsafe syntax.
@@ -157,26 +179,21 @@ export function resolveSafeConstantExtraction(
     const span = sourceFile ? resolveSpanOffsets(context, replacementRange) : null;
     if (!sourceFile || !span) return null;
 
-    const literalNode = findSafeLiteralNodeAtSpan(sourceFile, span.startOffset, span.endOffset);
-    if (!literalNode || !checkLiteralValueMatch(literalNode, span.sliceText, input.literalValue)) {
-        return null;
-    }
-
-    const topStatus = inspectTopLevelBinding(sourceFile, targetSymbol, span.sliceText);
-    if (topStatus.conflict || hasEnclosingScopeShadow(literalNode, targetSymbol)) return null;
-
-    const batchExisting = input.plannedSymbolLiteralMap?.get(targetSymbol);
-    if (batchExisting !== undefined && batchExisting !== span.sliceText) return null;
-
-    const matchingEnd = topStatus.matchingConstEndOffset;
-    if (matchingEnd !== null && matchingEnd > span.startOffset) return null;
+    const bindingSafety = verifyExtractionBindingSafety(
+        sourceFile,
+        input,
+        span.startOffset,
+        span.endOffset,
+        span.sliceText,
+    );
+    if (!bindingSafety) return null;
 
     const built = buildAtomicConstantEdits(
         sourceFile,
         input,
         span.sliceText,
         span.startOffset,
-        matchingEnd !== null || batchExisting === span.sliceText,
+        bindingSafety.reuseExisting,
     );
     if (!built) return null;
 

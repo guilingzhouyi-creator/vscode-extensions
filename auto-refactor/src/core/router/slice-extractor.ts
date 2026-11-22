@@ -91,7 +91,7 @@ interface LexicalScanState {
     inStringChar: string | null;
 }
 
-function skipCommentOrString(line: string, i: number, state: LexicalScanState): number {
+function advanceActiveLiteralOrComment(line: string, i: number, state: LexicalScanState): number {
     if (state.inBlockComment) {
         if (line[i] === '*' && line[i + 1] === '/') {
             state.inBlockComment = false;
@@ -106,14 +106,21 @@ function skipCommentOrString(line: string, i: number, state: LexicalScanState): 
         }
         return i + 1;
     }
-    if ((line[i] === '/' && line[i + 1] === '/') || line[i] === '#') {
+    return -1;
+}
+
+function skipCommentOrString(line: string, i: number, state: LexicalScanState): number {
+    if (state.inBlockComment || state.inStringChar !== null) {
+        return advanceActiveLiteralOrComment(line, i, state);
+    }
+    const char = line[i];
+    if ((char === '/' && line[i + 1] === '/') || char === '#') {
         return line.length;
     }
-    if (line[i] === '/' && line[i + 1] === '*') {
+    if (char === '/' && line[i + 1] === '*') {
         state.inBlockComment = true;
         return i + 2;
     }
-    const char = line[i];
     if (char === '"' || char === "'" || char === '`') {
         state.inStringChar = char;
         return i + 1;
