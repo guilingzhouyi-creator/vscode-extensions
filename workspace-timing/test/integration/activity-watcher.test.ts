@@ -2,10 +2,9 @@
  * Module: ActivityWatcher.test — 活动感知器与 AI 协作双轨智能感知单测
  * Architecture Role: Integration layer test suite verifying concurrent AI sensing, review tolerance, and mode override
  */
-'use strict';
-
-const assert = require('assert');
-const Module = require('module');
+import assert from 'node:assert';
+import Module from 'node:module';
+import { loadCompiled } from '../fixtures/fakes';
 
 // 注入轻量 mock vscode 模块支持纯 Node 脱机快速测试
 const mockEmitters = {
@@ -34,30 +33,30 @@ const mockVscode = {
     workspace: {
         onDidChangeTextDocument(fn) {
             mockEmitters.docChange.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         onDidSaveTextDocument(fn) {
             mockEmitters.docSave.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         onDidCreateFiles(fn) {
             mockEmitters.filesCreate.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         onDidDeleteFiles(fn) {
             mockEmitters.filesDelete.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         onDidRenameFiles(fn) {
             mockEmitters.filesRename.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         createFileSystemWatcher() {
             return {
-                onDidChange(fn) { mockEmitters.fsChange.push(fn); return { dispose: () => {} }; },
-                onDidCreate(fn) { mockEmitters.fsCreate.push(fn); return { dispose: () => {} }; },
-                onDidDelete(fn) { mockEmitters.fsDelete.push(fn); return { dispose: () => {} }; },
-                dispose: () => {},
+                onDidChange(fn) { mockEmitters.fsChange.push(fn); return { dispose: () => undefined }; },
+                onDidCreate(fn) { mockEmitters.fsCreate.push(fn); return { dispose: () => undefined }; },
+                onDidDelete(fn) { mockEmitters.fsDelete.push(fn); return { dispose: () => undefined }; },
+                dispose: () => undefined,
             };
         },
     },
@@ -67,15 +66,15 @@ const mockVscode = {
         },
         onDidChangeTextEditorSelection(fn) {
             mockEmitters.selectionChange.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         onDidChangeTextEditorVisibleRanges(fn) {
             mockEmitters.visibleRangesChange.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
         onDidChangeWindowState(fn) {
             mockEmitters.windowStateChange.push(fn);
-            return { dispose: () => {} };
+            return { dispose: () => undefined };
         },
     },
     extensions: {
@@ -90,15 +89,16 @@ const mockVscode = {
     },
 };
 
-const origLoad = Module._load;
-Module._load = function (request, parent, isMain) {
+const moduleInternal = Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+const origLoad = moduleInternal._load;
+moduleInternal._load = function (request: string, parent: unknown, isMain: boolean) {
     if (request === 'vscode') {
         return mockVscode;
     }
-    return origLoad.apply(this, arguments);
+    return origLoad.call(Module, request, parent, isMain);
 };
 
-const { ActivityWatcher } = require('../../out/integration/activity-watcher.js');
+const { ActivityWatcher } = loadCompiled('integration/activity-watcher.js');
 
 describe('ActivityWatcher（AI 自主协作与双轨工时智能感知）', function () {
     let watcher;
@@ -351,8 +351,8 @@ describe('ActivityWatcher（AI 自主协作与双轨工时智能感知）', func
     it('Agent 突发感知与广播：多文件批量信号、Agent 脉搏或显式 AI 突发触发 onAgentBurst 闭环', function () {
         const bursts = [];
         watcher.setListener({
-            onActivity: () => {},
-            onIdle: () => {},
+            onActivity: () => undefined,
+            onIdle: () => undefined,
             onAgentBurst: (ts, count) => bursts.push({ ts, count }),
         });
 

@@ -4,9 +4,8 @@
  * 核心不变量：折叠前后"日粒度聚合口径完全一致"
  * （dailyStats(kept) ∪ updatedDailyTotals ≡ dailyStats(original)）。
  */
-'use strict';
-
-const assert = require('assert');
+import assert from 'node:assert';
+import { withFixedNow, loadCompiled } from '../fixtures/fakes';
 const {
   foldExpiredSessions,
   migrateToFolded,
@@ -14,11 +13,9 @@ const {
   prunePriorWeekSessions,
   pruneDailyOverflowSessions,
   recycleSessions,
-  recycleIdleSessions,
-} = require('../../out/domain/history-folder.js');
-const { TimeAggregator } = require('../../out/domain/time-aggregator.js');
-const { setLogLevel, LogLevel } = require('../../out/integration/logger.js');
-const { withFixedNow } = require('../fixtures/fakes.js');
+} = loadCompiled('domain/history-folder.js');
+const { TimeAggregator } = loadCompiled('domain/time-aggregator.js');
+const { setLogLevel, LogLevel } = loadCompiled('integration/logger.js');
 
 setLogLevel(LogLevel.None);
 
@@ -92,8 +89,8 @@ describe('HistoryFolder（历史折叠引擎）', () => {
     // 原始口径
     const before = TimeAggregator.dailyStats(sessions);
     // 折叠口径：kept 计算 + 桶合并（桶优先于空、原始覆盖同日）
-    const merged = new Map();
-    for (const [d, v] of Object.entries(res.updatedDailyTotals)) merged.set(d, v.totalMs);
+    const merged = new Map<string, number>();
+    for (const [d, v] of Object.entries(res.updatedDailyTotals) as Array<[string, { totalMs: number }]>) merged.set(d, v.totalMs);
     for (const d of TimeAggregator.dailyStats(res.keptSessions)) merged.set(d.date, d.totalMs);
     for (const b of before) {
       assert.strictEqual(merged.get(b.date) ?? 0, b.totalMs,
@@ -184,12 +181,13 @@ describe('HistoryFolder（历史折叠引擎）', () => {
     assert.deepStrictEqual(res.sessions, [recent2, recent3]);
 
     // 验证总时长与会话数完全守恒
-    const foldedTotalMs = Object.values(res.dailyTotals).reduce((sum, b) => sum + b.totalMs, 0);
+    const buckets = Object.values(res.dailyTotals) as Array<{ totalMs: number; sessionCount: number }>;
+    const foldedTotalMs = buckets.reduce((sum, b) => sum + b.totalMs, 0);
     const keptTotalMs = res.sessions.reduce((sum, s) => sum + s.durationMs, 0);
     const totalDuration = foldedTotalMs + keptTotalMs;
     assert.strictEqual(totalDuration, 2000 + 3000 + 4000 + 5000 + 6000);
 
-    const foldedCount = Object.values(res.dailyTotals).reduce((sum, b) => sum + b.sessionCount, 0);
+    const foldedCount = buckets.reduce((sum, b) => sum + b.sessionCount, 0);
     const totalCount = foldedCount + res.sessions.length;
     assert.strictEqual(totalCount, 5);
   });
@@ -204,7 +202,7 @@ describe('HistoryFolder（历史折叠引擎）', () => {
     const current1 = session(weekStartMs + 1000, weekStartMs + 5000);
     const current2 = session(weekStartMs + 10000, weekStartMs + 15000);
 
-    const totals = {};
+    const totals: Record<string, { totalMs: number; sessionCount: number }> = {};
     const { kept, foldedCount } = prunePriorWeekSessions([prior1, prior2, current1, current2], totals, now);
 
     assert.strictEqual(foldedCount, 2, '应折叠 2 条旧周会话');
@@ -257,7 +255,7 @@ describe('HistoryFolder（历史折叠引擎）', () => {
     assert.strictEqual(res.foldedSessionCount, 3);
     assert.strictEqual(res.keptSessions.length, 20);
 
-    const allFoldedMs = Object.values(res.updatedDailyTotals).reduce((sum, b) => sum + b.totalMs, 0);
+    const allFoldedMs = (Object.values(res.updatedDailyTotals) as Array<{ totalMs: number }>).reduce((sum, b) => sum + b.totalMs, 0);
     const keptMs = res.keptSessions.reduce((sum, s) => sum + s.durationMs, 0);
     assert.strictEqual(allFoldedMs + keptMs, 10000 + 22 * 2000, '总时长完全守恒');
   });
@@ -296,7 +294,7 @@ describe('HistoryFolder（历史折叠引擎）', () => {
     assert.strictEqual(res.idleSessions.length, 20, '应严格保留 20 条活跃空闲记录');
 
     // 验证日桶中 idleTotalMs 与 idleSessionCount 正确累加且守恒
-    const totalFoldedIdleMs = Object.values(res.dailyTotals).reduce((sum, b) => sum + (b.idleTotalMs || 0), 0);
+    const totalFoldedIdleMs = (Object.values(res.dailyTotals) as Array<{ idleTotalMs?: number }>).reduce((sum, b) => sum + (b.idleTotalMs || 0), 0);
     const totalKeptIdleMs = res.idleSessions.reduce((sum, is) => sum + is.durationMs, 0);
     assert.strictEqual(totalFoldedIdleMs + totalKeptIdleMs, 60000 + 25 * 10000, '空闲总时长严格守恒');
   });

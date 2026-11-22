@@ -9,39 +9,25 @@
  * 5. ISO-8601 UTC 'Z' 格式与双向解析对齐
  * 6. TimerEngine 跨时区感知与今日重叠精准度
  */
-'use strict';
-
-const assert = require('assert');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
 const {
-    TimeAggregator,
     toUtcIsoString,
     utcDateStr,
     parseUtcDateStartMs,
     formatTzDateStr,
     parseTzDateStartMs,
-    parseLocalDate,
-    localDateStr,
-    weekStartStr,
-    weekKeyOf,
     splitByNaturalDay,
     dailyStats,
     dailyDetail,
-    weeklyStats,
-    weeklySummary,
-    last7Days,
     fullDailySeries,
-    heatmapDays,
-} = require('../../out/domain/time-aggregator.js');
+} = loadCompiled('domain/time-aggregator.js');
 
 const {
     recycleSessions,
-    foldSessionsIntoTotals,
-    migrateToFolded,
-    sanitizeOverlappingDailyTotals,
-    foldCutoffStartMs,
-} = require('../../out/domain/history-folder.js');
+} = loadCompiled('domain/history-folder.js');
 
-const { TimerEngine } = require('../../out/domain/timer-engine.js');
+const { TimerEngine } = loadCompiled('domain/timer-engine.js');
 
 describe('TimezoneParity（多时区矩阵与 UTC 标准化对齐）', () => {
     // 5 大代表性时区偏移（分钟）
@@ -180,7 +166,7 @@ describe('TimezoneParity（多时区矩阵与 UTC 标准化对齐）', () => {
             assert.strictEqual(foldRes.keptSessions.length, 0, '所有过期会话应已被折叠');
             assert.strictEqual(foldRes.foldedSessionCount, 2, '折叠计数应为 2');
 
-            for (const bucket of Object.values(foldRes.updatedDailyTotals)) {
+            for (const bucket of Object.values(foldRes.updatedDailyTotals) as Array<{ recordedOffsetMinutes?: number }>) {
                 assert.strictEqual(bucket.recordedOffsetMinutes, tzOffset, '日桶应正确记录时区偏置');
             }
 

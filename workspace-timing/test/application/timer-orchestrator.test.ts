@@ -4,17 +4,23 @@
  * 直接对编译产物 out/application/TimerOrchestrator.js 断言，零 VS Code 运行时依赖。
  * 验证：周工作上限配置传递、超限检测、单周防重复提醒机制。
  */
-'use strict';
-
-const assert = require('assert');
-const { TimerOrchestrator } = require('../../out/application/timer-orchestrator.js');
-const { TimerEngine } = require('../../out/domain/timer-engine.js');
-const { DisableManager } = require('../../out/application/disable-manager.js');
-const { SessionManager } = require('../../out/application/session-manager.js');
-const { Scheduler } = require('../../out/application/scheduler.js');
-const { GlobalAggregator } = require('../../out/application/global-aggregator.js');
-const { TimeAggregator } = require('../../out/domain/time-aggregator.js');
-const { init, setLocale } = require('../../out/i18n/index.js');
+import assert from 'node:assert';
+import {
+    withFixedNow,
+    FakeStorageCoordinator,
+    FakeJournalWriter,
+    FakeRecoveryService,
+    FakeGlobalStore,
+    loadCompiled,
+} from '../fixtures/fakes';
+const { TimerOrchestrator } = loadCompiled('application/timer-orchestrator.js');
+const { TimerEngine } = loadCompiled('domain/timer-engine.js');
+const { DisableManager } = loadCompiled('application/disable-manager.js');
+const { SessionManager } = loadCompiled('application/session-manager.js');
+const { Scheduler } = loadCompiled('application/scheduler.js');
+const { GlobalAggregator } = loadCompiled('application/global-aggregator.js');
+const { TimeAggregator } = loadCompiled('domain/time-aggregator.js');
+const { init, setLocale } = loadCompiled('i18n/index.js');
 
 /**
  * 在固定时刻内运行回调：冻结 `Date`（同时覆盖 `Date.now()` 与 `new Date()`）。
@@ -27,13 +33,6 @@ const { init, setLocale } = require('../../out/i18n/index.js');
  * @param fn - 冻结期间执行的回调。
  * @returns 回调返回值。
  */
-const {
-    withFixedNow,
-    FakeStorageCoordinator,
-    FakeJournalWriter,
-    FakeRecoveryService,
-    FakeGlobalStore,
-} = require('../fixtures/fakes.js');
 
 describe('TimerOrchestrator（周工作上限模块）', () => {
     let timer;
