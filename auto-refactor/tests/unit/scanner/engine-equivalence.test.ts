@@ -4,7 +4,7 @@
  * Architecture Role: Verifies behavioral equivalence across samples, TS/Rust corpora,
  *   workers=1/4, and TypeScript vs Oxc parsers against committed golden baselines.
  * Dependencies & Triggers: Consumes vitest and dist/api; triggered by `npm run test:unit`,
- *   `npm test`, and `scripts/bench-baselines.js`.
+ *   `npm test`, and `scripts/bench-baselines.ts`.
  * Responsibilities:
  *   1. Build deterministic TS and Rust equivalence corpora in isolated temp directories;
  *   2. Execute all 9 equivalence scenarios and assert byte-identical normalized JSON parity
@@ -216,7 +216,7 @@ function createTsEquivalenceCorpus(dir: string): void {
         customAnalyzers: [
             {
                 name: 'no-console',
-                module: path.join(SAMPLES_DIR, 'analyzers', 'no-console.js'),
+                module: path.join(SAMPLES_DIR, 'dist', 'analyzers', 'no-console.js'),
                 enabled: true,
                 signals: ['LITERAL'],
                 track: 'fast',
