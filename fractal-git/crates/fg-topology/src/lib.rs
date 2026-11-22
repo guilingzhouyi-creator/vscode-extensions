@@ -28,6 +28,8 @@ pub mod promotion_ledger;
 pub mod provenance;
 pub mod refs;
 pub mod refs_audit;
+mod refs_protection;
+mod refs_reflog;
 pub mod state_machine;
 pub mod submodule;
 pub mod telemetry;
