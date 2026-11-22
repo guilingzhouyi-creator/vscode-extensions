@@ -45,10 +45,17 @@ pub struct CliContext {
 
 /// Serializes and prints any serializable structure as pretty-formatted JSON to stdout.
 pub fn print_json<T: serde::Serialize>(value: &T) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_default()
-    );
+    print_json_result(serde_json::to_string_pretty(value));
+}
+
+#[inline(never)]
+fn print_json_result(serialized: Result<String, serde_json::Error>) {
+    use std::io::Write;
+    let text = serialized.unwrap_or_default();
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    let _ = handle.write_all(text.as_bytes());
+    let _ = handle.write_all(b"\n");
 }
 
 /// Scans CLI arguments for the first occurrence of any provided flag and returns its value.
@@ -102,12 +109,16 @@ pub fn parse_byte_size(input_size_str: &str) -> Option<u64> {
 /// are normalized to standard porcelain `error:` prefixes, keeping user messages clean and professional.
 /// When diagnostic mode is activated, raw engineering tags are preserved for automated triage.
 pub fn reject(tag: &str, detail: impl Display) -> ! {
-    let detail_str = detail.to_string();
+    reject_str(tag, &detail.to_string())
+}
+
+#[inline(never)]
+fn reject_str(tag: &str, detail_str: &str) -> ! {
     fg_core::diagnostics::record_event(
         fg_core::diagnostics::LogLevel::Warn,
         "taxis::gate",
         "rejection",
-        &detail_str,
+        detail_str,
         Some(tag),
         Some(serde_json::json!({ "exit_code": EXIT_REJECTED, "tag": tag })),
     );
@@ -141,12 +152,16 @@ pub fn reject(tag: &str, detail: impl Display) -> ! {
 
 /// Reports an I/O or side-effect failure on stderr and terminates with [`EXIT_FATAL`].
 pub fn fail_io(action: impl Display, detail: impl Display) -> ! {
-    let msg = format!("failed to {action}: {detail}");
+    fail_io_str(&format!("failed to {action}: {detail}"))
+}
+
+#[inline(never)]
+fn fail_io_str(msg: &str) -> ! {
     fg_core::diagnostics::record_event(
         fg_core::diagnostics::LogLevel::Error,
         "taxis::io",
         "io_failure",
-        &msg,
+        msg,
         None,
         Some(serde_json::json!({ "exit_code": EXIT_FATAL })),
     );
@@ -159,12 +174,16 @@ pub fn fail_io(action: impl Display, detail: impl Display) -> ! {
 /// Opening a repository that does not exist, or reading an object that is missing, is fatal in
 /// Git rather than a policy refusal; callers rely on the 128 status to separate the two.
 pub fn fail_fatal(detail: impl Display) -> ! {
-    let detail_str = detail.to_string();
+    fail_fatal_str(&detail.to_string())
+}
+
+#[inline(never)]
+fn fail_fatal_str(detail_str: &str) -> ! {
     fg_core::diagnostics::record_event(
         fg_core::diagnostics::LogLevel::Error,
         "taxis::kernel",
         "fatal_failure",
-        &detail_str,
+        detail_str,
         None,
         Some(serde_json::json!({ "exit_code": EXIT_FATAL })),
     );
@@ -178,11 +197,17 @@ pub fn fail_fatal(detail: impl Display) -> ! {
 /// option the command does not implement needs the accepted surface spelled out instead of a
 /// listing that silently ignored the restriction.
 pub fn fail_usage(detail: impl Display) -> ! {
-    eprintln!("usage: {}", detail);
+    fail_usage_str(&detail.to_string())
+}
+
+#[inline(never)]
+fn fail_usage_str(detail_str: &str) -> ! {
+    eprintln!("usage: {}", detail_str);
     std::process::exit(EXIT_USAGE)
 }
 
 /// Reports that this edition cannot perform an operation at all, then terminates.
+#[inline(never)]
 pub fn fail_unavailable(capability: &str, operation: &str) -> ! {
     let edition = fg_core::constants::Edition::CURRENT;
     fg_core::diag_debug!(
@@ -212,6 +237,11 @@ pub fn fail_unavailable(capability: &str, operation: &str) -> ! {
 /// guidance the user gets for disambiguating. Emitting the whole block here keeps the wording in
 /// one place instead of repeating it in every command that resolves revisions.
 pub fn fatal_ambiguous_argument(revision: impl Display) -> ! {
+    fatal_ambiguous_argument_str(&revision.to_string())
+}
+
+#[inline(never)]
+fn fatal_ambiguous_argument_str(revision: &str) -> ! {
     eprintln!(
         "fatal: ambiguous argument '{revision}': unknown revision or path not in the working tree."
     );

@@ -82,39 +82,56 @@ opt-level = 2
 # ------------------------------------------------------------------------------
 # Build profiles.
 #
-# The workspace is ten local crates whose hot paths all cross crate boundaries:
-# `Oid` codecs and hex helpers in `fg-core`, the Gear table in `fg-algorithms`,
-# the fanout readers in `fg-storage`. With Cargo's defaults (`lto = false`,
-# `codegen-units = 16`) none of those calls can be inlined, and the cost lands
-# squarely on the per-line and per-object loops that dominate the benchmarks.
+# Size-tiered optimization: cold CLI dispatch, serde/JSON glue, governance lexers,
+# and AST parsers compile at `opt-level = "s"` to eliminate aggressive inlining bloat,
+# while all hot Git kernel, compression, crypto, diff, and bitmap crates stay at
+# `opt-level = 3` with Fat LTO so 100% of kernel micro-benchmark throughput is preserved.
 #
-# `panic = "abort"` is deliberately NOT set. `fg-gate` and the CLI surface return
-# typed `FractalError` values on every failure path; switching to abort would
-# remove the unwind tables those contracts rely on for defence in depth, and the
-# measured benefit of abort on this codebase is inside noise.
+# `panic = "abort"` is NOT set on default `release` (preserving unwind tables for library
+# and test consumers), and is offered via the dedicated `release-compact` profile for
+# minimal single-binary production CLI distributions.
 # ------------------------------------------------------------------------------
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 debug-assertions = false
 overflow-checks = false
 strip = "symbols"
 
-# Cold AST parser crates dominate binary size and compile time without participating in hot
-# Git kernel loops; optimizing them for size keeps 100% of kernel micro-benchmark speed intact.
-[profile.release.package.syn]
-opt-level = "s"
-[profile.release.package.oxc_parser]
-opt-level = "s"
-[profile.release.package.oxc_ast]
-opt-level = "s"
-[profile.release.package.oxc_ecmascript]
-opt-level = "s"
-[profile.release.package.oxc_regular_expression]
-opt-level = "s"
-[profile.release.package.oxc_diagnostics]
-opt-level = "s"
+# Keep all hot Git kernel, storage, crypto, compression, and diff crates at max speed.
+[profile.release.package.fg-core]
+opt-level = 3
+[profile.release.package.fg-object]
+opt-level = 3
+[profile.release.package.fg-index]
+opt-level = 3
+[profile.release.package.fg-algorithms]
+opt-level = 3
+[profile.release.package.fg-pools]
+opt-level = 3
+[profile.release.package.fg-native]
+opt-level = 3
+[profile.release.package.fg-storage]
+opt-level = 3
+[profile.release.package.zlib-rs]
+opt-level = 3
+[profile.release.package.flate2]
+opt-level = 3
+[profile.release.package.sha1]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.roaring]
+opt-level = 3
+[profile.release.package.imara-diff]
+opt-level = 3
+
+# Maximum-compactness CLI distribution profile: drops .eh_frame unwind tables (~800 KiB)
+# while keeping all hot kernel crates at `opt-level = 3` + Fat LTO.
+[profile.release-compact]
+inherits = "release"
+panic = "abort"
 
 # Fast, low-memory release profile for 4-core / 4 GiB RAM cloud boxes and local iteration.
 # Uses ThinLTO + parallel codegen (~2x faster cold build, ~3x faster relink, ~1/3 peak RAM).
