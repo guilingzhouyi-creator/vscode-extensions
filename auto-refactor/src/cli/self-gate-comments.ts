@@ -32,7 +32,7 @@ import {
 } from './self-gate-args';
 
 const COMMENTS_BASELINE_FILENAME = 'comments.strict.baseline.json';
-const COMMENTS_INCLUDE_GLOBS = ['src/**/*.ts', 'scripts/*.js'];
+const COMMENTS_INCLUDE_GLOBS = ['src/**/*.ts', 'scripts/**/*.ts'];
 const IGNORED_SRC_DIRS_RE = /node_modules|dist|\.auto-refactor-cache|reports/;
 
 async function collectTsFiles(dir: string, acc: string[] = []): Promise<string[]> {

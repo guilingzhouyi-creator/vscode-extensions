@@ -38,7 +38,7 @@ import { runCommentsRatchetGate } from './self-gate-comments';
 import { runSliceSelfGate } from './self-gate-slice-helper';
 
 const VALID_SUBCOMMANDS = new Set<string>(['self', 'comments', 'slice']);
-const SELF_INCLUDE_GLOBS = ['src/**/*.ts', 'scripts/*.js', 'crates/**/*.rs'];
+const SELF_INCLUDE_GLOBS = ['src/**/*.ts', 'scripts/**/*.ts', 'crates/**/*.rs'];
 
 async function readBaselineIssueCount(filePath: string): Promise<number> {
     try {
