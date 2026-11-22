@@ -16,23 +16,23 @@ const FeMountHelper = preload("res://tests/unit/frontend/fe_mount_test_helper.gd
 ## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
-	var domain_name = "FE Vol 15: 设置中心系统（音画/多语言/15秒回滚）"
+	var domain_name: String = "FE Vol 15: 设置中心系统（音画/多语言/15秒回滚）"
 
 	results.append(_test_audio_volume_sliders())
 	results.append(_test_resolution_15s_rollback_prompt())
 	results.append(_test_locale_switch())
 	results.append(_test_mounted_real_settings_center())
 
-	var passed_cnt = 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count: int = 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
@@ -40,7 +40,7 @@ static func _test_audio_volume_sliders() -> Dictionary:
 	var view = SettingsCenterView.new()
 	view.set_volumes(0.8, 0.6, 0.9)
 
-	var passed = is_equal_approx(view.volume_master, 0.8) and is_equal_approx(view.volume_bgm, 0.6)
+	var passed: Variant = is_equal_approx(view.volume_master, 0.8) and is_equal_approx(view.volume_bgm, 0.6)
 	view.free()
 	return {
 		"test": "TC-FE15-01: 主音量与BGM/SE分路音量滑块响应",
@@ -52,9 +52,9 @@ static func _test_resolution_15s_rollback_prompt() -> Dictionary:
 	view.apply_resolution_with_countdown("2560x1440")
 	var is_counting = view.is_in_resolution_revert_countdown and is_equal_approx(view.revert_seconds_remain, 15.0)
 	view.confirm_resolution_change()
-	var is_confirmed = not view.is_in_resolution_revert_countdown
+	var is_confirmed: Variant = not view.is_in_resolution_revert_countdown
 
-	var passed = is_counting and is_confirmed and (view.selected_resolution == "2560x1440")
+	var passed: Variant = is_counting and is_confirmed and (view.selected_resolution == "2560x1440")
 	view.free()
 	return {
 		"test": "TC-FE15-02: 分辨率切换15秒安全回滚倒计时与确认",
@@ -68,7 +68,7 @@ static func _test_locale_switch() -> Dictionary:
 	var text_zh := UIIntermediary.resolve(test_label, "ui.common.back")
 	view.switch_locale("en_US")
 	var text_en := test_label.text
-	var passed = (view.selected_locale == "en_US") and (text_zh == "返回") and (text_en == "Back")
+	var passed: Variant = (view.selected_locale == "en_US") and (text_zh == "返回") and (text_en == "Back")
 	UIIntermediary.switch_locale("zh_CN")
 	test_label.free()
 	view.free()

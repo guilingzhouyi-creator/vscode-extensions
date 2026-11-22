@@ -2,7 +2,8 @@
 # 模块归属: 测试体系 (Tests · Infrastructure Unit Tests)
 # 文件路径: res://tests/unit/infrastructure/test_backend_i18n_error_placeholder_closure.gd
 # 架构定位: Backend Constantification, i18n & Placeholder Verification Suite
-# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/contracts/, backend/infrastructure/ | 下游: tests/reports/
+# 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/contracts/, backend/infrastructure/ | 下游:
+# tests/reports/
 # 职责说明: 验证全域错误码目录与常量双向对齐、配置表常量可达性、叙事与多语言零旧占位符以及 MOD Tier3 运行时多语言覆盖与热切换恢复能力。
 # 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 多语言契约、占位符命名与 MOD 扩展验证规范
 # ==============================================================================
@@ -122,18 +123,18 @@ static func test_error_catalog_and_bilingual_resolution() -> Dictionary:
 ## TC-I18N-02: en_US 与 zh_CN 词典键对等与旧式占位符清零断言
 static func test_i18n_key_parity_and_placeholder_hygiene() -> Dictionary:
 	var violations: Array[String] = []
-	var english_dict := _read_json_dict(I18N_EN_DISK_PATH)
-	var chinese_dict := _read_json_dict(I18N_ZH_DISK_PATH)
-	if english_dict.size() < 2500 or chinese_dict.size() < 2500:
-		violations.append("i18n dictionary size below expectation: en=%d zh=%d" % [english_dict.size(), chinese_dict.size()])
-	if english_dict.size() != chinese_dict.size():
-		violations.append("i18n dictionary count mismatch: en=%d zh=%d" % [english_dict.size(), chinese_dict.size()])
-	for entry_key in english_dict.keys():
-		if not chinese_dict.has(entry_key):
+	var english_mapping := _read_json_dict(I18N_EN_DISK_PATH)
+	var chinese_mapping := _read_json_dict(I18N_ZH_DISK_PATH)
+	if english_mapping.size() < 2500 or chinese_mapping.size() < 2500:
+		violations.append("i18n dictionary size below expectation: en=%d zh=%d" % [english_mapping.size(), chinese_mapping.size()])
+	if english_mapping.size() != chinese_mapping.size():
+		violations.append("i18n dictionary count mismatch: en=%d zh=%d" % [english_mapping.size(), chinese_mapping.size()])
+	for entry_key in english_mapping.keys():
+		if not chinese_mapping.has(entry_key):
 			violations.append("Key missing in zh_CN.json: %s" % str(entry_key))
 			break
-		var english_text := str(english_dict[entry_key])
-		var chinese_text := str(chinese_dict[entry_key])
+		var english_text := str(english_mapping[entry_key])
+		var chinese_text := str(chinese_mapping[entry_key])
 		if TemplateFormatter.has_legacy_percent_placeholders(english_text):
 			violations.append("Legacy placeholder in en_US.json key: %s" % str(entry_key))
 			break

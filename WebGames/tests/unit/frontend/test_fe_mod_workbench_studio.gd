@@ -2,7 +2,8 @@
 # 模块归属: 前端工作台系统集成测试 (Tests · Unit · Frontend · Mod Workbench Studio)
 # 文件路径: res://tests/unit/frontend/test_fe_mod_workbench_studio.gd
 # 架构定位: ModWorkbenchScreen 内嵌 GraphEdit DAG、伴侣步进黑匣子与清单编辑面板端到端测试
-# 依赖与触发: 上游: test_fe_runner.gd / TestRegistry | 下游: ModWorkbenchScreen, ModWorkbenchView, AgentPlaythroughSession
+# 依赖与触发: 上游: test_fe_runner.gd / TestRegistry | 下游: ModWorkbenchScreen, ModWorkbenchView,
+# AgentPlaythroughSession
 # 职责说明: test_fe_mod_workbench_studio 测试套件与断言验证
 # 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: test_fe_mod_workbench_studio 测试契约
 # ==============================================================================
@@ -58,9 +59,9 @@ static func _test_dag_graphedit_dto_roundtrip() -> Dictionary:
 	}
 	studio_view.load_dag_dto(sample_graph)
 	var dag_panel: ModWorkbenchDagPanel = studio_view.get_dag_panel()
-	var initial_counts_ok: bool = dag_panel != null and dag_panel.get_node_count() == 2 and dag_panel.get_connection_count() == 1
+	var initial_counts_passed: bool = dag_panel != null and dag_panel.get_node_count() == 2 and dag_panel.get_connection_count() == 1
 	var added_node: Dictionary = dag_panel.add_custom_node("N_BRANCH", 1, "ui.mw.dag.add_node") if dag_panel != null else {}
-	var link_ok: bool = dag_panel != null and dag_panel.link_nodes("N_BEGIN", "N_BRANCH")
+	var link_passed: bool = dag_panel != null and dag_panel.link_nodes("N_BEGIN", "N_BRANCH")
 	var exported_payload: Dictionary = studio_view.export_dag_dto()
 	var dto_roundtrip: NarrativeDAGGraphDTO = NarrativeDAGGraphDTO.from_dto(exported_payload)
 	var edits_marked: bool = studio_view.has_dag_edits()
@@ -69,8 +70,8 @@ static func _test_dag_graphedit_dto_roundtrip() -> Dictionary:
 	mounted_screen.on_screen_exit()
 	FeMountTestHelper.unmount_scene(mount_handle)
 	var orphan_delta: int = maxi(0, int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) - initial_orphans)
-	var roundtrip_ok: bool = not added_node.is_empty() and link_ok and edits_marked and dto_roundtrip.nodes.has("N_BRANCH")
-	return {"test": "TC-STUDIO-01: GraphEdit 画布加载与 NarrativeDAGGraphDTO 双向序列化", "passed": studio_ready and initial_counts_ok and roundtrip_ok and orphan_delta == 0}
+	var roundtrip_passed: bool = not added_node.is_empty() and link_passed and edits_marked and dto_roundtrip.nodes.has("N_BRANCH")
+	return {"test": "TC-STUDIO-01: GraphEdit 画布加载与 NarrativeDAGGraphDTO 双向序列化", "passed": studio_ready and initial_counts_passed and roundtrip_passed and orphan_delta == 0}
 
 
 static func _test_companion_panel_step_rollback_and_hot_reload() -> Dictionary:
@@ -109,9 +110,9 @@ static func _test_companion_panel_step_rollback_and_hot_reload() -> Dictionary:
 	CompanionObserverBus.reset_for_tests()
 	var orphan_delta: int = maxi(0, int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) - initial_orphans)
 
-	var step_ok: bool = str(step_snapshot.get("current_node_id", "")) == "NODE_STARTER_EXPLORE" and int(rollback_snapshot.get("step_index", -1)) == 0
-	var summary_ok: bool = bool(panel_state.get("has_session", false)) and str(panel_state.get("hot_reload_summary", "")).contains("rev=2")
-	return {"test": "TC-STUDIO-02: 伴侣步进控制、ObserverBus 回放与热重载状态刷新", "passed": step_ok and summary_ok and not bus_events.is_empty() and orphan_delta == 0}
+	var step_passed: bool = str(step_snapshot.get("current_node_id", "")) == "NODE_STARTER_EXPLORE" and int(rollback_snapshot.get("step_index", -1)) == 0
+	var summary_passed: bool = bool(panel_state.get("has_session", false)) and str(panel_state.get("hot_reload_summary", "")).contains("rev=2")
+	return {"test": "TC-STUDIO-02: 伴侣步进控制、ObserverBus 回放与热重载状态刷新", "passed": step_passed and summary_passed and not bus_events.is_empty() and orphan_delta == 0}
 
 
 static func _test_manifest_panel_metadata_signals_and_cleanup() -> Dictionary:
@@ -148,5 +149,5 @@ static func _test_manifest_panel_metadata_signals_and_cleanup() -> Dictionary:
 	FeMountTestHelper.unmount_scene(mount_handle)
 	var orphan_delta: int = maxi(0, int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) - initial_orphans)
 
-	var update_ok: bool = str(update_spec.get("pack_id", "")) == "creator_story_mod" and str(manifest_updates.get("version", "")) == "2.1.0" and int(manifest_updates.get("priority", 0)) == 180
-	return {"test": "TC-STUDIO-03: 清单元数据编辑器装载、官方包保护与零孤立节点卸载", "passed": official_focused and update_ok and orphan_delta == 0}
+	var update_passed: bool = str(update_spec.get("pack_id", "")) == "creator_story_mod" and str(manifest_updates.get("version", "")) == "2.1.0" and int(manifest_updates.get("priority", 0)) == 180
+	return {"test": "TC-STUDIO-03: 清单元数据编辑器装载、官方包保护与零孤立节点卸载", "passed": official_focused and update_passed and orphan_delta == 0}
