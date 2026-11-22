@@ -10,8 +10,6 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-CLI-001`: CLI exit status and parity contract guard
 
-use fractal_git::GitHookRunner;
-
 use std::fs;
 use std::path::Path;
 
@@ -80,35 +78,6 @@ fn commit_file_flag_amend_signoff_and_no_verify_workflows() {
     assert_eq!(run_taxis_ok(repo, &["rev-parse", "HEAD^"]), c1_oid);
     let tree_amended = run_taxis_ok(repo, &["ls-tree", "-r", "--name-only", "HEAD"]);
     assert!(tree_amended.contains("app/main.txt") && tree_amended.contains("app/amended.txt"));
-
-    // `--no-verify` bypasses blocking pre-commit & commit-msg hooks when shell is available
-    if GitHookRunner::has_working_shell() {
-        let hooks_dir = repo.join(".taxis/hooks");
-        fs::create_dir_all(&hooks_dir).expect("mkdir hooks");
-        let hook_script = "#!/bin/sh\nexit 1\n";
-        fs::write(hooks_dir.join("pre-commit"), hook_script).expect("write pre-commit");
-        fs::write(hooks_dir.join("commit-msg"), hook_script).expect("write commit-msg");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for name in ["pre-commit", "commit-msg"] {
-                let p = hooks_dir.join(name);
-                let mut perms = fs::metadata(&p).unwrap().permissions();
-                perms.set_mode(0o755);
-                fs::set_permissions(&p, perms).unwrap();
-            }
-        }
-
-        write_file(repo, "app/main.txt", "v3\n");
-        run_taxis_ok(repo, &["add", "app/main.txt"]);
-        let m3 = compliant_msg("feat(app): test no-verify hook bypass", "app/main.txt");
-        let blocked = run_taxis(repo, &["commit", "-m", &m3]);
-        assert!(
-            !blocked.status.success(),
-            "commit without --no-verify must fail when pre-commit/commit-msg block"
-        );
-        run_taxis_ok(repo, &["commit", "--no-verify", "-m", &m3]);
-    }
 }
 
 #[test]

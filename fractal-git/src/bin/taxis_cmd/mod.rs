@@ -56,7 +56,6 @@ pub mod gate_slice_retire_matchers;
 pub mod gate_slice_retirement;
 #[cfg(test)]
 mod gate_slice_tests;
-pub mod git_hooks;
 pub mod hash_object;
 pub mod index_plumbing;
 pub mod init;
@@ -77,6 +76,7 @@ pub mod operation;
 pub mod pack_plumbing;
 pub mod patch_parser;
 pub mod path_filter;
+pub mod pipeline_hooks;
 pub mod plumbing_tree;
 pub mod policy;
 pub mod project;

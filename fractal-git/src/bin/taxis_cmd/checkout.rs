@@ -202,13 +202,7 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
         effective_branch.as_deref(),
     );
 
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    super::git_hooks::run_post_hook(
-        &hook_runner,
-        "post-checkout",
-        &[previous_head, target_commit.to_hex(), "1".to_string()],
-    );
-
+    let _ = previous_head;
     let target_subject = view
         .object(&target_commit)
         .ok()

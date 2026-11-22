@@ -126,7 +126,6 @@ pub fn handle_commit(ctx: &CliContext) {
         target_ref.to_git_ref(),
         git_native_default
     );
-    let hook_runner = super::git_hooks::discover(&ctx.git_dir, &work_root);
     let source_ref = active_head
         .clone()
         .unwrap_or_else(|| target_ref.to_git_ref());
@@ -140,11 +139,8 @@ pub fn handle_commit(ctx: &CliContext) {
         );
     }
 
-    // Order matters: check an explicit `--bypass-message-guard` grant BEFORE running commit
-    // message validation so deliberate audited bypasses skip message rejection cleanly while
-    // still running the remaining pipeline checks and recording a durable telemetry audit ref.
-    let pre_bypass = resolve_bypass_grant(&ctx.args, git_native_default, &message);
-    let initial_witness = if pre_bypass.is_none() {
+    let bypass = resolve_bypass_grant(&ctx.args, git_native_default, &message);
+    let initial_witness = if bypass.is_none() {
         let initial = verify_commit_governance(&message, &policy, &staged_files, &work_root);
         fg_core::diag_debug!(
             "commit",
@@ -163,37 +159,23 @@ pub fn handle_commit(ctx: &CliContext) {
         actor: &actor,
         policy: &policy,
         staged_files: &staged_files,
-        commit_message: if pre_bypass.is_some() {
+        commit_message: if bypass.is_some() {
             None
         } else {
             Some(&message)
         },
     };
-    super::git_hooks::assert_pipeline_context_approved(&pipeline_ctx);
+    super::pipeline_hooks::assert_pipeline_context_approved(&pipeline_ctx);
 
-    // The witness must describe the message that is actually written, not only the one that entered
-    // the hook chain: `prepare-commit-msg` and `commit-msg` may rewrite the text, so a witness
-    // captured before them attests to something the repository never stored. The post-hook result
-    // is therefore the witness that accompanies the commit. With `--no-verify`, pre-commit and
-    // commit-msg hooks are skipped while prepare-commit-msg still runs.
-    let final_message = if flags.no_verify {
-        super::git_hooks::run_prepare_chain(&hook_runner, &ctx.git_dir, &message, "message")
-    } else {
-        super::git_hooks::run_commit_chain(&hook_runner, &ctx.git_dir, &message)
-    };
-    let bypass = resolve_bypass_grant(&ctx.args, git_native_default, &final_message);
+    let final_message = message;
     let witness = match &bypass {
-        // A recorded bypass skips message validation because that is what the flag promises, and
-        // records an audit entry instead. Refusing the commit here while still accepting the flag
-        // would leave a governance surface that is visible but inert.
         Some(grant) => {
             record_bypass_audit(grant, &policy, &final_message);
             unvalidated_witness(&final_message, &policy)
         }
-        None if final_message == message => initial_witness.unwrap_or_else(|| {
+        None => initial_witness.unwrap_or_else(|| {
             verify_commit_governance(&final_message, &policy, &staged_files, &work_root)
         }),
-        None => verify_commit_governance(&final_message, &policy, &staged_files, &work_root),
     };
     fg_core::diag_debug!(
         "commit",
@@ -254,14 +236,6 @@ pub fn handle_commit(ctx: &CliContext) {
         advance_head_after_commit(&ctx.git_dir, &target_ref, &materialized.commit_oid);
     }
 
-    super::git_hooks::run_post_hook(&hook_runner, "post-commit", &[]);
-    if let Some(ref state) = amend_state {
-        super::git_hooks::run_post_rewrite(
-            &hook_runner,
-            "amend",
-            &[(state.amended_oid.to_hex(), materialized.commit_oid.to_hex())],
-        );
-    }
     record_commit_in_operation_graph(ctx, &materialized.commit_oid, &target_ref, &actor, &witness);
     record_block_provenance(ctx, &materialized, &staged_files, agent_id, cell_id);
     touch_affected_project_ids(&ctx.git_dir, &affected_projects);
@@ -738,7 +712,6 @@ fn materialize_staged_files(
     let target_ref_name = target_ref.to_git_ref();
     let odb = LooseOdb::new(&ctx.git_dir);
     let ref_store = DiskRefStore::new(&ctx.git_dir);
-    let hook_runner = super::git_hooks::discover(&ctx.git_dir, &work_root);
     if target_ref_name.starts_with("refs/fractal/cell/")
         && ref_store.get_ref(&target_ref_name).ok().flatten().is_none()
     {
@@ -750,7 +723,6 @@ fn materialize_staged_files(
             }
         }
     }
-    let previous_head = ref_store.get_ref("HEAD").ok().flatten();
     let merge_heads = read_merge_heads(&ctx.git_dir);
     let declared_files = find_all_arg_values(&ctx.args, &["--add"]);
     let index_file = ctx.git_dir.join("index");
@@ -794,65 +766,18 @@ fn materialize_staged_files(
     };
 
     if amend_state.is_some_and(|state| state.detached_head) {
-        let head_rows = [super::git_hooks::ReferenceUpdate {
-            previous: previous_head,
-            next: materialized.commit_oid.to_hex(),
-            name: "HEAD".to_string(),
-        }];
-        if !super::git_hooks::run_reference_transaction(&hook_runner, "preparing", &head_rows)
-            || !super::git_hooks::run_reference_transaction(&hook_runner, "prepared", &head_rows)
-        {
-            let _ =
-                super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &head_rows);
-            reject(
-                CliTag::ERROR,
-                "reference-transaction hook rejected the commit reference update",
-            );
-        }
         if let Err(update_err) = ref_store.update_head_detached(&materialized.commit_oid) {
-            let _ =
-                super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &head_rows);
             fail_io("advance detached HEAD", update_err);
         }
-        let _ = super::git_hooks::run_reference_transaction(&hook_runner, "committed", &head_rows);
         clear_merge_state(&ctx.git_dir, !merge_heads.is_empty());
         return materialized;
     }
 
-    let branch_update = super::git_hooks::ReferenceUpdate {
-        previous: materialized.parent_oid,
-        next: materialized.commit_oid.to_hex(),
-        name: target_ref_name.clone(),
-    };
-    let mut head_update: Vec<super::git_hooks::ReferenceUpdate> = Vec::new();
-    if active_head == Some(target_ref_name.as_str()) {
-        head_update.push(super::git_hooks::ReferenceUpdate {
-            previous: previous_head,
-            next: materialized.commit_oid.to_hex(),
-            name: "HEAD".to_string(),
-        });
-    }
-    if !super::git_hooks::run_reference_transaction(&hook_runner, "preparing", &head_update) {
-        let _ = super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &head_update);
-        reject(
-            CliTag::ERROR,
-            "reference-transaction hook rejected the commit reference update",
-        );
-    }
-    let branch_rows = std::slice::from_ref(&branch_update);
-    if !super::git_hooks::run_reference_transaction(&hook_runner, "prepared", branch_rows) {
-        let _ = super::git_hooks::run_reference_transaction(&hook_runner, "aborted", branch_rows);
-        reject(
-            CliTag::ERROR,
-            "reference-transaction hook rejected the commit reference update",
-        );
-    }
     if let Err(update_err) = ref_store.update_ref(
         &target_ref_name,
         &materialized.commit_oid,
         materialized.parent_oid.as_ref(),
     ) {
-        let _ = super::git_hooks::run_reference_transaction(&hook_runner, "aborted", branch_rows);
         fail_io("advance commit reference", update_err);
     }
     if find_arg_value(&ctx.args, &["--target"]).is_none() {
@@ -866,7 +791,6 @@ fn materialize_staged_files(
             }
         }
     }
-    let _ = super::git_hooks::run_reference_transaction(&hook_runner, "committed", branch_rows);
     clear_merge_state(&ctx.git_dir, !merge_heads.is_empty());
     materialized
 }

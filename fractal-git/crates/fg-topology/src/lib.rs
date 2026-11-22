@@ -70,3 +70,21 @@ pub use telemetry::{
 };
 pub use verifier::TopologyVerifier;
 pub use worktree::{FractalWorktree, PathJail, ScopeProjection};
+
+/// Reads one configuration value from a native TAXC container's `CONF` section, if present.
+#[must_use]
+pub fn read_native_conf_value(
+    repo_dir: &std::path::Path,
+    section: &str,
+    subsection: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let container = fg_native::container_path(repo_dir);
+    if !container.is_file() {
+        return None;
+    }
+    fg_native::RepoDocument::load_conf_section(&container)
+        .ok()?
+        .get(section, subsection, name)
+        .map(str::to_owned)
+}

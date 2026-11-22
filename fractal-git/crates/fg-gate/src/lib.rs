@@ -18,7 +18,6 @@ pub mod commit_guard;
 pub mod conflict_guard;
 pub mod credit;
 pub mod diff_bounds;
-pub mod git_hook;
 pub mod hook;
 pub mod policy_floor;
 pub mod pre_receive;
@@ -26,8 +25,8 @@ pub mod quota_governor;
 pub mod verifier;
 
 pub use authority::{
-    resolve_authority_secret, AuthorityClaims, AuthoritySecret, AUTHORITY_REMEDIATION,
-    AUTHORITY_SECRET_ENV,
+    read_core_authority_secret, resolve_authority_secret, AuthorityClaims, AuthoritySecret,
+    AUTHORITY_REMEDIATION, AUTHORITY_SECRET_ENV,
 };
 pub use auto_audit_hook::AutoAuditHook;
 pub use branch_guard::{
@@ -39,10 +38,6 @@ pub use conflict_guard::ConflictGuard;
 pub use credit::{AgentCreditController, AgentCreditScore, QuarantineRequestParams};
 pub use diff_bounds::{
     CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, SingleFile5dBounds,
-};
-pub use git_hook::{
-    hook_argument_path, read_core_authority_secret, GitHookOutcome, GitHookRunner, GitHookStatus,
-    HookConfig,
 };
 pub use hook::{
     CommitGovernanceHook, DiffBoundsGovernanceHook, ElevationPromotionGateHook, FractalHook,

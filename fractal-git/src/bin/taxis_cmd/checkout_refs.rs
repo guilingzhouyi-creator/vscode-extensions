@@ -87,68 +87,18 @@ fn write_references(
     None
 }
 
-/// Updates HEAD and branch references on disk under `reference-transaction` hooks.
+/// Updates HEAD and branch references atomically.
 pub(super) fn write_references_with_hooks(
     git_dir: &Path,
-    work_root: &Path,
+    _work_root: &Path,
     target_commit: Oid,
     branch_name: Option<&str>,
 ) {
     let ref_store = DiskRefStore::new(git_dir);
     record_prev_head(git_dir, &ref_store, branch_name, Some(target_commit));
-    let hook_runner = super::git_hooks::discover(git_dir, work_root);
-    let previous_head = ref_store.get_ref("HEAD").ok().flatten();
-    let branch_update = branch_name.map(|branch| {
-        let reference = if branch.starts_with("refs/") {
-            branch.to_string()
-        } else {
-            format!("refs/heads/{branch}")
-        };
-        let previous = ref_store.get_ref(&reference).ok().flatten();
-        super::git_hooks::ReferenceUpdate {
-            previous,
-            next: target_commit.to_hex(),
-            name: reference,
-        }
-    });
-    let head_next = branch_update
-        .as_ref()
-        .map(|update| format!("ref: {}", update.name))
-        .unwrap_or_else(|| target_commit.to_hex());
-    let head_update = [super::git_hooks::ReferenceUpdate {
-        previous: previous_head,
-        next: head_next,
-        name: "HEAD".to_string(),
-    }];
-    let prepared_updates = branch_update
-        .clone()
-        .map(|update| vec![update])
-        .unwrap_or_else(|| head_update.to_vec());
-
-    if !super::git_hooks::run_reference_transaction(&hook_runner, "preparing", &head_update) {
-        let _ = super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &head_update);
-        reject(
-            CliTag::ERROR,
-            "reference-transaction hook rejected the reference update",
-        );
-    }
-    if !super::git_hooks::run_reference_transaction(&hook_runner, "prepared", &prepared_updates) {
-        let _ =
-            super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &prepared_updates);
-        reject(
-            CliTag::ERROR,
-            "reference-transaction hook rejected the reference update",
-        );
-    }
-
-    let write_error = write_references(&ref_store, target_commit, branch_name);
-    if let Some(detail) = write_error {
-        let _ =
-            super::git_hooks::run_reference_transaction(&hook_runner, "aborted", &prepared_updates);
+    if let Some(detail) = write_references(&ref_store, target_commit, branch_name) {
         reject(CliTag::ERROR, detail);
     }
-    let _ =
-        super::git_hooks::run_reference_transaction(&hook_runner, "committed", &prepared_updates);
 }
 
 fn apply_container_refs(

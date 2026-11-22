@@ -23,9 +23,6 @@ mod test_config_parity;
 #[path = "rust/test_git_differential.rs"]
 mod test_git_differential;
 
-#[path = "rust/test_git_hooks.rs"]
-mod test_git_hooks;
-
 #[path = "rust/test_edge_porcelain.rs"]
 mod test_edge_porcelain;
 

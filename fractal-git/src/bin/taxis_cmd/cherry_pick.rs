@@ -363,9 +363,7 @@ fn create_transplant_commit(
         (orig_author, target_record.message.clone())
     };
 
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    let commit_message =
-        super::git_hooks::run_prepare_chain(&hook_runner, view.git_dir(), &raw_message, "message");
+    let commit_message = raw_message;
 
     // Cherry-pick copies a message that already satisfied a gate, so it faces the light contract;
     // revert synthesizes a notice, which faces the marker check only. Re-validating inherited text
@@ -410,6 +408,5 @@ fn create_transplant_commit(
     let odb = LooseOdb::new(view.git_dir());
     let new_commit_oid = persist_commit_object(&new_commit, &odb)
         .unwrap_or_else(|err| fail_io("persist transplant commit", err));
-    super::git_hooks::run_post_hook(&hook_runner, "post-commit", &[]);
     (new_commit_oid, first_line)
 }

@@ -151,9 +151,6 @@ pub use fg_gate::credit::{
     AgentCreditController, AgentCreditScore, QuarantineRecord, QuarantineRequestParams,
     QuarantineStatus,
 };
-pub use fg_gate::git_hook::{
-    hook_argument_path, GitHookOutcome, GitHookRunner, GitHookStatus, HookConfig,
-};
 pub use fg_gate::hook::{
     CommitGovernanceHook, ElevationPromotionGateHook, FractalHook, HookContext, HookPipeline,
     HookTier, HookVerdict, HygieneConflictHook,

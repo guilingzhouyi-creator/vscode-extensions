@@ -19,20 +19,60 @@ pub use fg_core::models::authority::{
     AUTHORITY_SECRET_ENV,
 };
 
-use crate::git_hook::read_core_authority_secret;
-
 /// Environment variable carrying a signed human authority token (`taxis1.<subject>...`).
 pub const AUTHORITY_TOKEN_ENV: &str = "TAXIS_AUTHORITY_TOKEN";
 
-/// Resolves the authority secret for a repository's git directory.
+/// Reads `core.authoritysecret` from the native TAXC `CONF` section first, falling back to an
+/// INI config file when no container is present.
+pub fn read_core_authority_secret(repo_dir: &Path) -> Option<String> {
+    if let Some(value) = fg_topology::read_native_conf_value(repo_dir, "core", None, "authoritysecret")
+    {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    read_legacy_ini_authority_secret(&repo_dir.join("config"))
+}
+
+fn read_legacy_ini_authority_secret(config_path: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(config_path).ok()?;
+    let mut in_core = false;
+    let mut found: Option<String> = None;
+    for raw_line in contents.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some(section) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_core = section.trim().eq_ignore_ascii_case("core");
+            continue;
+        }
+        if !in_core {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("authoritysecret") {
+            let cleaned = value.trim().trim_matches('"').trim();
+            if !cleaned.is_empty() {
+                found = Some(cleaned.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// Resolves the authority secret for a repository directory.
 ///
-/// Precedence: `core.authoritysecret` from `<git-dir>/config` is authoritative
+/// Precedence: `core.authoritysecret` from `repo.txc` `CONF` (or fallback config) is authoritative
 /// when configured; `TAXIS_AUTHORITY_SECRET` is accepted when it matches the
 /// pinned config secret in constant time or when no config secret is pinned.
 /// Absence or mismatch is a hard error.
 pub fn resolve_authority_secret(git_dir: &Path) -> FractalResult<AuthoritySecret> {
     let env_value = std::env::var(AUTHORITY_SECRET_ENV).ok();
-    let config_value = read_core_authority_secret(&git_dir.join("config"));
+    let config_value = read_core_authority_secret(git_dir);
     AuthoritySecret::from_env_or_config(env_value.as_deref(), config_value.as_deref())
 }
 

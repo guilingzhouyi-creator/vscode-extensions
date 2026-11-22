@@ -321,14 +321,13 @@ pub(crate) fn conclude_rebase(
 ) -> bool {
     match outcome {
         ReplayOutcome::Completed => {
+            let _ = rewritten_pairs;
             project_worktree(
                 view,
                 context.from_commit,
                 state.current_tip,
                 context.branch.as_deref(),
             );
-            let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-            super::git_hooks::run_post_rewrite(&hook_runner, "rebase", rewritten_pairs);
             record_rebase_op(
                 view,
                 state.current_tip,

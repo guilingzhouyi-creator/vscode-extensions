@@ -766,7 +766,7 @@ fn commit_ingested_odb_tree(
         }
         _ => target_ref.to_git_ref(),
     };
-    super::git_hooks::assert_pipeline_approved(
+    super::pipeline_hooks::assert_pipeline_approved(
         &target_ref_name,
         &target_ref_name,
         &actor,
@@ -774,20 +774,6 @@ fn commit_ingested_odb_tree(
         &touched_files,
         &initial_msg,
     );
-
-    let hook_runner = super::git_hooks::discover(git_dir, view.work_root());
-    let final_msg = super::git_hooks::run_commit_chain(&hook_runner, git_dir, &initial_msg);
-    if let Err(gov_err) =
-        CommitMessageGuard::parse_and_verify(&final_msg, &policy, Some(&touched_files))
-    {
-        reject(
-            CliTag::COMMIT_GOVERNANCE_FAIL,
-            format!(
-                "Commit message rejected after hook rewriting by Taxis policy '{}': {gov_err}",
-                policy.name
-            ),
-        );
-    }
 
     let parent_oid = ref_store.get_ref(&target_ref_name).ok().flatten();
     let parent_oids = parent_oid.map(|p| vec![p]).unwrap_or_default();
@@ -802,25 +788,17 @@ fn commit_ingested_odb_tree(
         parent_oids,
         sig.clone(),
         sig,
-        final_msg,
+        initial_msg,
         None,
     );
     let commit_oid = persist_commit_object(&commit, loose_odb)
         .unwrap_or_else(|e| reject(CliTag::ERROR, format!("write commit to ODB: {e}")));
 
-    let branch_update = super::git_hooks::ReferenceUpdate {
-        previous: parent_oid,
-        next: commit_oid.to_hex(),
-        name: target_ref_name.clone(),
-    };
-    if let Err(err_msg) =
-        super::git_hooks::execute_reference_transaction(&hook_runner, &[branch_update], || {
-            ref_store
-                .update_ref(&target_ref_name, &commit_oid, parent_oid.as_ref())
-                .map_err(|e| format!("advance ref '{target_ref_name}': {e}"))
-        })
-    {
-        reject(CliTag::ERROR, err_msg);
+    if let Err(err) = ref_store.update_ref(&target_ref_name, &commit_oid, parent_oid.as_ref()) {
+        reject(
+            CliTag::ERROR,
+            format!("advance ref '{target_ref_name}': {err}"),
+        );
     }
 
     report_odb_ingestion(

@@ -495,9 +495,6 @@ pub fn handle_rebase(ctx: &CliContext) {
     }
 
     // Case 2: Fast-forward (ours is an ancestor of upstream)
-    let hook_runner = super::git_hooks::discover(view.git_dir(), view.work_root());
-    super::git_hooks::run_pre_rebase(&hook_runner, &upstream_arg, effective_branch.as_deref());
-
     if merge_base == ours_commit {
         execute_fast_forward_rebase(
             &view,

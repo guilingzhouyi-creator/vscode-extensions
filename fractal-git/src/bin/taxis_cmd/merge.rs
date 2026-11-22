@@ -699,9 +699,6 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             );
         }
     }
-    let hook_runner = super::git_hooks::discover(m_ctx.view.git_dir(), m_ctx.view.work_root());
-    let final_msg =
-        super::git_hooks::run_merge_chain(&hook_runner, m_ctx.view.git_dir(), commit_msg);
     let timestamp_sec = chrono::Utc::now().timestamp();
     let author = GitSignature::new("Taxis Operator", "operator@taxis.internal", timestamp_sec);
 
@@ -710,7 +707,7 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
         vec![m_ctx.ours_commit, m_ctx.theirs_commit],
         author.clone(),
         author,
-        &final_msg,
+        commit_msg,
         None,
     );
 
@@ -735,7 +732,6 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
         commit_oid,
         m_ctx.branch_name,
     );
-    super::git_hooks::run_post_hook(&hook_runner, "post-merge", &["0".to_string()]);
 
     record_merge_operation(
         m_ctx.view,
