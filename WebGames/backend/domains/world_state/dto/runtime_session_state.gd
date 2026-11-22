@@ -54,6 +54,8 @@ var quest_tracker: Variant = null
 var world_instance: Variant = null
 var character_profile: Variant = null
 var prologue_context: Variant = null
+var wearable_inventory: WearableInventoryAggregate = null
+var physiology_sheet: CharacterPhysiologySheet = null
 var extra_providers: Dictionary = {}
 var registered_provider_keys: Array[String] = []
 var world_active: bool = false
@@ -64,6 +66,7 @@ var is_paused: bool = false
 var hud_dirty: bool = false
 var world_dirty: bool = false
 var last_hud_sync_ms: int = 0
+var last_agent_action_ms: int = 0
 
 ## 重置当前世界实例与运行时 HUD 关联字段
 func reset_world_fields() -> void:
@@ -107,6 +110,8 @@ func reset_world_fields() -> void:
 	world_instance = null
 	character_profile = null
 	prologue_context = null
+	wearable_inventory = null
+	physiology_sheet = null
 	extra_providers.clear()
 	registered_provider_keys.clear()
 	world_active = false
@@ -117,6 +122,7 @@ func reset_world_fields() -> void:
 	hud_dirty = false
 	world_dirty = false
 	last_hud_sync_ms = 0
+	last_agent_action_ms = 0
 
 ## 重置账号会话与当前世界运行时状态
 func reset_all() -> void:
@@ -141,10 +147,17 @@ func to_save_snapshot() -> Dictionary:
 		"level": level,
 		"hp_current": hp_current,
 		"hp_max": hp_max,
+		"mp_current": mp_current,
+		"mp_max": mp_max,
 		"ap_current": ap_current,
 		"ap_max": ap_max,
 		"wallet_gold": wallet_gold,
 		"wallet_mana_monocrystals": wallet_mana_monocrystals,
+		"unallocated_potential_points": unallocated_potential_points,
+		"title_rank_key": title_rank_key,
+		"unread_mail_count": unread_mail_count,
+		"gacha_pity_counter": gacha_pity_counter,
+		"guild_faction_id": guild_faction_id,
 		"attribute_values": attribute_values.duplicate(),
 		"attribute_levels": attribute_levels.duplicate(),
 		"calendar": {
@@ -175,10 +188,17 @@ func apply_save_snapshot(snapshot: Dictionary) -> void:
 	level = maxi(1, int(snapshot.get("level", level)))
 	hp_max = maxf(1.0, float(snapshot.get("hp_max", hp_max)))
 	hp_current = clampf(float(snapshot.get("hp_current", hp_current)), 0.0, hp_max)
+	mp_max = maxf(1.0, float(snapshot.get("mp_max", mp_max)))
+	mp_current = clampf(float(snapshot.get("mp_current", mp_current)), 0.0, mp_max)
 	ap_max = maxf(1.0, float(snapshot.get("ap_max", ap_max)))
 	ap_current = clampf(float(snapshot.get("ap_current", ap_current)), 0.0, ap_max)
 	wallet_gold = maxi(0, int(snapshot.get("wallet_gold", wallet_gold)))
 	wallet_mana_monocrystals = maxi(0, int(snapshot.get("wallet_mana_monocrystals", wallet_mana_monocrystals)))
+	unallocated_potential_points = maxi(0, int(snapshot.get("unallocated_potential_points", unallocated_potential_points)))
+	title_rank_key = String(snapshot.get("title_rank_key", title_rank_key))
+	unread_mail_count = maxi(0, int(snapshot.get("unread_mail_count", unread_mail_count)))
+	gacha_pity_counter = maxi(0, int(snapshot.get("gacha_pity_counter", gacha_pity_counter)))
+	guild_faction_id = String(snapshot.get("guild_faction_id", guild_faction_id))
 	var saved_attrs: Variant = snapshot.get("attribute_values", null)
 	if saved_attrs is Dictionary:
 		attribute_values = (saved_attrs as Dictionary).duplicate(true)

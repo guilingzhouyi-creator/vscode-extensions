@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/agent_telemetry_pool_registry.gd
 # 架构定位: Domain Service / Object Pool Orchestration & Bridge
-# 依赖与触发: 上游: AgentHudSliceSolver, HomeActionSpaceSolver | 下游: Agent DTOs, 注入式池后端端口 | 配置: config/infrastructure/object_pool.json
+# 依赖与触发: 上游: AgentHudSliceSolver, HomeActionSpaceSolver | 下游: Agent DTOs, 注入式池后端端口 | 配置:
+# config/infrastructure/object_pool.json
 # 职责说明: 面向 Agent 遥测高频推演的深度对象池化注册与借还门面。
 #           通过依赖倒置端口接入基础设施池管理器，并提供领域内有界 LIFO 安全回退栈，集中守恒借还且阻断跨层倒置依赖。
 # 退出语义与设计依据: 高承压对象池与数据导向无头处理器架构规范 (Inv-DEEP-POOL-CONSERVATION-1, ADV-PRF-002)

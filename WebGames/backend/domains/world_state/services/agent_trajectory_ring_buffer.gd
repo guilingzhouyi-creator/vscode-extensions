@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/agent_trajectory_ring_buffer.gd
 # 架构定位: Domain Service / Trajectory Ring Buffer & Memory State
-# 依赖与触发: 上游: AgentHudSliceBridge | 下游: AgentHudTelemetryPacketDTO, HudCausalDeltaDTO | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentHudSliceBridge | 下游: AgentHudTelemetryPacketDTO, HudCausalDeltaDTO | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 面向 Agent 的定长环形缓冲轨迹器。
 #           提供 O(1) 滚动覆盖覆写、多步时序轨迹窗口查询与累积因果差分跨步聚合，彻底杜绝 pop_front() 内存搬移抖动。
 # 退出语义与设计依据: 定长环形缓冲与时序反思记忆规范 (Inv-RING-BUFFER-BOUNDED-2, Inv-TRAJECTORY-WINDOW-WINDOW-3)

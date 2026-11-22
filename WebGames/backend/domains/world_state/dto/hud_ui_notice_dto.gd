@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/dto/hud_ui_notice_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: AuthoritativeHudSyncService, AgentHudSliceSolver | 下游: AgentHudTelemetryPacketDTO | 配置: config/domains/world_state.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: AuthoritativeHudSyncService, AgentHudSliceSolver | 下游: AgentHudTelemetryPacketDTO |
+# 配置: config/domains/world_state.json | 信号: EventBus 领域广播
 # 职责说明: 去表现化结构化 UI 消息与通知契约，剥离富文本和像素坐标，仅保留客观纯语义与绑定交互指令。
 # 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-UI-FEED-STRUCTURAL-PURITY-9)
 # ==============================================================================

@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群)
 # 文件路径: res://backend/domains/world_state/services/esc_menu_backend_service.gd
 # 架构定位: Domain Service / Facade Orchestrator
-# 依赖与触发: 上游: UnifiedProtocolDispatcher | 下游: SaveReadinessGuard, SaveDataAccessLayer, WorldGatewayFSM, GameLifecycleService
+# 依赖与触发: 上游: UnifiedProtocolDispatcher | 下游: SaveReadinessGuard, SaveDataAccessLayer,
+# WorldGatewayFSM, GameLifecycleService
 # 职责说明: 集中处理 ESC 菜单各类操作（状态检测、安全存档、退回世界网关重置清理、退出桌面）
 # 退出语义与设计依据: 业务服务类；设计依据: 卡拉尔事务级网关重置清理与停机安全契约 (Inv-TRANSACTIONAL-GATEWAY-SCRUB-2)
 # ==============================================================================
@@ -139,11 +140,12 @@ static func _handle_esc_save_game(request: ClientRequestEnvelopeDTO, gateway: Wo
 			"saved_at": int(Time.get_unix_time_from_system())
 		}
 
-	# 3. 执行存盘并在成功后清除世界脏标记
+	# 3. 执行存盘并在成功后清除世界脏标记、同步账号槽位封面元数据
 	var save_outcome := SaveDataAccessLayer.save_game(slot_id, save_payload)
 	var is_save_success := bool(save_outcome.get("success", false))
 	if is_save_success:
 		WorldSessionRuntimeService.clear_world_dirty()
+		_sync_account_slot_cover_after_save(request.account_id, gateway, slot_id, save_outcome)
 		return UnifiedProtocolFactory.create_ok_with_key(
 			request.request_id, save_outcome, "protocol.esc.save_ok"
 		)
@@ -192,6 +194,7 @@ static func _run_pre_exit_autosave(request: ClientRequestEnvelopeDTO, gateway: W
 			"should_skip_unbound": false, "save_outcome": save_outcome
 		}
 	WorldSessionRuntimeService.clear_world_dirty()
+	_sync_account_slot_cover_after_save(request.account_id, gateway, slot_id, save_outcome)
 	return {"error_response": null, "should_skip_unbound": false, "save_outcome": save_outcome}
 
 ## 处理退出世界返回网关菜单请求：就绪度校验、退前自动存盘与会话清理
@@ -243,17 +246,37 @@ static func _handle_esc_exit_to_gateway(request: ClientRequestEnvelopeDTO, gatew
 		request.request_id, scrub_error_code, {}, scrub_outcome, String(scrub_outcome.get("message", ""))
 	)
 
-## 处理 ESC 菜单退出桌面请求：构建停机请求并执行优雅停机链路
+## 处理 ESC 菜单退出桌面请求：就绪度与路径守卫、构建停机请求并执行优雅停机链路
 static func _handle_esc_quit_game(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM) -> UnifiedResponseEnvelopeDTO:
+	var is_force_quit := bool(request.payload.get("force_quit", false))
+	var should_save_before_quit := bool(request.payload.get("save_before_quit", true))
+	var slot_id := _resolve_effective_slot_id(request, gateway)
+	if not is_force_quit and should_save_before_quit:
+		var runtime_state := WorldSessionRuntimeService.get_esc_menu_state()
+		var readiness := _evaluate_request_readiness(request, runtime_state)
+		if not bool(readiness.get("is_ready", false)):
+			return UnifiedProtocolFactory.create_error_from_code(
+				request.request_id,
+				str(readiness.get("error_code", BackendErrorCodes.ERR_SAVE_GUARD_BLOCKED)),
+				{}, readiness
+			)
+		if not slot_id.is_empty():
+			var unsafe_response := _validate_save_path_safety(request, gateway, slot_id, false)
+			if unsafe_response != null:
+				return unsafe_response
+
+	var pre_shutdown_snapshot: AuthoritativeHudSnapshotDTO = WorldSessionRuntimeService.pull_authoritative_hud_snapshot() if WorldSessionRuntimeService.has_active_world() else null
 	var shutdown_request := GameLifecycleService.build_shutdown_request(
 		request,
 		GameLifecycleModel.ExitReason.USER_DESKTOP_QUIT,
-		_resolve_effective_slot_id(request, gateway)
+		slot_id
 	)
 
 	var shutdown_response := GameLifecycleService.execute_graceful_shutdown(shutdown_request)
 	var is_shutdown_success: bool = bool(shutdown_response != null and shutdown_response.success)
 	if is_shutdown_success:
+		if shutdown_response.is_save_completed and not slot_id.is_empty():
+			_sync_account_slot_cover_after_save(request.account_id, gateway, slot_id, {}, pre_shutdown_snapshot)
 		HumanControlLeaseManager.release_lease()
 	var shutdown_payload: Dictionary = (shutdown_response.to_dto() as Dictionary) if shutdown_response != null else {}
 	if is_shutdown_success:
@@ -264,6 +287,64 @@ static func _handle_esc_quit_game(request: ClientRequestEnvelopeDTO, gateway: Wo
 	return UnifiedProtocolFactory.create_error_from_code(
 		request.request_id, error_code, {}, shutdown_payload
 	)
+
+## 存盘成功后同步更新账号仓储中对应槽位的封面时间、位置、货币与等级元数据
+static func _sync_account_slot_cover_after_save(
+	request_account_id: String,
+	gateway: WorldGatewayFSM,
+	slot_id: String,
+	save_outcome: Dictionary,
+	pre_captured_snapshot: AuthoritativeHudSnapshotDTO = null
+) -> void:
+	if slot_id.is_empty():
+		return
+	var effective_account_id := request_account_id
+	if effective_account_id.is_empty() and gateway != null and gateway.context != null:
+		effective_account_id = gateway.context.account_id
+	if effective_account_id.is_empty():
+		effective_account_id = WorldSessionRuntimeService.get_active_account_id()
+	if effective_account_id.is_empty():
+		return
+	var repository := AccountRepository.get_instance()
+	if repository == null:
+		return
+	if not repository.is_loaded():
+		repository.load_all()
+	var account := repository.find_by_id(effective_account_id)
+	if account == null or not account.save_slot_summaries.has(slot_id):
+		return
+	var slot_summary: SaveSlotDTO = account.save_slot_summaries[slot_id]
+	if slot_summary == null:
+		return
+	var live_snapshot: AuthoritativeHudSnapshotDTO = pre_captured_snapshot
+	if live_snapshot == null and WorldSessionRuntimeService.has_active_world():
+		live_snapshot = WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
+	slot_summary.last_saved_time_utc = int(Time.get_unix_time_from_system())
+	var saved_hash := str(save_outcome.get("sha256", ""))
+	if not saved_hash.is_empty():
+		slot_summary.save_file_sha256 = saved_hash
+	if live_snapshot != null:
+		_apply_live_hud_to_slot_cover(slot_summary, live_snapshot)
+	repository.save_account(account)
+
+## 将实时 HUD 快照关键指标回填到账号槽位封面 DTO 与角色本体档案
+static func _apply_live_hud_to_slot_cover(slot_summary: SaveSlotDTO, live_snapshot: AuthoritativeHudSnapshotDTO) -> void:
+	if not live_snapshot.character_name.is_empty():
+		slot_summary.character_name = live_snapshot.character_name
+	if not live_snapshot.current_location_id.is_empty():
+		slot_summary.current_location_name = live_snapshot.current_location_id
+	var profile: CharacterProfile = slot_summary.character_profile
+	if profile == null:
+		return
+	profile.personal_resources["gold"] = live_snapshot.wallet_gold
+	var wallet_entry: Variant = profile.personal_resources.get("wallet", null)
+	if wallet_entry is Dictionary:
+		var wallet_balances: Dictionary = wallet_entry as Dictionary
+		wallet_balances["gold"] = live_snapshot.wallet_gold
+		wallet_balances["mana_monocrystals"] = live_snapshot.wallet_mana_monocrystals
+	profile.growth_state["level"] = live_snapshot.level
+	if not live_snapshot.attribute_levels.is_empty():
+		profile.attributes = live_snapshot.attribute_levels.duplicate()
 
 ## 切换游戏暂停或恢复运行状态
 static func _handle_esc_pause_resume(request: ClientRequestEnvelopeDTO, is_paused: bool) -> UnifiedResponseEnvelopeDTO:

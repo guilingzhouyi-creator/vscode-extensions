@@ -2,8 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/services/gameplay_domain_protocol_handler.gd
 # 架构定位: Domain Protocol Action Handler / Core Gameplay Domains
-# 依赖与触发: 上游: UnifiedProtocolDispatcher | 下游: WorldSessionRuntimeService, WorldBossAggregate, GachaProbabilitySolver, EquipmentEnhancementSolver, MapAndEcologySolver
-# 职责说明: 承接 combat/economy/gacha/quest/crafting/grimoire/monster_ecology/world_navigation 统一协议动作并同步运行时会话状态。
+# 依赖与触发: 上游: UnifiedProtocolDispatcher | 下游: WorldSessionRuntimeService, WorldBossAggregate,
+# GachaProbabilitySolver, EquipmentEnhancementSolver, MapAndEcologySolver
+# 职责说明: 承接 combat/economy/gacha/quest/crafting/grimoire/monster_ecology/world_navigation
+# 统一协议动作并同步运行时会话状态。
 # 退出语义与设计依据: 统一协议全域路由与权威会话状态同步契约 (Inv-FE-BE-CONTRACT-1)
 # ==============================================================================
 
@@ -22,7 +24,9 @@ const DEFAULT_BOSS_STAGE_HEALTH: float = 10000.0
 
 static var _boss_encounters: Dictionary = {}
 static var _quest_records: Dictionary = {}
+static var _faction_reputations: Dictionary = {}
 static var _authored_books: Array = []
+static var _gacha_pity_counter: int = 0
 static var _combat_config_version: int = -1
 static var _cached_default_hp: float = DEFAULT_HEALTH_MAX
 static var _cached_default_ap_cost: float = DEFAULT_ACTION_COST
@@ -163,7 +167,7 @@ static func _handle_economy(request_id: String, action_type: String, payload_map
 		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"wallet_gold": maxi(0, current_gold + delta_gold)}, "protocol.gameplay.currency_exchange_ok")
 	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
 
-## 处理抽卡祈愿扣费与五星概率计算动作
+## 处理抽卡祈愿扣费、真实保底累积推进与五星概率判定动作
 static func _handle_gacha(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
 	_sync_gameplay_config_cache()
 	if action_type == "PULL_GACHA":
@@ -175,23 +179,60 @@ static func _handle_gacha(request_id: String, action_type: String, payload_map: 
 			return UnifiedProtocolFactory.create_error_from_code(request_id, BackendErrorCodes.ERR_INSUFFICIENT_CURRENCY, {}, {"wallet_gold": current_gold})
 		if has_active_world:
 			WorldSessionRuntimeService.apply_mutation_and_sync({"wallet_gold_delta": - total_cost, "reason": "PULL_GACHA"}, -1, false)
-		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"pull_count": pull_count, "spent": total_cost, "rate_5star": GachaProbabilitySolver.calculate_current_5star_rate(pull_count)}, "protocol.gameplay.gacha_pull_ok")
+		var rng := DeterministicRNG.global()
+		var hit_five_star := false
+		var last_rate := GachaProbabilitySolver.calculate_current_5star_rate(_gacha_pity_counter + 1)
+		for pull_step in range(pull_count):
+			_gacha_pity_counter += 1
+			last_rate = GachaProbabilitySolver.calculate_current_5star_rate(_gacha_pity_counter)
+			if rng.randf() < last_rate:
+				hit_five_star = true
+				_gacha_pity_counter = 0
+		WorldSessionRuntimeService.set_gacha_pity_counter(_gacha_pity_counter)
+		return UnifiedProtocolFactory.create_ok_with_key(request_id, {
+			"pull_count": pull_count,
+			"spent": total_cost,
+			"rate_5star": last_rate,
+			"hit_5star": hit_five_star,
+			"pity_counter": _gacha_pity_counter
+		}, "protocol.gameplay.gacha_pull_ok")
 	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
 
-## 处理悬赏任务接取、状态流转与列表查询动作
+## 处理悬赏任务接取、状态流转（含追踪器联动、金币奖励与阵营声望结算）与列表查询动作
 static func _handle_quest(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
 	var quest_identifier := str(payload_map.get("quest_id", "")).strip_edges()
 	if action_type == "ACCEPT_BOUNTY" or action_type == "TRANSITION_QUEST":
 		var target_status := str(payload_map.get("next_status", "ACTIVE"))
+		var previous_status := str(_quest_records.get(quest_identifier, ""))
 		if not quest_identifier.is_empty():
 			_quest_records[quest_identifier] = target_status
-		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"quest_id": quest_identifier, "status": target_status}, "protocol.gameplay.quest_update_ok")
+			WorldSessionRuntimeService.update_quest_tracker_state(
+				quest_identifier, target_status, int(payload_map.get("current_count", 0)), int(payload_map.get("target_count", 1))
+			)
+		var gold_reward := maxi(0, int(payload_map.get("gold_reward", 0)))
+		var is_settlement_transition: bool = (target_status == "COMPLETED" or target_status == "CLAIMED") and previous_status != target_status
+		if is_settlement_transition:
+			if gold_reward > 0 and WorldSessionRuntimeService.has_active_world():
+				WorldSessionRuntimeService.apply_mutation_and_sync({"wallet_gold_delta": gold_reward, "reason": "QUEST_SETTLED"}, -1, false)
+			var reputation_rewards: Variant = payload_map.get("faction_reputation_rewards", {})
+			if reputation_rewards is Dictionary and not (reputation_rewards as Dictionary).is_empty():
+				var quest_aggregate := QuestCausalityAggregate.new()
+				quest_aggregate.quest_title = quest_identifier
+				quest_aggregate.gold_reward = gold_reward
+				quest_aggregate.faction_reputation_rewards = (reputation_rewards as Dictionary).duplicate()
+				FactionBountyAndCausalityFSM.apply_quest_settlement(WorldSessionRuntimeService.get_active_character_id(), quest_aggregate, _faction_reputations)
+		return UnifiedProtocolFactory.create_ok_with_key(request_id, {
+			"quest_id": quest_identifier,
+			"status": target_status,
+			"reputations": _faction_reputations.duplicate()
+		}, "protocol.gameplay.quest_update_ok")
 	if action_type == "GET_QUESTS":
-		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"quest_states": _quest_records.duplicate()}, "protocol.gameplay.quest_list_ok")
+		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"quest_states": _quest_records.duplicate(), "reputations": _faction_reputations.duplicate()}, "protocol.gameplay.quest_list_ok")
 	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
 
 ## 处理配方锻造、装备强化与装备拆解返还动作
 static func _handle_crafting(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
+	_sync_gameplay_config_cache()
 	if action_type == "CRAFT_RECIPE" or action_type == "ENHANCE_EQUIPMENT":
 		var target_level := maxi(0, int(payload_map.get("target_level", 1)))
 		var enhance_cost := EquipmentEnhancementSolver.calculate_enhance_cost(maxi(0, target_level - 1))
@@ -200,11 +241,23 @@ static func _handle_crafting(request_id: String, action_type: String, payload_ma
 			WorldSessionRuntimeService.apply_mutation_and_sync({"wallet_gold_delta": - gold_cost, "reason": action_type}, -1, false)
 		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type, "gold_cost": gold_cost, "crystal_cost": int(enhance_cost.get("crystal_cost", 0))}, "protocol.gameplay.crafting_ok")
 	if action_type == "DISMANTLE_ITEM":
-		var refund_gold := maxi(10, int(payload_map.get("refund_gold", 25)))
+		var refund_gold := _resolve_dismantle_refund_gold(payload_map)
 		if WorldSessionRuntimeService.has_active_world():
 			WorldSessionRuntimeService.apply_mutation_and_sync({"wallet_gold_delta": refund_gold, "reason": "DISMANTLE_ITEM"}, -1, false)
 		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"refund_gold": refund_gold}, "protocol.gameplay.dismantle_ok")
 	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
+
+## 从 items.core 配置与卖出回收率推导拆解返还金币，缺失时安全回退请求值或默认最小值
+static func _resolve_dismantle_refund_gold(payload_map: Dictionary) -> int:
+	if payload_map.has("refund_gold"):
+		return maxi(1, int(payload_map.get("refund_gold", 10)))
+	var canonical_id := str(payload_map.get("canonical_id", payload_map.get("item_id", ""))).strip_edges()
+	if not canonical_id.is_empty():
+		var item_def := GameConfig.get_dict("items.core", "items/" + canonical_id, {})
+		var base_price := int(item_def.get("base_value_gold", item_def.get("value_gold", 0)))
+		if base_price > 0:
+			return maxi(1, int(round(float(base_price) * _cached_sell_back_ratio)))
+	return 25
 
 ## 处理魔导书发布、学习、语法树编译与版税领取动作
 static func _handle_grimoire(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
@@ -219,11 +272,18 @@ static func _handle_grimoire(request_id: String, action_type: String, payload_ma
 		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"claimed_gold": claim_amount}, "protocol.gameplay.royalties_ok")
 	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
 
-## 处理魔物生态兽潮风险评估动作
+## 处理魔物生态兽潮风险评估动作（缺省魔素浓度从当前活跃历法环境层推导）
 static func _handle_ecology(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
 	if action_type == GameplaySocialProtocol.ACTION_EVALUATE_ECOLOGY:
-		var risk_score := MapAndEcologySolver.evaluate_beast_swarm_risk(float(payload_map.get("mana_density", 1.2)), float(payload_map.get("public_order", 80.0)))
-		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type, "swarm_risk": risk_score}, "protocol.gameplay.ecology_ok")
+		var mana_density := 1.2
+		if payload_map.has("mana_density"):
+			mana_density = float(payload_map.get("mana_density", 1.2))
+		elif WorldSessionRuntimeService.has_active_world():
+			var live_snapshot := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
+			if live_snapshot.calendar_env != null:
+				mana_density = float(live_snapshot.calendar_env.mana_density_tier)
+		var risk_score := MapAndEcologySolver.evaluate_beast_swarm_risk(mana_density, float(payload_map.get("public_order", 80.0)))
+		return UnifiedProtocolFactory.create_ok_with_key(request_id, {"action": action_type, "swarm_risk": risk_score, "mana_density": mana_density}, "protocol.gameplay.ecology_ok")
 	return UnifiedProtocolFactory.create_unhandled_action_response(request_id, action_type)
 
 ## 处理大地图行军时钟推演动作
@@ -275,7 +335,9 @@ static func export_runtime_domain_state() -> Dictionary:
 	return {
 		"boss_encounters": boss_snapshots,
 		"quest_records": _quest_records.duplicate(true),
-		"authored_books": _authored_books.duplicate(true)
+		"faction_reputations": _faction_reputations.duplicate(true),
+		"authored_books": _authored_books.duplicate(true),
+		"gacha_pity_counter": _gacha_pity_counter
 	}
 
 ## 从世界存档快照恢复核心玩法域运行时状态
@@ -284,6 +346,11 @@ static func restore_runtime_domain_state(snapshot: Dictionary) -> void:
 	var saved_quests: Variant = snapshot.get("quest_records", null)
 	if saved_quests is Dictionary:
 		_quest_records = (saved_quests as Dictionary).duplicate(true)
+	var saved_reputations: Variant = snapshot.get("faction_reputations", null)
+	if saved_reputations is Dictionary:
+		_faction_reputations = (saved_reputations as Dictionary).duplicate(true)
+	_gacha_pity_counter = maxi(0, int(snapshot.get("gacha_pity_counter", 0)))
+	WorldSessionRuntimeService.set_gacha_pity_counter(_gacha_pity_counter)
 	var saved_books: Variant = snapshot.get("authored_books", null)
 	if saved_books is Array:
 		_authored_books = (saved_books as Array).duplicate(true)
@@ -298,5 +365,7 @@ static func restore_runtime_domain_state(snapshot: Dictionary) -> void:
 static func clear_runtime_state() -> void:
 	_boss_encounters.clear()
 	_quest_records.clear()
+	_faction_reputations.clear()
 	_authored_books.clear()
+	_gacha_pity_counter = 0
 	_combat_config_version = -1

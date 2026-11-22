@@ -190,14 +190,16 @@ static func get_agent_telemetry_packet(
 
 static var _defaults_config_version: int = -1
 static var _cached_default_hp_max: float = 100.0
+static var _cached_default_mp_max: float = 50.0
 static var _cached_default_ap_max: float = 10.0
 
-## 按配置重载版本号同步默认生命值与行动点上限缓存
+## 按配置重载版本号同步默认生命值、法力值与行动点上限缓存
 static func _sync_hud_defaults_cache() -> void:
 	var current_version := GameConfig.config_reload_version()
 	if _defaults_config_version == current_version:
 		return
 	_cached_default_hp_max = maxf(1.0, GameConfig.get_float("domains.combat", "participant_defaults/max_hp", 100.0))
+	_cached_default_mp_max = maxf(1.0, GameConfig.get_float("domains.world_state", "hud_defaults/mp_max", 50.0))
 	_cached_default_ap_max = maxf(1.0, GameConfig.get_float("domains.world_state", "hud_defaults/ap_max", 10.0))
 	_defaults_config_version = current_version
 
@@ -218,7 +220,7 @@ static func publish_agent_telemetry_packet(packet: AgentHudTelemetryPacketDTO) -
 static func _apply_safe_defaults(snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	_sync_hud_defaults_cache()
 	snapshot.hp_max = _cached_default_hp_max
-	snapshot.mp_max = 100.0
+	snapshot.mp_max = _cached_default_mp_max
 	snapshot.ap_max = _cached_default_ap_max
 	snapshot.hp_current = snapshot.hp_max
 	snapshot.mp_current = snapshot.mp_max
@@ -264,7 +266,7 @@ static func _resolve_physiology(context: Dictionary, snapshot: AuthoritativeHudS
 
 	_sync_hud_defaults_cache()
 	snapshot.hp_max = maxf(1.0, float(context.get("hp_max", _cached_default_hp_max)))
-	snapshot.mp_max = maxf(1.0, float(context.get("mp_max", 100.0)))
+	snapshot.mp_max = maxf(1.0, float(context.get("mp_max", _cached_default_mp_max)))
 	snapshot.ap_max = maxf(1.0, float(context.get("ap_max", _cached_default_ap_max)))
 
 	snapshot.hp_current = maxf(0.0, float(context.get("hp_current", snapshot.hp_max)))

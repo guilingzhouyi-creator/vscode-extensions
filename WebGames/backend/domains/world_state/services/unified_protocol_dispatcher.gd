@@ -2,7 +2,8 @@
 # 模块归属: 跨端通信层 (Protocol · 统一协议调度器)
 # 文件路径: res://backend/domains/world_state/services/unified_protocol_dispatcher.gd
 # 架构定位: Domain Dispatcher / Entry Router
-# 依赖与触发: 上游: 前端视图, 伴侣通道 | 下游: AuthService, WorldGatewayFSM, EscMenuBackendService, WorldSessionRuntimeService, GameLifecycleService
+# 依赖与触发: 上游: 前端视图, 伴侣通道 | 下游: AuthService, WorldGatewayFSM, EscMenuBackendService,
+# WorldSessionRuntimeService, GameLifecycleService
 # 职责说明: 接收 ClientRequestEnvelopeDTO，统一实施会话令牌守卫、人类租约仲裁与全 7 域 11 环路由分发。
 # 退出语义与设计依据: 调度中心类；设计依据: 卡拉尔统一协议分发路由与端到端交互契约 (Inv-LEASE-PREEMPTION-1, Inv-FE-BE-CONTRACT-1)
 # ==============================================================================
@@ -198,10 +199,16 @@ static func _dispatch_agent_action(request: ClientRequestEnvelopeDTO) -> Unified
 		for payload_key in request.payload.keys():
 			hud_context[payload_key] = request.payload[payload_key]
 
-	# 3. 结合人类控制租约状态执行指令求解并封装响应
+	# 3. 校验 Agent 通道防陈旧序列、结合人类控制租约执行求解并回写权威会话态
+	if request.actor_type == ClientRequestEnvelopeDTO.ACTOR_AGENT and not WorldSessionRuntimeService.check_and_advance_agent_sequence(request.client_timestamp_ms):
+		return UnifiedProtocolFactory.create_response(
+			request.request_id, false, {}, "ERR_STALE_AGENT_SEQUENCE", "Agent action rejected due to out-of-order stale timestamp"
+		)
 	var hud_snapshot := AuthoritativeHudSyncService.get_authoritative_snapshot(hud_context)
 	var is_human_active: bool = false if request.actor_type == ClientRequestEnvelopeDTO.ACTOR_HUMAN_UI else HumanControlLeaseManager.is_lease_active()
 	var execution_result := AgentActionExecutionSolver.validate_and_execute(agent_packet, hud_snapshot, is_human_active)
+	if is_active_world and bool(execution_result.get("success", false)):
+		WorldSessionRuntimeService.commit_agent_directive_outcome(agent_packet.directive_id, agent_packet.params, hud_snapshot)
 	return UnifiedProtocolFactory.create_response(
 		request.request_id,
 		bool(execution_result.get("success", false)),

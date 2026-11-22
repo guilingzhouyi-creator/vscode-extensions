@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/dto/agent_action_packet_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: LLM / 决策客户端 | 下游: AgentActionChannel, AgentActionExecutionSolver | 配置: config/domains/world_state.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: LLM / 决策客户端 | 下游: AgentActionChannel, AgentActionExecutionSolver | 配置:
+# config/domains/world_state.json | 信号: EventBus 领域广播
 # 职责说明: 面向专属逻辑动作通道的上行标准动作包契约，携带目标指令与强类型参数，实现零硬件争抢直投领域用例。
 # 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-SEPARATE-INPUT-CHANNEL-8)
 # ==============================================================================

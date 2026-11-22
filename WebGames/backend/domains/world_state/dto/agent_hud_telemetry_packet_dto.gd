@@ -2,9 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/dto/agent_hud_telemetry_packet_dto.gd
 # 架构定位: 顶层遥测数据信封传输模型
-# 依赖与触发: 上游: AgentHudSliceSolver | 下游: CompanionObserverBus, LLM 决策客户端 | 配置: config/domains/world_state.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: AgentHudSliceSolver | 下游: CompanionObserverBus, LLM 决策客户端 | 配置:
+# config/domains/world_state.json | 信号: EventBus 领域广播
 # 职责说明: 面向 LLM 逐包解读的标准原子遥测数据包外壳契约，封装信封与控制权租约、纯净观测、单步因果差分及动态行动空间。
-# 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎规约 (Inv-STANDARD-PACKET-ENVELOPE-1, Inv-HUMAN-SUPREMACY-PREEMPTION-10)
+# 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎规约 (Inv-STANDARD-PACKET-ENVELOPE-1,
+# Inv-HUMAN-SUPREMACY-PREEMPTION-10)
 # ==============================================================================
 
 ## AgentHudTelemetryPacketDTO：顶层遥测数据信封传输模型

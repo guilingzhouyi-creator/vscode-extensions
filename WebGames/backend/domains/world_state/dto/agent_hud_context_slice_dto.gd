@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/dto/agent_hud_context_slice_dto.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: AuthoritativeHudSnapshotDTO, AgentHudSliceSolver | 下游: AgentHudTelemetryPacketDTO | 配置: config/domains/world_state.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: AuthoritativeHudSnapshotDTO, AgentHudSliceSolver | 下游: AgentHudTelemetryPacketDTO |
+# 配置: config/domains/world_state.json | 信号: EventBus 领域广播
 # 职责说明: 面向 Agent 的主页 HUD 纯净状态观测切片，100% 剥离表现层渲染杂质，提供强类型标量与去表现化通知列表。
 # 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-AGENT-SLICE-PURITY-3)
 # ==============================================================================
