@@ -4,11 +4,10 @@
  * 验证：日报/周报的 Markdown 结构、表格渲染、中英文词条自适应。
  * 依赖 out/ 编译产物，先 npm run compile。
  */
-'use strict';
-
-const assert = require('assert');
-const { ReportExporter } = require('../../out/application/exporters/report-exporter.js');
-const { setLocale, init } = require('../../out/i18n/index.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { ReportExporter } = loadCompiled('application/exporters/report-exporter.js');
+const { setLocale, init } = loadCompiled('i18n/index.js');
 
 describe('ReportExporter（Markdown 报表导出器）', () => {
     const mockDaily = {

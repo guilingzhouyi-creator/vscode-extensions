@@ -2,13 +2,12 @@
  * Module: agent-signature-catalog.test — 全生态 Agent 伴生特征图谱单测
  * Architecture Role: Integration layer unit test validating agent signatures and ignore heuristics
  */
-'use strict';
-
-const assert = require('assert');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
 const {
     isAgentSignaturePath,
     isPathIgnored,
-} = require('../../out/integration/agent-signature-catalog.js');
+} = loadCompiled('integration/agent-signature-catalog.js');
 
 describe('AgentSignatureCatalog（全生态 Agent 伴生特征与路径判定）', function () {
     it('正确识别 Google Antigravity / Gemini 专属特征路径', function () {

@@ -4,18 +4,16 @@
  * 验证：同步写入、增量守卫（相同值跳过/失败不记账/reset 清守卫）、陈旧条目回收。
  * v0.4.x 起 GlobalAggregator 不再直接依赖 vscode API，可脱离编辑器运行。
  */
-'use strict';
-
-const assert = require('assert');
-const { GlobalAggregator } = require('../../out/application/global-aggregator.js');
-const { setLogLevel, LogLevel } = require('../../out/integration/logger.js');
+import assert from 'node:assert';
+import {
+    FakeGlobalStore,
+    createEmptyGlobalData as emptyData,
+    loadCompiled,
+} from '../fixtures/fakes';
+const { GlobalAggregator } = loadCompiled('application/global-aggregator.js');
+const { setLogLevel, LogLevel } = loadCompiled('integration/logger.js');
 
 setLogLevel(LogLevel.None);
-
-const {
-    FakeGlobalStore,
-    createEmptyGlobalData: emptyData,
-} = require('../fixtures/fakes.js');
 
 function makeAggregator(store) {
     return new GlobalAggregator(store, () => ({ id: 'ws-1', name: 'Demo', uri: 'file:///demo' }));

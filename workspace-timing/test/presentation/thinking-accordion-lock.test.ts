@@ -2,10 +2,9 @@
  * ThinkingAccordionLock 状态机单元测试套件
  * 运行环境：Node.js Mocha，验证分析进行中强制锁定展开、交还控制权与 Markdown 引用导出
  */
-'use strict';
-
-const assert = require('assert');
-const { ThinkingAccordionLock } = require('../../out/presentation/thinking-accordion-lock.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { ThinkingAccordionLock } = loadCompiled('presentation/thinking-accordion-lock.js');
 
 describe('ThinkingAccordionLock（分析过程手风琴折叠互斥状态机）', () => {
     it('常规初始化态：未处于分析中时允许自由展开与折叠', () => {

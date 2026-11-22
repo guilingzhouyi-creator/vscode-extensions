@@ -4,16 +4,13 @@
  * 验证：flush 写入路径、truncate 可等待（竞态修复回归）、flushAll 绕过策略。
  * 依赖 out/ 编译产物，先 npm run compile。
  */
-'use strict';
-
-const assert = require('assert');
-const { JournalWriter } = require('../../out/cache/journal-writer.js');
-const { TimeBasedCacheStrategy } = require('../../out/cache/i-cache-strategy.js');
-const { setLogLevel, LogLevel } = require('../../out/integration/logger.js');
+import assert from 'node:assert';
+import { FakeJournalStore, loadCompiled } from '../fixtures/fakes';
+const { JournalWriter } = loadCompiled('cache/journal-writer.js');
+const { TimeBasedCacheStrategy } = loadCompiled('cache/i-cache-strategy.js');
+const { setLogLevel, LogLevel } = loadCompiled('integration/logger.js');
 
 setLogLevel(LogLevel.None);
-
-const { FakeJournalStore } = require('../fixtures/fakes.js');
 
 function slice(ts, delta) { return { timestamp: ts, deltaMs: delta }; }
 
