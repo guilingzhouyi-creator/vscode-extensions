@@ -2,7 +2,8 @@
 # 模块归属: 前端国际化渲染层 (Frontend · i18n Text Resolver)
 # 文件路径: res://frontend/i18n/ui_text_resolver.gd
 # 架构定位: Decoupled Localization Dictionary Resolver
-# 依赖与触发: 上游: UIIntermediary, UIBindingRegistry | 下游: PlaceholderFiller, GameConfig, config/i18n/*.json
+# 依赖与触发: 上游: UIIntermediary, UIBindingRegistry | 下游: PlaceholderFiller, GameConfig,
+# config/i18n/*.json
 # 职责说明: 加载并缓存多语言 JSON 词库，统一检索 i18n 键并委派 PlaceholderFiller 完成单次参数填充。
 # 退出语义与设计依据: 独立解耦词库与单引擎参数填充防重复加工契约
 # ==============================================================================

@@ -11,6 +11,11 @@
 class_name AppBootstrap
 extends RefCounted
 
+const UIAudioSinkClass = preload("res://frontend/ui_infrastructure/ui_audio_sink.gd")
+const ConnectionRecoveryOverlayClass = preload("res://frontend/presentation/common/connection_recovery_overlay.gd")
+const TutorialOverlayClass = preload("res://frontend/presentation/common/tutorial_overlay.gd")
+const DeveloperDebugConsoleClass = preload("res://frontend/systems/developer_debug_console.gd")
+
 ## 引导幂等守卫：重复引导时跳过生命周期推进与默认入口压栈，避免状态机重入
 static var _is_bootstrapped: bool = false
 
@@ -27,12 +32,35 @@ static func bootstrap(app_root: AppRoot) -> void:
 
 	# 2. 初始化 UI 基础设施管理器（幂等重绑）
 	if app_root != null:
-		ModalManager.get_instance().bind_layer(app_root.modal_layer, app_root.modal_container)
-		TooltipManager.get_instance().bind_layer(app_root.overlay_layer, app_root.overlay_container)
-		DrawerManager.get_instance().bind_layer(app_root.modal_layer, app_root.modal_container)
-		ContextMenuManager.get_instance().bind_layer(app_root.overlay_layer, app_root.overlay_container)
+		if app_root.modal_layer != null and app_root.modal_container != null:
+			ModalManager.get_instance().bind_layer(app_root.modal_layer, app_root.modal_container)
+			DrawerManager.get_instance().bind_layer(app_root.modal_layer, app_root.modal_container)
+		if app_root.overlay_layer != null and app_root.overlay_container != null:
+			TooltipManager.get_instance().bind_layer(app_root.overlay_layer, app_root.overlay_container)
+			ContextMenuManager.get_instance().bind_layer(app_root.overlay_layer, app_root.overlay_container)
 		if app_root.overlay_container != null:
 			CutsceneEventBridge.get_instance().attach_host(app_root.overlay_container)
+			if app_root.recovery_overlay == null:
+				var recovery_node := ConnectionRecoveryOverlayClass.new()
+				recovery_node.name = "ConnectionRecoveryOverlay"
+				app_root.overlay_container.add_child(recovery_node)
+				app_root.recovery_overlay = recovery_node
+			if app_root.tutorial_overlay == null:
+				var tutorial_node := TutorialOverlayClass.new()
+				tutorial_node.name = "TutorialOverlay"
+				app_root.overlay_container.add_child(tutorial_node)
+				app_root.tutorial_overlay = tutorial_node
+		if app_root.debug_container != null and app_root.debug_console == null:
+			var console_node := DeveloperDebugConsoleClass.new()
+			console_node.name = "DeveloperDebugConsole"
+			app_root.debug_container.add_child(console_node)
+			app_root.debug_console = console_node
+		if app_root.ui_audio_sink == null:
+			var sink_node := UIAudioSinkClass.new()
+			sink_node.name = "UIAudioSink"
+			app_root.add_child(sink_node)
+			app_root.ui_audio_sink = sink_node
+		app_root.wire_shell_overlays()
 
 	# 无层级绑定依赖的管理器仅需 get_instance() 惰性初始化（幂等）
 	RedDotTreeManager.get_instance()
@@ -58,6 +86,11 @@ static func _drive_lifecycle_boot(services: ServiceContainer, navigation_manager
 	var version_service: Variant = services.version()
 	if version_service == null:
 		lifecycle.transition_to(AppLifecycleFSM.AppState.ERROR)
+		if navigation_manager != null:
+			navigation_manager.push_screen("app_error", {
+				"error_code": "ERR_SERVICE_UNAVAILABLE",
+				"recoverable": false
+			})
 		return
 	version_service.check_version_async(func(version_response: Dictionary) -> void:
 		if bool(version_response.get("compatible", false)):
@@ -66,4 +99,10 @@ static func _drive_lifecycle_boot(services: ServiceContainer, navigation_manager
 				navigation_manager.push_screen("account_entry")
 		else:
 			lifecycle.transition_to(AppLifecycleFSM.AppState.ERROR)
+			if navigation_manager != null:
+				navigation_manager.push_screen("app_error", {
+					"error_code": str(version_response.get("error_code", "ERR_VERSION_INCOMPATIBLE")),
+					"message": str(version_response.get("message", "")),
+					"recoverable": false
+				})
 	)

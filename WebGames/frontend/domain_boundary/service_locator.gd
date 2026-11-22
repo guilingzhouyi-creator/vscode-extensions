@@ -2,7 +2,8 @@
 # 模块归属: 前端领域边界层 (Frontend · Domain Boundary Core)
 # 文件路径: res://frontend/domain_boundary/service_locator.gd
 # 架构定位: Static Service Locator & Mode Switcher
-# 依赖与触发: 上游: AppBootstrap, 视图与测试套件 | 下游: MockServiceContainer, RealServiceContainer, WorldSessionRuntimeService
+# 依赖与触发: 上游: AppBootstrap, 视图与测试套件 | 下游: MockServiceContainer, RealServiceContainer,
+# WorldSessionRuntimeService
 # 职责说明: 静态服务定位器；读取 frontend.ui.service_mode 配置，在模拟容器与真实后端容器之间统一切换并管理世界网关会话。
 # 退出语义与设计依据: WebGames 零逻辑纪律、配置驱动模式切换与领域边界穿透架构
 # ==============================================================================

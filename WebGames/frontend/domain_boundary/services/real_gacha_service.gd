@@ -2,7 +2,8 @@
 # 模块归属: 前端领域边界层 (Frontend · Domain Boundary Services)
 # 文件路径: res://frontend/domain_boundary/services/real_gacha_service.gd
 # 架构定位: Domain Boundary Adapter / Real Gacha Wish Service Bridge
-# 依赖与触发: 上游: GachaWishView, ServiceContainer, ServiceLocator | 下游: GachaProbabilitySolver, DeterministicRNG, GameConfig
+# 依赖与触发: 上游: GachaWishView, ServiceContainer, ServiceLocator | 下游: GachaProbabilitySolver,
+# DeterministicRNG, GameConfig
 # 职责说明: 实现 IGachaService 接口，基于抽卡概率配置、软硬保底求解器与确定性随机器结算祈愿请求。
 # 退出语义与设计依据: 表现层零概率计算与配置驱动祈愿结算契约
 # ==============================================================================

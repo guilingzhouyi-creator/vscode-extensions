@@ -44,6 +44,7 @@ var _app_root: AppRoot
 var _screen_stack: Array[String] = []
 var _screen_parameter_stack: Array[Dictionary] = []
 var _current_screen_parameters: Dictionary = {}
+var _active_session_context: Dictionary = {}
 var _current_screen: Control = null
 var _screen_registry: Dictionary = {}
 var _scene_cache: Dictionary = {}
@@ -53,7 +54,7 @@ var _active_transition: Tween = null
 var _transitioning_old_screen: Control = null
 
 ## 场景缓存最大条目（防随注册表扩张无界增长；超限按插入序 FIFO 逐出）
-const MAX_SCENE_CACHE_ENTRIES: int = 24
+const MAX_SCENE_CACHE_ENTRIES: int = 32
 
 ## 转场动效持续时长（秒）
 const TRANSITION_DURATION: float = 0.25
@@ -61,8 +62,10 @@ const TRANSITION_DURATION: float = 0.25
 const LOG_LEVEL_WARN: String = "warn"
 const METHOD_ON_SCREEN_EXIT: String = "on_screen_exit"
 
-## 默认注册 22 个功能视图（注释计数与实现对齐）
+## 默认注册 27 个功能视图（注释计数与实现对齐）
 func _init_default_registry() -> void:
+	register_screen("app_error", "res://frontend/views/app_error/app_error_view.tscn")
+	register_screen("account_home", "res://frontend/views/account_home/account_home_view.tscn")
 	register_screen("account_entry", "res://frontend/views/account_entry/account_entry_view.tscn")
 	register_screen("world_gateway", "res://frontend/views/world_gateway/world_gateway_view.tscn")
 	register_screen("mod_workbench", "res://frontend/views/mod_workbench/mod_workbench_screen.tscn")
@@ -72,15 +75,18 @@ func _init_default_registry() -> void:
 	register_screen("main_hud", "res://frontend/views/main_hud/main_hud_view.tscn")
 	register_screen("character_progression", "res://frontend/views/character_progression/character_progression_view.tscn")
 	register_screen("combat_view", "res://frontend/views/combat_view/combat_view.tscn")
+	register_screen("result_settlement", "res://frontend/views/result_settlement/result_settlement_view.tscn")
 	register_screen("economy_trade", "res://frontend/views/economy_trade/economy_trade_view.tscn")
 	register_screen("gacha_wish", "res://frontend/views/gacha_wish/gacha_wish_view.tscn")
 	register_screen("quest_causality", "res://frontend/views/quest_causality/quest_causality_view.tscn")
 	register_screen("mail_system", "res://frontend/views/mail_system/mail_system_view.tscn")
 	register_screen("guild_social", "res://frontend/views/guild_social/guild_social_view.tscn")
+	register_screen("multiplayer_lobby", "res://frontend/views/multiplayer_lobby/multiplayer_lobby_view.tscn")
 	register_screen("world_map", "res://frontend/views/world_map/world_map_view.tscn")
 	register_screen("monster_ecology", "res://frontend/views/monster_ecology/monster_ecology_view.tscn")
 	register_screen("crafting_workshop", "res://frontend/views/crafting_workshop/crafting_workshop_view.tscn")
 	register_screen("grimoire_authoring", "res://frontend/views/grimoire_authoring/grimoire_authoring_view.tscn")
+	register_screen("codex_encyclopedia", "res://frontend/views/codex_encyclopedia/codex_encyclopedia_view.tscn")
 	register_screen("notification_bulletin", "res://frontend/views/notification_bulletin/notification_bulletin_view.tscn")
 	register_screen("settings_center", "res://frontend/views/settings_center/settings_center_view.tscn")
 	register_screen("system_save", "res://frontend/views/system_save/system_save_view.tscn")
@@ -150,18 +156,34 @@ func clear_stack() -> void:
 	_screen_stack.clear()
 	_screen_parameter_stack.clear()
 	_current_screen_parameters.clear()
+	_active_session_context.clear()
 
-## 查询全流程前端视图路由键表（已注册 world_gateway/prologue/mod_workbench/character_creation 并保留兼容键）
+## 查询全流程前端视图路由键表（已注册全量核心链路与 ESC 模态面板）
 static func get_reserved_chain_routes() -> Dictionary:
 	return {
-		"account_home": "account_entry",
+		"account_home": "res://frontend/views/account_home/account_home_view.tscn",
 		"world_gateway": "res://frontend/views/world_gateway/world_gateway_view.tscn",
 		"mod_workbench": "res://frontend/views/mod_workbench/mod_workbench_screen.tscn",
 		"character_creation": "res://frontend/views/character_creation/character_creation_view.tscn",
 		"prologue_story": "res://frontend/views/prologue/prologue_view.tscn",
 		"main_hud": "account_entry -> world_gateway -> prologue -> main_hud",
-		"esc_menu": "reserved:esc_menu_modal"
+		"esc_menu": "res://frontend/presentation/modals/k_esc_menu_modal.gd"
 	}
+
+## 写入或更新活跃会话导航上下文（供设置中心、HUD、ESC 等跨页面共享凭据）
+func set_active_session_context(context_patch: Dictionary) -> void:
+	for field_key in ["account_id", "token", "session_token", "character_id", "world_id", "slot_id"]:
+		if context_patch.has(field_key):
+			var field_value := str(context_patch.get(field_key, ""))
+			if not field_value.is_empty():
+				_active_session_context[field_key] = field_value
+
+## 获取当前活跃会话导航上下文只读副本
+func get_active_session_context() -> Dictionary:
+	var resolved := _active_session_context.duplicate(true)
+	if not resolved.has("token") and resolved.has("session_token"):
+		resolved["token"] = str(resolved.get("session_token", ""))
+	return resolved
 
 ## 核心跳转与生命周期驱动
 ## 顺序契约：先加载/实例化成功，再校验可挂载，最后销毁旧屏——失败路径不破坏栈/屏一致性
@@ -222,6 +244,7 @@ func _navigate_to(screen_id: String, navigation_parameters: Dictionary, should_r
 
 	# 4. 挂载成功后才写栈与参数快照，保证栈与场景树恒自洽
 	_current_screen_parameters = navigation_parameters.duplicate(true)
+	set_active_session_context(navigation_parameters)
 	if should_record_history:
 		_screen_stack.append(screen_id)
 		_screen_parameter_stack.append(navigation_parameters.duplicate(true))
@@ -343,6 +366,26 @@ func show_loading(hint_text: String = "") -> void:
 func hide_loading() -> void:
 	if _app_root != null and _app_root.loading_overlay != null:
 		_app_root.loading_overlay.hide_loading()
+
+## 启动新手操作引导遮罩
+func start_tutorial(custom_steps: Array = []) -> void:
+	if _app_root != null and _app_root.tutorial_overlay != null:
+		_app_root.tutorial_overlay.start_tutorial(custom_steps)
+
+## 显示全屏断线重连覆盖层
+func show_connection_recovery(error_payload: Dictionary = {}) -> void:
+	if _app_root != null and _app_root.recovery_overlay != null:
+		_app_root.recovery_overlay.show_recovery(error_payload)
+
+## 隐藏全屏断线重连覆盖层
+func hide_connection_recovery() -> void:
+	if _app_root != null and _app_root.recovery_overlay != null:
+		_app_root.recovery_overlay.hide_recovery()
+
+## 切换 DebugLayer 授权开发者调试控制台可见性
+func toggle_debug_console() -> void:
+	if _app_root != null and _app_root.debug_console != null:
+		_app_root.debug_console.toggle_console()
 
 ## 获取当前活跃 Screen 实例
 func get_current_screen() -> Control:
