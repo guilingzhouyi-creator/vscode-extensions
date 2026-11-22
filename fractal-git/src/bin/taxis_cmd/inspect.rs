@@ -40,14 +40,6 @@ pub fn print_count_objects_help() {
     );
 }
 
-/// Prints usage for `taxis check-attr`.
-pub fn print_check_attr_help() {
-    println!(
-        "Usage: taxis check-attr <attribute>... [--] <path>...\n\n\
-         Report the value of attributes for given paths, or 'unspecified' when unset."
-    );
-}
-
 /// Prints usage for `taxis var`.
 pub fn print_var_help() {
     println!(
@@ -328,49 +320,6 @@ pub fn handle_count_objects(ctx: &CliContext) {
     }
 }
 
-/// Dispatches `taxis check-attr`.
-pub fn handle_check_attr(ctx: &CliContext) {
-    if ctx.args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        print_check_attr_help();
-        return;
-    }
-
-    // Git's argument order is `<attr>... [--] <path>...`; without `--` the split is ambiguous, so
-    // the first path-shaped argument starts the path list.
-    let separator = ctx.args.iter().position(|arg| arg == "--");
-    let (attribute_args, path_args) = match separator {
-        Some(index) => (&ctx.args[..index], &ctx.args[index + 1..]),
-        None => {
-            let split = ctx.args.len().saturating_sub(1);
-            (&ctx.args[..split], &ctx.args[split..])
-        }
-    };
-    if attribute_args.is_empty() || path_args.is_empty() {
-        fail_usage("check-attr requires at least one attribute and one path");
-    }
-
-    let view = RepoView::open_or_exit(ctx);
-    let attributes = match view.attributes() {
-        Ok(loaded) => loaded,
-        Err(attr_err) => fail_fatal(format!("read attributes: {attr_err}")),
-    };
-
-    for path in path_args {
-        for attribute in attribute_args {
-            let value = attributes
-                .lookup(path, attribute)
-                .unwrap_or_else(|| "unspecified".to_string());
-            if ctx.json_mode {
-                print_json(&serde_json::json!({
-                    "path": path, "attribute": attribute, "value": value
-                }));
-            } else {
-                println!("{path}: {attribute}: {value}");
-            }
-        }
-    }
-}
-
 /// Resolves standard Git logical variables (GIT_AUTHOR_IDENT, GIT_EDITOR, etc.).
 fn resolve_git_var(var_name: &str, entries: &[fg_index::config::ConfigEntry]) -> Option<String> {
     match var_name {
@@ -518,61 +467,5 @@ fn emit_single_var_value(key: &str, value: &str, json_mode: bool) {
         print_json(&serde_json::json!({ "key": key, "value": value }));
     } else {
         println!("{value}");
-    }
-}
-
-/// Dispatches `taxis stripspace`.
-pub fn handle_stripspace(ctx: &CliContext) {
-    let mut strip_comments = false;
-    let mut comment_lines = false;
-
-    for arg in &ctx.args {
-        match arg.as_str() {
-            "-s" | "--strip-comments" => strip_comments = true,
-            "-c" | "--comment-lines" => comment_lines = true,
-            _ => {}
-        }
-    }
-
-    let mut input = String::new();
-    if let Err(err) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input) {
-        fail_fatal(format!("reading stripspace input: {err}"));
-    }
-
-    if comment_lines {
-        for line in input.lines() {
-            if line.is_empty() {
-                println!("#");
-            } else {
-                println!("# {line}");
-            }
-        }
-        return;
-    }
-
-    let mut cleaned_lines = Vec::new();
-    let mut empty_pending = false;
-
-    for line in input.lines() {
-        let trimmed_end = line.trim_end();
-        if strip_comments && trimmed_end.trim_start().starts_with('#') {
-            continue;
-        }
-
-        if trimmed_end.is_empty() {
-            if !cleaned_lines.is_empty() {
-                empty_pending = true;
-            }
-        } else {
-            if empty_pending {
-                cleaned_lines.push(String::new());
-                empty_pending = false;
-            }
-            cleaned_lines.push(trimmed_end.to_string());
-        }
-    }
-
-    for line in &cleaned_lines {
-        println!("{line}");
     }
 }

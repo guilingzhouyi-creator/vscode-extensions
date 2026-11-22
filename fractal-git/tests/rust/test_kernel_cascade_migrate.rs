@@ -1,9 +1,9 @@
-//! Module: tests::test_kernel_cascade_migrate — Five-Tier Cascade & Legacy Card Migration Tests
+//! Module: tests::test_kernel_cascade_migrate — Five-Tier Cascade & Canonical Card Branch Tests
 //! File Path: tests/rust/test_kernel_cascade_migrate.rs
 //! Architecture Role: Verifies deterministic five-tier `--cascade` and `--facade` branch derivation
-//!   alongside `taxis branch migrate` D/F-safe canonical upgrades.
+//!   alongside rejection of the retired 4-segment `branch migrate` command.
 //! Dependencies & Triggers: Executed via `tests/integration_cli.rs`.
-//! Responsibilities: Validate tree output, symbolic HEAD migration, and sub-branch derivation.
+//! Responsibilities: Validate tree output, canonical 5-segment card branches, and sub-branch derivation.
 //! Exit Semantics & Design Rationale: Fails test binary on D/F errors or malformed branch trees.
 
 use crate::branch_test_fixtures::{
@@ -87,27 +87,20 @@ fn five_tier_cascade_facade_and_legacy_card_migration() {
         &["branch", "migrate", "cell/fractal-git/card/legacy1"],
     );
     assert!(
-        migrate.status.success(),
-        "taxis branch migrate failed: {}\n{}",
-        String::from_utf8_lossy(&migrate.stdout),
-        String::from_utf8_lossy(&migrate.stderr)
+        !migrate.status.success(),
+        "legacy 4-segment `branch migrate` command must be removed"
     );
-    assert!(
-        run_taxis(
-            repo,
-            &["rev-parse", "refs/heads/cell/fractal-git/card/legacy1/main"]
-        )
-        .status
-        .success(),
-        "canonical 5-segment /main ref must exist after migration"
-    );
-    let current_head = run_taxis_ok(repo, &["symbolic-ref", "--short", "HEAD"]);
-    assert_eq!(current_head, "cell/fractal-git/card/legacy1/main");
 
-    let post_migrate_sub = run_taxis(repo, &["branch", "--cascade", "worker-after"]);
+    // Canonical 5-segment card branch supports Tier 4 sub-branch with zero D/F conflict
     assert!(
-        post_migrate_sub.status.success(),
-        "migrated card must support Tier 4 sub-branch with zero D/F conflict: {}",
-        String::from_utf8_lossy(&post_migrate_sub.stderr)
+        run_taxis(repo, &["checkout", "cell/fractal-git/card/k1/main"])
+            .status
+            .success()
+    );
+    let post_sub = run_taxis(repo, &["branch", "--cascade", "worker-after"]);
+    assert!(
+        post_sub.status.success(),
+        "canonical 5-segment card must support Tier 4 sub-branch with zero D/F conflict: {}",
+        String::from_utf8_lossy(&post_sub.stderr)
     );
 }

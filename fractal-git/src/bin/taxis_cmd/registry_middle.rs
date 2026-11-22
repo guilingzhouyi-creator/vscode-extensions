@@ -16,7 +16,7 @@
 #[cfg(feature = "bench")]
 use super::bench;
 use super::{
-    apply, blackboard, checkout, cherry_pick, gate_slice, inspect, lineage, log, merge, operation,
+    apply, blackboard, checkout, cherry_pick, gate_slice, lineage, log, merge, operation,
     plumbing_tree, promotion, read, rebase, reset, rev_list, revert, stash, switch, tag, undo,
     verify, worktree,
 };
@@ -26,7 +26,6 @@ use crate::handle_authority;
 
 /// Commands in this range of the authoritative table.
 pub(crate) const TABLE: &[CommandSpec] = &[
-    cmd("stripspace", &["stripspace"], inspect::handle_stripspace),
     cmd("check-ignore", &["check-ignore"], read::handle_check_ignore),
     cmd("log", &["lg", "log"], log::handle_log),
     cmd("show", &["sh", "show"], log::handle_show),

@@ -14,17 +14,17 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
+use std::path::Path;
+
 use fg_algorithms::traverse::DagWalker;
-use fg_native::sections::refs::RefRecord;
+use fg_native::sections::head::HeadState as NativeHeadState;
+use fg_native::sections::refs::{RefRecord, RefsSection};
 use fg_native::RepoDocument;
 use fg_topology::lineage::LineageEventKind;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
 use fractal_git::{DiskRefStore, FractalRef, Oid, RefStore};
 
-use super::branch_migrate::{
-    migrate_card_branch, sync_container_ref_move, CardMigrationTarget, ContainerRefMove,
-};
 use super::branch_ops::{
     assert_branch_vault_healthy, create_cascade_branch, guard_branch_creation, guard_branch_delete,
     guard_branch_rename, record_branch_lineage, BranchCascadeRequest, BranchCreateSpec,
@@ -50,7 +50,6 @@ struct BranchOptions {
     cascade: Option<String>,
     facade: Option<String>,
     base: Option<String>,
-    migrate: Option<(String, Option<String>)>,
 }
 
 /// Dispatches fractal branch topology verification, listing, creation, and deletion.
@@ -66,18 +65,6 @@ pub fn handle_branch(ctx: &CliContext) {
         Ok(opened) => opened,
         Err(open_err) => fail_fatal(open_err),
     };
-
-    if let Some((old_card, new_card)) = opts.migrate {
-        migrate_card_branch(
-            &view,
-            CardMigrationTarget {
-                old_name: &old_card,
-                explicit_new: new_card.as_deref(),
-            },
-            ctx,
-        );
-        return;
-    }
 
     if let Some(ref slug) = opts.cascade {
         let base_override = opts
@@ -131,16 +118,6 @@ fn parse_branch_options(args: &[String]) -> BranchOptions {
 
     if args.len() >= 3 && args[0] == "verify" {
         opts.verify = Some((args[1].clone(), args[2].clone()));
-        return opts;
-    }
-
-    if args[0] == "migrate" {
-        if args.len() < 2 {
-            fail_usage(
-                "usage: taxis branch migrate <legacy-card-branch> [<canonical-card-branch>]",
-            );
-        }
-        opts.migrate = Some((args[1].clone(), args.get(2).cloned()));
         return opts;
     }
 
@@ -562,4 +539,36 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
             "new": new_name,
         }));
     }
+}
+
+struct ContainerRefMove<'a> {
+    old_full_ref: &'a str,
+    new_full_ref: &'a str,
+    oid: Oid,
+    update_head: bool,
+}
+
+fn sync_container_ref_move(git_dir: &Path, spec: &ContainerRefMove<'_>) {
+    let container_path = fg_native::container_path(git_dir);
+    let Ok(mut doc) = RepoDocument::load(&container_path) else {
+        return;
+    };
+    let mut new_refs = RefsSection::new();
+    for record in doc.refs.records() {
+        if record.name != spec.old_full_ref {
+            let _ = new_refs.upsert(record.clone());
+        }
+    }
+    let _ = new_refs.upsert(RefRecord {
+        name: spec.new_full_ref.to_string(),
+        oid: spec.oid,
+        peeled: None,
+    });
+    doc.refs = new_refs;
+    if spec.update_head {
+        doc.head = NativeHeadState::Symbolic {
+            target: spec.new_full_ref.to_string(),
+        };
+    }
+    let _ = doc.save_atomic(&container_path);
 }

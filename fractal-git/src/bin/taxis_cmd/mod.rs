@@ -24,7 +24,6 @@ pub mod blackboard;
 pub mod blame;
 pub mod branch;
 pub mod branch_list;
-pub mod branch_migrate;
 pub mod branch_ops;
 pub mod bundle;
 pub mod checkout;

@@ -106,7 +106,6 @@ Native Fractal Commands (with Git Alias Mappings):
   cherry             Find commits yet to be applied to upstream (-v)
   patch-id           Compute unique ID for a patch from stdin
   merge-tree         Perform 3-way tree merge without touching index or worktree
-  stripspace         Remove unnecessary whitespace and comment lines from stdin
   mktree             Build a tree-object from ls-tree formatted text
   read-tree          Read tree information into the index (-u, --prefix)
   mktag              Creates a tag object with extra validation
