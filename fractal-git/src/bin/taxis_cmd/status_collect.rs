@@ -10,13 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
 
 use fg_algorithms::{detect_renames, BlobRef};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, FileMode, IndexStage, ObjectKind};
-use fg_index::{AttributeSet, GitIndex, IgnoreMatcher, IndexEntry};
+use fg_index::{AttributeSet, IgnoreMatcher, IndexEntry};
 
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::status::{
     StatusEntry, CODE_ADDED, CODE_DELETED, CODE_MODIFIED, CODE_RENAMED, CODE_UNCHANGED,
@@ -27,10 +27,6 @@ use super::tree_view::{
     TreeEntry,
 };
 
-const ABSENT_PATH: &str = "<absent>";
-const DIRC_MAGIC: &[u8; 4] = b"DIRC";
-const EMPTY_INDEX_CAPACITY: usize = 32;
-
 const STAGE_BASE: u8 = 1;
 const STAGE_OURS: u8 = 2;
 const STAGE_THEIRS: u8 = 3;
@@ -39,11 +35,8 @@ const PARALLEL_STAT_THRESHOLD: usize = 128;
 const MAX_STAT_WORKERS: usize = 4;
 
 /// Resolves the repository index or produces an empty placeholder.
-fn resolve_status_index(view: &RepoView) -> FractalResult<GitIndex> {
-    match view.index()? {
-        Some(loaded) => Ok(loaded),
-        None => GitIndex::parse(empty_index_bytes(), PathBuf::from(ABSENT_PATH)),
-    }
+fn resolve_status_index(view: &RepoView) -> FractalResult<StagingIndex> {
+    Ok(view.index()?.unwrap_or_else(StagingIndex::empty))
 }
 
 /// Resolves and flattens the commit tree at HEAD (falling back to effective cell HEAD).
@@ -52,31 +45,6 @@ fn resolve_head_tree(view: &RepoView) -> FractalResult<BTreeMap<String, TreeEntr
         Some((_, commit)) => flatten_commit_tree(view, &commit),
         None => Ok(BTreeMap::new()),
     }
-}
-
-/// Verifies in O(1) whether the index matches `HEAD` via the DIRC `TREE` cache-tree extension.
-fn index_matches_head_via_cache_tree(view: &RepoView, index: &GitIndex) -> bool {
-    let Some((covered, cached_root_oid)) = index.cache_tree_root() else {
-        return false;
-    };
-    if covered != index.entries().len()
-        || index
-            .entries()
-            .iter()
-            .any(|entry| entry.stage != IndexStage::Normal || entry.intent_to_add)
-    {
-        return false;
-    }
-    let Ok(Some((_, head_commit))) = view.effective_head_commit() else {
-        return false;
-    };
-    let Ok(commit_object) = view.object(&head_commit) else {
-        return false;
-    };
-    let Ok(commit_ref) = fg_object::GitCommitRef::parse(&commit_object.payload) else {
-        return false;
-    };
-    *commit_ref.tree_oid() == cached_root_oid
 }
 
 /// Merges worktree changes into the accumulated status changes map.
@@ -92,7 +60,7 @@ fn merge_worktree_changes(
 }
 
 /// Merges conflict stage records into the accumulated status changes map.
-fn merge_conflict_entries(index: &GitIndex, changes: &mut BTreeMap<String, StatusEntry>) {
+fn merge_conflict_entries(index: &StagingIndex, changes: &mut BTreeMap<String, StatusEntry>) {
     for (path, entry) in conflict_entries(index) {
         changes.insert(path, entry);
     }
@@ -111,13 +79,9 @@ pub fn collect_status_with_untracked(
     let index = resolve_status_index(view)?;
 
     let stage_zero: Vec<&IndexEntry> = index.entries_at_stage(IndexStage::Normal).collect();
-    let mut changes = if index_matches_head_via_cache_tree(view, &index) {
-        BTreeMap::new()
-    } else {
-        let head_tree = resolve_head_tree(view)?;
-        let index_map = stage_zero_map(&index);
-        compare_index_to_head(view, &index_map, &head_tree)?
-    };
+    let head_tree = resolve_head_tree(view)?;
+    let index_map = stage_zero_map(&index);
+    let mut changes = compare_index_to_head(view, &index_map, &head_tree)?;
 
     merge_worktree_changes(view, &stage_zero, &mut changes)?;
     merge_conflict_entries(&index, &mut changes);
@@ -150,18 +114,8 @@ pub fn merge_side(all: &mut BTreeMap<String, StatusEntry>, path: String, entry: 
     }
 }
 
-/// Produces the bytes of an index with zero entries.
-pub fn empty_index_bytes() -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(EMPTY_INDEX_CAPACITY);
-    bytes.extend_from_slice(DIRC_MAGIC);
-    bytes.extend_from_slice(&2u32.to_be_bytes());
-    bytes.extend_from_slice(&0u32.to_be_bytes());
-    bytes.extend_from_slice(&[0u8; 20]);
-    bytes
-}
-
 /// Keeps only stage-0 entries, the ones a worktree comparison can use.
-pub fn stage_zero_map(index: &GitIndex) -> BTreeMap<String, IndexEntry> {
+pub fn stage_zero_map(index: &StagingIndex) -> BTreeMap<String, IndexEntry> {
     index
         .entries_at_stage(IndexStage::Normal)
         .map(|entry| (entry.path.clone(), entry.clone()))
@@ -182,7 +136,7 @@ fn compare_index_to_head(
 /// Classifies every path as staged-added, staged-modified, or staged-deleted.
 #[cfg(test)]
 pub fn classify_staged(
-    index: &GitIndex,
+    index: &StagingIndex,
     head_tree: &BTreeMap<String, TreeEntry>,
 ) -> BTreeMap<String, StatusEntry> {
     let staged = stage_zero_map(index);
@@ -351,6 +305,7 @@ fn probe_worktree_stat(
     work_root: &std::path::Path,
     staged: &IndexEntry,
     trust_exec: bool,
+    allow_size_shortcut: bool,
     index_timestamp: Option<u64>,
 ) -> StatProbeOutcome {
     if staged.mode == FileMode::Gitlink {
@@ -371,7 +326,7 @@ fn probe_worktree_stat(
     if stat_cache_trusted(staged, &metadata, index_timestamp) {
         return StatProbeOutcome::Clean;
     }
-    if metadata.len() != u64::from(staged.size) && staged.size != 0 {
+    if allow_size_shortcut && metadata.len() != u64::from(staged.size) && staged.size != 0 {
         return StatProbeOutcome::Modified;
     }
     if metadata.len() == u64::from(staged.size)
@@ -388,11 +343,18 @@ fn probe_chunk_candidates(
     chunk: &[&IndexEntry],
     base_offset: usize,
     trust_exec: bool,
+    allow_size_shortcut: bool,
     index_timestamp: Option<u64>,
 ) -> Vec<(usize, StatProbeOutcome)> {
     let mut candidates = Vec::new();
     for (local_idx, staged) in chunk.iter().enumerate() {
-        let outcome = probe_worktree_stat(work_root, staged, trust_exec, index_timestamp);
+        let outcome = probe_worktree_stat(
+            work_root,
+            staged,
+            trust_exec,
+            allow_size_shortcut,
+            index_timestamp,
+        );
         if !matches!(outcome, StatProbeOutcome::Clean) {
             candidates.push((base_offset + local_idx, outcome));
         }
@@ -406,6 +368,7 @@ pub(super) fn collect_stat_candidates(
 ) -> Vec<(usize, StatProbeOutcome)> {
     let work_root = view.work_root();
     let trust_exec = view.config().trust_executable_bit();
+    let allow_size_shortcut = view.config().auto_crlf() == fg_index::AutoCrlf::False;
     let index_timestamp = view.index_file_timestamp();
     let workers = if stage_zero.len() >= PARALLEL_STAT_THRESHOLD {
         std::thread::available_parallelism()
@@ -416,7 +379,14 @@ pub(super) fn collect_stat_candidates(
         1
     };
     if workers <= 1 {
-        return probe_chunk_candidates(work_root, stage_zero, 0, trust_exec, index_timestamp);
+        return probe_chunk_candidates(
+            work_root,
+            stage_zero,
+            0,
+            trust_exec,
+            allow_size_shortcut,
+            index_timestamp,
+        );
     }
 
     let chunk_size = stage_zero.len().div_ceil(workers);
@@ -426,7 +396,14 @@ pub(super) fn collect_stat_candidates(
         for (chunk_idx, chunk) in stage_zero.chunks(chunk_size).enumerate() {
             let base_offset = chunk_idx * chunk_size;
             handles.push(scope.spawn(move || {
-                probe_chunk_candidates(work_root, chunk, base_offset, trust_exec, index_timestamp)
+                probe_chunk_candidates(
+                    work_root,
+                    chunk,
+                    base_offset,
+                    trust_exec,
+                    allow_size_shortcut,
+                    index_timestamp,
+                )
             }));
         }
         for handle in handles {
@@ -533,7 +510,7 @@ fn hash_matches(
 }
 
 /// Builds one entry per conflicted path.
-fn conflict_entries(index: &GitIndex) -> BTreeMap<String, StatusEntry> {
+fn conflict_entries(index: &StagingIndex) -> BTreeMap<String, StatusEntry> {
     let mut by_path: BTreeMap<&str, BTreeSet<u8>> = BTreeMap::new();
     for entry in index.entries() {
         if entry.stage != IndexStage::Normal {

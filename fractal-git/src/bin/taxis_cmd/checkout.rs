@@ -23,10 +23,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use fg_core::models::FileMode;
 use fg_core::models::{safe_join, IndexStage};
-use fg_index::{write_dirc_v2, DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
+use fg_index::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
 use fg_topology::DiskRefStore;
-use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, StatCache};
-use fg_native::RepoDocument;
 use fractal_git::constants::cli::CliTag;
 
 pub(crate) use super::checkout_refs::update_references;
@@ -182,7 +180,6 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
-    write_dirc_index_file(view.git_dir(), &index_entries);
     write_references_with_hooks(
         view.git_dir(),
         view.work_root(),
@@ -389,7 +386,9 @@ fn same_tree_entry(left: &TreeEntry, right: &TreeEntry) -> bool {
 
 /// Loads the normal-stage index entries keyed by path, tolerating a missing or unreadable index.
 pub(crate) fn load_index_entries(git_dir: &Path) -> BTreeMap<String, IndexEntry> {
-    fg_index::GitIndex::load(git_dir.join("index"))
+    super::native_index::StagingIndex::load(git_dir)
+        .ok()
+        .flatten()
         .map(|index| {
             index
                 .entries()
@@ -647,46 +646,16 @@ pub(crate) fn worktree_stat(full_path: &Path, fallback_size: u32) -> (u32, u32, 
 
 /// Converts `IndexEntry` slice into a native `IndxSection` in memory without re-reading disk.
 pub(crate) fn build_native_index_section(entries: &[IndexEntry]) -> fg_native::IndxSection {
-    let mut native_indx = fg_native::IndxSection::new();
-    for entry in entries {
-        let _ = native_indx.upsert(NativeIndexEntry {
-            path: entry.path.clone(),
-            mode: entry.mode,
-            oid: entry.oid,
-            stage: entry.stage,
-            stat: StatCache {
-                size: u64::from(entry.size),
-                mtime_secs: i64::from(entry.mtime_seconds),
-                mtime_nanos: entry.mtime_nanos,
-                ctime_secs: i64::from(entry.mtime_seconds),
-                ctime_nanos: entry.mtime_nanos,
-                dev: 0,
-                ino: 0,
-                uid: 0,
-                gid: 0,
-            },
-            flags: 0,
-        });
-    }
-    native_indx
+    super::native_index::StagingIndex::to_native_section(entries).unwrap_or_default()
 }
 
-fn write_dirc_index_file(git_dir: &Path, entries: &[IndexEntry]) {
-    let index_path = git_dir.join("index");
-    if let Err(err) = write_dirc_v2(&index_path, entries) {
-        fail_io(format!("write index '{}'", index_path.display()), err);
-    }
-}
-
-/// Persists the materialized entries into the binary DIRC index file and native container `indx` section.
+/// Atomically persists staged entries into the native container `INDX` section.
 pub(crate) fn update_dirc_index(git_dir: &Path, entries: &[IndexEntry]) {
-    write_dirc_index_file(git_dir, entries);
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            doc.indx = build_native_index_section(entries);
-            let _ = doc.save_atomic(&container_path);
-        }
+    if let Err(err) = super::native_index::StagingIndex::save_atomic(git_dir, entries) {
+        fail_io(
+            format!("write staging index in '{}'", git_dir.display()),
+            err,
+        );
     }
 }
 

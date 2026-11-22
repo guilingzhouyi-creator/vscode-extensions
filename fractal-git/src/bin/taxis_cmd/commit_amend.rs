@@ -62,17 +62,20 @@ pub(crate) fn materialize_amend_commit(
     index_inputs: (&Path, &[&str], &[String], &Path),
     identity_and_msg: (&str, &GitSignature, &GitSignature, bool),
 ) -> fractal_git::MaterializedCommit {
-    let (index_file, declared_files, staged_files, work_root) = index_inputs;
+    let (git_dir, declared_files, staged_files, work_root) = index_inputs;
     let (message, author_override, committer, reset_author) = identity_and_msg;
     let mut index_tree = fg_index::InMemoryIndexTree::new();
     let mut blob_oids = Vec::new();
     let mut modes = Vec::new();
 
-    if declared_files.is_empty() && index_file.is_file() {
-        let loaded = match fg_index::GitIndex::load(index_file) {
-            Ok(idx) => idx,
-            Err(err) => fail_io("load git index for amend", err),
-        };
+    let loaded_index = if declared_files.is_empty() {
+        super::native_index::StagingIndex::load(git_dir)
+            .unwrap_or_else(|err| fail_io("load staging index for amend", err))
+    } else {
+        None
+    };
+
+    if let Some(loaded) = loaded_index.filter(|idx| !idx.entries().is_empty()) {
         for entry in loaded
             .entries()
             .iter()

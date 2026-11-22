@@ -24,13 +24,14 @@ use std::path::{Path, PathBuf};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FileMode, ObjectKind, Oid};
 use fg_core::traits::RefStore;
-use fg_index::{AttributeSet, GitIndex, IgnoreMatcher};
+use fg_index::{AttributeSet, IgnoreMatcher};
 use fg_object::GitTreeRef;
 use fg_storage::{OdbRouter, PackedObject};
 use fg_topology::{DiskRefStore, HeadState};
 
 use super::common::CliContext;
 use super::config::RepoConfig;
+use super::native_index::StagingIndex;
 
 /// Name of the directory a git-compatible repository keeps its metadata in.
 const GIT_DIR_NAME: &str = ".git";
@@ -233,11 +234,11 @@ impl RepoView {
         }
         let default_cell_ref = self.active_cell_main_ref();
         let cell_oid = self.lookup_reference(&default_cell_ref).ok().flatten()?;
-        if cell_oid != oid
-            && self
-                .commit_parents(&cell_oid)
-                .is_ok_and(|p| p.contains(&oid))
-        {
+        if cell_oid == oid {
+            return None;
+        }
+        let mut parents_of = |cur: &Oid| self.commit_parents(cur).unwrap_or_default();
+        if fg_algorithms::traverse::DagWalker::is_ancestor(&oid, &cell_oid, &mut parents_of) {
             return Some((default_cell_ref, cell_oid));
         }
         None
@@ -351,34 +352,25 @@ impl RepoView {
         }
     }
 
-    /// Short names of the branches checked out by a linked worktree.
-    ///
-    /// Git records one directory per linked worktree under `<git_dir>/worktrees/`, each carrying its
-    /// own `HEAD`. A branch listed there is marked `+` by `git branch` instead of `*`, because two
-    /// worktrees cannot have the same branch checked out at once and a reader needs to know the name
-    /// is already in use elsewhere.
-    ///
-    /// Unreadable entries are skipped rather than failing the listing: a worktree whose directory was
-    /// deleted out from under the repository leaves a stale bookkeeping entry, and refusing to list
-    /// branches because of it would hide the branches that do exist.
+    /// Short names of the branches checked out by linked worktrees recorded in `repo.txc` `WKTR`.
     pub fn linked_worktree_branches(&self) -> Vec<String> {
         const PREFIX: &str = "refs/heads/";
-        let root = self.git_dir.join("worktrees");
-        let Ok(entries) = std::fs::read_dir(&root) else {
+        let container_path = fg_native::container_path(&self.git_dir);
+        let Ok(wktr) = fg_native::RepoDocument::load_wktr_section(&container_path) else {
             return Vec::new();
         };
-        let mut names = Vec::new();
-        for entry in entries.flatten() {
-            let Ok(body) = std::fs::read_to_string(entry.path().join("HEAD")) else {
-                continue;
-            };
-            if let Some(target) = body.trim().strip_prefix(SYMBOLIC_PREFIX) {
-                if let Some(short) = target.trim().strip_prefix(PREFIX) {
-                    names.push(short.to_string());
+        wktr.records()
+            .iter()
+            .filter_map(|rec| {
+                let wt_dir = std::path::Path::new(&rec.path).join(TAXIS_DIR_NAME);
+                match DiskRefStore::new(&wt_dir).head().ok()? {
+                    HeadState::Symbolic { name, .. } => {
+                        name.strip_prefix(PREFIX).map(str::to_owned)
+                    }
+                    HeadState::Absent | HeadState::Detached(_) => None,
                 }
-            }
-        }
-        names
+            })
+            .collect()
     }
 
     /// Resolves a revision expression to an object id.
@@ -666,26 +658,20 @@ impl RepoView {
         }
     }
 
-    /// Loads the staged index, or `None` when the repository has none yet.
+    /// Loads the staged index from `repo.txc` `INDX`, or `None` when absent.
     ///
     /// # Errors
     ///
-    /// Propagates decode failures; a corrupt index is reported, never treated as empty.
-    pub fn index(&self) -> FractalResult<Option<GitIndex>> {
-        let path = self.git_dir.join("index");
-        if !path.is_file() {
-            return Ok(None);
-        }
-        GitIndex::load(path).map(Some)
+    /// Propagates decode failures; a corrupt container is reported, never treated as empty.
+    pub fn index(&self) -> FractalResult<Option<StagingIndex>> {
+        StagingIndex::load(&self.git_dir)
     }
 
-    /// Returns the index file's modification time in whole seconds since the Unix epoch.
+    /// Returns the `repo.txc` modification time in whole seconds since the Unix epoch.
     ///
-    /// The value frames the racy window: an entry whose recorded timestamp is not older than this
-    /// was written in the same second the index was saved, so its stat cache cannot prove the
-    /// worktree file is unchanged. A missing index has no racy window and yields None.
+    /// Frames the racy window for stat-cache comparisons against worktree files.
     pub fn index_file_timestamp(&self) -> Option<u64> {
-        let metadata = fs::metadata(self.git_dir.join("index")).ok()?;
+        let metadata = fs::metadata(fg_native::container_path(&self.git_dir)).ok()?;
         metadata
             .modified()
             .ok()?

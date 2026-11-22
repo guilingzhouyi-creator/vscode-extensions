@@ -1,0 +1,160 @@
+//! Module: taxis_cmd::native_index — TAXC Container Staging Index Adapter
+//! File Path: src/bin/taxis_cmd/native_index.rs
+//! Architecture Role: Bridges CLI staging commands (`add`, `status`, `diff`, `commit`,
+//!   `checkout`, `merge`, `reset`, `ls-files`, `write-tree`, `read-tree`, `apply`) to the
+//!   authoritative `INDX` section inside `repo.txc` with zero loose `.taxis/index` files.
+//! Dependencies & Triggers: Consumed by `RepoView::index`, `checkout`, `commit`, `stage`,
+//!   `status_collect`, `diff`, `apply`, `plumbing_tree`, `worktree`, `verify`, and `gate_slice`.
+//! Responsibilities: Load `IndxSection` into `StagingIndex`, convert flag and stat fields
+//!   losslessly, and persist mutations via locked zero-copy `RepoDocument::update_indx_atomic`.
+//! Exit Semantics & Design Rationale:
+//!   - All staging writes acquire `ContainerFileLock` and update only the `INDX` section,
+//!     eliminating dual-write mtime races and preventing any `.taxis/index` DIRC file on disk.
+//!   - Returns `Ok(None)` when no `repo.txc` container exists so read-only plumbing against
+//!     empty directories degrades cleanly without fabricating synthetic DIRC bytes.
+
+use std::path::Path;
+
+use fg_core::error::{FractalError, FractalResult};
+use fg_core::models::IndexStage;
+use fg_index::IndexEntry;
+use fg_native::sections::indx::{
+    IndexEntry as NativeIndexEntry, IndxSection, StatCache, FLAG_ASSUME_VALID, FLAG_INTENT_TO_ADD,
+    FLAG_SKIP_WORKTREE,
+};
+use fg_native::RepoDocument;
+
+/// Authoritative in-memory view of the staging index backed by `repo.txc` `INDX`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StagingIndex {
+    entries: Vec<IndexEntry>,
+}
+
+impl StagingIndex {
+    /// Builds an empty staging index with zero allocations.
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Returns every staged entry in canonical `(path, stage)` order.
+    #[must_use]
+    pub fn entries(&self) -> &[IndexEntry] {
+        &self.entries
+    }
+
+    /// Iterates over entries occupying `stage`.
+    pub fn entries_at_stage(&self, stage: IndexStage) -> impl Iterator<Item = &IndexEntry> {
+        self.entries.iter().filter(move |entry| entry.stage == stage)
+    }
+
+    /// Loads the `INDX` section from `<git_dir>/repo.txc`, returning `Ok(None)` if absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::Io`] or [`FractalError::CorruptStore`] when `repo.txc` exists
+    /// but cannot be read or decoded cleanly.
+    pub fn load(git_dir: &Path) -> FractalResult<Option<Self>> {
+        let container_path = fg_native::container_path(git_dir);
+        if !container_path.is_file() {
+            return Ok(None);
+        }
+        let section = RepoDocument::load_indx_section(&container_path).map_err(map_native_err)?;
+        Ok(Some(Self::from_native_section(&section)))
+    }
+
+    /// Atomically replaces the `INDX` section inside `<git_dir>/repo.txc` under file lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`] if no `repo.txc` container exists, or propagates
+    /// lock, encode, and atomic rename failures.
+    pub fn save_atomic(git_dir: &Path, entries: &[IndexEntry]) -> FractalResult<()> {
+        let container_path = fg_native::container_path(git_dir);
+        if !container_path.is_file() {
+            return Err(FractalError::CorruptStore(format!(
+                "native repository container '{}' not found; initialize with 'taxis init'",
+                container_path.display()
+            )));
+        }
+        let replacement = Self::to_native_section(entries)?;
+        RepoDocument::update_indx_atomic(&container_path, |indx| {
+            *indx = replacement.clone();
+            Ok(())
+        })
+        .map_err(map_native_err)
+    }
+
+    /// Projects a decoded TAXC `IndxSection` onto `StagingIndex`.
+    #[must_use]
+    pub fn from_native_section(section: &IndxSection) -> Self {
+        let entries = section
+            .entries()
+            .iter()
+            .map(|entry| IndexEntry {
+                path: entry.path.clone(),
+                mode: entry.mode,
+                oid: entry.oid,
+                stage: entry.stage,
+                size: u32::try_from(entry.stat.size).unwrap_or(u32::MAX),
+                mtime_seconds: u32::try_from(entry.stat.mtime_secs.max(0)).unwrap_or(u32::MAX),
+                mtime_nanos: entry.stat.mtime_nanos,
+                assume_valid: (entry.flags & FLAG_ASSUME_VALID) != 0,
+                skip_worktree: (entry.flags & FLAG_SKIP_WORKTREE) != 0,
+                intent_to_add: (entry.flags & FLAG_INTENT_TO_ADD) != 0,
+            })
+            .collect();
+        Self { entries }
+    }
+
+    /// Converts CLI `IndexEntry` records into a validated TAXC `IndxSection`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`] if any entry violates `IndxSection` path invariants.
+    pub fn to_native_section(entries: &[IndexEntry]) -> FractalResult<IndxSection> {
+        let mut section = IndxSection::new();
+        for entry in entries {
+            let mut flags = 0u8;
+            if entry.assume_valid {
+                flags |= FLAG_ASSUME_VALID;
+            }
+            if entry.skip_worktree {
+                flags |= FLAG_SKIP_WORKTREE;
+            }
+            if entry.intent_to_add {
+                flags |= FLAG_INTENT_TO_ADD;
+            }
+            section
+                .upsert(NativeIndexEntry {
+                    path: entry.path.clone(),
+                    mode: entry.mode,
+                    oid: entry.oid,
+                    stage: entry.stage,
+                    flags,
+                    stat: StatCache {
+                        size: u64::from(entry.size),
+                        mtime_secs: i64::from(entry.mtime_seconds),
+                        mtime_nanos: entry.mtime_nanos,
+                        ctime_secs: i64::from(entry.mtime_seconds),
+                        ctime_nanos: entry.mtime_nanos,
+                        dev: 0,
+                        ino: 0,
+                        uid: 0,
+                        gid: 0,
+                    },
+                })
+                .map_err(map_native_err)?;
+        }
+        Ok(section)
+    }
+}
+
+fn map_native_err(err: fg_native::NativeError) -> FractalError {
+    match err {
+        fg_native::NativeError::Io(io_err) => FractalError::Io(io_err),
+        other => FractalError::CorruptStore(other.to_string()),
+    }
+}

@@ -16,9 +16,8 @@ use std::fs;
 use std::path::Path;
 
 use fg_core::models::{current_unix_seconds, FileMode, IndexStage, LeaseStatus, Oid};
-use fg_index::{write_dirc_v2, IndexEntry};
+use fg_index::IndexEntry;
 use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, StatCache};
-use fg_native::sections::refs::RefRecord;
 use fg_native::RepoDocument;
 use fg_object::borrowed::GitCommitRef;
 use fg_storage::commit_materializer::{
@@ -32,7 +31,7 @@ use fractal_git::{
 };
 
 use super::checkout::worktree_stat;
-use super::common::{fail_io, find_all_arg_values, find_arg_value, print_json, reject, CliContext};
+use super::common::{fail_io, find_all_arg_values, print_json, reject, CliContext};
 use super::operation::{record_head_operation, HeadOperationSpec};
 
 /// Path handed to the tree builder when the caller supplies no `--file` flag.
@@ -57,74 +56,50 @@ pub(crate) fn open_and_begin_commit_wal(git_dir: &Path, tx_id: &str) -> Option<W
     Some(wal)
 }
 
-/// Synchronizes `.taxis/index`, native container `doc.indx`/`doc.refs`, and WAL records,
-/// reusing already-loaded index and container snapshots when provided.
+/// Synchronizes the native container `INDX` section and WAL records after a commit.
 pub(crate) fn sync_committed_index_and_container_cached(
     ctx: &CliContext,
     tx: (&str, Option<&WalJournal>, &FractalRef),
     materialized: (&[String], Oid, &[Oid], &[FileMode]),
-    cached_index: Option<&fg_index::GitIndex>,
-    cached_doc: Option<RepoDocument>,
+    cached_index: Option<&super::native_index::StagingIndex>,
+    repo_view: Option<&super::repo_view::RepoView>,
 ) {
     let (tx_id, wal, target_ref) = tx;
     let (staged_files, commit_oid, blob_oids, modes) = materialized;
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
     let declared_files = find_all_arg_values(&ctx.args, &["--file", "--add"]);
-    let index_file = ctx.git_dir.join("index");
-    let used_direct_index = declared_files.is_empty() && index_file.is_file();
+    let used_direct_index = declared_files.is_empty()
+        && (cached_index.is_some_and(|idx| !idx.entries().is_empty())
+            || repo_view.is_some_and(|v| v.effective_head_commit().ok().flatten().is_some()));
 
-    let mut index_entry_map = std::collections::BTreeMap::new();
-    if !used_direct_index && index_file.is_file() {
+    if !used_direct_index {
+        let mut index_entry_map = std::collections::BTreeMap::new();
         if let Some(existing_index) = cached_index {
             for entry in existing_index.entries() {
                 index_entry_map.insert(entry.path.clone(), entry.clone());
             }
+        }
+        let container_path = fg_native::container_path(&ctx.git_dir);
+        let mut native_indx = if container_path.is_file() {
+            RepoDocument::load_indx_section(&container_path).unwrap_or_default()
         } else {
-            match fg_index::GitIndex::load(&index_file) {
-                Ok(existing_index) => {
-                    for entry in existing_index.entries() {
-                        index_entry_map.insert(entry.path.clone(), entry.clone());
-                    }
-                }
-                Err(err) => reject(
-                    CliTag::ERROR,
-                    format!("load index '{}': {err}", index_file.display()),
-                ),
-            }
-        }
-    }
-
-    let container_path = fg_native::container_path(&ctx.git_dir);
-    let native_doc = if let Some(doc) = cached_doc {
-        Some(doc)
-    } else if container_path.is_file() {
-        match RepoDocument::load(&container_path) {
-            Ok(doc) => Some(doc),
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("load container '{}': {err}", container_path.display()),
-            ),
-        }
-    } else {
-        None
-    };
-    let mut native_indx = native_doc
-        .as_ref()
-        .map(|d| d.indx.clone())
-        .unwrap_or_else(fg_native::IndxSection::new);
-
-    if !used_direct_index {
+            fg_native::IndxSection::new()
+        };
         upsert_staged_entries_after_commit(
             (&work_root, tx_id, wal),
             (staged_files, blob_oids, modes),
             (&mut index_entry_map, &mut native_indx),
         );
-        let final_index_entries: Vec<IndexEntry> = index_entry_map.into_values().collect();
-        if let Err(err) = write_dirc_v2(&index_file, &final_index_entries) {
-            reject(
-                CliTag::ERROR,
-                format!("write index '{}': {err}", index_file.display()),
-            );
+        if container_path.is_file() {
+            if let Err(err) = RepoDocument::update_indx_atomic(&container_path, |indx| {
+                *indx = native_indx.clone();
+                Ok(())
+            }) {
+                reject(
+                    CliTag::ERROR,
+                    format!("update container index '{}': {err}", container_path.display()),
+                );
+            }
         }
     }
 
@@ -135,39 +110,6 @@ pub(crate) fn sync_committed_index_and_container_cached(
             new_oid: commit_oid,
         }) {
             reject(CliTag::ERROR, format!("append WAL UpdateRef: {err}"));
-        }
-    }
-
-    if let Some(mut doc) = native_doc {
-        let target_git_ref = target_ref.to_git_ref();
-        if let Err(err) = doc.refs.upsert(RefRecord {
-            name: target_git_ref.clone(),
-            oid: commit_oid,
-            peeled: None,
-        }) {
-            reject(CliTag::ERROR, format!("upsert container target ref: {err}"));
-        }
-        if find_arg_value(&ctx.args, &["--target"]).is_none() {
-            if let Ok(fg_topology::HeadState::Symbolic { name, .. }) =
-                DiskRefStore::new(&ctx.git_dir).head()
-            {
-                if name != target_git_ref && !super::commit::is_protected_trunk(&name) {
-                    if let Err(err) = doc.refs.upsert(RefRecord {
-                        name,
-                        oid: commit_oid,
-                        peeled: None,
-                    }) {
-                        reject(CliTag::ERROR, format!("upsert container branch ref: {err}"));
-                    }
-                }
-            }
-        }
-        doc.indx = native_indx;
-        if let Err(err) = doc.save_atomic(&container_path) {
-            reject(
-                CliTag::ERROR,
-                format!("save container '{}': {err}", container_path.display()),
-            );
         }
     }
 
@@ -475,11 +417,11 @@ pub(crate) fn touch_affected_project_ids(git_dir: &Path, affected_projects: &[St
     }
 }
 
-/// Parameter bundle for materializing a commit directly from `.git/index`.
+/// Parameter bundle for materializing a commit directly from the staged index.
 pub(crate) struct GitIndexCommitParams<'a> {
     pub(crate) ref_store: &'a DiskRefStore,
-    pub(crate) index_file: &'a Path,
-    pub(crate) cached_index: Option<&'a fg_index::GitIndex>,
+    pub(crate) git_dir: &'a Path,
+    pub(crate) cached_index: Option<&'a super::native_index::StagingIndex>,
     pub(crate) repo_view: Option<&'a super::repo_view::RepoView>,
     pub(crate) message: &'a str,
     pub(crate) author: &'a GitSignature,
@@ -488,7 +430,7 @@ pub(crate) struct GitIndexCommitParams<'a> {
     pub(crate) merge_heads: &'a [Oid],
 }
 
-/// Materializes a commit directly from `.git/index` entries (`write_index_commit_objects_with_parents`).
+/// Materializes a commit directly from `repo.txc` `INDX` entries (`write_index_commit_objects_with_parents`).
 pub(crate) fn materialize_from_git_index(
     ctx: &CliContext,
     odb: &LooseOdb,
@@ -498,9 +440,10 @@ pub(crate) fn materialize_from_git_index(
     let loaded = match params.cached_index {
         Some(idx) => idx,
         None => {
-            owned_index = match fg_index::GitIndex::load(params.index_file) {
-                Ok(idx) => idx,
-                Err(err) => fail_io("load git index", err),
+            owned_index = match super::native_index::StagingIndex::load(params.git_dir) {
+                Ok(Some(idx)) => idx,
+                Ok(None) => super::native_index::StagingIndex::empty(),
+                Err(err) => fail_io("load staging index", err),
             };
             &owned_index
         }

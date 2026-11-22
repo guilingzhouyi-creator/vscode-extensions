@@ -72,6 +72,7 @@ pub mod maintenance_ops;
 pub mod merge;
 pub mod merge_finish;
 pub mod merge_lineage;
+pub mod native_index;
 pub mod operation;
 pub mod pack_plumbing;
 pub mod patch_parser;

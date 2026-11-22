@@ -18,8 +18,6 @@ use std::path::Path;
 
 use fg_core::models::{current_unix_seconds, BranchEnforcementTier, FileMode, Oid};
 use fg_gate::authority::verify_human_authority;
-use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::RepoDocument;
 use fg_storage::commit_materializer::write_commit_objects_with_parents;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
@@ -68,18 +66,18 @@ pub fn handle_commit(ctx: &CliContext) {
     let repo_view = super::repo_view::RepoView::open(ctx).ok();
     let staged_snapshot = collect_staged_snapshot(ctx, repo_view.as_ref());
     let staged_files = staged_snapshot.files;
-    let cached_index = staged_snapshot.git_index;
-    let mut cached_doc = staged_snapshot.native_doc;
+    let cached_index = staged_snapshot.staged_index;
     let active_head = staged_snapshot
         .active_head
-        .or_else(|| resolve_active_head_ref(&ctx.git_dir, cached_doc.as_ref()));
+        .or_else(|| resolve_active_head_ref(&ctx.git_dir));
+    let has_container = fg_native::container_path(&ctx.git_dir).is_file();
 
     let (git_native_default, target_ref, mut policy) = resolve_commit_target_and_policy(
         ctx,
         cell_id,
         &branch_floor,
         active_head.as_deref(),
-        cached_doc.is_some(),
+        has_container,
     );
     let actor = authorize_commit_actor(
         ctx,
@@ -222,7 +220,7 @@ pub fn handle_commit(ctx: &CliContext) {
             &materialized.modes,
         ),
         cached_index.as_ref(),
-        cached_doc.take(),
+        repo_view.as_ref(),
     );
     if amend_state
         .as_ref()
@@ -451,8 +449,7 @@ fn authorize_commit_actor(
 
 struct StagedSnapshot {
     files: Vec<String>,
-    git_index: Option<fg_index::GitIndex>,
-    native_doc: Option<RepoDocument>,
+    staged_index: Option<super::native_index::StagingIndex>,
     active_head: Option<String>,
 }
 
@@ -466,10 +463,11 @@ fn collect_staged_snapshot(
     let mut index_entries: std::collections::BTreeMap<String, (Oid, FileMode)> =
         std::collections::BTreeMap::new();
 
-    let index_file = ctx.git_dir.join("index");
-    let loaded_index = fg_index::GitIndex::load(&index_file).ok();
-    if let Some(ref git_index) = loaded_index {
-        for e in git_index.entries() {
+    let loaded_index = super::native_index::StagingIndex::load(&ctx.git_dir)
+        .ok()
+        .flatten();
+    if let Some(ref staged_index) = loaded_index {
+        for e in staged_index.entries() {
             if work_root.join(&e.path).exists() {
                 files.insert(e.path.clone());
                 index_entries.insert(e.path.clone(), (e.oid, e.mode));
@@ -477,20 +475,7 @@ fn collect_staged_snapshot(
         }
     }
 
-    let container_path = fg_native::container_path(&ctx.git_dir);
-    let loaded_doc = RepoDocument::load(&container_path).ok();
-    if let Some(ref doc) = loaded_doc {
-        for e in doc.indx.entries() {
-            if work_root.join(&e.path).exists() {
-                files.insert(e.path.clone());
-                index_entries
-                    .entry(e.path.clone())
-                    .or_insert((e.oid, e.mode));
-            }
-        }
-    }
-
-    let active_head = resolve_active_head_ref(&ctx.git_dir, loaded_doc.as_ref());
+    let active_head = resolve_active_head_ref(&ctx.git_dir);
 
     if !declared.is_empty() {
         for path in declared {
@@ -498,8 +483,7 @@ fn collect_staged_snapshot(
         }
         return StagedSnapshot {
             files: files.into_iter().collect(),
-            git_index: loaded_index,
-            native_doc: loaded_doc,
+            staged_index: loaded_index,
             active_head,
         };
     }
@@ -526,8 +510,7 @@ fn collect_staged_snapshot(
                     if !changed.is_empty() {
                         return StagedSnapshot {
                             files: changed,
-                            git_index: loaded_index,
-                            native_doc: loaded_doc,
+                            staged_index: loaded_index,
                             active_head,
                         };
                     }
@@ -543,20 +526,13 @@ fn collect_staged_snapshot(
     };
     StagedSnapshot {
         files: resolved_files,
-        git_index: loaded_index,
-        native_doc: loaded_doc,
+        staged_index: loaded_index,
         active_head,
     }
 }
 
 /// Resolves the symbolic reference currently pointed to by HEAD.
-fn resolve_active_head_ref(git_dir: &Path, cached_doc: Option<&RepoDocument>) -> Option<String> {
-    if let Some(doc) = cached_doc {
-        if let NativeHeadState::Symbolic { ref target } = doc.head {
-            return Some(target.clone());
-        }
-        return None;
-    }
+fn resolve_active_head_ref(git_dir: &Path) -> Option<String> {
     DiskRefStore::new(git_dir)
         .read_symbolic_ref("HEAD")
         .ok()
@@ -654,7 +630,7 @@ fn materialize_staged_files(
     target_and_amend: (&FractalRef, Option<&AmendState>),
     cached: (
         Option<&super::repo_view::RepoView>,
-        Option<&fg_index::GitIndex>,
+        Option<&super::native_index::StagingIndex>,
         Option<&str>,
     ),
 ) -> fractal_git::MaterializedCommit {
@@ -715,23 +691,25 @@ fn materialize_staged_files(
     }
     let merge_heads = read_merge_heads(&ctx.git_dir);
     let declared_files = find_all_arg_values(&ctx.args, &["--add"]);
-    let index_file = ctx.git_dir.join("index");
+    let has_direct_index = declared_files.is_empty()
+        && (cached_index.is_some_and(|idx| !idx.entries().is_empty())
+            || repo_view.is_some_and(|v| v.effective_head_commit().ok().flatten().is_some()));
 
     let materialized = if let Some(state) = amend_state {
         materialize_amend_commit(
             ctx,
             &odb,
             state,
-            (&index_file, &declared_files, staged_files, &work_root),
+            (&ctx.git_dir, &declared_files, staged_files, &work_root),
             (message, &author, &committer, reset_author),
         )
-    } else if declared_files.is_empty() && index_file.is_file() {
+    } else if has_direct_index {
         materialize_from_git_index(
             ctx,
             &odb,
             &GitIndexCommitParams {
                 ref_store: &ref_store,
-                index_file: &index_file,
+                git_dir: &ctx.git_dir,
                 cached_index,
                 repo_view,
                 message,

@@ -25,13 +25,14 @@ use std::fs;
 use fg_algorithms::{detect_renames, BlobRef};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, FileMode, IndexStage, ObjectKind};
-use fg_index::{AttributeSet, GitIndex};
+use fg_index::AttributeSet;
 use fractal_git::constants::cli::CliTag;
 
 use super::checkout::plan_worktree_path;
 use super::common::{fail_fatal, reject, CliContext};
 use super::diff_render::{report_json, report_text};
 use super::diff_tree::{collect_pruned_tree_diff, resolve_optional_tree_oid};
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::tree_view::{
     flatten_commit_tree, flatten_tree_for_diff, stat_cache_trusted, SideBlob, TreeEntry,
@@ -394,10 +395,7 @@ pub(crate) fn collect_comparisons(
     if request.scope == DiffScope::Worktree {
         return collect_worktree_comparisons(view, request);
     }
-    let index = match view.index()? {
-        Some(loaded) => loaded,
-        None => empty_index()?,
-    };
+    let index = view.index()?.unwrap_or_else(StagingIndex::empty);
     let attributes = match request.scope {
         DiffScope::CommitToWorktree => view.attributes()?,
         _ => AttributeSet::default(),
@@ -687,7 +685,7 @@ fn head_snapshot(view: &RepoView) -> FractalResult<Snapshot<'_>> {
 /// because treating it as empty would silently report a content rewrite.
 fn worktree_snapshot<'a>(
     view: &'a RepoView,
-    index: &GitIndex,
+    index: &StagingIndex,
     attributes: &'a AttributeSet,
     pathspecs: &[String],
 ) -> FractalResult<Snapshot<'a>> {
@@ -868,7 +866,7 @@ fn compare_snapshots(
 }
 
 /// Maps every staged path to the tree entry it records.
-fn index_object_map(index: &GitIndex) -> BTreeMap<String, TreeEntry> {
+fn index_object_map(index: &StagingIndex) -> BTreeMap<String, TreeEntry> {
     let mut map = BTreeMap::new();
     for entry in index.entries() {
         map.insert(
@@ -880,21 +878,6 @@ fn index_object_map(index: &GitIndex) -> BTreeMap<String, TreeEntry> {
         );
     }
     map
-}
-
-/// Builds an empty index for a repository whose index file is absent.
-///
-/// # Errors
-///
-/// Returns [`FractalError::CorruptStore`] if the empty header cannot be parsed, which would mean the
-/// index decoder rejects its own canonical empty form.
-fn empty_index() -> FractalResult<GitIndex> {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"DIRC");
-    bytes.extend_from_slice(&2u32.to_be_bytes());
-    bytes.extend_from_slice(&0u32.to_be_bytes());
-    bytes.extend_from_slice(&[0u8; 20]);
-    GitIndex::parse(bytes, std::path::PathBuf::from("<absent>"))
 }
 
 /// Flattens a revision to its path map.
