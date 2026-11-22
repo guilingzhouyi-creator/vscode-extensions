@@ -30,6 +30,8 @@ pub mod refs;
 pub mod refs_audit;
 mod refs_protection;
 mod refs_reflog;
+#[cfg(test)]
+mod refs_tests;
 pub mod state_machine;
 pub mod submodule;
 pub mod telemetry;
