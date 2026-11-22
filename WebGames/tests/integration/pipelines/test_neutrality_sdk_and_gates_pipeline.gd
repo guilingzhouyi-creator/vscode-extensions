@@ -2,8 +2,11 @@
 # 模块归属: 测试体系 (Tests · Integration Pipelines)
 # 文件路径: res://tests/integration/pipelines/test_neutrality_sdk_and_gates_pipeline.gd
 # 架构定位: Integration Test Pipeline / Neutrality, Real Services & Gates Pipeline
-# 依赖与触发: 上游: TestRegistry | 下游: ServiceLocator, RealServiceContainer, ItemRegistrySolver, ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver, GameConfig, NavManager, UIIntermediary
-# 职责说明: 端到端验证全领域 21 项真实服务无模拟回退、多命名空间物品格式、 基座配置去卡拉尔中性化与 views.json 视图段完整性、total_conversion_sample 与 official_kalar 哈希自洽、以及前端单例 teardown 零孤立节点泄漏。
+# 依赖与触发: 上游: TestRegistry | 下游: ServiceLocator, RealServiceContainer, ItemRegistrySolver,
+# ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver, GameConfig, NavManager,
+# UIIntermediary
+# 职责说明: 端到端验证全领域 21 项真实服务无模拟回退、多命名空间物品格式、 基座配置去卡拉尔中性化与 views.json 视图段完整性、total_conversion_sample
+# 与 official_kalar 哈希自洽、以及前端单例 teardown 零孤立节点泄漏。
 # 退出语义与设计依据: 退出码: 返回全量断言结果 | 设计依据: 阶段验收矩阵 (TC-NEUT-01 ~ TC-NEUT-04)
 # ==============================================================================
 
@@ -61,7 +64,7 @@ static func test_tc_neut_01_real_service_container_coverage() -> Dictionary:
 
 ## 验证新增真实适配器核心方法可直接响应且不依赖 Mock 目录
 static func _exercise_real_domain_services(service_container: ServiceContainer) -> bool:
-	service_container.auth().login_guest_async("neut_01_device", func(_res: Dictionary) -> void: pass)
+	service_container.auth().login_guest_async("neut_01_device", func(_call_outcome: Dictionary) -> void: pass)
 	var version_holder: Dictionary = {}
 	service_container.version().check_version_async(func(reply_payload: Dictionary) -> void:
 		version_holder.merge(reply_payload, true)
@@ -133,20 +136,20 @@ static func test_tc_neut_02_base_neutrality_and_multi_namespace() -> Dictionary:
 static func _scan_base_neutrality_issues() -> Array[String]:
 	var issues: Array[String] = []
 	var config_dirs: Array[String] = ["res://config/narratives", "res://config/infrastructure"]
-	for dir_path in config_dirs:
-		var dir := DirAccess.open(dir_path)
-		if dir == null:
+	for directory_path in config_dirs:
+		var directory_handle := DirAccess.open(directory_path)
+		if directory_handle == null:
 			continue
-		dir.list_dir_begin()
-		var fname: String = dir.get_next()
+		directory_handle.list_dir_begin()
+		var fname: String = directory_handle.get_next()
 		while not fname.is_empty():
-			if not dir.current_is_dir() and fname.ends_with(".json"):
-				var full_path: String = dir_path.path_join(fname)
+			if not directory_handle.current_is_dir() and fname.ends_with(".json"):
+				var full_path: String = directory_path.path_join(fname)
 				var raw: String = FileAccess.get_file_as_string(full_path)
 				if not _contains_none_forbidden(raw):
 					issues.append("config_lore:" + full_path)
-			fname = dir.get_next()
-		dir.list_dir_end()
+			fname = directory_handle.get_next()
+		directory_handle.list_dir_end()
 
 	if FileAccess.file_exists("res://project.godot"):
 		var proj: String = FileAccess.get_file_as_string("res://project.godot")
@@ -163,22 +166,22 @@ static func _scan_base_neutrality_issues() -> Array[String]:
 	return issues
 
 
-static func _collect_gd_files_recursive(root_dir: String) -> Array[String]:
+static func _collect_gd_files_recursive(root_directory: String) -> Array[String]:
 	var out: Array[String] = []
-	var dir := DirAccess.open(root_dir)
-	if dir == null:
+	var directory_handle := DirAccess.open(root_directory)
+	if directory_handle == null:
 		return out
-	dir.list_dir_begin()
-	var item: String = dir.get_next()
-	while not item.is_empty():
-		if not item.begins_with("."):
-			var full: String = root_dir.path_join(item)
-			if dir.current_is_dir():
+	directory_handle.list_dir_begin()
+	var entry_item: String = directory_handle.get_next()
+	while not entry_item.is_empty():
+		if not entry_item.begins_with("."):
+			var full: String = root_directory.path_join(entry_item)
+			if directory_handle.current_is_dir():
 				out.append_array(_collect_gd_files_recursive(full))
-			elif item.ends_with(".gd"):
+			elif entry_item.ends_with(".gd"):
 				out.append(full)
-		item = dir.get_next()
-	dir.list_dir_end()
+		entry_item = directory_handle.get_next()
+	directory_handle.list_dir_end()
 	return out
 
 
@@ -206,7 +209,7 @@ static func test_tc_neut_03_sdk_samples_and_official_digest() -> Dictionary:
 	var sample_payload := ModPackageDiscoverySolver.load_full_mod_package_from_dir("res://mod_sdk/templates/total_conversion_sample")
 	var sample_precheck := ModManifestValidator.precheck_single_mod(sample_payload)
 	var sample_dag_graphs: Dictionary = sample_payload.get("dag_graphs", {}) as Dictionary
-	var sample_ok := str(sample_payload.get("pack_id", "")) == "sample_total_conversion" \
+	var sample_passed := str(sample_payload.get("pack_id", "")) == "sample_total_conversion" \
 		and sample_dag_graphs.has("DAG_TC_PROLOGUE") \
 		and bool(sample_precheck.get("valid", false)) \
 		and bool(sample_precheck.get("is_compliant", false))
@@ -214,14 +217,14 @@ static func test_tc_neut_03_sdk_samples_and_official_digest() -> Dictionary:
 	var official_payload := ModPackageDiscoverySolver.load_full_mod_package_from_dir("res://mods/official_kalar")
 	var declared_digest := str(official_payload.get("declared_content_sha256", "")).strip_edges().to_lower()
 	var computed_digest := ModPackageDiscoverySolver.compute_package_content_sha256("res://mods/official_kalar").strip_edges().to_lower()
-	var official_ok := str(official_payload.get("pack_id", "")) == "official_kalar" \
+	var official_passed := str(official_payload.get("pack_id", "")) == "official_kalar" \
 		and declared_digest.length() == 64 \
 		and declared_digest == computed_digest
 
-	var passed := sample_ok and official_ok
+	var passed := sample_passed and official_passed
 	return TestCase.make_result("TC-NEUT-03: total_conversion_sample 预检通过与 official_kalar 哈希自洽", passed, {
-		"sample_ok": sample_ok,
-		"official_ok": official_ok,
+		"sample_ok": sample_passed,
+		"official_ok": official_passed,
 		"declared_digest": declared_digest,
 		"computed_digest": computed_digest
 	})
@@ -231,19 +234,19 @@ static func test_tc_neut_03_sdk_samples_and_official_digest() -> Dictionary:
 static func test_tc_neut_04_singleton_teardown_zero_leaks() -> Dictionary:
 	_reset_phase_state()
 	var orphan_before := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
-	var modal_mgr := ModalManager.get_instance()
-	var dialog_mgr := DialogManager.get_instance()
-	var drawer_mgr := DrawerManager.get_instance()
-	var context_mgr := ContextMenuManager.get_instance()
-	var tooltip_mgr := TooltipManager.get_instance()
-	var focus_mgr := FocusInputManager.get_instance()
-	var reddot_mgr := RedDotTreeManager.get_instance()
+	var modal_manager := ModalManager.get_instance()
+	var dialog_manager := DialogManager.get_instance()
+	var drawer_manager := DrawerManager.get_instance()
+	var context_manager := ContextMenuManager.get_instance()
+	var tooltip_manager := TooltipManager.get_instance()
+	var focus_manager := FocusInputManager.get_instance()
+	var reddot_manager := RedDotTreeManager.get_instance()
 	var audio_bridge := UIAudioBridge.get_instance()
-	var theme_mgr := ThemeManager.get_instance()
+	var theme_manager := ThemeManager.get_instance()
 	var lifecycle_fsm := AppLifecycleFSM.get_instance()
-	var instantiated_all := modal_mgr != null and dialog_mgr != null and drawer_mgr != null \
-		and context_mgr != null and tooltip_mgr != null and focus_mgr != null \
-		and reddot_mgr != null and audio_bridge != null and theme_mgr != null \
+	var instantiated_all := modal_manager != null and dialog_manager != null and drawer_manager != null \
+		and context_manager != null and tooltip_manager != null and focus_manager != null \
+		and reddot_manager != null and audio_bridge != null and theme_manager != null \
 		and lifecycle_fsm != null
 
 	_reset_phase_state()

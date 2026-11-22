@@ -3,7 +3,8 @@
 # 文件路径: res://tests/unit/infrastructure/test_memory_leak_lifecycle.gd
 # 架构定位: Backend Infrastructure Unit Test Suite
 # 依赖与触发: 触发方: TestRegistry / test_runner | 上游: backend/infrastructure/ | 下游: tests/reports/
-# 职责说明: 验证弱引用自环破除、失效 Callable 死亡令牌修剪、WorkerPool FIFO 缓存截断、 AuthService 过期会话单向淘汰与 Hook 精确注销（TC-MEM-01 ~ TC-MEM-07）
+# 职责说明: 验证弱引用自环破除、失效 Callable 死亡令牌修剪、WorkerPool FIFO 缓存截断、 AuthService 过期会话单向淘汰与 Hook
+# 精确注销（TC-MEM-01 ~ TC-MEM-07）
 # 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 单元测试：内存泄漏生命周期防御与引用解环 (Memory Leak Lifecycle Defense)
 # ==============================================================================
 
@@ -23,8 +24,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_versioned_runtime_context_dispose())
 
 	var all_passed: bool = true
-	for r in results:
-		if not bool(r.get("passed", false)):
+	for case_outcome in results:
+		if not bool(case_outcome.get("passed", false)):
 			all_passed = false
 			break
 	return {
@@ -38,10 +39,10 @@ static func test_event_bus_token_weakref_cycle_breaker() -> Dictionary:
 	var local_bus: EventBusCore = EventBusCore.new()
 	var bus_weak: WeakRef = weakref(local_bus)
 	var callback_state := {"called": false}
-	var cb: Callable = func(_pkt: EventPacket) -> void:
+	var completion_callable: Callable = func(_event_packet: EventPacket) -> void:
 		callback_state["called"] = true
 
-	var token: EventBusSubscriptionToken = local_bus.subscribe(101, 0, cb)
+	var token: EventBusSubscriptionToken = local_bus.subscribe(101, 0, completion_callable)
 	var token_has_bus: bool = (token != null and token.bus != null)
 
 	# 释放外部总线强引用，若存在循环强引用则 local_bus 析构受阻；若解环成功则 bus_weak.get_ref() 为 null
@@ -66,21 +67,21 @@ static func test_event_bus_dead_token_lazy_pruning() -> Dictionary:
 	var channel_id: int = 202
 
 	# 1. 创建有效订阅
-	var valid_token: EventBusSubscriptionToken = local_bus.subscribe(channel_id, 0, func(_p): pass )
+	var valid_token: EventBusSubscriptionToken = local_bus.subscribe(channel_id, 0, func(_path_entry): pass )
 
 	# 2. 创建临时目标对象并绑定其方法，随后释放该目标对象使 Callable 变为失效（invalid）
 	var dummy_target: RefCounted = RefCounted.new()
-	var dead_cb: Callable = Callable(dummy_target, "get_instance_id")
-	var dead_token: EventBusSubscriptionToken = local_bus.subscribe(channel_id, 0, dead_cb)
+	var dead_callback: Callable = Callable(dummy_target, "get_instance_id")
+	var dead_token: EventBusSubscriptionToken = local_bus.subscribe(channel_id, 0, dead_callback)
 	dummy_target = null # 释放目标对象，此时 dead_cb.is_valid() == false
 
 	# 派发前路由表包含 2 个订阅
 	var pre_count: int = local_bus._channel_routes.get(channel_id, []).size()
 
 	# 3. 触发派发，验证派发循环检测到失效 Callable 并自动从路由表中修剪注销
-	var pkt: EventPacket = EventPacket.new()
-	pkt.channel_id = channel_id
-	local_bus.dispatch_now(pkt)
+	var event_packet: EventPacket = EventPacket.new()
+	event_packet.channel_id = channel_id
+	local_bus.dispatch_now(event_packet)
 
 	var post_routes: Array = local_bus._channel_routes.get(channel_id, [])
 	var post_count: int = post_routes.size()
@@ -100,9 +101,9 @@ static func test_auxiliary_worker_pool_fifo_cache_budget() -> Dictionary:
 	var pool: Variant = AuxiliaryWorkerPool.get_instance()
 
 	# 模拟连续缓存写入 70 项（默认预算为 64 项）
-	for i in range(70):
-		var p: String = "res://mock/path_%d.json" % i
-		pool._cache_result(p, {"index": i})
+	for slot_index in range(70):
+		var path_entry: String = "res://mock/path_%d.json" % slot_index
+		pool._cache_result(path_entry, {"index": slot_index})
 
 	var cache_size: int = pool._cached_results.size()
 	var fifo_size: int = pool._cache_keys_fifo.size()
@@ -127,23 +128,23 @@ static func test_auxiliary_worker_pool_task_closure_cleanup() -> Dictionary:
 	var pool: Variant = AuxiliaryWorkerPool.get_instance()
 
 	var callback_executed_box: Array[bool] = [false]
-	var callback_ok_box: Array[bool] = [false]
-	var task_id: int = int(pool.request_resource_async("res://config/items/core.json", 1, null, func(ok: bool, data, _err):
+	var callback_passed_box: Array[bool] = [false]
+	var task_id: int = int(pool.request_resource_async("res://config/items/core.json", 1, null, func(is_passed: bool, payload_map, _error_code_value):
 		callback_executed_box[0] = true
-		callback_ok_box[0] = ok and data != null
+		callback_passed_box[0] = is_passed and payload_map != null
 	))
 
 	# 提取已完成任务并检查其闭包引用已被释放
 	var completed_task_found: bool = false
 	var callback_freed: bool = false
-	for t in pool._completed_tasks:
-		if t.task_id == task_id:
+	for tick_sample in pool._completed_tasks:
+		if tick_sample.task_id == task_id:
 			completed_task_found = true
-			callback_freed = (not t.callback.is_valid())
+			callback_freed = (not tick_sample.callback.is_valid())
 			break
 
 	AuxiliaryWorkerPool.reset_for_tests()
-	var passed: bool = callback_executed_box[0] and callback_ok_box[0] and completed_task_found and callback_freed
+	var passed: bool = callback_executed_box[0] and callback_passed_box[0] and completed_task_found and callback_freed
 	return {
 		"test": "TC-MEM-04: AuxiliaryWorkerPool 任务完成即时解绑闭包验证",
 		"passed": passed,
@@ -166,58 +167,58 @@ static func test_auth_service_expired_token_no_reanimation() -> Dictionary:
 	}
 
 	var pre_contains: bool = AuthService._sessions.has(token_hash)
-	var res: Dictionary = AuthService.validate_token(dummy_token, "", "", now)
-	var err_code: String = str(res.get("error_code", ""))
+	var call_outcome: Dictionary = AuthService.validate_token(dummy_token, "", "", now)
+	var error_code: String = str(call_outcome.get("error_code", ""))
 	var post_contains: bool = AuthService._sessions.has(token_hash)
 
 	AuthService.reset_for_tests()
-	var passed: bool = pre_contains and (err_code == "TOKEN_EXPIRED") and (not post_contains)
+	var passed: bool = pre_contains and (error_code == "TOKEN_EXPIRED") and (not post_contains)
 	return {
 		"test": "TC-MEM-05: AuthService validate_token 过期会话不写回复活验证",
 		"passed": passed,
-		"detail": "pre=%s, err=%s, post_contains=%s" % [pre_contains, err_code, post_contains]
+		"detail": "pre=%s, err=%s, post_contains=%s" % [pre_contains, error_code, post_contains]
 	}
 
 ## TC-MEM-06: AuthService unregister_hook 钩子精确注销验证
 static func test_auth_service_unregister_hook() -> Dictionary:
 	AuthService.clear_hooks()
 	var trigger_counter: Array[int] = [0]
-	var hook_cb: Callable = func(_payload):
+	var hook_callback: Callable = func(_payload):
 		trigger_counter[0] += 1
 
-	AuthService.register_hook("post_test", hook_cb)
+	AuthService.register_hook("post_test", hook_callback)
 	AuthService._dispatch_auth_hooks("post_test", {"value": 1})
 	var count_after_first: int = trigger_counter[0]
 
 	# 精确解绑 Hook
-	var unregister_ok: bool = AuthService.unregister_hook("post_test", hook_cb)
-	var unregister_repeat: bool = AuthService.unregister_hook("post_test", hook_cb)
+	var unregister_passed: bool = AuthService.unregister_hook("post_test", hook_callback)
+	var unregister_repeat: bool = AuthService.unregister_hook("post_test", hook_callback)
 
 	AuthService._dispatch_auth_hooks("post_test", {"value": 2})
 	var count_after_unreg: int = trigger_counter[0]
 
 	AuthService.clear_hooks()
-	var passed: bool = (count_after_first == 1) and unregister_ok and (not unregister_repeat) and (count_after_unreg == 1)
+	var passed: bool = (count_after_first == 1) and unregister_passed and (not unregister_repeat) and (count_after_unreg == 1)
 	return {
 		"test": "TC-MEM-06: AuthService unregister_hook 钩子精确注销验证",
 		"passed": passed,
-		"detail": "c1=%d, unreg_ok=%s, unreg_repeat=%s, c2=%d" % [count_after_first, unregister_ok, unregister_repeat, count_after_unreg]
+		"detail": "c1=%d, unreg_ok=%s, unreg_repeat=%s, c2=%d" % [count_after_first, unregister_passed, unregister_repeat, count_after_unreg]
 	}
 
 ## TC-MEM-07: VersionedRuntimeContext dispose 成员完全释放验证
 static func test_versioned_runtime_context_dispose() -> Dictionary:
-	var ctx: VersionedRuntimeContext = VersionedRuntimeContext.new("1.0.0", 10000, ActivationTokenDTO.new())
-	ctx.config_snapshot = {"test_domain": {"key": "val"}}
-	ctx.is_active = true
+	var session_context: VersionedRuntimeContext = VersionedRuntimeContext.new("1.0.0", 10000, ActivationTokenDTO.new())
+	session_context.config_snapshot = {"test_domain": {"key": "val"}}
+	session_context.is_active = true
 
-	var pre_has_snapshot: bool = (not ctx.config_snapshot.is_empty())
-	var pre_has_token: bool = (ctx.activation_token != null)
+	var pre_has_snapshot: bool = (not session_context.config_snapshot.is_empty())
+	var pre_has_token: bool = (session_context.activation_token != null)
 
-	ctx.dispose()
+	session_context.dispose()
 
-	var post_snapshot_clean: bool = ctx.config_snapshot.is_empty()
-	var post_token_clean: bool = (ctx.activation_token == null)
-	var post_active_clean: bool = (not ctx.is_active)
+	var post_snapshot_clean: bool = session_context.config_snapshot.is_empty()
+	var post_token_clean: bool = (session_context.activation_token == null)
+	var post_active_clean: bool = (not session_context.is_active)
 
 	var passed: bool = pre_has_snapshot and pre_has_token and post_snapshot_clean and post_token_clean and post_active_clean
 	return {

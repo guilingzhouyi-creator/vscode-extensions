@@ -17,7 +17,7 @@ static func run_all_tests() -> Dictionary:
 	if not had_overlay:
 		TestCase.mount_official_kalar_for_test()
 	var results: Array[Dictionary] = []
-	var domain_name = "Domain 25: 全域邮件信箱与附件仓储系统"
+	var domain_name: String = "Domain 25: 全域邮件信箱与附件仓储系统"
 
 	results.append(_test_mailbox_capacity_and_gc())
 	results.append(_test_attachment_claiming_and_overflow_protection())
@@ -25,18 +25,18 @@ static func run_all_tests() -> Dictionary:
 	# 新增：幂等缓存键账户维度
 	results.append(_test_claim_cache_owner_dimension())
 
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
@@ -44,16 +44,16 @@ static func _test_mailbox_capacity_and_gc() -> Dictionary:
 	var mailbox := MailboxManager.new()
 
 	# 塞入 100 封邮件
-	for i in range(100):
-		var m := MailItemAggregate.new("MAIL_%d" % i, "ACC_01", "标题 %d" % i, "内容")
-		m.status = MailItemAggregate.MailStatus.READ_CLAIMED # 已读已领
-		mailbox.receive_mail(m)
+	for slot_index in range(100):
+		var matched_entry := MailItemAggregate.new("MAIL_%d" % slot_index, "ACC_01", "标题 %d" % slot_index, "内容")
+		matched_entry.status = MailItemAggregate.MailStatus.READ_CLAIMED # 已读已领
+		mailbox.receive_mail(matched_entry)
 
 	# 塞入第 101 封新邮件，触发旧已读自动 GC
-	var m_new := MailItemAggregate.new("MAIL_NEW", "ACC_01", "新版本公告", "内容")
-	var ok = mailbox.receive_mail(m_new)
+	var matched_new := MailItemAggregate.new("MAIL_NEW", "ACC_01", "新版本公告", "内容")
+	var is_passed = mailbox.receive_mail(matched_new)
 
-	var passed = ok and (mailbox.stored_mails.size() == 100) and (mailbox.stored_mails[0].mail_id == "MAIL_NEW")
+	var passed: Variant = is_passed and (mailbox.stored_mails.size() == 100) and (mailbox.stored_mails[0].mail_id == "MAIL_NEW")
 	return {
 		"test": "TC-MAIL-01: 信箱 100 封容量上限与旧已读邮件自动 GC",
 		"passed": passed
@@ -78,14 +78,14 @@ static func _test_attachment_claiming_and_overflow_protection() -> Dictionary:
 		{ "template_id": "ITEM_GHOST", "name": "未登记附件" }                              # 未登记 → 安全留存不可提取
 	]
 
-	var res = MailDeliveryPipeline.claim_single_mail(mail, wallet, inv, catalog)
+	var call_outcome = MailDeliveryPipeline.claim_single_mail(mail, wallet, inv, catalog)
 	# 未登记附件（ITEM_GHOST）安全留存显式断言：仍留邮件内可修复后重试（领取端唯一校验点）
 	var ghost_retained := false
-	for item_dict in mail.attachment_items:
-		if str(item_dict.get("template_id", "")) == "ITEM_GHOST":
+	for item_mapping in mail.attachment_items:
+		if str(item_mapping.get("template_id", "")) == "ITEM_GHOST":
 			ghost_retained = true
-	var passed = res.success and (wallet.gold == 200) and (wallet.mana_monocrystals == 5) \
-		and (res.claimed_items_count == 1) and (res.remaining_items_count == 2) \
+	var passed: Variant = call_outcome.success and (wallet.gold == 200) and (wallet.mana_monocrystals == 5) \
+		and (call_outcome.claimed_items_count == 1) and (call_outcome.remaining_items_count == 2) \
 		and (mail.status == MailItemAggregate.MailStatus.READ_UNCLAIMED) \
 		and (inv.storage_items[0].template_id == "KALAR:CONSUM:ALCHEMY:POTION_MANA") \
 		and ghost_retained
@@ -104,8 +104,8 @@ static func _test_mail_expiry_update() -> Dictionary:
 	mail_valid.expire_timestamp_utc = 5000
 	mailbox.receive_mail(mail_valid)
 
-	var exp_cnt = mailbox.update_expiry(2000)
-	var passed = (exp_cnt == 1) and (mail_expired.status == MailItemAggregate.MailStatus.EXPIRED) and (mail_valid.status == MailItemAggregate.MailStatus.UNREAD)
+	var exp_count = mailbox.update_expiry(2000)
+	var passed: Variant = (exp_count == 1) and (mail_expired.status == MailItemAggregate.MailStatus.EXPIRED) and (mail_valid.status == MailItemAggregate.MailStatus.UNREAD)
 	return {
 		"test": "TC-MAIL-03: 邮件时效到期自动标记失效",
 		"passed": passed
@@ -117,27 +117,27 @@ static func _test_claim_cache_owner_dimension() -> Dictionary:
 	var catalog := ItemLoaderPipeline.build_catalog_from_config()
 
 	# 账户 A 与账户 B 同 mail_id（模拟旧秒级 CDK id 碰撞），附件金额不同
-	var mail_a := MailItemAggregate.new("CDK_SAME_SECOND", "ACC_A", "礼包A", "内容")
-	mail_a.has_attachment = true
-	mail_a.attachment_gold = 200
-	var mail_b := MailItemAggregate.new("CDK_SAME_SECOND", "ACC_B", "礼包B", "内容")
-	mail_b.has_attachment = true
-	mail_b.attachment_gold = 300
+	var mail_first := MailItemAggregate.new("CDK_SAME_SECOND", "ACC_A", "礼包A", "内容")
+	mail_first.has_attachment = true
+	mail_first.attachment_gold = 200
+	var mail_second := MailItemAggregate.new("CDK_SAME_SECOND", "ACC_B", "礼包B", "内容")
+	mail_second.has_attachment = true
+	mail_second.attachment_gold = 300
 
-	var wallet_a := CharacterWalletEntity.new()
-	var wallet_b := CharacterWalletEntity.new()
-	var inv_a := WearableInventoryAggregate.new()
-	var inv_b := WearableInventoryAggregate.new()
+	var wallet_first := CharacterWalletEntity.new()
+	var wallet_second := CharacterWalletEntity.new()
+	var inv_first := WearableInventoryAggregate.new()
+	var inv_second := WearableInventoryAggregate.new()
 
-	var res_a1 = MailDeliveryPipeline.claim_single_mail(mail_a, wallet_a, inv_a, catalog)
-	var res_b1 = MailDeliveryPipeline.claim_single_mail(mail_b, wallet_b, inv_b, catalog)
+	var outcome_a1 = MailDeliveryPipeline.claim_single_mail(mail_first, wallet_first, inv_first, catalog)
+	var outcome_b1 = MailDeliveryPipeline.claim_single_mail(mail_second, wallet_second, inv_second, catalog)
 	# B 二次领取命中自己的缓存（幂等），返回结果与首次一致
-	var res_b2 = MailDeliveryPipeline.claim_single_mail(mail_b, wallet_b, inv_b, catalog)
+	var outcome_b2 = MailDeliveryPipeline.claim_single_mail(mail_second, wallet_second, inv_second, catalog)
 
-	var passed = res_a1.success and res_b1.success \
-		and res_a1.claimed_gold == 200 and res_b1.claimed_gold == 300 \
-		and wallet_a.gold == 200 and wallet_b.gold == 300 \
-		and res_b2.success and res_b2.claimed_gold == 300 and wallet_b.gold == 300
+	var passed: Variant = outcome_a1.success and outcome_b1.success \
+		and outcome_a1.claimed_gold == 200 and outcome_b1.claimed_gold == 300 \
+		and wallet_first.gold == 200 and wallet_second.gold == 300 \
+		and outcome_b2.success and outcome_b2.claimed_gold == 300 and wallet_second.gold == 300
 	return {
 		"test": "TC-MAIL-04: 幂等缓存键含账户维度（跨账户同 mail_id 不错配）",
 		"passed": passed
