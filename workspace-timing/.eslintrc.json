@@ -7,6 +7,7 @@
     },
     "ignorePatterns": [
         "out/",
+        "out-test/",
         "dist/",
         "scripts/dist/",
         "coverage/",
@@ -19,14 +20,6 @@
     "extends": [
         "eslint:recommended",
         "plugin:@typescript-eslint/recommended"
-    ],
-    "overrides": [
-        {
-            "files": ["test/**/*.js"],
-            "rules": {
-                "@typescript-eslint/no-var-requires": "off"
-            }
-        }
     ],
     "rules": {
         "@typescript-eslint/no-unused-vars": [

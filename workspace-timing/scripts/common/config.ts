@@ -32,33 +32,40 @@ export function missingFields(obj: Record<string, unknown> | null | undefined, r
 }
 
 /** 从 stdout 中截取首个完整 JSON 值（对象或数组；容错上游混入告警行；括号计数法，参考 WebGames audit_refactor_metrics 实践） */
-export function extractJsonObject(text: string | null | undefined): unknown {
-  if (!text) return null;
-  const candidates = [text.indexOf('{'), text.indexOf('[')].filter((i) => i >= 0);
-  if (candidates.length === 0) return null;
-  const start = Math.min(...candidates);
+function findMatchingJsonEnd(text: string, start: number): number {
   let depth = 0;
   let inStr = false;
   let quote = '';
-  let esc = false;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (inStr) {
-      if (esc) esc = false;
-      else if (ch === '\\') esc = true;
-      else if (ch === quote) inStr = false;
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) inStr = false;
       continue;
     }
     if (ch === '"' || ch === "'") { inStr = true; quote = ch; continue; }
     if (ch === '{' || ch === '[') depth++;
     else if (ch === '}' || ch === ']') {
       depth--;
-      if (depth === 0) {
-        try { return JSON.parse(text.slice(start, i + 1)); } catch { return null; }
-      }
+      if (depth === 0) return i;
     }
   }
-  return null;
+  return -1;
+}
+
+export function extractJsonObject(text: string | null | undefined): unknown {
+  if (!text) return null;
+  const objIdx = text.indexOf('{');
+  const arrIdx = text.indexOf('[');
+  const start = objIdx < 0 ? arrIdx : arrIdx < 0 ? objIdx : Math.min(objIdx, arrIdx);
+  if (start < 0) return null;
+  const end = findMatchingJsonEnd(text, start);
+  if (end < 0) return null;
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
 }
 
 // ─────────────────────────────────────────────────────────────

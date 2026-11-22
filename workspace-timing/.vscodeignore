@@ -5,6 +5,7 @@
 node_modules/**
 src/**
 test/**
+out-test/**
 tsconfig.json
 .eslintrc.json
 **/*.ts

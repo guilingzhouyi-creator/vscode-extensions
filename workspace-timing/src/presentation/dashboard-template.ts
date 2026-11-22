@@ -53,6 +53,7 @@ const STAT_ID_SESSIONS = 'statSessions';
 const STAT_ID_STATUS = 'statStatus';
 
 const DEFAULT_HELP_ARIA_LABEL = 'Help';
+const MAX_SELECT_OPTIONS = 50;
 const OPTION_JOIN_SEPARATOR = '\n          ';
 const ROW_JOIN_SEPARATOR = '\n      ';
 
@@ -130,6 +131,7 @@ function renderSettingRow(spec: SettingRowSpec, helpAriaLabel: string = DEFAULT_
         <input class="number-input" type="number" id="${spec.id}" data-key="${spec.dataKey}" min="${spec.min ?? 0}"${maxAttr} aria-labelledby="${labelId}" aria-describedby="${descId}">`;
     } else if (spec.type === ROW_TYPE_SELECT) {
         const optionsHtml = (spec.options ?? [])
+            .slice(0, MAX_SELECT_OPTIONS)
             .map(opt => `<option value="${opt.value}">${opt.label}</option>`)
             .join(OPTION_JOIN_SEPARATOR);
         controlHtml = `
