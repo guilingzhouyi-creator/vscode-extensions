@@ -2,10 +2,12 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/solvers/home_action_space_solver.gd
 # 架构定位: Domain Solver / Dynamic Action Space Arbiter
-# 依赖与触发: 上游: AuthoritativeHudSnapshotDTO | 下游: AgentActionDirectiveDTO, AgentTelemetryPoolRegistry | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AuthoritativeHudSnapshotDTO | 下游: AgentActionDirectiveDTO,
+# AgentTelemetryPoolRegistry | 配置: config/domains/world_state/core.json
 # 职责说明: 面向 Agent 的主页 HUD 动态行动空间裁决器。
 #           执行潜能/AP/任务/模式前置条件动态判定与人类前台操作抢占置灰剪枝，支持原位注入与对象池借还复用。
-# 退出语义与设计依据: 动态行动空间与深度对象池规范 (Inv-DETERMINISTIC-PRUNING-5, Inv-HUMAN-PREEMPTION-SOLVER-7, Inv-INPLACE-INJECTION-1)
+# 退出语义与设计依据: 动态行动空间与深度对象池规范 (Inv-DETERMINISTIC-PRUNING-5, Inv-HUMAN-PREEMPTION-SOLVER-7,
+# Inv-INPLACE-INJECTION-1)
 # ==============================================================================
 
 ## HomeActionSpaceSolver：Domain Solver / Dynamic Action Space Arbiter

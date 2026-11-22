@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/solvers/hud_causal_delta_solver.gd
 # 架构定位: Domain Solver / Causal Delta Comparator
-# 依赖与触发: 上游: AgentHudContextSliceDTO | 下游: HudCausalDeltaDTO, AgentTelemetryPoolRegistry | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentHudContextSliceDTO | 下游: HudCausalDeltaDTO, AgentTelemetryPoolRegistry | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 主页 HUD 上下文因果差分计算器。
 #           执行前后切片的生理、资产与环境历法差分提取，支持原位注入与对象池借还复用。
 # 退出语义与设计依据: 因果差分与深度对象池守恒规范 (Inv-DELTA-INITIATOR-PROPAGATION-8, Inv-INPLACE-INJECTION-1)

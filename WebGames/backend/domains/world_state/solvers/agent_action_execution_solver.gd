@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_state/solvers/agent_action_execution_solver.gd
 # 架构定位: Domain Solver / Action Dispatch & Execution Oracle
-# 依赖与触发: 上游: AgentActionPacketDTO | 下游: AuthoritativeHudSnapshotDTO, HomeActionSpaceSolver | 配置: config/domains/world_state/core.json
+# 依赖与触发: 上游: AgentActionPacketDTO | 下游: AuthoritativeHudSnapshotDTO, HomeActionSpaceSolver | 配置:
+# config/domains/world_state/core.json
 # 职责说明: 面向 Agent 的动作校验与前置派发求解器。
 #           执行指令白名单校验、前置条件动态判定、人类操作抢占阻断与无头领域服务直投。
 # 退出语义与设计依据: 主页HUD面向Agent结构化切片流与行动空间双通道适配引擎设计规范 (Inv-ACTION-ORACLE-6, Inv-HUMAN-PREEMPTION-SOLVER-7)
