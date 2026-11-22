@@ -192,16 +192,6 @@ impl RepoLayout {
 
         document.publish_new(&container_path)?;
 
-        let head_content = match &document.head {
-            crate::HeadState::Symbolic { target } => format!("ref: {target}\n"),
-            crate::HeadState::Detached { oid } => format!("{}\n", oid.to_hex()),
-        };
-        // HEAD and refs/heads are part of the published repository, not decoration: a caller that
-        // receives Ok must be able to read them back. Both writes therefore propagate their error
-        // instead of leaving a container that exists but cannot resolve a branch.
-        std::fs::write(self.repo_dir.join("HEAD"), head_content)?;
-        std::fs::create_dir_all(self.repo_dir.join("refs/heads"))?;
-
         PolicyVaultStore::write_initial_for_container(
             &self.repo_dir,
             document.meta.repo_id,

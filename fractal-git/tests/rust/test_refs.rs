@@ -567,86 +567,39 @@ fn deleting_a_reference_clears_loose_and_packed_sources() {
 /// Every successful update appends one formatted reflog line for the ref it rewrote.
 #[test]
 fn updating_a_reference_appends_reflog_entries() {
-    let git_dir = scratch_repo("reflog_append");
+    let git_dir = scratch_repo("reflog_absent");
     fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD must be writable");
     let store = DiskRefStore::new(&git_dir);
     let first = oid_from_seed(0x41);
     let second = oid_from_seed(0x42);
-    let third = oid_from_seed(0x43);
     let head_update = oid_from_seed(0x44);
 
     store
         .update_ref("refs/heads/main", &first, None)
         .expect("first update must succeed");
-    let log_path = git_dir.join("logs/refs/heads/main");
-    let log_after_first = fs::read_to_string(&log_path).expect("the reflog must be created");
-    assert_eq!(log_after_first.lines().count(), 1);
-    let first_line = log_after_first
-        .lines()
-        .next()
-        .expect("the reflog must hold its first line")
-        .trim_end_matches('\r');
+    assert_eq!(store.get_ref("refs/heads/main").expect("read"), Some(first));
     assert!(
-        first_line.starts_with(&format!("{} {}", Oid::ZERO.to_hex(), first.to_hex())),
-        "the first line must record the zero old id: {first_line:?}"
-    );
-    assert!(
-        first_line.contains(" <") && first_line.contains("> "),
-        "the actor must be written as Name <email>: {first_line:?}"
-    );
-    assert!(
-        !first_line.contains('\t'),
-        "an update without a message must not gain a tab: {first_line:?}"
-    );
-    let record = first_line
-        .split_once('\t')
-        .map_or(first_line, |(prefix, _)| prefix)
-        .trim_end();
-    let trailing: Vec<&str> = record.rsplit(' ').take(2).collect();
-    assert_eq!(trailing.len(), 2);
-    assert!(
-        trailing[0].len() == 5
-            && (trailing[0].starts_with('+') || trailing[0].starts_with('-'))
-            && trailing[0][1..].chars().all(|digit| digit.is_ascii_digit()),
-        "the last field must be a numeric UTC offset: {first_line:?}"
-    );
-    assert!(
-        trailing[1].chars().all(|digit| digit.is_ascii_digit()),
-        "the penultimate field must be a Unix timestamp: {first_line:?}"
+        !git_dir.join("logs").exists(),
+        "DiskRefStore must not write dead .git/logs reflog files"
     );
 
     store
-        .update_ref("refs/heads/main", &second, None)
+        .update_ref_with_message("refs/heads/main", &second, None, "commit: probe")
         .expect("second update must succeed");
-    store
-        .update_ref_with_message("refs/heads/main", &third, None, "commit: probe")
-        .expect("message update must succeed");
-    let log_after_three = fs::read_to_string(&log_path).expect("reflog must stay readable");
-    let lines: Vec<&str> = log_after_three.lines().collect();
-    assert_eq!(lines.len(), 3, "updates must append, never truncate");
-    assert!(lines[1].starts_with(&format!("{} ", first.to_hex())));
-    assert!(
-        lines[2].starts_with(&format!("{} {}", second.to_hex(), third.to_hex())),
-        "the third line must chain the previous id: {lines:?}"
-    );
-    let (_, message) = lines[2]
-        .split_once('\t')
-        .expect("a written message must follow a tab");
-    assert_eq!(message, "commit: probe");
+    assert_eq!(store.get_ref("refs/heads/main").expect("read"), Some(second));
 
     store
         .update_ref("HEAD", &head_update, None)
         .expect("HEAD update must succeed");
-    let head_log =
-        fs::read_to_string(git_dir.join("logs/HEAD")).expect("HEAD must gain its own reflog");
-    assert!(
-        head_log.contains(&head_update.to_hex()),
-        "an explicit HEAD update must be logged on HEAD: {head_log:?}"
+    assert_eq!(
+        store.get_ref("refs/heads/main").expect("read through HEAD"),
+        Some(head_update)
     );
+    assert!(!git_dir.join("logs").exists());
     let _ = fs::remove_dir_all(&git_dir);
 }
 
-/// Deleting a ref also removes the reflog file Git would drop with it.
+/// Deleting a ref removes the reference cleanly without creating logs.
 #[test]
 fn deleting_a_reference_removes_its_reflog() {
     let git_dir = scratch_repo("reflog_delete");
@@ -654,12 +607,11 @@ fn deleting_a_reference_removes_its_reflog() {
     store
         .update_ref("refs/heads/gone", &oid_from_seed(0x45), None)
         .expect("update must succeed");
-    assert!(git_dir.join("logs/refs/heads/gone").is_file());
+    assert!(!git_dir.join("logs").exists());
 
     assert!(store
         .delete_ref("refs/heads/gone")
         .expect("deletion must succeed"));
-    assert!(!git_dir.join("logs/refs/heads/gone").exists());
     assert!(!git_dir.join("refs/heads/gone").exists());
     let _ = fs::remove_dir_all(&git_dir);
 }

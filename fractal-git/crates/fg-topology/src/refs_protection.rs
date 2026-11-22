@@ -2,7 +2,7 @@
 //! File Path: crates/fg-topology/src/refs_protection.rs
 //! Architecture Role: Enforces Git `check-ref-format` safety invariants, stack-allocated
 //!   reference segment splitting, and OS-level read-only / append-only telemetry file protection.
-//! Dependencies & Triggers: Consumed by `crate::refs` and `crate::refs_reflog`.
+//! Dependencies & Triggers: Consumed by `crate::refs`.
 //! Responsibilities: Reject path-escaping reference names before filesystem join, split ref
 //!   segments without heap allocation, and toggle read-only telemetry protection cleanly.
 //! Exit Semantics & Design Rationale: Fails closed with `FractalError::RefConflict` on any
@@ -162,4 +162,65 @@ pub(crate) fn split_ref_segments(input: &str) -> Option<([&str; 12], usize)> {
         len += 1;
     }
     Some((parts, len))
+}
+
+/// Removes now-empty directories between `path` and `stop`, leaving `stop` in place.
+pub(crate) fn prune_empty_parents(path: &Path, stop: &Path) {
+    let mut current = path.parent();
+    while let Some(directory) = current {
+        if directory == stop || !directory.starts_with(stop) {
+            break;
+        }
+        if fs::remove_dir(directory).is_err() {
+            break;
+        }
+        current = directory.parent();
+    }
+}
+
+impl crate::refs::DiskRefStore {
+    /// Rewrites `packed-refs` without `ref_name`, preserving headers, comments, and other entries.
+    pub(crate) fn remove_packed_entry(&self, ref_name: &str) -> FractalResult<bool> {
+        let packed_path = self.git_dir.join(crate::refs::PACKED_REFS_FILE);
+        let body = match fs::read_to_string(&packed_path) {
+            Ok(body) => body,
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(io_err) => return Err(FractalError::Io(io_err)),
+        };
+        let mut rewritten = String::with_capacity(body.len());
+        let mut removed = false;
+        let mut drop_peeled = false;
+        for raw_line in body.split_inclusive('\n') {
+            let content = raw_line.trim_end_matches(['\r', '\n']);
+            let trimmed = content.trim();
+            let is_peeled = trimmed.starts_with(crate::refs::PEELED_PREFIX);
+            if drop_peeled && is_peeled {
+                continue;
+            }
+            if !is_peeled {
+                drop_peeled = false;
+            }
+            let entry_name = if is_peeled || trimmed.starts_with('#') || trimmed.is_empty() {
+                None
+            } else {
+                trimmed.split_once(' ').map(|(_, name)| name.trim())
+            };
+            if entry_name == Some(ref_name) {
+                removed = true;
+                drop_peeled = true;
+                continue;
+            }
+            rewritten.push_str(raw_line);
+        }
+        if !removed {
+            return Ok(false);
+        }
+        self.write_atomic(&packed_path, rewritten, false)?;
+        let mut guard = self
+            .packed_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+        Ok(true)
+    }
 }

@@ -32,11 +32,11 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_core::traits::RefStore;
 
+use crate::native_refs::HEAD_NAME;
 pub use crate::refs_protection::{
     apply_os_telemetry_protection, reset_file_write_permission, validate_ref_name,
 };
-pub(crate) use crate::refs_protection::{split_ref_segments, LOCK_SUFFIX};
-use crate::refs_reflog::HEAD_NAME;
+pub(crate) use crate::refs_protection::{prune_empty_parents, split_ref_segments, LOCK_SUFFIX};
 
 /// File name of the packed reference table Git keeps beside the `refs/` directory.
 pub(crate) const PACKED_REFS_FILE: &str = "packed-refs";
@@ -527,6 +527,9 @@ impl DiskRefStore {
     /// omitted, because reporting a name with no object would misrepresent the repository. A
     /// directory that cannot be read is an error rather than an empty result.
     pub fn list_all(&self) -> FractalResult<Vec<(String, Oid)>> {
+        if let Some(container) = self.native_container() {
+            return self.native_list_all(&container);
+        }
         let packed = self.packed_table_shared()?;
         // One copy, not two: `packed` is the shared handle and `table` is the mutable working set
         // that loose refs are merged into. The previous form parsed into a fresh map and then
@@ -553,6 +556,9 @@ impl DiskRefStore {
 
     /// Reports what `HEAD` currently points at, resolving a symbolic body to its branch.
     pub fn head(&self) -> FractalResult<HeadState> {
+        if let Some(container) = self.native_container() {
+            return self.native_head(&container);
+        }
         let Some(body) = Self::read_body(&self.git_dir.join(REF_HEAD))? else {
             return Ok(HeadState::Absent);
         };
@@ -570,6 +576,9 @@ impl DiskRefStore {
     /// Resolves one reference name through loose files first, loading `packed-refs` lazily
     /// only on a loose miss, while following symbolic hops up to [`MAX_SYMBOLIC_DEPTH`].
     fn resolve_name(&self, ref_name: &str) -> FractalResult<Option<Oid>> {
+        if let Some(container) = self.native_container() {
+            return self.native_resolve_name(&container, ref_name);
+        }
         let mut current = std::borrow::Cow::Borrowed(ref_name);
         for depth in 0..=MAX_SYMBOLIC_DEPTH {
             match self.lookup_body(&current)? {
@@ -723,6 +732,9 @@ impl DiskRefStore {
         if let Some(fractal_ref) = FractalRef::parse(ref_name) {
             fractal_ref.verify_telemetry_update_policy(None, None, false)?;
         }
+        if let Some(container) = self.native_container() {
+            return self.native_delete_ref_cas(&container, ref_name, expected_old);
+        }
         let path = self.ref_path(ref_name)?;
         let _lock = RefLockGuard::acquire(&path)?;
         let previous = self.resolve_name(ref_name)?;
@@ -740,27 +752,29 @@ impl DiskRefStore {
         let mut removed = false;
         if path.is_file() {
             fs::remove_file(&path)?;
-            Self::prune_empty_parents(&path, &self.git_dir.join("refs"));
+            prune_empty_parents(&path, &self.git_dir.join("refs"));
             removed = true;
         }
         if self.remove_packed_entry(ref_name)? {
             removed = true;
         }
-        self.remove_reflog(ref_name)?;
         if !removed {
-            Self::prune_empty_parents(&path, &self.git_dir.join("refs"));
+            prune_empty_parents(&path, &self.git_dir.join("refs"));
         }
         Ok(removed)
     }
 
-    /// Deletes one reference from both on-disk sources and drops the reflog that named it.
+    /// Deletes one reference from storage.
     fn delete_ref_entry(&self, ref_name: &str) -> FractalResult<bool> {
         self.delete_ref_cas(ref_name, None)
     }
 
-    /// Points HEAD at a symbolic branch reference, which is how Git records a checked-out branch.
+    /// Points HEAD at a symbolic branch reference.
     pub fn update_head_symbolic(&self, ref_name: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
+        if let Some(container) = self.native_container() {
+            return self.native_write_symbolic_ref(&container, HEAD_NAME, ref_name);
+        }
         self.write_head_body(format!("ref: {ref_name}\n"))
     }
 
@@ -771,6 +785,9 @@ impl DiskRefStore {
     /// Returns [`FractalError::Io`] if reading the reference file fails, or
     /// [`FractalError::RefConflict`] if the reference name contains illegal characters.
     pub fn read_symbolic_ref(&self, ref_name: &str) -> FractalResult<Option<String>> {
+        if let Some(container) = self.native_container() {
+            return self.native_read_symbolic_ref(&container, ref_name);
+        }
         if ref_name == HEAD_NAME {
             let path = self.git_dir.join(REF_HEAD);
             let Some(body) = Self::read_body(&path)? else {
@@ -789,10 +806,13 @@ impl DiskRefStore {
     /// # Errors
     ///
     /// Returns [`FractalError::RefConflict`] if either `ref_name` or `target` fails naming
-    /// validation, or if the target file cannot be atomically committed to disk.
+    /// validation, or if the target cannot be atomically committed.
     pub fn write_symbolic_ref(&self, ref_name: &str, target: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
         validate_ref_name(target)?;
+        if let Some(container) = self.native_container() {
+            return self.native_write_symbolic_ref(&container, ref_name, target);
+        }
         if ref_name == HEAD_NAME {
             return self.update_head_symbolic(target);
         }
@@ -805,11 +825,17 @@ impl DiskRefStore {
 
     /// Points HEAD directly at one commit object, producing a detached head.
     pub fn update_head_detached(&self, oid: &Oid) -> FractalResult<()> {
+        if let Some(container) = self.native_container() {
+            return self.native_update_head_detached(&container, oid);
+        }
         self.write_head_body(format!("{}\n", oid.to_hex()))
     }
 
-    /// Records the pre-reset position in `ORIG_HEAD`, as Git's `reset` does before moving HEAD.
+    /// Records the pre-reset position in `ORIG_HEAD`.
     pub fn write_orig_head(&self, oid: &Oid) -> FractalResult<()> {
+        if let Some(container) = self.native_container() {
+            return self.native_write_orig_head(&container, oid);
+        }
         self.write_atomic(
             &self.git_dir.join("ORIG_HEAD"),
             format!("{}\n", oid.to_hex()),
@@ -817,28 +843,22 @@ impl DiskRefStore {
         )
     }
 
-    /// Appends the HEAD reflog line for a move that reaches HEAD through a branch update.
-    ///
-    /// `reset` moves HEAD by rewriting the checked-out branch, which logs the branch but not HEAD;
-    /// Git also keeps the `reset: moving to ...` entry on HEAD for the same move.
-    pub fn record_head_move(&self, previous: &Oid, new: &Oid, message: &str) {
-        self.record_reflog(HEAD_NAME, Some(previous), new, message);
-    }
-
-    /// Updates a reference and records the reflog entries Git would record for the same write.
+    /// Updates a reference atomically with optional compare-and-swap check.
     ///
     /// # Errors
     ///
-    /// Propagates invalid names, compare-and-swap conflicts, and write failures. A reflog failure is
-    /// reported on stderr instead because the reference has already been published.
+    /// Propagates invalid names, compare-and-swap conflicts, and write failures.
     pub fn update_ref_with_message(
         &self,
         ref_name: &str,
         new_oid: &Oid,
         expected_old: Option<&Oid>,
-        message: &str,
+        _message: &str,
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
+        if let Some(container) = self.native_container() {
+            return self.native_update_ref(&container, ref_name, new_oid, expected_old);
+        }
         let target_name = self.write_target(ref_name)?;
         let path = self.ref_path(&target_name)?;
         let _lock = RefLockGuard::acquire(&path)?;
@@ -870,10 +890,6 @@ impl DiskRefStore {
         let protect_telemetry =
             target_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX);
         self.write_atomic(&path, format!("{}\n", new_oid.to_hex()), protect_telemetry)?;
-        self.record_reflog(&target_name, previous.as_ref(), new_oid, message);
-        if ref_name == HEAD_NAME && target_name != HEAD_NAME {
-            self.record_reflog(HEAD_NAME, previous.as_ref(), new_oid, message);
-        }
         Ok(())
     }
 

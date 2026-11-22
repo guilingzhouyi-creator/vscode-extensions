@@ -22,6 +22,7 @@ mod fractal_ref_ext;
 pub mod history_rollup;
 pub mod lineage;
 pub mod manifold;
+mod native_refs;
 pub mod operation;
 pub mod project_store;
 pub mod promotion_ledger;
@@ -29,7 +30,6 @@ pub mod provenance;
 pub mod refs;
 pub mod refs_audit;
 mod refs_protection;
-mod refs_reflog;
 #[cfg(test)]
 mod refs_tests;
 pub mod state_machine;
