@@ -6,7 +6,7 @@
   "autoTuneScale": true,
   "include": [
     "src/**/*.ts",
-    "scripts/*.js",
+    "scripts/**/*.ts",
     "tests/**/*.ts",
     "crates/**/*.rs"
   ],
@@ -14,6 +14,10 @@
     "node_modules",
     ".git",
     "dist",
+    "scripts/dist",
+    "scripts/.corpus",
+    "scripts/.equivalence-corpus",
+    "scripts/.equivalence-rust-corpus",
     "build",
     "coverage",
     "testdata",
@@ -118,41 +122,6 @@
       "reason": "图论支配树算法（Lengauer-Tarjan/CHK）为高复杂度密集算子，具有多分支回溯流。"
     },
     {
-      "matchFile": "scripts/validate-capabilities.js",
-      "matchRule": "secret-detected",
-      "reason": "该文件是密钥扫描器的夹具：内含形如 ghp_ 的假样本用于断言 SEC 规则命中，并非真实凭据"
-    },
-    {
-      "matchFile": "scripts/validate-security-levels.js",
-      "matchRule": "secret-detected",
-      "reason": "该文件是密钥扫描器的夹具：内含形如 ghp_ 的假样本用于断言 SEC 规则命中，并非真实凭据"
-    },
-    {
-      "matchFile": "scripts/validate-security-levels.js",
-      "matchRule": "SEC-VUL-001",
-      "reason": "该文件承载安全扫描规则的验证夹具：内含故意构造的 eval 与 dynamic code execution 用例断言规则命中"
-    },
-    {
-      "matchFile": "scripts/validate-security-levels.js",
-      "matchRule": "SEC-VUL-002",
-      "reason": "该文件承载安全扫描规则的验证夹具：内含动态命令拼接测试用例用于断言注入规则命中"
-    },
-    {
-      "matchFile": "scripts/validate-security-levels.js",
-      "matchRule": "SEC-VUL-003",
-      "reason": "该文件承载安全扫描规则的验证夹具：内含原型链操作用于断言原型污染规则命中"
-    },
-    {
-      "matchFile": "scripts/validate-shadowing.js",
-      "matchRule": "SEC-VUL-001",
-      "reason": "该文件承载影子与动态作用域扫描规则的验证夹具：需通过动态表达式断言隔离语义"
-    },
-    {
-      "matchFile": "scripts/validate-governance.js",
-      "matchRule": "GOV-EXC-001",
-      "reason": "该文件承载「故意违规」的验证夹具/自检语料：字符串里必须保留未记录的空 catch 才能断言规则命中；GOV-EXC-001 按行扫描不解析字符串边界，属已登记的精度限制"
-    },
-    {
       "matchFile": "src/cli/self-test-cmd.ts",
       "matchRule": "GOV-EXC-001",
       "reason": "该文件承载「故意违规」的验证夹具/自检语料：字符串里必须保留未记录的空 catch 才能断言规则命中；GOV-EXC-001 按行扫描不解析字符串边界，属已登记的精度限制"
@@ -191,16 +160,6 @@
       "matchFile": "scripts/**",
       "matchRule": "magic-number",
       "reason": "脚本目录是校验器与基准夹具：其中的数字多为被构造的输入、期望值与基准参数（种子、行数、期望分数），不是产品里的魔法数；按 glob 统一登记，产品代码仍逐条要求具名常量"
-    },
-    {
-      "matchFile": "scripts/validate-marker-scope.js",
-      "matchRule": "HYG-STB-002",
-      "reason": "该文件是词汇表判据的样本夹具：SAMPLES 里必须逐字保留 wip/pN 等标记才能断言「应用标签仍上报、清单条目仍豁免」两个方向；HYG-STB-002 是注释检查器，按设计必须读原文而非掩码，因此样本字符串必然命中，属夹具自身的固有代价"
-    },
-    {
-      "matchFile": "scripts/validate-naming-suite.js",
-      "matchRule": "HYG-STB-002",
-      "reason": "该文件是全局黑话零容忍（NAM-JRG-002）的校验夹具：必须在测试用例源码和断言中断言 phase 1/p0/wip 等标记才能验证违规捕获与正确性，属夹具固有测试数据"
     },
     {
       "matchFile": "scripts/**",

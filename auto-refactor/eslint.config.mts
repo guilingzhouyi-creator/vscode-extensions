@@ -1,8 +1,8 @@
-// @ts-check
 /**
  * Module: Static Quality Gate — ESLint Flat Configuration
- * File Path: eslint.config.mjs
- * Architecture Role: Lint single source of truth for src/**\/*.ts and scripts/*.js
+ * File Path: eslint.config.mts
+ * Architecture Role: Lint single source of truth for src/**\/*.ts, scripts/**\/*.{ts,cts},
+ *   and templates/consumer/*.mts
  * Dependencies & Triggers: npm run lint / lint:fix / gate (CI)
  * Responsibilities: typescript-eslint correctness rules, JSDoc structural validation,
  *                   Node globals wiring, and Prettier conflict neutralization
@@ -20,9 +20,11 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
+      'scripts/dist/**',
       'node_modules/**',
       'coverage/**',
       'scripts/.corpus/**',
+      'scripts/.equivalence-corpus/**',
       'testdata/**',
       'samples/**',
       '*.tgz',
@@ -33,7 +35,7 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
 
   {
-    files: ['src/**/*.ts', 'scripts/*.js'],
+    files: ['src/**/*.ts', 'scripts/**/*.ts', 'scripts/**/*.cts', 'templates/consumer/*.mts'],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: 'module',
@@ -123,11 +125,6 @@ export default tseslint.config(
     },
   },
 
-  {
-    files: ['scripts/*.js'],
-    languageOptions: { sourceType: 'commonjs' },
-  },
-
   // Must stay last: turns off rules that conflict with Prettier formatting.
   prettier,
 
@@ -135,7 +132,7 @@ export default tseslint.config(
   // requires <=100 columns, and Prettier cannot wrap pre-existing comments.
   // Unwrappable literals (strings, templates, regexes, URLs) stay exempt.
   {
-    files: ['src/**/*.ts', 'scripts/*.js'],
+    files: ['src/**/*.ts', 'scripts/**/*.ts', 'scripts/**/*.cts', 'templates/consumer/*.mts'],
     rules: {
       'max-len': [
         'error',

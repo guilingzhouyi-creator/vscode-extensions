@@ -1,333 +1,267 @@
 #!/usr/bin/env node
 /**
- * Module: Consumer Runner Template — project-side ratchet wrapper for auto-refactor
- * File Path: templates/consumer/run.mjs
- * Architecture Role: Project-agnostic bridge a consuming repository copies next to its own
- *   `.auto-refactor/config.json`; it locates the engine CLI, runs a scan, applies the
- *   severity + baseline ratchet policy, and maps the outcome to a process exit code.
- * Dependencies & Triggers: Node >= 18 and the engine build (`<engine>/dist/index.js`); invoked by
- *   the project's own script or CI. Engine lookup order: `--engine` -> `$AUTO_REFACTOR_ENGINE`
- *   -> nearest ancestor directory whose package.json is named `auto-refactor`.
- * Responsibilities: Resolve engine/root/config/report/baseline paths; optionally assert that a
- *   threshold never gets two different values (global vs analyzer options); spawn the engine
- *   scan with `--baseline` plus `--fail-on-severity`; forward extra engine flags verbatim via
- *   repeatable `--engine-arg`; print a one-block summary (files, counts, suppressions,
- *   ratchet-new, skipped analyzers); refresh the baseline on demand.
- * Exit Semantics & Design Rationale: 0 = no blocking finding, 1 = blocking finding (engine
- *   verdict), 2 = usage/engine/config error. `--report-only` drops the severity gate so a
- *   consumer that maps findings into its own envelope keeps owning the verdict. A missing engine
- *   is fail-closed by default because a silently skipped scan is indistinguishable from a clean
- *   one; pass --allow-missing-engine only where the tool is genuinely optional.
+ * Module: Consumer Runner Template — Project-Side Ratchet Wrapper for auto-refactor
+ * File Path: templates/consumer/run.mts
+ * Architecture Role: Standalone project-agnostic bridge compiled via `tsc` to
+ *   `templates/consumer/run.mjs`; consumers copy it beside `.auto-refactor/config.json`.
+ * Dependencies & Triggers: Node >= 18 built-ins only (`node:child_process`, `node:fs`,
+ *   `node:path`, `node:process`, `node:url`) plus target engine (`<engine>/dist/index.js`).
+ * Responsibilities: Resolve engine/root/config/report/baseline paths; check threshold parity;
+ *   evaluate `--coupling-gate`; spawn engine `scan` with ratchet + `--engine-arg`; print summary.
+ * Exit Semantics & Design Rationale: 0 = clean or `--allow-missing-engine`, 1 = blocking
+ *   findings / coupling-gate rejection, 2 = usage, config, threshold, or engine error.
  */
-
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-
-const FORMATS = new Set(['json', 'sarif', 'text', 'compact']);
-const SEVERITIES = new Set(['info', 'warning', 'error']);
-
+import { fileURLToPath, pathToFileURL } from 'node:url';
+export const EXIT_PASS = 0;
+export const EXIT_BLOCKING = 1;
+export const EXIT_USAGE_ERROR = 2;
+const PKG_NAME = 'auto-refactor';
+const STATE_DIR = '.auto-refactor';
+const MAX_ANCESTOR_DEPTH = 6;
+const VALUE_FLAG_RE = /^--(root|config|engine|format|out|baseline|baseline-granularity|fail-on-severity|compare-before|compare-after|max-coupling-delta)$/;
+const optStr = (opts, key) => typeof opts[key] === 'string' ? opts[key] : undefined;
+const say = (io, msg) => void (io.stdout ?? ((s) => process.stdout.write(s)))(`[auto-refactor] ${msg}\n`);
+const fail = (io, msg, code = EXIT_USAGE_ERROR) => {
+    (io.stderr ?? ((s) => process.stderr.write(s)))(`[auto-refactor] ${msg}\n`);
+    return code;
+};
 /**
  * Parse `--flag value` / `--flag` arguments into a plain options object.
- *
- * `--engine-arg` is repeatable (pass-through to the engine CLI) and also accepts the
- * `--engine-arg=value` spelling, so a project can forward flags this runner does not model.
  *
  * @param argv - Process arguments after the script name.
  * @returns Parsed options plus positional leftovers.
  */
-function parseArgs(argv) {
+export function parseArgs(argv) {
     const opts = { _: [] };
-    const repeatable = new Set(['--engine-arg']);
-    const flagWithValue = new Set([
-        '--root',
-        '--config',
-        '--engine',
-        '--format',
-        '--out',
-        '--baseline',
-        '--baseline-granularity',
-        '--fail-on-severity',
-        '--compare-before',
-        '--compare-after',
-        '--max-coupling-delta',
-    ]);
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         const eq = arg.indexOf('=');
         const bare = eq >= 0 ? arg.slice(0, eq) : arg;
-        if (repeatable.has(bare)) {
+        if (bare === '--engine-arg' || VALUE_FLAG_RE.test(bare)) {
             const value = eq >= 0 ? arg.slice(eq + 1) : argv[++i];
-            if (value === undefined) throw new Error(`missing value for ${bare}`);
-            (opts[bare.slice(2)] ??= []).push(value);
-            continue;
+            if (value === undefined)
+                throw new Error(`missing value for ${bare}`);
+            if (bare === '--engine-arg')
+                (opts['engine-arg'] ??= []).push(value);
+            else
+                opts[bare.slice(2)] = value;
         }
-        if (bare === '--update-baseline') {
-            if (eq >= 0) {
-                opts['update-baseline'] = arg.slice(eq + 1) || true;
-            } else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) {
-                opts['update-baseline'] = argv[++i];
-            } else {
-                opts['update-baseline'] = true;
-            }
-            continue;
+        else if (bare === '--update-baseline') {
+            const val = eq >= 0
+                ? arg.slice(eq + 1)
+                : argv[i + 1]?.startsWith('--') === false
+                    ? argv[++i]
+                    : '';
+            opts['update-baseline'] = val || true;
         }
-        if (flagWithValue.has(bare)) {
-            const value = eq >= 0 ? arg.slice(eq + 1) : argv[++i];
-            if (value === undefined) throw new Error(`missing value for ${bare}`);
-            opts[bare.slice(2)] = value;
-        } else if (arg.startsWith('--')) {
+        else if (arg.startsWith('--'))
             opts[arg.slice(2)] = true;
-        } else {
+        else
             opts._.push(arg);
-        }
     }
     return opts;
 }
-
 /**
- * Locate the engine CLI, preferring an explicit override over the environment and a tree walk.
+ * Locate the engine CLI: `--engine` -> `$AUTO_REFACTOR_ENGINE` -> ancestor tree walk.
  *
  * @param explicit - `--engine` value, if any.
  * @param startDir - Directory to start the ancestor walk from.
- * @returns Absolute path to the engine CLI, or null when no engine build is reachable.
+ * @param env - Environment variables map; defaults to `process.env`.
+ * @returns Absolute path to `<engine>/dist/index.js`, or null when unreachable.
  */
-function findEngineCli(explicit, startDir) {
-    const candidates = [];
-    if (explicit) candidates.push(path.resolve(explicit));
-    if (process.env.AUTO_REFACTOR_ENGINE)
-        candidates.push(path.resolve(process.env.AUTO_REFACTOR_ENGINE));
-    let dir = path.resolve(startDir);
-    for (let depth = 0; depth < 6; depth++) {
-        candidates.push(path.join(dir, 'auto-refactor'), dir);
-        const parent = path.dirname(dir);
-        if (parent === dir) break;
-        dir = parent;
+export function findEngineCli(explicit, startDir = process.cwd(), env = process.env) {
+    const candidates = [explicit, env.AUTO_REFACTOR_ENGINE]
+        .filter(Boolean)
+        .map((v) => path.resolve(v));
+    for (let d = path.resolve(startDir), depth = 0; depth < MAX_ANCESTOR_DEPTH; depth++, d = path.dirname(d)) {
+        candidates.push(path.join(d, PKG_NAME), d);
+        if (path.dirname(d) === d)
+            break;
     }
     for (const candidate of candidates) {
         const cli = path.join(candidate, 'dist', 'index.js');
         const pkg = path.join(candidate, 'package.json');
-        if (!fs.existsSync(cli) || !fs.existsSync(pkg)) continue;
+        if (!fs.existsSync(cli) || !fs.existsSync(pkg))
+            continue;
         try {
-            if (JSON.parse(fs.readFileSync(pkg, 'utf8')).name === 'auto-refactor') return cli;
-        } catch {
-            /* unreadable package.json: keep looking */
+            if (JSON.parse(fs.readFileSync(pkg, 'utf8')).name === PKG_NAME)
+                return cli;
+        }
+        catch {
+            // intentional: unreadable or malformed package.json — keep looking
         }
     }
     return null;
 }
-
 /**
- * Assert that every threshold declared both globally and inside an analyzer options block holds
- * the same value — two divergent sources would silently change the effective threshold.
+ * Assert global thresholds and analyzer options declare identical values when both exist.
  *
  * @param configPath - Project config to inspect.
- * @returns A list of human-readable divergences (empty when consistent).
+ * @returns Human-readable divergence descriptions (empty when consistent).
  */
-function thresholdDivergences(configPath) {
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    const global = config.thresholds || {};
+export function thresholdDivergences(configPath) {
+    const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const globals = cfg.thresholds || {};
     const divergences = [];
-    for (const [analyzer, decl] of Object.entries(config.analyzers || {})) {
-        for (const [key, value] of Object.entries((decl && decl.options) || {})) {
-            if (key in global && JSON.stringify(global[key]) !== JSON.stringify(value)) {
-                divergences.push(
-                    `${key}: thresholds=${JSON.stringify(global[key])} vs ${analyzer}.options=${JSON.stringify(value)}`,
-                );
-            }
+    for (const [analyzer, decl] of Object.entries(cfg.analyzers || {})) {
+        for (const [k, v] of Object.entries(decl?.options || {})) {
+            if (k in globals && JSON.stringify(globals[k]) !== JSON.stringify(v))
+                divergences.push(`${k}: thresholds=${JSON.stringify(globals[k])} vs ${analyzer}.options=${JSON.stringify(v)}`);
         }
     }
     return divergences;
 }
-
 /**
  * Render the post-scan summary block from a JSON report.
  *
  * @param report - Parsed JSON scan report.
- * @returns Array of lines; empty when the shape is unexpected.
+ * @returns Formatted summary lines.
  */
-function summarize(report) {
+export function summarize(report) {
     const s = report.summary || {};
-    const newIssues = (report.issues || []).filter(
-        (issue) => issue.isNew && !issue.suppression,
-    ).length;
+    const sev = (s.bySeverity || {});
+    const newIssues = (report.issues || []).filter((i) => i.isNew && !i.suppression).length;
     const lines = [
         `files=${s.filesScanned ?? '?'} issues=${s.issuesTotal ?? '?'} ` +
-            `[error=${s.bySeverity?.error ?? '?'}, warning=${s.bySeverity?.warning ?? '?'}, info=${s.bySeverity?.info ?? '?'}] ` +
+            `[error=${sev.error ?? '?'}, warning=${sev.warning ?? '?'}, info=${sev.info ?? '?'}] ` +
             `suppressed=${s.suppressedCount ?? 0} ratchetNew=${newIssues}`,
     ];
-    if (s.disabledAnalyzers?.length) {
+    if (Array.isArray(s.disabledAnalyzers) && s.disabledAnalyzers.length)
         lines.push(`skipped (disabled) analyzers: ${s.disabledAnalyzers.join(', ')}`);
-    }
-    for (const warning of s.warnings || []) lines.push(`note: ${warning}`);
+    for (const w of s.warnings || [])
+        lines.push(`note: ${w}`);
     return lines;
 }
-
-function fail(message) {
-    process.stderr.write(`[auto-refactor] ${message}\n`);
-    process.exit(2);
-}
-
 /**
  * Run coupling gate evaluation on two versions of a source file.
  *
- * @param engineCli - Path to the engine CLI dist/index.js.
- * @param beforeFile - Path to the baseline/original source file.
- * @param afterFile - Path to the refactored source file.
- * @param maxCoupling - Optional maximum coupling delta threshold.
+ * @param input - Engine CLI path, before/after file paths, and optional max coupling delta.
+ * @param io - Optional stdout/stderr writers for testing.
+ * @returns Exit code 0 on pass, 1 on gate rejection, or 2 on missing input/engine API.
  */
-async function runCouplingGate(engineCli, beforeFile, afterFile, maxCoupling) {
-    if (!fs.existsSync(beforeFile)) fail(`compare-before file not found: ${beforeFile}`);
-    if (!fs.existsSync(afterFile)) fail(`compare-after file not found: ${afterFile}`);
-
-    const engineApi = path.join(path.dirname(engineCli), 'api.js');
-    let computeIncrementalMetrics;
-    if (fs.existsSync(engineApi)) {
-        const mod = await import(`file://${engineApi.replace(/\\/g, '/')}`);
-        computeIncrementalMetrics = mod.computeIncrementalMetrics;
-    }
-
-    if (!computeIncrementalMetrics) {
-        fail('engine api missing computeIncrementalMetrics');
-    }
-
-    const oldContent = fs.readFileSync(beforeFile, 'utf8');
-    const newContent = fs.readFileSync(afterFile, 'utf8');
-    const metrics = computeIncrementalMetrics(oldContent, newContent, {
-        maxCouplingDelta: maxCoupling ? Number(maxCoupling) : undefined,
-    });
-
-    if (metrics.verdict === 'FAILED') {
-        process.stderr.write(
-            `[auto-refactor] coupling-gate FAILED: ${metrics.rejectionRationale}\n`,
-        );
-        process.exit(1);
-    }
-
-    process.stdout.write(
-        `[auto-refactor] coupling-gate PASSED: locDelta=${metrics.effectiveLocDelta}, ` +
-            `couplingDelta=${metrics.couplingDelta}\n`,
-    );
+export async function runCouplingGate(input, io = {}) {
+    if (!fs.existsSync(input.beforeFile))
+        return fail(io, `compare-before file not found: ${input.beforeFile}`);
+    if (!fs.existsSync(input.afterFile))
+        return fail(io, `compare-after file not found: ${input.afterFile}`);
+    const engineApi = path.join(path.dirname(input.engineCli), 'api.js');
+    const mod = fs.existsSync(engineApi)
+        ? (await import(pathToFileURL(engineApi).href))
+        : undefined;
+    if (typeof mod?.computeIncrementalMetrics !== 'function')
+        return fail(io, 'engine api missing computeIncrementalMetrics');
+    const m = mod.computeIncrementalMetrics(fs.readFileSync(input.beforeFile, 'utf8'), fs.readFileSync(input.afterFile, 'utf8'), { maxCouplingDelta: input.maxCouplingDelta ? Number(input.maxCouplingDelta) : undefined });
+    if (m.verdict === 'FAILED')
+        return fail(io, `coupling-gate FAILED: ${m.rejectionRationale}`, EXIT_BLOCKING);
+    say(io, `coupling-gate PASSED: locDelta=${m.effectiveLocDelta}, couplingDelta=${m.couplingDelta}`);
+    return EXIT_PASS;
 }
-
-async function main() {
-    let opts;
-    try {
-        opts = parseArgs(process.argv.slice(2));
-    } catch (error) {
-        fail(error.message);
-    }
-
-    const projectDir = path.resolve(opts.root || process.cwd());
-    if (!fs.existsSync(projectDir)) fail(`project root not found: ${projectDir}`);
-
-    // The coupling gate compares two files and reads no project config, so it must be answered BEFORE
-    // the config lookup. Requiring `.auto-refactor/config.json` first made the gate unreachable in any
-    // directory that has no project config yet — which is the normal shape for a CI diff check.
-    if (opts['coupling-gate']) {
-        const beforeFile = opts['compare-before'];
-        const afterFile = opts['compare-after'];
-        if (!beforeFile || !afterFile) {
-            fail('--coupling-gate requires --compare-before <file> and --compare-after <file>');
-        }
-        const engineCli = findEngineCli(opts.engine, projectDir);
-        if (!engineCli) fail('engine build not found for coupling-gate');
-        await runCouplingGate(
-            engineCli,
-            path.resolve(projectDir, beforeFile),
-            path.resolve(projectDir, afterFile),
-            opts['max-coupling-delta'],
-        );
-        process.exit(0);
-    }
-
-    const configPath = path.resolve(
-        opts.config || path.join(projectDir, '.auto-refactor', 'config.json'),
-    );
-    if (!fs.existsSync(configPath)) fail(`config not found: ${configPath}`);
-
-    const format = opts.format || 'json';
-    if (!FORMATS.has(format)) fail(`unsupported --format: ${format}`);
-    if (opts['baseline-granularity'] && !['id', 'grouped'].includes(opts['baseline-granularity'])) {
-        fail(`unsupported --baseline-granularity: ${opts['baseline-granularity']}`);
-    }
-    const severity = opts['fail-on-severity'] || 'warning';
-    if (!SEVERITIES.has(severity)) fail(`unsupported --fail-on-severity: ${severity}`);
-
-    if (opts['check-threshold-parity']) {
-        const divergences = thresholdDivergences(configPath);
-        if (divergences.length > 0) fail(`threshold divergence: ${divergences.join('; ')}`);
-    }
-
-    const engineCli = findEngineCli(opts.engine, projectDir);
-    if (!engineCli) {
-        if (opts['allow-missing-engine']) {
-            process.stdout.write(
-                '[auto-refactor] engine not found — skipped (--allow-missing-engine)\n',
-            );
-            process.exit(0);
-        }
-        fail(
-            'engine build not found; pass --engine <dir>, set AUTO_REFACTOR_ENGINE, or --allow-missing-engine',
-        );
-    }
-
-    const defaultBaseline = path.join(projectDir, '.auto-refactor', 'baseline.json');
-    const targetBaseline =
-        (typeof opts['update-baseline'] === 'string' && opts['update-baseline']) ||
-        opts.baseline ||
-        defaultBaseline;
-    const baseline = path.resolve(targetBaseline);
-    fs.mkdirSync(path.dirname(baseline), { recursive: true });
-    const out = path.resolve(
-        opts.out || path.join(projectDir, '.auto-refactor', `report.${format}`),
-    );
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-
-    const args = [
-        'scan',
-        '--root',
-        projectDir,
-        '--config',
-        configPath,
-        '--format',
-        format,
-        '--out',
-        out,
-        // Declared on both paths: a base frozen as `grouped` must never be re-frozen as exact ids
-        // (or vice versa), because the two formats are compared differently at read time.
-        '--baseline-granularity',
-        opts['baseline-granularity'] || 'grouped',
-    ];
-    if (opts['update-baseline']) {
+function resolveScanSetup(opts, projectDir, configPath, io) {
+    const format = optStr(opts, 'format') || 'json';
+    const granularity = optStr(opts, 'baseline-granularity');
+    const severity = optStr(opts, 'fail-on-severity') || 'warning';
+    if (!/^(json|sarif|text|compact)$/.test(format))
+        return fail(io, `unsupported --format: ${format}`);
+    if (granularity && !/^(id|grouped)$/.test(granularity))
+        return fail(io, `unsupported --baseline-granularity: ${granularity}`);
+    if (!/^(info|warning|error)$/.test(severity))
+        return fail(io, `unsupported --fail-on-severity: ${severity}`);
+    const divs = opts['check-threshold-parity'] ? thresholdDivergences(configPath) : [];
+    if (divs.length > 0)
+        return fail(io, `threshold divergence: ${divs.join('; ')}`);
+    const baseline = path.resolve(optStr(opts, 'update-baseline') ||
+        optStr(opts, 'baseline') ||
+        path.join(projectDir, STATE_DIR, 'baseline.json'));
+    const out = path.resolve(optStr(opts, 'out') || path.join(projectDir, STATE_DIR, `report.${format}`));
+    for (const d of [baseline, out])
+        fs.mkdirSync(path.dirname(d), { recursive: true });
+    // Keep freeze/read granularity identical so exact-id and grouped baselines never mix.
+    const args = ['scan', '--root', projectDir, '--config', configPath];
+    args.push('--format', format, '--out', out, '--baseline-granularity', granularity || 'grouped');
+    if (opts['update-baseline'])
         args.push('--update-baseline', baseline);
-    } else {
-        if (fs.existsSync(baseline)) args.push('--baseline', baseline);
-        // `--report-only` suppresses this runner's own severity gate: the consumer inspects the
-        // report and decides for itself (its exit code, not the engine's, carries the verdict).
-        if (!opts['report-only']) args.push('--fail-on-severity', severity);
+    else {
+        if (fs.existsSync(baseline))
+            args.push('--baseline', baseline);
+        if (!opts['report-only'])
+            args.push('--fail-on-severity', severity);
     }
     args.push(...(opts['engine-arg'] ?? []));
-
-    const result = spawnSync(process.execPath, [engineCli, ...args], { stdio: 'inherit' });
-    if (result.error) fail(`failed to spawn engine: ${result.error.message}`);
-    const code = result.status ?? 2;
-    if (code === 0 && opts['update-baseline']) {
-        process.stdout.write(`[auto-refactor] baseline written: ${baseline}\n`);
+    return { args, baseline, out, format };
+}
+/**
+ * Execute the consumer runner workflow and return the resulting process exit code.
+ *
+ * @param argv - CLI arguments excluding node and script path.
+ * @param io - Optional I/O, cwd, env, and process spawn hooks for testing.
+ * @returns Exit code 0 (clean/allowed), 1 (blocking findings), or 2 (usage/engine/config error).
+ */
+export async function runConsumerRunner(argv = process.argv.slice(2), io = {}) {
+    let opts;
+    try {
+        opts = parseArgs(argv);
     }
-
-    if (!opts.quiet && format === 'json' && fs.existsSync(out)) {
+    catch (error) {
+        return fail(io, error instanceof Error ? error.message : String(error));
+    }
+    const projectDir = path.resolve(io.cwd ?? process.cwd(), optStr(opts, 'root') || '.');
+    if (!fs.existsSync(projectDir))
+        return fail(io, `project root not found: ${projectDir}`);
+    // Answer --coupling-gate first so CI diff checks need no `.auto-refactor/config.json`.
+    if (opts['coupling-gate']) {
+        const [before, after] = [optStr(opts, 'compare-before'), optStr(opts, 'compare-after')];
+        if (!before || !after)
+            return fail(io, '--coupling-gate requires --compare-before <file> and --compare-after <file>');
+        const gateCli = findEngineCli(optStr(opts, 'engine'), projectDir, io.env);
+        return gateCli
+            ? runCouplingGate({
+                engineCli: gateCli,
+                beforeFile: path.resolve(projectDir, before),
+                afterFile: path.resolve(projectDir, after),
+                maxCouplingDelta: optStr(opts, 'max-coupling-delta'),
+            }, io)
+            : fail(io, 'engine build not found for coupling-gate');
+    }
+    const configPath = path.resolve(optStr(opts, 'config') || path.join(projectDir, STATE_DIR, 'config.json'));
+    if (!fs.existsSync(configPath))
+        return fail(io, `config not found: ${configPath}`);
+    const setup = resolveScanSetup(opts, projectDir, configPath, io);
+    if (typeof setup === 'number')
+        return setup;
+    const engineCli = findEngineCli(optStr(opts, 'engine'), projectDir, io.env);
+    if (!engineCli && opts['allow-missing-engine']) {
+        say(io, 'engine not found — skipped (--allow-missing-engine)');
+        return EXIT_PASS;
+    }
+    if (!engineCli)
+        return fail(io, 'engine build not found; pass --engine <dir>, set AUTO_REFACTOR_ENGINE, or --allow-missing-engine');
+    const spawnRunner = io.spawnEngine ?? ((bin, a) => spawnSync(bin, [...a], { stdio: 'inherit' }));
+    const spawnResult = spawnRunner(process.execPath, [engineCli, ...setup.args]);
+    if (spawnResult.error)
+        return fail(io, `failed to spawn engine: ${spawnResult.error.message}`);
+    const code = spawnResult.status ?? EXIT_USAGE_ERROR;
+    if (code === EXIT_PASS && opts['update-baseline'])
+        say(io, `baseline written: ${setup.baseline}`);
+    if (!opts.quiet && setup.format === 'json' && fs.existsSync(setup.out)) {
         try {
-            for (const line of summarize(JSON.parse(fs.readFileSync(out, 'utf8')))) {
-                process.stdout.write(`[auto-refactor] ${line}\n`);
-            }
-            process.stdout.write(`[auto-refactor] report: ${out}\n`);
-        } catch {
-            /* non-fatal: the engine verdict is already the source of truth */
+            const rpt = JSON.parse(fs.readFileSync(setup.out, 'utf8'));
+            for (const line of summarize(rpt))
+                say(io, line);
+            say(io, `report: ${setup.out}`);
+        }
+        catch {
+            // intentional: non-fatal — the engine verdict is already the source of truth
         }
     }
-    process.exit(code);
+    return code;
 }
-
-await main();
+const normEntry = (p) => {
+    const r = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+};
+if (process.argv[1] && normEntry(process.argv[1]) === normEntry(fileURLToPath(import.meta.url)))
+    process.exit(await runConsumerRunner(process.argv.slice(2)));

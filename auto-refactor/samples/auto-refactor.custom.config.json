@@ -21,7 +21,7 @@
   "customAnalyzers": [
     {
       "name": "no-console",
-      "module": "./analyzers/no-console.js",
+      "module": "./dist/analyzers/no-console.js",
       "enabled": true,
       "signals": ["IO", "GENERAL_CODE"],
       "track": "fast",

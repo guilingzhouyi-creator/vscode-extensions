@@ -1,6 +1,7 @@
 # Build & dependency artifacts
 node_modules/
 dist/
+scripts/dist/
 coverage/
 
 # Analyzer runtime cache
@@ -9,6 +10,7 @@ coverage/
 
 # Fixture corpora are intentional-violation samples, never reformatted
 scripts/.corpus/
+scripts/.equivalence-corpus/
 testdata/
 samples/
 
