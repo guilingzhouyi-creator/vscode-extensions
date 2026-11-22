@@ -43,8 +43,8 @@ Preserve all 5 tiers to bypass 70%–90% redundant AST walks with zero recall lo
 - **Lazy Projection**: `CfgBuilder` constructs `CFG`, Cooper-Harvey-Kennedy dominators, `DFG`, and `CallGraph` only when Stage 2/3 analyzers request them.
 
 ```bash
-cd auto-refactor && npm run build && npm test && node scripts/bench-hot-paths.js
-node auto-refactor/scripts/validate-rules-registry.js
+cd auto-refactor && npm run build && npm test && npm run hotpath-bench
+npm --prefix auto-refactor run validate-rules-registry
 ```
 
 - [moe-5tier-routing-and-bitmask-spec.md](references/moe-5tier-routing-and-bitmask-spec.md): 5-tier MoE equations, Bit 31 duality proof & `LineFeatureTape` flags.

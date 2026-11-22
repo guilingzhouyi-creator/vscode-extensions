@@ -43,7 +43,7 @@ Governs lifecycles, dispatchers, and crash-safe stores across `workspace-timing`
 
 ```powershell
 cd workspace-timing && npm run test:fast
-cd auto-refactor && node scripts/gate-self.js
+cd auto-refactor && npm run gate:self
 node scripts/common/validate-skills.js
 ```
 

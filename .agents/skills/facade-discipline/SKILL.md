@@ -51,7 +51,7 @@ Facades/gateways/`index.ts` barrels must satisfy $\text{POR} \le 0.60$ ($\text{T
 ## 3. Verification & Assets
 
 ```powershell
-node auto-refactor/scripts/validate-facade-governance.js
+npm --prefix auto-refactor run validate-facade-governance
 node scripts/common/evaluate-eloc-budget.js && node scripts/common/validate-code-density.js
 ```
 

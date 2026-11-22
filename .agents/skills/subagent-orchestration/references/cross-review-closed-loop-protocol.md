@@ -33,7 +33,7 @@
 | 领域原型 | 编译自检命令 (步骤 2) | 专属架构守卫 (步骤 5) | 自动化回归测试 (步骤 7) |
 | :--- | :--- | :--- | :--- |
 | **`vs-extension`** | `cd workspace-timing && npm run compile` | `cd workspace-timing && npm run review` | `cd workspace-timing && npm run test:fast` |
-| **`cli-engine`** | `cd auto-refactor && npm run build` | `node auto-refactor/scripts/validate-facade-governance.js`<br/>`node auto-refactor/scripts/validate-project-neutrality.js` | `cd auto-refactor && npm test` |
+| **`cli-engine`** | `cd auto-refactor && npm run build` | `npm --prefix auto-refactor run validate-facade-governance`<br/>`npm --prefix auto-refactor run validate-project-neutrality` | `cd auto-refactor && npm test` |
 | **`game-engine`** | `cd WebGames && python scripts/py/audit_config.py --strict` | `cd WebGames && python scripts/py/audit_runner.py` | `cd WebGames && pwsh scripts/ps1/audit-all.ps1` |
 | **`git-kernel`** | `cd fractal-git && cargo clippy --all-targets -- -D warnings` | `node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js` | `pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1` |
 | **`infra-tool`** | 语法解析检查 | `pwsh -File scripts/ps1/pre-commit-gate.ps1` | `pwsh -File scripts/ps1/pre-commit-gate.ps1` |

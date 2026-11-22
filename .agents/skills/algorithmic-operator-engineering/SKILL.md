@@ -48,7 +48,7 @@ Evaluate in order before editing any hot path:
 - **Craft (`GUARD-AST-001` / `CPX-SPACE-001` / `ADV-PRF-002`)**: $\text{CC}\le 15$, $\text{Depth}\le 4$, zero loop heap allocs; document bitmasks & cutoffs in 6-field JSDoc.
 
 ```bash
-node auto-refactor/scripts/bench-hot-paths.js && cd auto-refactor && npm run build && npm test
+cd auto-refactor && npm test && npm run hotpath-bench
 python WebGames/scripts/py/audit_arch_static.py && node scripts/common/evaluate-eloc-budget.js
 ```
 

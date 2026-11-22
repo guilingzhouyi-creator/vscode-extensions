@@ -25,4 +25,4 @@
 2. **Bayesian Prior Recalibration (`review-verdicts.json`)**:
    - True-positive / false-positive verdicts from `auto-refactor review` update Jeffreys $\text{Beta}(s + 0.5, f + 0.5)$ posterior weights for both rule confidence and recipe ranking.
 3. **Compact Ledger Storage (`.refactor-trajectory/`)**:
-   - Every trajectory record is capped at `< 350 bytes` with `*Ms` nominal timestamps (`validate-compact-ledger.js`).
+   - Every trajectory record is capped at `< 350 bytes` with `*Ms` nominal timestamps ([Compact Ledger tests](../../../../auto-refactor/tests/unit/trajectory/compact-ledger.test.ts)).

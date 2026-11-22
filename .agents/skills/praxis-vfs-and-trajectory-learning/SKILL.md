@@ -35,13 +35,13 @@ Governs `PraxisReviewClient` SDK, `ReviewGateChain` (`GAT-*`), LayerVFS CAS sand
 
 - **Preset Plugins & `GOV-GAM-001`**: Extract `BeforeAST -> AfterAST` recipes via `PraxisTrajectoryLearningService` + `loadTrajectoryPluginsFromPresets` (`presets/godot-game.config.json`); `ChangeQualityArbiter` + `PatchArbiter` (`live newIssues`, `anti-gaming.ts`) reject `BLOCK_GAMING_DETECTED`.
 - **Auto-Fix (`fix-dispatcher.ts`, `diagnostic-catalog.ts`)**: Run `PatchEngine` `insertAnchor` (`after_imports`) & AAS patches (`SIM-TRN-001`, `HYG-WRAP-001`, `HYG-DED-001`, `HYG-STB-002`) with 377/377 catalog coverage.
-- **Compact Ledger (`.refactor-trajectory/`, `baselines/`)**: Entries $<350$B, `*Ms` timestamps, PID-salted atomic `rename` (`GOV-PRF-004`), calibrated via `harvest-calibration-outcomes.js`.
+- **Compact Ledger (`.refactor-trajectory/`, `baselines/`)**: Entries $<350$B, `*Ms` timestamps, PID-salted atomic `rename` (`GOV-PRF-004`), calibrated via `dist/cli/harvest-calibration-outcomes.js`.
 
 ## 4. Verification & JIT Assets
 
 ```bash
 cd auto-refactor && npm run build && npm run validate-praxis
-node auto-refactor/scripts/validate-trajectory-learning.js && node auto-refactor/scripts/validate-compact-ledger.js
+npm --prefix auto-refactor run validate-trajectory-learning && npm --prefix auto-refactor run test:unit -- tests/unit/trajectory/compact-ledger.test.ts
 ```
 
 - [layervfs-cas-and-mcts-tournament.md](references/layervfs-cas-and-mcts-tournament.md): FastCDC, SQLite WAL CAS, sandbox lifecycle & MCTS UCT pruning.

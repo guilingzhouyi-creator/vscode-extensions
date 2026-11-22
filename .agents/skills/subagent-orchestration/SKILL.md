@@ -36,7 +36,7 @@ Governs the 5-layer context hierarchy (75% budget dehydration), orthogonal `(Arc
 | Archetype | Jail | Presets | Verification |
 | :--- | :--- | :--- | :--- |
 | **`vs-extension`** | `workspace-timing/` | `wt-{construct,review,refactor,explore}` | `cd workspace-timing && npm run compile && npm run test:fast && npm run review` |
-| **`cli-engine`** | `auto-refactor/` | `ar-{construct,review,refactor,explore}` | `cd auto-refactor && npm run build && node scripts/gate-self.js && npm test` |
+| **`cli-engine`** | `auto-refactor/` | `ar-{construct,review,refactor,explore}` | `cd auto-refactor && npm run build && npm run gate:self && npm test` |
 | **`game-engine`** | `WebGames/` | `wg-{construct,review,refactor,explore}` | `cd WebGames && python scripts/py/audit_config.py --strict && pwsh scripts/ps1/audit-all.ps1` |
 | **`git-kernel`** | `fractal-git/` | `fg-{construct,review,refactor,explore}` | `pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 && cargo test --workspace --manifest-path fractal-git/Cargo.toml` |
 | **`infra-tool`** | `scripts/` | `infra-{construct,review,refactor,explore,guardian}` | `pwsh -File scripts/ps1/pre-commit-gate.ps1 && pwsh -File scripts/ps1/audit-all.ps1 -Fast` |
@@ -61,7 +61,7 @@ node .agents/skills/subagent-orchestration/scripts/validate-subagent-catalog.js 
 ```
 *(`--intent "<text>"` routes via Dice $\ge 0.3$ on `skill-registry.json#domains[].scenarios[]`.)*
 
-**8-Step Cross-Review**: ① Path Jail (`git diff --name-only`) $\to$ ② Build $\to$ ③ Volume/Density (`evaluate-eloc-budget.js`, `validate-code-density.js`) $\to$ ④ Rule Closure (`validate-rule-id-closure.js`) $\to$ ⑤ Domain Guard $\to$ ⑥ Self-Scan Ratchet $\to$ ⑦ Domain Tests (`auto-refactor` <!-- METRICS:BEGIN test-suite-count -->**178 套**<!-- METRICS:END test-suite-count -->, `workspace-timing` <!-- METRICS:BEGIN ws-test-case-count -->**246 项**<!-- METRICS:END ws-test-case-count -->) $\to$ ⑧ Workspace <!-- METRICS:BEGIN pillar-count -->**6 大支柱**<!-- METRICS:END pillar-count --> (`audit-all.ps1 -Fast`).
+**8-Step Cross-Review**: ① Path Jail (`git diff --name-only`) $\to$ ② Build $\to$ ③ Volume/Density (`evaluate-eloc-budget.js`, `validate-code-density.js`) $\to$ ④ Rule Closure (`validate-rule-id-closure.js`) $\to$ ⑤ Domain Guard $\to$ ⑥ Self-Scan Ratchet $\to$ ⑦ Domain Tests (`auto-refactor` <!-- METRICS:BEGIN test-suite-count -->**12 套**<!-- METRICS:END test-suite-count -->, `workspace-timing` <!-- METRICS:BEGIN ws-test-case-count -->**246 项**<!-- METRICS:END ws-test-case-count -->) $\to$ ⑧ Workspace <!-- METRICS:BEGIN pillar-count -->**6 大支柱**<!-- METRICS:END pillar-count --> (`audit-all.ps1 -Fast`).
 
 ---
 

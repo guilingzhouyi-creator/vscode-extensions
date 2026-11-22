@@ -43,7 +43,7 @@ Governs `docs/agent-native-system-blueprint.md`, frozen archives (`archive/deliv
 
 ```powershell
 bash scripts/sh/check-display-assets.sh && python WebGames/scripts/py/audit_docs.py
-node auto-refactor/scripts/validate-docs.js
+npm --prefix auto-refactor run validate-docs
 node scripts/common/validate-doc-anchors.js && node scripts/common/validate-doc-reachability.js
 node scripts/common/sync-doc-metrics.js --check && node scripts/common/validate-metric-coverage.js
 ```

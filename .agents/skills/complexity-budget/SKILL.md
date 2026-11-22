@@ -48,6 +48,6 @@ SSOT: `scripts/common/quality-budget-contract.json` and `scripts/common/lib/eloc
 3. **Anti-Gaming (`BLOCK_GAMING_DETECTED` / `GOV-GAM-001`)**: Blocks $\text{ELOC}_{\text{semantic}}\le 15\%$ refactors with zero debt cut.
 
 ```powershell
-node scripts/common/evaluate-eloc-budget.js && node auto-refactor/scripts/validate-comment-governance.js
+node scripts/common/evaluate-eloc-budget.js && npm --prefix auto-refactor run test:unit -- tests/unit/quality/validate-comment-governance.test.ts
 pwsh -File scripts/ps1/pre-commit-gate.ps1 && node scripts/common/validate-code-density.js --all
 ```

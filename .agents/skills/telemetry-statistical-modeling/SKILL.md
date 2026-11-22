@@ -44,8 +44,8 @@ Enforces zero-base quality scoring, CAI 2.0, Jeffreys $\text{Beta}(0.5, 0.5)$ in
 ## 3. Verification & Assets
 
 ```powershell
-node auto-refactor/scripts/validate-autonomy-scorer.js && node auto-refactor/scripts/validate-project-neutrality.js
-node auto-refactor/scripts/validate-trajectory-accumulator.js && node auto-refactor/scripts/validate-compact-ledger.js
+npm --prefix auto-refactor run validate-autonomy-scorer && npm --prefix auto-refactor run validate-project-neutrality
+npm --prefix auto-refactor run validate-trajectory-accumulator && npm --prefix auto-refactor run test:unit -- tests/unit/trajectory/compact-ledger.test.ts
 ```
 
 - [jeffreys-beta-credible-interval.md](references/jeffreys-beta-credible-interval.md): Fisher derivation & `BLOCK_GAMING_DETECTED` vectors.

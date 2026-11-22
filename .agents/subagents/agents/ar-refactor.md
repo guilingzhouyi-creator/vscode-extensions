@@ -27,7 +27,7 @@ model: inherit
 ```powershell
 node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js
 cd auto-refactor && npm run build
-cd auto-refactor && node scripts/validate-facade-governance.js
-cd auto-refactor && node scripts/gate-self.js
+cd auto-refactor && npm run validate-facade-governance
+cd auto-refactor && npm run gate:self
 cd auto-refactor && npm test
 ```
