@@ -156,7 +156,7 @@ export function synthesizeEightPillars(
         architecture: [indices.architectureConsistency],
         maintainability: [indices.maintainability],
         performance: [indices.performanceEfficiency],
-        data: [dataScoreOverride ?? indices.semanticPurity, indices.semanticPurity],
+        data: [dataScoreOverride ?? indices.duplication, indices.semanticPurity],
         testing: [testingScoreOverride ?? indices.modernity],
         reliability: [indices.semanticPurity, indices.techDebtRisk],
         security: [indices.codeSecurity],

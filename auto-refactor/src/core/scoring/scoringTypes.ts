@@ -309,6 +309,12 @@ export interface QualityScoreBreakdown {
         standardDeviation: number;
         penaltyFactor: number;
     };
+    /** Minimum `codeSecurity` across evaluated files in project scope (anti-dilution witness). */
+    worstFileSecurityScore?: number;
+    /** Composite score adjusted by the Popoviciu spatial dispersion factor. */
+    dispersionAdjustedComposite?: number;
+    /** Conjugate Beta delta-method Bayesian 95% credible intervals across 10D and composite. */
+    uncertainty?: import('./quality-uncertainty').QualityUncertaintyBreakdown;
     /**
      * Optional quantitative financial capital debt and volatility-adjusted risk metrics.
      */

@@ -37,3 +37,4 @@ export * from './confidence-calibration';
 export * from './finding-confidence-arbiter';
 export * from './rolling-sampling-governor';
 export * from './diff-bounds-governor';
+export * from './quality-uncertainty';

@@ -481,19 +481,26 @@ export function computeQualityRiskRatios(input: QualityRiskInput): QualityRiskMe
     const { stdDev, downsideDev } = computeScoreDeviations(samples, meanScore, baseline);
 
     const excessScore = meanScore - baseline;
-    let qsr: number;
-    if (stdDev < EPSILON_FLOAT) {
-        qsr = excessScore > 0 ? roundTwoDecimals(excessScore / MIN_RISK_DEV_EPSILON) : 0.0;
-    } else {
-        qsr = Math.min(RATIO_SATURATION_CEILING, Math.max(0.0, excessScore / stdDev));
-    }
+    const effectiveStdDev = Math.max(
+        MIN_RISK_DEV_EPSILON,
+        Number.isFinite(stdDev) ? stdDev : MIN_RISK_DEV_EPSILON,
+    );
+    const qsr =
+        excessScore > 0
+            ? Math.min(RATIO_SATURATION_CEILING, roundTwoDecimals(excessScore / effectiveStdDev))
+            : 0.0;
 
-    let sortino: number;
-    if (downsideDev < EPSILON_FLOAT) {
-        sortino = excessScore > 0 ? roundTwoDecimals(excessScore / MIN_RISK_DEV_EPSILON) : 0.0;
-    } else {
-        sortino = Math.min(RATIO_SATURATION_CEILING, Math.max(0.0, excessScore / downsideDev));
-    }
+    const effectiveDownsideDev = Math.max(
+        MIN_RISK_DEV_EPSILON,
+        Number.isFinite(downsideDev) ? downsideDev : MIN_RISK_DEV_EPSILON,
+    );
+    const sortino =
+        excessScore > 0
+            ? Math.min(
+                  RATIO_SATURATION_CEILING,
+                  roundTwoDecimals(excessScore / effectiveDownsideDev),
+              )
+            : 0.0;
 
     const { var95, mdd } = computeRiskAndDrawdown(samples);
     const finalQsr = roundTwoDecimals(qsr);
