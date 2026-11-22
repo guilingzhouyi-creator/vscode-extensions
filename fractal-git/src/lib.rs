@@ -144,7 +144,6 @@ pub use fg_gate::branch_guard::{
 };
 pub use fg_gate::canary::{
     CanaryConfig, CanaryReport, KernelCanaryEngine, MutantDescriptor, MutationKind,
-    ShadowCanaryEngine,
 };
 pub use fg_gate::commit_guard::CommitMessageGuard;
 pub use fg_gate::conflict_guard::ConflictGuard;

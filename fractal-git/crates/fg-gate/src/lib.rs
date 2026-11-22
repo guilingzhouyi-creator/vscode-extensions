@@ -33,9 +33,7 @@ pub use auto_audit_hook::AutoAuditHook;
 pub use branch_guard::{
     BranchBypassContext, BranchFloorSource, BranchGateOutcome, BranchGovernanceFloor, BranchGuard,
 };
-pub use canary::{
-    CanaryConfig, CanaryReport, KernelCanaryEngine, MutationKind, ShadowCanaryEngine,
-};
+pub use canary::{CanaryConfig, CanaryReport, KernelCanaryEngine, MutationKind};
 pub use commit_guard::CommitMessageGuard;
 pub use conflict_guard::ConflictGuard;
 pub use credit::{AgentCreditController, AgentCreditScore, QuarantineRequestParams};

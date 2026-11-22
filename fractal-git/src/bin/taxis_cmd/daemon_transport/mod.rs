@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use fg_core::error::FractalResult;
 use serde::{Deserialize, Serialize};
 
-pub use auth::read_authenticated_request;
 pub use client_probe::{notify_daemon_async_audit, probe_daemon_alive, send_daemon_ipc_request};
 pub use listener::{bind_persistent_listener, write_daemon_meta_atomic, PlatformListener};
 

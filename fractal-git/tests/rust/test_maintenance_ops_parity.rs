@@ -17,35 +17,19 @@ fn scratch_repo(label: &str) -> PathBuf {
 }
 
 #[test]
-fn test_sparse_checkout_and_maintenance_lifecycle() {
+fn test_maintenance_run_and_removed_stubs() {
     let repo = scratch_repo("sparse_maint");
     let init_out = run_taxis(&repo, &["init", "--dev"]);
     assert!(init_out.status.success());
 
-    // 1. Sparse-checkout init
-    let sp_init = run_taxis(&repo, &["sparse-checkout", "init"]);
-    assert!(sp_init.status.success());
+    // Removed Git stubs must fail closed
+    assert!(!run_taxis(&repo, &["sparse-checkout", "init"])
+        .status
+        .success());
+    assert!(!run_taxis(&repo, &["rerere", "status"]).status.success());
+    assert!(!run_taxis(&repo, &["maintenance", "start"]).status.success());
 
-    let sp_list = run_taxis(&repo, &["sparse-checkout", "list"]);
-    assert!(sp_list.status.success());
-    let list_str = String::from_utf8_lossy(&sp_list.stdout);
-    assert!(list_str.contains("/*"));
-
-    // 2. Sparse-checkout set
-    let sp_set = run_taxis(&repo, &["sparse-checkout", "set", "src/", "tests/"]);
-    assert!(sp_set.status.success());
-
-    let sp_list2 = run_taxis(&repo, &["sparse-checkout", "list"]);
-    assert!(sp_list2.status.success());
-    let list_str2 = String::from_utf8_lossy(&sp_list2.stdout);
-    assert!(list_str2.contains("src/"));
-    assert!(list_str2.contains("tests/"));
-
-    // 3. Sparse-checkout disable
-    let sp_dis = run_taxis(&repo, &["sparse-checkout", "disable"]);
-    assert!(sp_dis.status.success());
-
-    // 4. Maintenance run
+    // Maintenance run executes real commit-graph / repack / midx pipeline
     let maint_run = run_taxis(&repo, &["maintenance", "run"]);
     assert!(maint_run.status.success());
 

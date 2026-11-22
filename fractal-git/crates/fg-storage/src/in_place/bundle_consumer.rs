@@ -212,20 +212,6 @@ impl InPlaceBundleConsumer {
             source_retained_bytes,
         })
     }
-
-    /// Ingests a bundle and truncates it in place, preserving the historical destructive entry point.
-    pub fn consume_bundle_in_place<P: AsRef<Path>, G: AsRef<Path>>(
-        bundle_path: P,
-        git_dir: G,
-    ) -> FractalResult<BundleConsumeReport> {
-        Self::consume_bundle(
-            bundle_path,
-            git_dir,
-            &BundleConsumeOptions {
-                truncate_source: true,
-            },
-        )
-    }
 }
 
 /// Source bundle handle that opens read-only unless tail truncation was requested.
@@ -762,8 +748,14 @@ mod tests {
         assert!(initial_bundle_size > 0);
 
         // 2. Consume bundle in-place into repository
-        let report = InPlaceBundleConsumer::consume_bundle_in_place(&bundle_path, &git_dir)
-            .expect("consume in place");
+        let report = InPlaceBundleConsumer::consume_bundle(
+            &bundle_path,
+            &git_dir,
+            &BundleConsumeOptions {
+                truncate_source: true,
+            },
+        )
+        .expect("consume in place");
 
         assert_eq!(report.object_count, 1);
         assert_eq!(report.references_advanced.len(), 1);

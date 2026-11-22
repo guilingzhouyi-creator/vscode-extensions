@@ -78,16 +78,10 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         maintenance_ops::handle_commit_graph,
     ),
     cmd(
-        "sparse-checkout",
-        &["sparse-checkout"],
-        maintenance_ops::handle_sparse_checkout,
-    ),
-    cmd(
         "maintenance",
         &["maintenance"],
         maintenance_ops::handle_maintenance,
     ),
-    cmd("rerere", &["rerere"], maintenance_ops::handle_rerere),
     cmd(
         "unpack-objects",
         &["unpack-objects"],

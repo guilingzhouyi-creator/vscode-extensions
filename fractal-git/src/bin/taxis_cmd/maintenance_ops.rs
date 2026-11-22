@@ -129,77 +129,6 @@ pub fn handle_commit_graph(ctx: &CliContext) {
     }
 }
 
-/// Dispatches `taxis rerere`.
-pub fn handle_rerere(ctx: &CliContext) {
-    let view = match RepoView::open(ctx) {
-        Ok(v) => v,
-        Err(err) => fail_fatal(err),
-    };
-    let rr_dir = view.git_dir().join("rr-cache");
-    let action = ctx.args.first().map(String::as_str).unwrap_or("status");
-    match action {
-        "status" => {
-            if let Ok(entries) = fs::read_dir(&rr_dir) {
-                for entry in entries.flatten() {
-                    println!("{}", entry.file_name().to_string_lossy());
-                }
-            }
-        }
-        "clear" => {
-            let _ = fs::remove_dir_all(&rr_dir);
-        }
-        "diff" | "remaining" => {
-            if let Ok(entries) = fs::read_dir(view.work_root()) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file() {
-                        if let Ok(content) = fs::read_to_string(&path) {
-                            if content.contains("<<<<<<<") {
-                                println!("{}", entry.file_name().to_string_lossy());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Dispatches `taxis sparse-checkout`.
-pub fn handle_sparse_checkout(ctx: &CliContext) {
-    let view = match RepoView::open(ctx) {
-        Ok(v) => v,
-        Err(err) => fail_fatal(err),
-    };
-    let info_dir = view.git_dir().join("info");
-    let sparse_file = info_dir.join("sparse-checkout");
-    let action = ctx.args.first().map(String::as_str).unwrap_or("list");
-    match action {
-        "list" => {
-            if let Ok(content) = fs::read_to_string(&sparse_file) {
-                print!("{content}");
-            }
-        }
-        "init" => {
-            let _ = fs::create_dir_all(&info_dir);
-            let _ = fs::write(&sparse_file, "/*\n");
-        }
-        "set" => {
-            let _ = fs::create_dir_all(&info_dir);
-            let patterns = ctx.args[1..].join("\n");
-            let _ = fs::write(&sparse_file, format!("{patterns}\n"));
-        }
-        "disable" => {
-            let _ = fs::remove_file(&sparse_file);
-        }
-        _ => reject(
-            CliTag::ERROR,
-            format!("unknown sparse-checkout action '{action}'"),
-        ),
-    }
-}
-
 /// Dispatches `taxis maintenance`.
 pub fn handle_maintenance(ctx: &CliContext) {
     let view = match RepoView::open(ctx) {
@@ -233,15 +162,9 @@ pub fn handle_maintenance(ctx: &CliContext) {
                 );
             }
         }
-        "start" | "register" => {
-            println!("Registered repository for background maintenance");
-        }
-        "stop" | "unregister" => {
-            println!("Unregistered repository from background maintenance");
-        }
         _ => reject(
             CliTag::ERROR,
-            format!("unknown maintenance action '{action}'"),
+            format!("unknown maintenance action '{action}'; supported: run"),
         ),
     }
 }

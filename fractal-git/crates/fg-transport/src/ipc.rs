@@ -9,7 +9,6 @@
 //! Domain Governance Rules: FGT-TRN-001 (transport protocol), FGT-COR-001.
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{ElevationAttestation, StagedPromotionRequest};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -70,44 +69,6 @@ pub struct IpcDaemonReceipt {
 pub enum IpcMessage {
     Ping {
         timestamp_ms: i64,
-    },
-    Pong {
-        timestamp_ms: i64,
-    },
-    RequestRefOid {
-        git_ref: String,
-    },
-    ResponseRefOid {
-        git_ref: String,
-        oid: Option<String>,
-    },
-    TriggerReclamation {
-        workspace_id: String,
-        git_ref: String,
-    },
-    ReclamationDone {
-        workspace_id: String,
-        success: bool,
-    },
-    RequestSystemPromotion {
-        request: StagedPromotionRequest,
-    },
-    QueryActivePromotion,
-    ResponseActivePromotion {
-        active: Option<StagedPromotionRequest>,
-    },
-    SubmitElevationApproval {
-        request_id: String,
-        proof: ElevationAttestation,
-    },
-    SubmitElevationRejection {
-        request_id: String,
-        reason: String,
-    },
-    PromotionResult {
-        request_id: String,
-        success: bool,
-        message: String,
     },
     Status {
         #[serde(default)]

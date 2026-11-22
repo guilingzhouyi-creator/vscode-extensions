@@ -147,9 +147,7 @@ Native Fractal Commands (with Git Alias Mappings):
   notes              Add, inspect, or remove commit notes (list, show, add, remove)
   replace            Create, list, or delete replace refs for objects (-l, -d)
   commit-graph       Write or verify Git Commit-Graph (CGPH) generation indices
-  sparse-checkout    Initialize, set, list, or disable sparse-checkout patterns
-  maintenance        Run periodic repository optimization tasks (commit-graph, repack)
-  rerere             Reuse recorded resolution of conflicted merges (status, clear, diff)
+  maintenance        Run repository optimization tasks (commit-graph, repack, midx)
   unpack-objects     Unpack objects from a packed archive on stdin into loose store
   index-pack         Build pack index file for an existing packed archive (-o)
   multi-pack-index   Write or verify Multi-Pack Index (MIDX) files for object packs (write, verify)
@@ -256,23 +254,12 @@ fn parse_cli_args(raw_args: &[String]) -> (PathBuf, bool, Vec<String>) {
     (git_dir, json_mode, filtered_args)
 }
 
-/// Normalizes subcommand aliases and handles transparent `taxis git ...` prefix.
+/// Normalizes subcommand aliases to their canonical command name.
 fn extract_effective_subcommand(filtered_args: &[String]) -> (&str, Vec<String>) {
-    if filtered_args[0] == "git" {
-        if filtered_args.len() > 1 {
-            (
-                resolve_canonical_subcommand(&filtered_args[1]),
-                filtered_args[2..].to_vec(),
-            )
-        } else {
-            ("help", Vec::new())
-        }
-    } else {
-        (
-            resolve_canonical_subcommand(&filtered_args[0]),
-            filtered_args[1..].to_vec(),
-        )
-    }
+    (
+        resolve_canonical_subcommand(&filtered_args[0]),
+        filtered_args[1..].to_vec(),
+    )
 }
 
 /// Issues and verifies HMAC authority credentials.

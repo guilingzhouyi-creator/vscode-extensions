@@ -14,8 +14,6 @@
 //! - `FGT-TRN-001`: Network transport and framing guard
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
-use std::time::Duration;
 
 use fractal_git::constants::cli::CliTag;
 use fractal_git::server::{
@@ -60,10 +58,6 @@ pub fn handle_daemon(ctx: &CliContext) {
         handle_daemon_once(ctx);
         return;
     }
-    if ctx.args.iter().any(|arg| arg == "--serve") {
-        handle_daemon_serve(ctx);
-        return;
-    }
     handle_daemon_probe(ctx);
 }
 
@@ -77,8 +71,7 @@ fn handle_daemon_probe(ctx: &CliContext) {
             "engine": "taxis",
             "operation": "daemon",
             "ipc_frame_codec": if ipc_round_trip_ok { "READY" } else { "FAIL" },
-            "smart_protocol_v2": if packetline_ok { "READY" } else { "FAIL" },
-            "cas_bus": "STANDBY"
+            "smart_protocol_v2": if packetline_ok { "READY" } else { "FAIL" }
         });
         print_json(&daemon_payload);
         if !(ipc_round_trip_ok && packetline_ok) {
@@ -97,7 +90,6 @@ fn handle_daemon_probe(ctx: &CliContext) {
         "  - Smart Protocol v2 (PacketLine)   : {}",
         if packetline_ok { "READY" } else { "FAIL" }
     );
-    println!("  - taxis:// In-Memory CAS Bus       : STANDBY");
 
     if !(ipc_round_trip_ok && packetline_ok) {
         std::process::exit(1);
@@ -167,31 +159,6 @@ fn emit_receipt(stdout: &mut impl Write, receipt: &IpcDaemonReceipt, json_mode: 
     }) {
         let _ = stdout.write_all(&encoded);
         let _ = stdout.flush();
-    }
-}
-
-fn handle_daemon_serve(ctx: &CliContext) {
-    let bind_addr = find_arg_value(&ctx.args, &["--addr"]).unwrap_or("127.0.0.1:0");
-    let max_reqs = find_arg_value(&ctx.args, &["--max-requests"])
-        .and_then(|val| val.parse::<usize>().ok())
-        .unwrap_or(1);
-    let listener = TcpListener::bind(bind_addr)
-        .unwrap_or_else(|err| fail_io("bind daemon loopback listener", err));
-    let mut session = DaemonHotSession::open(&ctx.git_dir);
-    for _ in 0..max_reqs {
-        serve_one_connection(&listener, &mut session);
-    }
-}
-
-fn serve_one_connection(listener: &TcpListener, session: &mut DaemonHotSession) {
-    if let Ok((mut stream, _)) = listener.accept() {
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-        if let Ok(Some(msg)) = daemon_transport::read_authenticated_request(&mut stream, "", false)
-        {
-            let receipt = session.execute(&msg);
-            emit_receipt(&mut stream, &receipt, false);
-        }
     }
 }
 

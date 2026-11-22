@@ -1,16 +1,11 @@
-//! Module: taxis_cmd::daemon_transport — Token Auth & Authenticated IPC Frame Reader
+//! Module: taxis_cmd::daemon_transport — Session Token Generator
 //! File Path: src/bin/taxis_cmd/daemon_transport/auth.rs
-//! Architecture Role: Generates per-session loopback tokens and validates `HelloAuth` handshakes
-//!   in constant time before dispatching length-prefixed IPC frames.
-//! Dependencies & Triggers: Used by `listener.rs`, `daemon_ipc_dispatch`, and transport tests.
-//! Responsibilities: Reject unauthenticated or tampered IPC frames and oversized (>16 MiB) payloads.
-//! Exit Semantics & Design Rationale: Constant-time equality blocks timing side channels.
-
-use std::io::Read;
+//! Architecture Role: Generates per-session loopback tokens from the OS CSPRNG for daemon `HelloAuth`.
+//! Dependencies & Triggers: Used by `listener.rs` during persistent daemon startup.
+//! Responsibilities: Produce 64-hex-character session tokens without predictable fallback entropy.
+//! Exit Semantics & Design Rationale: Fails closed when OS entropy is unavailable.
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::authority::ct_eq_bytes;
-use fractal_git::{IpcCodec, IpcMessage};
 
 pub(super) fn generate_session_token_hex() -> FractalResult<String> {
     let mut entropy = [0u8; 32];
@@ -33,61 +28,4 @@ const fn hex_nibble(nibble: u8) -> char {
         10..=15 => (b'a' + (nibble - 10)) as char,
         _ => '0',
     }
-}
-
-/// Reads length-prefixed IPC frames from a connected stream (expecting `HelloAuth` first).
-///
-/// # Errors
-///
-/// Propagates socket read errors or malformed IPC framing errors.
-pub fn read_authenticated_request<S: Read>(
-    stream: &mut S,
-    expected_token_hex: &str,
-    require_hello_auth: bool,
-) -> FractalResult<Option<IpcMessage>> {
-    let mut buffer = Vec::with_capacity(512);
-    let mut auth_verified = !require_hello_auth;
-
-    loop {
-        let Some(frame) = IpcCodec::read_bounded_frame(stream, &mut buffer)? else {
-            return Ok(None);
-        };
-        if let Some(accepted) =
-            process_decoded_auth_frame(frame, expected_token_hex, &mut auth_verified)?
-        {
-            return Ok(Some(accepted));
-        }
-    }
-}
-
-fn process_decoded_auth_frame(
-    frame: IpcMessage,
-    expected_token_hex: &str,
-    auth_verified: &mut bool,
-) -> FractalResult<Option<IpcMessage>> {
-    match frame {
-        IpcMessage::HelloAuth { token } => {
-            if !ct_eq_bytes(token.as_bytes(), expected_token_hex.as_bytes()) {
-                return Err(err_invalid_daemon_token());
-            }
-            *auth_verified = true;
-            Ok(None)
-        }
-        other => {
-            if !*auth_verified {
-                return Err(err_unauthenticated_ipc());
-            }
-            Ok(Some(other))
-        }
-    }
-}
-
-fn err_invalid_daemon_token() -> FractalError {
-    FractalError::AccessDenied(String::from("invalid loopback daemon authentication token"))
-}
-
-fn err_unauthenticated_ipc() -> FractalError {
-    FractalError::AccessDenied(String::from(
-        "unauthenticated IPC command rejected prior to HelloAuth",
-    ))
 }

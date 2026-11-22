@@ -4,7 +4,6 @@
 //!   Auto quality scoring integration, 1-hour lease expiry, score ratchet delta replacements,
 //!   and IPC wire codec roundtrips.
 
-use fractal_git::server::{IpcCodec, IpcMessage};
 use fractal_git::{
     AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, ElevationAuthorizer, LooseOdb,
     OdbStore, Oid, PromotionStagingLedger, RefStore, StagedPromotionRequest, StagedPromotionStatus,
@@ -459,24 +458,14 @@ fn test_scenario_7_ipc_message_roundtrip_codec() {
         agent_uid: "agent-opt-99".into(),
     };
 
-    let msg = IpcMessage::RequestSystemPromotion {
-        request: candidate.clone(),
-    };
-
-    let frame = IpcCodec::encode(&msg).expect("IPC encode should succeed");
+    let json = serde_json::to_string(&candidate).expect("serialize StagedPromotionRequest");
     assert!(
-        !String::from_utf8_lossy(&frame).contains("challenge_nonce"),
-        "serialized JSON frame must redact challenge_nonce"
+        !json.contains("challenge_nonce"),
+        "serialized JSON must redact challenge_nonce"
     );
-    let (decoded, consumed) = IpcCodec::decode(&frame)
-        .expect("IPC decode should succeed")
-        .expect("Complete frame expected");
-
-    assert_eq!(consumed, frame.len());
+    let decoded: StagedPromotionRequest =
+        serde_json::from_str(&json).expect("deserialize StagedPromotionRequest");
     let mut expected = candidate;
     expected.challenge_nonce = [0u8; 32];
-    assert_eq!(
-        decoded,
-        IpcMessage::RequestSystemPromotion { request: expected }
-    );
+    assert_eq!(decoded, expected);
 }

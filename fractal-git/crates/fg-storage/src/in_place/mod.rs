@@ -23,10 +23,7 @@ pub use bundle_consumer::{BundleConsumeOptions, BundleConsumeReport, InPlaceBund
 #[cfg(feature = "archive")]
 pub use hole_puncher::HolePuncher;
 #[cfg(feature = "archive")]
-pub use journal::{
-    InPlaceJournal, InPlaceLogEntry, InPlaceResumeState, HISTORICAL_TIPSE_WAL_MAGIC,
-    INPLACE_ODB_WAL_MAGIC,
-};
+pub use journal::{InPlaceJournal, InPlaceLogEntry, InPlaceResumeState, INPLACE_ODB_WAL_MAGIC};
 #[cfg(feature = "archive")]
 pub use restorer::ArchiveRestorer;
 pub use tail_truncator::TailTruncator;

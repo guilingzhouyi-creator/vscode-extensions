@@ -120,9 +120,6 @@ impl std::fmt::Debug for KernelCanaryEngine {
     }
 }
 
-/// Backward-compatible alias for [`KernelCanaryEngine`].
-pub type ShadowCanaryEngine = KernelCanaryEngine;
-
 impl KernelCanaryEngine {
     /// Creates a new canary engine instance with the given configuration.
     pub const fn new(config: CanaryConfig) -> Self {
