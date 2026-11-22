@@ -26,6 +26,15 @@ use super::common::{fail_io, print_json, reject, CliContext};
 /// Upper bound on projected entries walked while measuring a worktree.
 const PROJECTION_SCAN_LIMIT: usize = 20_000;
 
+/// Minimum file count before spawning worker threads for parallel worktree materialization.
+const PARALLEL_MATERIALIZE_THRESHOLD: usize = 128;
+
+/// Maximum worker threads spawned for parallel worktree materialization.
+const MAX_MATERIALIZE_WORKERS: usize = 4;
+
+/// Per-worker ODB cache budget (4 MiB) for lock-free parallel pack decompression.
+const WORKER_ODB_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
 /// Dispatches native worktree subcommands (list, add, remove, prune, lock, unlock).
 pub fn handle_worktree(ctx: &CliContext) {
     if ctx.args.is_empty() || ctx.args[0] == "list" {
@@ -371,12 +380,181 @@ fn ensure_parent_dir(
     Ok(())
 }
 
+fn materialize_worker_count(item_count: usize) -> usize {
+    if item_count < PARALLEL_MATERIALIZE_THRESHOLD {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_MATERIALIZE_WORKERS)
+}
+
+fn write_odb_plan_item(
+    odb: &fg_storage::OdbRouter,
+    oid: &fg_core::models::Oid,
+    dst: &Path,
+    in_scope: bool,
+) -> bool {
+    let Ok(obj) = odb.read_required(oid) else {
+        return false;
+    };
+    if obj.kind != fg_core::models::ObjectKind::Blob {
+        return false;
+    }
+    if std::fs::write(dst, &obj.payload).is_err() {
+        return false;
+    }
+    if !in_scope {
+        let _ = fg_storage::reflink::set_readonly(dst, true);
+    }
+    true
+}
+
+fn materialize_from_odb(
+    git_dir: &Path,
+    destination: &Path,
+    projection: &ScopeProjection,
+    mode: WorktreeMode,
+    target: &str,
+    created_parents: &mut std::collections::HashSet<PathBuf>,
+) -> Option<usize> {
+    let dummy_ctx = CliContext {
+        git_dir: git_dir.to_path_buf(),
+        json_mode: false,
+        args: Vec::new(),
+    };
+    let view = super::repo_view::RepoView::open(&dummy_ctx).ok()?;
+    let (_, tree_oid) = view.resolve_tree(target).ok()?;
+    let visit_dir = |dir: &str| {
+        mode != WorktreeMode::SparseGhost || projection.is_full || projection.intersects_path(dir)
+    };
+    let mut tree_files = Vec::new();
+    super::tree_view::flatten_tree_pruned_by(&view, &tree_oid, "", &visit_dir, &mut tree_files)
+        .ok()?;
+    if tree_files.is_empty() {
+        return None;
+    }
+
+    let mut plans: Vec<(fg_core::models::Oid, PathBuf, bool)> =
+        Vec::with_capacity(tree_files.len().min(PROJECTION_SCAN_LIMIT));
+    for (rel_path, entry) in tree_files.iter().take(PROJECTION_SCAN_LIMIT) {
+        let (include, in_scope) = should_materialize_path(projection, mode, rel_path);
+        if !include {
+            continue;
+        }
+        let dst_file = fg_core::safe_join(destination, rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        let _ = ensure_parent_dir(&dst_file, created_parents);
+        plans.push((view.resolve_replace_oid(&entry.oid), dst_file, in_scope));
+    }
+
+    let workers = materialize_worker_count(plans.len());
+    if workers <= 1 {
+        let mut materialized_count = 0usize;
+        for (oid, dst_file, in_scope) in &plans {
+            if let Ok(payload) = view.blob_payload(oid) {
+                if std::fs::write(dst_file, payload).is_ok() {
+                    materialized_count += 1;
+                    if !*in_scope {
+                        let _ = fg_storage::reflink::set_readonly(dst_file, true);
+                    }
+                }
+            }
+        }
+        return Some(materialized_count);
+    }
+
+    let objects_dir = view.git_dir().join("objects");
+    let chunk_size = plans.len().div_ceil(workers);
+    let total = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for chunk in plans.chunks(chunk_size) {
+            let objects_ref = &objects_dir;
+            let total_ref = &total;
+            scope.spawn(move || {
+                let Ok(odb) =
+                    fg_storage::OdbRouter::with_cache_budget(objects_ref, WORKER_ODB_CACHE_BYTES)
+                else {
+                    return;
+                };
+                let mut local_count = 0usize;
+                for (oid, dst_file, in_scope) in chunk {
+                    if write_odb_plan_item(&odb, oid, dst_file, *in_scope) {
+                        local_count += 1;
+                    }
+                }
+                total_ref.fetch_add(local_count, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    });
+    Some(total.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn clone_workspace_plan_item(src: &Path, dst: &Path, in_scope: bool) -> bool {
+    let Ok(kind) = fg_storage::reflink::clone_file_cow_in_prepared_dir(src, dst) else {
+        return false;
+    };
+    if !in_scope && kind != fg_storage::ReflinkKind::GhostHardlink {
+        let _ = fg_storage::reflink::set_readonly(dst, true);
+    }
+    true
+}
+
+fn collect_workspace_plans(
+    git_dir: &Path,
+    work_root: &Path,
+    destination: &Path,
+    projection: &ScopeProjection,
+    mode: WorktreeMode,
+    created_parents: &mut std::collections::HashSet<PathBuf>,
+) -> Vec<(PathBuf, PathBuf, bool)> {
+    let mut selected: Vec<(String, bool)> = Vec::new();
+    let index_file = git_dir.join("index");
+    let loaded_git_index = if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
+        let mut last_path: Option<&str> = None;
+        for entry in git_index.entries() {
+            if last_path == Some(entry.path.as_str()) {
+                continue;
+            }
+            last_path = Some(entry.path.as_str());
+            let (include, in_scope) = should_materialize_path(projection, mode, &entry.path);
+            if include {
+                selected.push((entry.path.clone(), in_scope));
+            }
+        }
+        true
+    } else {
+        false
+    };
+
+    if !loaded_git_index {
+        let container_path = fg_native::container_path(git_dir);
+        if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
+            for entry in indx.entries() {
+                let (include, in_scope) = should_materialize_path(projection, mode, &entry.path);
+                if include {
+                    selected.push((entry.path.clone(), in_scope));
+                }
+            }
+        }
+    }
+
+    let mut plans = Vec::with_capacity(selected.len().min(PROJECTION_SCAN_LIMIT));
+    for (rel_path, in_scope) in selected.into_iter().take(PROJECTION_SCAN_LIMIT) {
+        let src_file = fg_core::safe_join(work_root, &rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        let dst_file = fg_core::safe_join(destination, &rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        if ensure_parent_dir(&dst_file, created_parents).is_ok() {
+            plans.push((src_file, dst_file, in_scope));
+        }
+    }
+    plans
+}
+
 /// Materializes actual files into the allocated worktree using CoW block reflink, Ghost Linking,
-/// or Git ODB tree projection.
-///
-/// When a commit-ish revision or target branch is specified, files are materialized directly
-/// from the resolved Git ODB tree snapshot, preventing dirty workspace files from contaminating
-/// clean agent worktrees.
+/// or scope-pruned Git ODB tree projection.
 fn materialize_worktree_files(
     git_dir: &Path,
     destination: &Path,
@@ -390,50 +568,17 @@ fn materialize_worktree_files(
     }
 
     let mut created_parents: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-
     if !from_workspace {
         if let Some(target) = target_commit_or_ref {
-            let dummy_ctx = CliContext {
-                git_dir: git_dir.to_path_buf(),
-                json_mode: false,
-                args: Vec::new(),
-            };
-            if let Ok(view) = super::repo_view::RepoView::open(&dummy_ctx) {
-                if let Ok((_, tree_oid)) = view.resolve_tree(target) {
-                    let mut tree_files = std::collections::BTreeMap::new();
-                    if super::tree_view::flatten_tree_for_diff(
-                        &view,
-                        &tree_oid,
-                        "",
-                        &mut tree_files,
-                    )
-                    .is_ok()
-                        && !tree_files.is_empty()
-                    {
-                        let mut materialized_count = 0usize;
-                        for (rel_path, entry) in tree_files.iter().take(PROJECTION_SCAN_LIMIT) {
-                            let (include, in_scope) =
-                                should_materialize_path(projection, mode, rel_path);
-                            if !include {
-                                continue;
-                            }
-                            let dst_file = fg_core::safe_join(destination, rel_path)
-                                .unwrap_or_else(|err| {
-                                    reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"))
-                                });
-                            let _ = ensure_parent_dir(&dst_file, &mut created_parents);
-                            if let Ok(payload) = view.blob_payload(&entry.oid) {
-                                if std::fs::write(&dst_file, payload).is_ok() {
-                                    materialized_count += 1;
-                                    if !in_scope {
-                                        let _ = fg_storage::reflink::set_readonly(&dst_file, true);
-                                    }
-                                }
-                            }
-                        }
-                        return materialized_count;
-                    }
-                }
+            if let Some(count) = materialize_from_odb(
+                git_dir,
+                destination,
+                projection,
+                mode,
+                target,
+                &mut created_parents,
+            ) {
+                return count;
             }
         }
     }
@@ -443,57 +588,37 @@ fn materialize_worktree_files(
         return 0;
     }
 
-    let mut tracked_paths = std::collections::BTreeSet::new();
-
-    let index_file = git_dir.join("index");
-    let loaded_git_index = if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
-        for e in git_index.entries() {
-            if should_materialize_path(projection, mode, &e.path).0 {
-                tracked_paths.insert(e.path.clone());
-            }
-        }
-        true
-    } else {
-        false
-    };
-
-    if !loaded_git_index {
-        let container_path = fg_native::container_path(git_dir);
-        if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
-            for e in indx.entries() {
-                if should_materialize_path(projection, mode, &e.path).0 {
-                    tracked_paths.insert(e.path.clone());
-                }
-            }
-        }
+    let plans = collect_workspace_plans(
+        git_dir,
+        &work_root,
+        destination,
+        projection,
+        mode,
+        &mut created_parents,
+    );
+    let workers = materialize_worker_count(plans.len());
+    if workers <= 1 {
+        return plans
+            .iter()
+            .filter(|(src, dst, in_scope)| clone_workspace_plan_item(src, dst, *in_scope))
+            .count();
     }
 
-    let mut materialized_count = 0usize;
-
-    for rel_path in tracked_paths.iter().take(PROJECTION_SCAN_LIMIT) {
-        let (include, in_scope) = should_materialize_path(projection, mode, rel_path);
-        if !include {
-            continue;
+    let chunk_size = plans.len().div_ceil(workers);
+    let total = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for chunk in plans.chunks(chunk_size) {
+            let total_ref = &total;
+            scope.spawn(move || {
+                let local_count = chunk
+                    .iter()
+                    .filter(|(src, dst, in_scope)| clone_workspace_plan_item(src, dst, *in_scope))
+                    .count();
+                total_ref.fetch_add(local_count, std::sync::atomic::Ordering::Relaxed);
+            });
         }
-
-        let src_file = fg_core::safe_join(&work_root, rel_path)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
-        let dst_file = fg_core::safe_join(destination, rel_path)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
-
-        if ensure_parent_dir(&dst_file, &mut created_parents).is_err() {
-            continue;
-        }
-        if let Ok(_kind) = fg_storage::reflink::clone_file_cow_in_prepared_dir(&src_file, &dst_file)
-        {
-            materialized_count += 1;
-            if !in_scope {
-                let _ = fg_storage::reflink::set_readonly(&dst_file, true);
-            }
-        }
-    }
-
-    materialized_count
+    });
+    total.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Parses CLI flags specific to `worktree add` command.

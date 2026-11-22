@@ -77,6 +77,56 @@ pub fn flatten_tree_for_diff(
     flatten_tree(view, tree_oid, prefix, flat)
 }
 
+/// Iteratively flattens a tree into `out`, skipping any directory subtree where `visit_dir`
+/// returns `false` without reading or decompressing that subtree's ODB objects.
+///
+/// # Errors
+///
+/// Propagates object reads and tree decoding errors from `RepoView`.
+pub fn flatten_tree_pruned_by<F>(
+    view: &RepoView,
+    tree_oid: &Oid,
+    prefix: &str,
+    visit_dir: &F,
+    out: &mut Vec<(String, TreeEntry)>,
+) -> FractalResult<()>
+where
+    F: Fn(&str) -> bool,
+{
+    let mut stack: Vec<(Oid, String)> = vec![(*tree_oid, prefix.to_string())];
+    let mut child_dirs: Vec<(Oid, String)> = Vec::new();
+    while let Some((current_oid, current_prefix)) = stack.pop() {
+        let tree_object = view.object(&current_oid)?;
+        child_dirs.clear();
+        for entry in fg_object::GitTreeRef::from_bytes(&tree_object.payload).iter() {
+            let entry = entry?;
+            let full_path = if current_prefix.is_empty() {
+                entry.name.to_string()
+            } else {
+                format!("{current_prefix}/{}", entry.name)
+            };
+            if entry.mode.is_tree() {
+                if visit_dir(&full_path) {
+                    child_dirs.push((entry.oid, full_path));
+                }
+            } else {
+                out.push((
+                    full_path,
+                    TreeEntry {
+                        mode: entry.mode,
+                        oid: entry.oid,
+                    },
+                ));
+            }
+        }
+        // Push in reverse order so the LIFO stack visits subtrees in canonical ascending order.
+        for child in child_dirs.drain(..).rev() {
+            stack.push(child);
+        }
+    }
+    Ok(())
+}
+
 /// Reports whether the cached size and modification time match filesystem metadata.
 pub fn stat_cache_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool {
     if metadata.len() != u64::from(staged.size) {
