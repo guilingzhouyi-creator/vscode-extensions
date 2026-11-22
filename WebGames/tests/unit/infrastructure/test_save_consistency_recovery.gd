@@ -30,8 +30,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_atomic_writer_backup_rotation_and_restore())
 
 	var all_passed: bool = true
-	for r in results:
-		if not bool(r.get("passed", false)):
+	for case_outcome in results:
+		if not bool(case_outcome.get("passed", false)):
 			all_passed = false
 			break
 	return {
@@ -45,14 +45,14 @@ static func test_inventory_item_reference_integrity() -> Dictionary:
 	var inv := WearableInventoryAggregate.new()
 	inv.owner_account_id = "hero_consistency_test"
 
-	var item := ItemEntity.new()
-	item.item_id = "test_blade_1"
-	item.item_uid = "uid_blade_test_001"
-	item.category = ItemEntity.CATEGORY_WEAPON_BLADE
-	inv.storage_items.append(item)
+	var entry_item := ItemEntity.new()
+	entry_item.item_id = "test_blade_1"
+	entry_item.item_uid = "uid_blade_test_001"
+	entry_item.category = ItemEntity.CATEGORY_WEAPON_BLADE
+	inv.storage_items.append(entry_item)
 
-	var snap := inv.serialize()
-	var restored := WearableInventoryAggregate.deserialize(snap)
+	var snapshot_bundle := inv.serialize()
+	var restored := WearableInventoryAggregate.deserialize(snapshot_bundle)
 
 	var has_storage: bool = (restored.storage_items.size() == 1)
 	var restored_item: Variant = restored.storage_items[0] if has_storage else null
@@ -106,8 +106,8 @@ static func test_save_domain_acyclic_dependencies() -> Dictionary:
 	var manifest: Array = GameConfig.get_array("infrastructure.domains", "domains", [])
 	var deps: Dictionary = {}
 	for entry in manifest:
-		var d_id := String(entry.get("id", ""))
-		deps[d_id] = entry.get("depends_on", [])
+		var entry_identifier := String(entry.get("id", ""))
+		deps[entry_identifier] = entry.get("depends_on", [])
 
 	# 全图三色 DFS 环路检测（0=未访, 1=访问中/栈内, 2=已完成），任何 depends_on 环路即判定失败
 	var color: Dictionary = {}
@@ -146,15 +146,15 @@ static func test_high_frequency_domain_dirty_save() -> Dictionary:
 
 	# 标记 inventory 为脏
 	SaveDataAccessLayer.mark_dirty("inventory")
-	var is_d := SaveDataAccessLayer.is_dirty("inventory")
+	var is_entry := SaveDataAccessLayer.is_dirty("inventory")
 
 	# 执行增量刷新写盘
-	var flush_res := SaveDataAccessLayer.flush_dirty("test_dirty_flush_slot")
-	var success := bool(flush_res.get("success", false))
-	var written: int = int(flush_res.get("written", 0))
+	var flush_outcome := SaveDataAccessLayer.flush_dirty("test_dirty_flush_slot")
+	var success := bool(flush_outcome.get("success", false))
+	var written: int = int(flush_outcome.get("written", 0))
 	var cleared := not SaveDataAccessLayer.is_dirty("inventory")
 
-	var passed := is_d and success and written == 1 and cleared
+	var passed := is_entry and success and written == 1 and cleared
 	return {
 		"test": "TC-SV-16: 高频数据域脏标记增量持久化与清空机制断言",
 		"passed": passed,
@@ -165,9 +165,9 @@ static func test_high_frequency_domain_dirty_save() -> Dictionary:
 ## TC-SV-28: 缺失字段 use_default 策略（Inv-SV-11）
 static func test_missing_field_use_default() -> Dictionary:
 	var raw_save := { "inventory": { "equipped_payloads": {} } }
-	var val_res := SaveValidationService.validate_domains(raw_save)
-	var is_valid := bool(val_res.get("is_valid", false))
-	var sanitized: Dictionary = val_res.get("sanitized", {})
+	var value_outcome := SaveValidationService.validate_domains(raw_save)
+	var is_valid := bool(value_outcome.get("is_valid", false))
+	var sanitized: Dictionary = value_outcome.get("sanitized", {})
 
 	# 缺失的域按策略补充空字典或默认结构
 	var passed := is_valid and sanitized.has("inventory")
@@ -181,8 +181,8 @@ static func test_type_mismatch_coerce_or_drop() -> Dictionary:
 	var raw := {
 		"account": "corrupted_string_not_dict"
 	}
-	var val_res := SaveValidationService.validate_domains(raw)
-	var sanitized: Dictionary = val_res.get("sanitized", {})
+	var value_outcome := SaveValidationService.validate_domains(raw)
+	var sanitized: Dictionary = value_outcome.get("sanitized", {})
 	# 强转/丢弃为安全字典
 	var account_safe: bool = sanitized.get("account", null) is Dictionary
 
@@ -198,8 +198,8 @@ static func test_unknown_domain_warn_and_skip() -> Dictionary:
 		"inventory": {},
 		"unknown_alien_domain_99": { "bad_data": true }
 	}
-	var val_res := SaveValidationService.validate_domains(raw)
-	var sanitized: Dictionary = val_res.get("sanitized", {})
+	var value_outcome := SaveValidationService.validate_domains(raw)
+	var sanitized: Dictionary = value_outcome.get("sanitized", {})
 	var unknown_stripped := not sanitized.has("unknown_alien_domain_99")
 	var inventory_kept := sanitized.has("inventory")
 
@@ -216,10 +216,10 @@ static func test_isolated_domain_corruption_recovery() -> Dictionary:
 		"account": { "id": "acc_ok" },
 		"corrupted_domain": 99999
 	}
-	var val_res := SaveValidationService.validate_domains(raw)
-	var sanitized: Dictionary = val_res.get("sanitized", {})
-	var account_dict: Dictionary = sanitized.get("account", {})
-	var account_intact: bool = (account_dict.get("id", "") == "acc_ok")
+	var value_outcome := SaveValidationService.validate_domains(raw)
+	var sanitized: Dictionary = value_outcome.get("sanitized", {})
+	var account_mapping: Dictionary = sanitized.get("account", {})
+	var account_intact: bool = (account_mapping.get("id", "") == "acc_ok")
 
 	var passed: bool = account_intact
 	return {
@@ -240,29 +240,29 @@ static func test_atomic_write_interruption_preserves_original() -> Dictionary:
 	var exists_before := FileAccess.file_exists(file_path)
 
 	# 尝试传入非法超长名或路径穿越名称
-	var bad_res := SaveDataAccessLayer.save_game("../bad_slot_traversal", payload)
-	var bad_blocked := not bool(bad_res.get("success", false))
+	var bad_outcome := SaveDataAccessLayer.save_game("../bad_slot_traversal", payload)
+	var bad_blocked := not bool(bad_outcome.get("success", false))
 
 	# 验证原有正档未受破坏
 	var exists_after := FileAccess.file_exists(file_path)
-	var load_res := SaveDataAccessLayer.load_game(slot)
-	var data_ok := (int(load_res.get("data", {}).get("round", 0)) == 1)
+	var load_outcome := SaveDataAccessLayer.load_game(slot)
+	var data_passed := (int(load_outcome.get("data", {}).get("round", 0)) == 1)
 
-	var passed := exists_before and bad_blocked and exists_after and data_ok
+	var passed := exists_before and bad_blocked and exists_after and data_passed
 	return {
 		"test": "TC-SV-32: 非法写入或中断不破坏已有合法正档断言",
 		"passed": passed,
 		"bad_blocked": bad_blocked,
-		"data_ok": data_ok
+		"data_ok": data_passed
 	}
 
 ## TC-SV-33: 审查 L2 空壳档阻断（providers 全空拒绝写盘）
 static func test_empty_save_blocked_guard() -> Dictionary:
 	SaveDataAccessLayer.reset_for_tests()
 	# 在没有注册任何 provider 的情况下尝试保存
-	var result := SaveDataAccessLayer.save_game("test_empty_slot", {})
-	var success := bool(result.get("success", false))
-	var error_code := String(result.get("error_code", ""))
+	var action_outcome := SaveDataAccessLayer.save_game("test_empty_slot", {})
+	var success := bool(action_outcome.get("success", false))
+	var error_code := String(action_outcome.get("error_code", ""))
 
 	# 预期：空壳档被阻断，返回 EMPTY_SAVE_BLOCKED
 	var passed := not success and error_code == "EMPTY_SAVE_BLOCKED"
@@ -303,19 +303,19 @@ static func test_hot_reload_retry_after_failure() -> Dictionary:
 static func test_orphan_tmp_cleanup() -> Dictionary:
 	var slot := "test_orphan_tmp_resilience"
 	SaveManager.ensure_save_directory()
-	var tmp_path := SaveManager._save_dir() + slot + SaveManager._save_extension() + SaveManager._tmp_suffix()
+	var scratch_path := SaveManager._save_dir() + slot + SaveManager._save_extension() + SaveManager._tmp_suffix()
 
-	var f := FileAccess.open(tmp_path, FileAccess.WRITE)
-	if f == null:
+	var file_entry := FileAccess.open(scratch_path, FileAccess.WRITE)
+	if file_entry == null:
 		return { "test": "TC-SV-37: 孤儿 .tmp 启动回收", "passed": false, "reason": "cannot_create_orphan_tmp" }
-	f.store_string("{ orphan tmp from interrupted atomic write")
-	f.flush()
-	f.close()
-	var existed_before := FileAccess.file_exists(tmp_path)
+	file_entry.store_string("{ orphan tmp from interrupted atomic write")
+	file_entry.flush()
+	file_entry.close()
+	var existed_before := FileAccess.file_exists(scratch_path)
 
 	# 触发启动清理入口
 	SaveManager.ensure_save_directory()
-	var cleaned_after := not FileAccess.file_exists(tmp_path)
+	var cleaned_after := not FileAccess.file_exists(scratch_path)
 
 	var passed: bool = existed_before and cleaned_after
 	return {
@@ -333,9 +333,9 @@ static func test_auto_restore_on_corrupt_primary() -> Dictionary:
 	var slot := "test_auto_restore_resilience"
 	SaveManager.ensure_save_directory()
 	# 连续两次写入：第二次会把第一次的正档备份为 .bak
-	var r1 := SaveManager.save_game(slot, { "data": { "round": 1 } })
-	var r2 := SaveManager.save_game(slot, { "data": { "round": 2 } })
-	if not (bool(r1.get("success", false)) and bool(r2.get("success", false))):
+	var first_outcome := SaveManager.save_game(slot, { "data": { "round": 1 } })
+	var second_outcome := SaveManager.save_game(slot, { "data": { "round": 2 } })
+	if not (bool(first_outcome.get("success", false)) and bool(second_outcome.get("success", false))):
 		return { "test": "TC-SV-38: 正档损坏自动恢复", "passed": false, "reason": "seed_save_failed" }
 
 	var file_path := SaveManager._save_dir() + slot + SaveManager._save_extension()
@@ -344,17 +344,17 @@ static func test_auto_restore_on_corrupt_primary() -> Dictionary:
 		return { "test": "TC-SV-38: 正档损坏自动恢复", "passed": false, "reason": "backup_not_created" }
 
 	# 破坏正档（.bak 保持合法）
-	var cf := FileAccess.open(file_path, FileAccess.WRITE)
-	if cf == null:
+	var local_entry := FileAccess.open(file_path, FileAccess.WRITE)
+	if local_entry == null:
 		return { "test": "TC-SV-38: 正档损坏自动恢复", "passed": false, "reason": "cannot_corrupt_primary" }
-	cf.store_string("{ corrupted envelope")
-	cf.flush()
-	cf.close()
+	local_entry.store_string("{ corrupted envelope")
+	local_entry.flush()
+	local_entry.close()
 
-	var res := SaveManager.load_game(slot)
-	var success: bool = bool(res.get("success", false))
-	var auto_restored: bool = bool(res.get("auto_restored", false))
-	var recovered_round: int = int(res.get("data", {}).get("round", -1))
+	var call_outcome := SaveManager.load_game(slot)
+	var success: bool = bool(call_outcome.get("success", false))
+	var auto_restored: bool = bool(call_outcome.get("auto_restored", false))
+	var recovered_round: int = int(call_outcome.get("data", {}).get("round", -1))
 
 	# 恢复内容应为上一代正档（round == 1），而非被破坏的当前档
 	var passed: bool = success and auto_restored and recovered_round == 1
@@ -368,54 +368,54 @@ static func test_auto_restore_on_corrupt_primary() -> Dictionary:
 
 ## TC-SV-39: AtomicFileWriter 多代备份轮转、孤儿临时文件回收与恢复契约
 static func test_atomic_writer_backup_rotation_and_restore() -> Dictionary:
-	var base_dir: String = "user://test_atomic_writer_unit"
-	var target_path: String = base_dir + "/state.json"
-	var tmp_path: String = target_path + ".tmp"
+	var base_directory: String = "user://test_atomic_writer_unit"
+	var target_path: String = base_directory + "/state.json"
+	var scratch_path: String = target_path + ".tmp"
 	var bak0: String = target_path + ".bak"
 	var bak1: String = target_path + ".bak.1"
 	var bak2: String = target_path + ".bak.2"
-	var opts: Dictionary = {"create_backup": true, "backup_retention": 3, "backup_fail_policy": "abort"}
+	var options: Dictionary = {"create_backup": true, "backup_retention": 3, "backup_fail_policy": "abort"}
 
-	var first_write: Dictionary = AtomicFileWriter.write_text_atomic(target_path, "{\"v\":1}", opts)
-	var second_write: Dictionary = AtomicFileWriter.write_text_atomic(target_path, "{\"v\":2}", opts)
-	var third_write: Dictionary = AtomicFileWriter.write_text_atomic(target_path, "{\"v\":3}", opts)
-	var writes_ok: bool = bool(first_write.get("success", false)) and bool(second_write.get("success", false)) and bool(third_write.get("success", false))
+	var first_write: Dictionary = AtomicFileWriter.write_text_atomic(target_path, "{\"v\":1}", options)
+	var second_write: Dictionary = AtomicFileWriter.write_text_atomic(target_path, "{\"v\":2}", options)
+	var third_write: Dictionary = AtomicFileWriter.write_text_atomic(target_path, "{\"v\":3}", options)
+	var writes_passed: bool = bool(first_write.get("success", false)) and bool(second_write.get("success", false)) and bool(third_write.get("success", false))
 
 	var primary_txt: String = _read_text_or_empty(target_path)
 	var bak0_txt: String = _read_text_or_empty(bak0)
 	var bak1_txt: String = _read_text_or_empty(bak1)
-	var rotation_ok: bool = primary_txt == "{\"v\":3}" and bak0_txt == "{\"v\":2}" and bak1_txt == "{\"v\":1}" and not FileAccess.file_exists(bak2)
+	var rotation_passed: bool = primary_txt == "{\"v\":3}" and bak0_txt == "{\"v\":2}" and bak1_txt == "{\"v\":1}" and not FileAccess.file_exists(bak2)
 
-	var orphan_f: FileAccess = FileAccess.open(tmp_path, FileAccess.WRITE)
-	if orphan_f != null:
-		orphan_f.store_string("orphan")
-		orphan_f.flush()
-		orphan_f.close()
-	var cleaned_cnt: int = AtomicFileWriter.cleanup_orphan_tmp_files(base_dir)
-	var restore_ok: bool = AtomicFileWriter.restore_from_backup(target_path, bak0) and _read_text_or_empty(target_path) == "{\"v\":2}"
+	var orphan_file: FileAccess = FileAccess.open(scratch_path, FileAccess.WRITE)
+	if orphan_file != null:
+		orphan_file.store_string("orphan")
+		orphan_file.flush()
+		orphan_file.close()
+	var cleaned_count: int = AtomicFileWriter.cleanup_orphan_tmp_files(base_directory)
+	var restore_passed: bool = AtomicFileWriter.restore_from_backup(target_path, bak0) and _read_text_or_empty(target_path) == "{\"v\":2}"
 
-	for p in [target_path, tmp_path, bak0, bak1, bak2]:
-		if FileAccess.file_exists(p):
-			DirAccess.remove_absolute(p)
-	if DirAccess.dir_exists_absolute(base_dir):
-		DirAccess.remove_absolute(base_dir)
+	for path_entry in [target_path, scratch_path, bak0, bak1, bak2]:
+		if FileAccess.file_exists(path_entry):
+			DirAccess.remove_absolute(path_entry)
+	if DirAccess.dir_exists_absolute(base_directory):
+		DirAccess.remove_absolute(base_directory)
 
-	var passed: bool = writes_ok and rotation_ok and cleaned_cnt == 1 and restore_ok
+	var passed: bool = writes_passed and rotation_passed and cleaned_count == 1 and restore_passed
 	return {
 		"test": "TC-SV-39: AtomicFileWriter 多代备份轮转、孤儿清理与恢复契约断言",
 		"passed": passed,
-		"writes_ok": writes_ok,
-		"rotation_ok": rotation_ok,
-		"cleaned_cnt": cleaned_cnt,
-		"restore_ok": restore_ok
+		"writes_ok": writes_passed,
+		"rotation_ok": rotation_passed,
+		"cleaned_cnt": cleaned_count,
+		"restore_ok": restore_passed
 	}
 
 static func _read_text_or_empty(file_path: String) -> String:
 	if not FileAccess.file_exists(file_path):
 		return ""
-	var f: FileAccess = FileAccess.open(file_path, FileAccess.READ)
-	if f == null:
+	var file_entry: FileAccess = FileAccess.open(file_path, FileAccess.READ)
+	if file_entry == null:
 		return ""
-	var content: String = f.get_as_text()
-	f.close()
+	var content: String = file_entry.get_as_text()
+	file_entry.close()
 	return content
