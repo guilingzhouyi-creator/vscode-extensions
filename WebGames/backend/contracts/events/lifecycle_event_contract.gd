@@ -2,7 +2,8 @@
 # 模块归属: 跨端协议契约层 (Contracts · 生命周期事件通道契约)
 # 文件路径: res://backend/contracts/events/lifecycle_event_contract.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: GameLifecycleService, GameLifecycleManager | 下游: 前端系统层, 门禁测试 | 配置: config/domains/lifecycle.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameLifecycleService, GameLifecycleManager | 下游: 前端系统层, 门禁测试 | 配置:
+# config/domains/lifecycle.json | 信号: EventBus 领域广播
 # 职责说明: 收口生命周期与停机链路广播的事件频道名称，消除暂停、软登出与优雅停机事件名称字面量重复
 # 退出语义与设计依据: 业务领域第一性原理与对称生命周期解体契约 (Inv-SYMMETRIC-TEARDOWN-4)
 # ==============================================================================

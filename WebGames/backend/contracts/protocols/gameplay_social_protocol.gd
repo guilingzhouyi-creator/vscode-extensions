@@ -2,7 +2,8 @@
 # 模块归属: 跨端协议契约层 (Contracts · 核心玩法与社交系统协议契约)
 # 文件路径: res://backend/contracts/protocols/gameplay_social_protocol.gd
 # 架构定位: Declarative Protocol Contract / Action Constants
-# 依赖与触发: 上游: GameplayDomainProtocolHandler, GameplaySocialProtocolHandler, BackendProtocolCatalog | 下游: 无
+# 依赖与触发: 上游: GameplayDomainProtocolHandler, GameplaySocialProtocolHandler,
+# BackendProtocolCatalog | 下游: 无
 # 职责说明: 单源声明战斗、经济、祈愿、任务、制造、魔典、生态、寻路及邮箱/公会/边缘/系统存档/GM 协议常量
 # 退出语义与设计依据: 纯静态契约常量类；设计依据: 统一协议全域路由与核心业务交互契约
 # ==============================================================================

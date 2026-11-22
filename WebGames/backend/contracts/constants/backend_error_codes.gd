@@ -2,7 +2,8 @@
 # 模块归属: 跨端协议契约层 (Contracts · 全域错误码常量真源)
 # 文件路径: res://backend/contracts/constants/backend_error_codes.gd
 # 架构定位: Declarative Constants Contract / Error Code Registry Mirror
-# 依赖与触发: 上游: 全域协议处理器、ErrorReporter 与域服务 | 下游: 无外部依赖 | 配置: config/infrastructure/errors_catalog.json | 信号: 无
+# 依赖与触发: 上游: 全域协议处理器、ErrorReporter 与域服务 | 下游: 无外部依赖 | 配置:
+# config/infrastructure/errors_catalog.json | 信号: 无
 # 职责说明: 与 errors_catalog.json 双向同步的全域标准英文错误码常量表，消除跨文件字面量重复与拼写漂移。
 # 退出语义与设计依据: 纯声明式常量契约；设计依据: 错误码单一真源与跨端本地化回执规范
 # ==============================================================================

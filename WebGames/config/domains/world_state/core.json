@@ -30,7 +30,7 @@
       "show_cross_server_guild": true,
       "enable_offline_cdkey": false,
       "enable_offline_gacha": false,
-      "enable_local_story_mail": true
+      "enable_local_story_mail": false
     }
   },
   "hud": {
@@ -90,7 +90,7 @@
       "show_cross_server_guild": true,
       "enable_offline_cdkey": false,
       "enable_offline_gacha": false,
-      "enable_local_story_mail": true
+      "enable_local_story_mail": false
     }
   },
   "calendar_phases": {

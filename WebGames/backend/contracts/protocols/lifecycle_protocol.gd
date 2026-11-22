@@ -2,7 +2,8 @@
 # 模块归属: 跨端协议契约层 (Contracts · 生命周期与游戏设置协议契约)
 # 文件路径: res://backend/contracts/protocols/lifecycle_protocol.gd
 # 架构定位: Declarative Protocol Contract / Action Constants
-# 依赖与触发: 上游: LifecycleProtocolHandler, GameSettingsProtocolHandler, RealLifecycleService, RealGameSettingsService | 下游: 无
+# 依赖与触发: 上游: LifecycleProtocolHandler, GameSettingsProtocolHandler, RealLifecycleService,
+# RealGameSettingsService | 下游: 无
 # 职责说明: 单源声明客户端暂停、软退出回账号首页、优雅停机、强制停机及游戏音画设置协议常量
 # 退出语义与设计依据: 纯静态契约常量类；设计依据: 对称生命周期解体与设置回滚守护契约 (Inv-SYMMETRIC-TEARDOWN-4)
 # ==============================================================================

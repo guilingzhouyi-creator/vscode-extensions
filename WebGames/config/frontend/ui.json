@@ -79,5 +79,190 @@
     "badge_fail": "[color=#f87171][FAIL][/color]",
     "test_pass_line": "   [color=#34d399]✓[/color] %s\n",
     "test_fail_line": "   [color=#f87171]✗[/color] %s [FAILED]\n"
+  },
+  "ui_audio": {
+    "default_bus": "Master",
+    "sfx_paths": {
+      "0": "",
+      "1": "",
+      "2": "",
+      "3": "",
+      "4": ""
+    }
+  },
+  "tutorial_steps": [
+    {
+      "step_id": "step_1_navigation",
+      "title_key": "ui.tutorial.step1_title",
+      "body_key": "ui.tutorial.step1_body"
+    },
+    {
+      "step_id": "step_2_combat_skills",
+      "title_key": "ui.tutorial.step2_title",
+      "body_key": "ui.tutorial.step2_body"
+    },
+    {
+      "step_id": "step_3_esc_save",
+      "title_key": "ui.tutorial.step3_title",
+      "body_key": "ui.tutorial.step3_body"
+    }
+  ],
+  "ui_registry": {
+    "components": {
+      "k_button": {
+        "script_path": "res://frontend/components/k_button.gd",
+        "category": "action"
+      },
+      "k_text_input": {
+        "script_path": "res://frontend/components/k_text_input.gd",
+        "category": "input"
+      },
+      "k_dropdown": {
+        "script_path": "res://frontend/components/k_dropdown.gd",
+        "category": "input"
+      },
+      "k_toggle": {
+        "script_path": "res://frontend/components/k_toggle.gd",
+        "category": "input"
+      },
+      "k_slider_field": {
+        "script_path": "res://frontend/components/k_slider_field.gd",
+        "category": "input"
+      },
+      "k_number_stepper": {
+        "script_path": "res://frontend/components/k_number_stepper.gd",
+        "category": "input"
+      },
+      "k_keybind_capture_button": {
+        "script_path": "res://frontend/components/k_keybind_capture_button.gd",
+        "category": "input"
+      },
+      "k_status_bar": {
+        "script_path": "res://frontend/components/k_status_bar.gd",
+        "category": "display"
+      },
+      "k_currency_bar": {
+        "script_path": "res://frontend/components/k_currency_bar.gd",
+        "category": "display"
+      },
+      "k_badge": {
+        "script_path": "res://frontend/components/k_badge.gd",
+        "category": "display"
+      },
+      "k_item_slot": {
+        "script_path": "res://frontend/components/k_item_slot.gd",
+        "category": "game"
+      },
+      "k_skill_slot": {
+        "script_path": "res://frontend/components/k_skill_slot.gd",
+        "category": "game"
+      },
+      "k_buff_bar": {
+        "script_path": "res://frontend/components/k_buff_bar.gd",
+        "category": "game"
+      },
+      "k_tooltip_card": {
+        "script_path": "res://frontend/components/k_tooltip_card.gd",
+        "category": "display"
+      },
+      "k_paper_doll": {
+        "script_path": "res://frontend/components/k_paper_doll.gd",
+        "category": "game"
+      },
+      "k_character_card": {
+        "script_path": "res://frontend/components/k_character_card.gd",
+        "category": "display"
+      },
+      "k_search_bar": {
+        "script_path": "res://frontend/components/k_search_bar.gd",
+        "category": "navigation"
+      },
+      "k_sort_filter_bar": {
+        "script_path": "res://frontend/components/k_sort_filter_bar.gd",
+        "category": "navigation"
+      },
+      "k_pagination": {
+        "script_path": "res://frontend/components/k_pagination.gd",
+        "category": "navigation"
+      },
+      "k_page_header": {
+        "script_path": "res://frontend/components/k_page_header.gd",
+        "category": "navigation"
+      },
+      "k_back_button": {
+        "script_path": "res://frontend/components/k_back_button.gd",
+        "category": "navigation"
+      },
+      "k_state_panel": {
+        "script_path": "res://frontend/components/k_state_panel.gd",
+        "category": "feedback"
+      },
+      "k_virtual_list": {
+        "script_path": "res://frontend/components/k_virtual_list.gd",
+        "category": "list"
+      },
+      "k_split_panel": {
+        "script_path": "res://frontend/components/k_split_panel.gd",
+        "category": "layout"
+      },
+      "k_confirm_dialog": {
+        "script_path": "res://frontend/presentation/modals/k_confirm_dialog.gd",
+        "category": "modal"
+      },
+      "k_reward_modal": {
+        "script_path": "res://frontend/presentation/modals/k_reward_modal.gd",
+        "category": "modal"
+      },
+      "k_text_viewer_modal": {
+        "script_path": "res://frontend/presentation/modals/k_text_viewer_modal.gd",
+        "category": "modal"
+      },
+      "k_esc_menu_modal": {
+        "script_path": "res://frontend/presentation/modals/k_esc_menu_modal.gd",
+        "category": "modal"
+      }
+    },
+    "screens": {
+      "app_error": {
+        "scene_path": "res://frontend/views/app_error/app_error_view.tscn",
+        "fsm_state": "ERROR"
+      },
+      "account_home": {
+        "scene_path": "res://frontend/views/account_home/account_home_view.tscn",
+        "fsm_state": "MAIN_MENU"
+      },
+      "account_entry": {
+        "scene_path": "res://frontend/views/account_entry/account_entry_view.tscn",
+        "fsm_state": "AUTHENTICATING"
+      },
+      "world_gateway": {
+        "scene_path": "res://frontend/views/world_gateway/world_gateway_view.tscn",
+        "fsm_state": "WORLD_GATEWAY"
+      },
+      "character_creation": {
+        "scene_path": "res://frontend/views/character_creation/character_creation_view.tscn",
+        "fsm_state": "CHARACTER_CREATION"
+      },
+      "prologue": {
+        "scene_path": "res://frontend/views/prologue/prologue_view.tscn",
+        "fsm_state": "PROLOGUE"
+      },
+      "main_hud": {
+        "scene_path": "res://frontend/views/main_hud/main_hud_view.tscn",
+        "fsm_state": "IN_GAME"
+      },
+      "result_settlement": {
+        "scene_path": "res://frontend/views/result_settlement/result_settlement_view.tscn",
+        "fsm_state": "RESULT"
+      },
+      "multiplayer_lobby": {
+        "scene_path": "res://frontend/views/multiplayer_lobby/multiplayer_lobby_view.tscn",
+        "fsm_state": "LOBBY"
+      },
+      "codex_encyclopedia": {
+        "scene_path": "res://frontend/views/codex_encyclopedia/codex_encyclopedia_view.tscn",
+        "fsm_state": "IN_GAME"
+      }
+    }
   }
 }

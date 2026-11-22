@@ -2,7 +2,8 @@
 # 模块归属: 跨端协议契约层 (Contracts · HUD 与鉴权事件通道契约)
 # 文件路径: res://backend/contracts/events/hud_event_contract.gd
 # 架构定位: Value Object DTO / Data Transport Model
-# 依赖与触发: 上游: AccountAuthService, WorldStateHudService | 下游: world_navigation, 前端领域边界 | 配置: config/domains/world_state/core.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: AccountAuthService, WorldStateHudService | 下游: world_navigation, 前端领域边界 | 配置:
+# config/domains/world_state/core.json | 信号: EventBus 领域广播
 # 职责说明: 收口表现层公开事件频道白名单（遵循 EventBus "<domain>.<event>" 约定并由 GameConfig 读取）
 # 退出语义与设计依据: 纯静态频道解析契约；设计依据: 领域事件通道单一真源与前后端解耦规范
 # ==============================================================================

@@ -184,8 +184,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "auth",
       "boundary_method": "login_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "account",
@@ -195,8 +195,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "auth",
       "boundary_method": "login_guest_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "account",
@@ -239,8 +239,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "auth",
       "boundary_method": "get_account_home_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_gateway",
@@ -360,8 +360,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "world",
       "boundary_method": "discover_mods_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_gateway",
@@ -580,8 +580,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "hud_sync",
       "boundary_method": "pull_authoritative_snapshot_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -591,8 +591,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "hud_sync",
       "boundary_method": "tick_world_clock_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -613,8 +613,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "esc_menu",
       "boundary_method": "get_menu_state_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -624,8 +624,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "esc_menu",
       "boundary_method": "query_readiness_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -635,8 +635,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "esc_menu",
       "boundary_method": "request_save_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -668,8 +668,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "esc_menu",
       "boundary_method": "pause_game_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -679,8 +679,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "esc_menu",
       "boundary_method": "resume_game_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_state",
@@ -690,8 +690,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "esc_menu",
       "boundary_method": "apply_settings_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "lifecycle",
@@ -701,8 +701,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "lifecycle",
       "boundary_method": "pause_game_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "lifecycle",
@@ -712,8 +712,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "lifecycle",
       "boundary_method": "resume_game_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "lifecycle",
@@ -723,8 +723,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "lifecycle",
       "boundary_method": "logout_to_menu_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "lifecycle",
@@ -745,8 +745,8 @@
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "lifecycle",
       "boundary_method": "force_shutdown_async",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "game_settings",
@@ -822,8 +822,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "economy",
       "boundary_method": "dispatch_economy_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "economy",
@@ -833,8 +833,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "economy",
       "boundary_method": "dispatch_economy_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "economy",
@@ -844,8 +844,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "economy",
       "boundary_method": "dispatch_economy_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "economy",
@@ -855,8 +855,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "economy",
       "boundary_method": "dispatch_economy_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "economy",
@@ -866,8 +866,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "economy",
       "boundary_method": "dispatch_economy_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "gacha",
@@ -877,8 +877,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "gacha",
       "boundary_method": "purchase",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "quest",
@@ -910,8 +910,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "quest",
       "boundary_method": "transition_status",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "crafting",
@@ -932,8 +932,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "crafting",
       "boundary_method": "dispatch_crafting_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "crafting",
@@ -965,8 +965,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "grimoire",
       "boundary_method": "dispatch_grimoire_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "grimoire",
@@ -976,8 +976,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "grimoire",
       "boundary_method": "dispatch_grimoire_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "grimoire",
@@ -998,8 +998,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "world",
       "boundary_method": "dispatch_world_directive",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "world_navigation",
@@ -1042,8 +1042,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "mail",
       "boundary_method": "claim_one",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "guild",
@@ -1053,8 +1053,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "guild",
       "boundary_method": "dispatch_guild_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "guild",
@@ -1075,8 +1075,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "misc_edge",
       "boundary_method": "dispatch_misc_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "misc_edge",
@@ -1086,8 +1086,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "misc_edge",
       "boundary_method": "dispatch_misc_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "misc_edge",
@@ -1130,8 +1130,8 @@
       "actor_policy": "HUMAN_AND_AGENT",
       "boundary_service": "save",
       "boundary_method": "dispatch_save_action",
-      "ui_wiring_policy": "DEFERRED",
-      "deferred_phase": "M137_UI_WIRING"
+      "ui_wiring_policy": "REQUIRED",
+      "deferred_phase": ""
     },
     {
       "domain": "system_save",

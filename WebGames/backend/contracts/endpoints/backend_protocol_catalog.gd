@@ -98,17 +98,16 @@ static func _append_account_and_gateway_endpoints(target_list: Array[ProtocolEnd
 	const AUTH_REQ := ProtocolEndpointDescriptor.AUTH_REQUIRED
 	const HUMAN_ONLY := ProtocolEndpointDescriptor.ACTOR_HUMAN_ONLY
 	const UI_REQ := ProtocolEndpointDescriptor.UI_WIRING_REQUIRED
-	const UI_DEF := ProtocolEndpointDescriptor.UI_WIRING_DEFERRED
 
 	# 1. 账号鉴权与角色槽位管理端点
 	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_REGISTER_ACCOUNT, LINK_01, AUTH_ANON, HUMAN_ONLY, "auth", "register_async", UI_REQ)
 	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_LOCAL, LINK_01, AUTH_ANON, HUMAN_ONLY, "auth", "login_async", UI_REQ)
-	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_COMPOSITE, LINK_01, AUTH_ANON, HUMAN_ONLY, "auth", "login_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_GUEST, LINK_01, AUTH_ANON, HUMAN_ONLY, "auth", "login_guest_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_COMPOSITE, LINK_01, AUTH_ANON, HUMAN_ONLY, "auth", "login_async", UI_REQ)
+	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGIN_GUEST, LINK_01, AUTH_ANON, HUMAN_ONLY, "auth", "login_guest_async", UI_REQ)
 	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LIST_CHARACTERS, LINK_01, AUTH_REQ, HUMAN_ONLY, "auth", "get_characters_async", UI_REQ)
 	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_CLEAR_SLOT, LINK_01, AUTH_REQ, HUMAN_ONLY, "auth", "clear_slot_async", UI_REQ)
 	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_LOGOUT_ACCOUNT, LINK_09, AUTH_REQ, HUMAN_ONLY, "auth", "logout_async", UI_REQ)
-	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_GET_ACCOUNT_HOME_VIEW_MODEL, LINK_10, AUTH_ANON, HUMAN_ONLY, "auth", "get_account_home_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, AccountProtocol.DOMAIN, AccountProtocol.ACTION_GET_ACCOUNT_HOME_VIEW_MODEL, LINK_10, AUTH_ANON, HUMAN_ONLY, "auth", "get_account_home_async", UI_REQ)
 
 	# 2. 世界网关、实境校验与模组编排端点
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_ENTER_GATEWAY, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "enter_gateway_async", UI_REQ)
@@ -121,7 +120,7 @@ static func _append_account_and_gateway_endpoints(target_list: Array[ProtocolEnd
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_DELETE_WORLD, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "delete_world_async", UI_REQ)
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_EXIT_WORLD_TO_GATEWAY, LINK_07, AUTH_REQ, HUMAN_ONLY, "world", "exit_world_to_gateway_async", UI_REQ)
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_SWITCH_GATEWAY_MODE, LINK_08, AUTH_REQ, HUMAN_ONLY, "world", "switch_gateway_mode_async", UI_REQ)
-	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_DISCOVER_MODS, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "discover_mods_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_DISCOVER_MODS, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "discover_mods_async", UI_REQ)
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_PRECHECK_MODS, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "precheck_mod_stack_async", UI_REQ)
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_LIST_INSTALLED_MODS, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "list_installed_mods_async", UI_REQ)
 	_add_entry(target_list, WorldGatewayProtocol.DOMAIN, WorldGatewayProtocol.ACTION_SET_MOD_SELECTION, LINK_02, AUTH_REQ, HUMAN_ONLY, "world", "set_mod_selection_async", UI_REQ)
@@ -148,7 +147,6 @@ static func _append_creation_hud_and_esc_endpoints(target_list: Array[ProtocolEn
 	const HUMAN_ONLY := ProtocolEndpointDescriptor.ACTOR_HUMAN_ONLY
 	const BOTH_ACTORS := ProtocolEndpointDescriptor.ACTOR_HUMAN_AND_AGENT
 	const UI_REQ := ProtocolEndpointDescriptor.UI_WIRING_REQUIRED
-	const UI_DEF := ProtocolEndpointDescriptor.UI_WIRING_DEFERRED
 	const UI_AGENT := ProtocolEndpointDescriptor.UI_WIRING_AGENT_OR_TEST_ONLY
 
 	# 1. 角色创建与序章推进端点
@@ -163,18 +161,18 @@ static func _append_creation_hud_and_esc_endpoints(target_list: Array[ProtocolEn
 	_add_entry(target_list, CharacterPrologueProtocol.DOMAIN_PROLOGUE, CharacterPrologueProtocol.ACTION_SKIP_PROLOGUE, LINK_04, AUTH_REQ, HUMAN_ONLY, "prologue", "complete_prologue_async", UI_REQ)
 
 	# 2. 常驻 HUD 与 ESC 菜单控制端点
-	_add_entry(target_list, HudResidentProtocol.DOMAIN, HudResidentProtocol.ACTION_PULL_HUD_SNAPSHOT, LINK_05, AUTH_REQ, BOTH_ACTORS, "hud_sync", "pull_authoritative_snapshot_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, HudResidentProtocol.DOMAIN, HudResidentProtocol.ACTION_TICK_WORLD_CLOCK, LINK_05, AUTH_REQ, BOTH_ACTORS, "hud_sync", "tick_world_clock_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, HudResidentProtocol.DOMAIN, HudResidentProtocol.ACTION_PULL_HUD_SNAPSHOT, LINK_05, AUTH_REQ, BOTH_ACTORS, "hud_sync", "pull_authoritative_snapshot_async", UI_REQ)
+	_add_entry(target_list, HudResidentProtocol.DOMAIN, HudResidentProtocol.ACTION_TICK_WORLD_CLOCK, LINK_05, AUTH_REQ, BOTH_ACTORS, "hud_sync", "tick_world_clock_async", UI_REQ)
 	_add_entry(target_list, HudResidentProtocol.DOMAIN, HudResidentProtocol.ACTION_AGENT_STEP, LINK_05, AUTH_REQ, BOTH_ACTORS, "hud_sync", "dispatch_hud_directive_async", UI_AGENT)
 
-	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_GET_MENU_STATE, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "get_menu_state_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_QUERY_READINESS, LINK_06, AUTH_ANON, HUMAN_ONLY, "esc_menu", "query_readiness_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_SAVE_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "request_save_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_GET_MENU_STATE, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "get_menu_state_async", UI_REQ)
+	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_QUERY_READINESS, LINK_06, AUTH_ANON, HUMAN_ONLY, "esc_menu", "query_readiness_async", UI_REQ)
+	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_SAVE_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "request_save_async", UI_REQ)
 	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_EXIT_TO_GATEWAY, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "exit_to_gateway_async", UI_REQ)
 	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_QUIT_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "quit_game_async", UI_REQ)
-	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_PAUSE_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "pause_game_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_RESUME_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "resume_game_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_APPLY_SETTINGS, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "apply_settings_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_PAUSE_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "pause_game_async", UI_REQ)
+	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_RESUME_GAME, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "resume_game_async", UI_REQ)
+	_add_entry(target_list, EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_APPLY_SETTINGS, LINK_06, AUTH_REQ, HUMAN_ONLY, "esc_menu", "apply_settings_async", UI_REQ)
 
 ## 注册生命周期停机与游戏设置协议端点
 static func _append_lifecycle_and_settings_endpoints(target_list: Array[ProtocolEndpointDescriptor]) -> void:
@@ -184,13 +182,12 @@ static func _append_lifecycle_and_settings_endpoints(target_list: Array[Protocol
 	const AUTH_REQ := ProtocolEndpointDescriptor.AUTH_REQUIRED
 	const HUMAN_ONLY := ProtocolEndpointDescriptor.ACTOR_HUMAN_ONLY
 	const UI_REQ := ProtocolEndpointDescriptor.UI_WIRING_REQUIRED
-	const UI_DEF := ProtocolEndpointDescriptor.UI_WIRING_DEFERRED
 
-	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_PAUSE_GAME, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "pause_game_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_RESUME_GAME, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "resume_game_async", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_LOGOUT_TO_MENU, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "logout_to_menu_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_PAUSE_GAME, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "pause_game_async", UI_REQ)
+	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_RESUME_GAME, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "resume_game_async", UI_REQ)
+	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_LOGOUT_TO_MENU, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "logout_to_menu_async", UI_REQ)
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_REQUEST_GRACEFUL_SHUTDOWN, LINK_11, AUTH_ANON, HUMAN_ONLY, "lifecycle", "request_graceful_shutdown_async", UI_REQ)
-	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_FORCE_SHUTDOWN, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "force_shutdown_async", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_FORCE_SHUTDOWN, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "force_shutdown_async", UI_REQ)
 
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_GAME_SETTINGS, LifecycleProtocol.ACTION_GET_GAME_SETTINGS, LINK_SETTINGS, AUTH_REQ, HUMAN_ONLY, "game_settings", "get_settings_async", UI_REQ)
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_GAME_SETTINGS, LifecycleProtocol.ACTION_APPLY_GAME_SETTINGS, LINK_SETTINGS, AUTH_REQ, HUMAN_ONLY, "game_settings", "apply_settings_async", UI_REQ)
@@ -204,51 +201,50 @@ static func _append_gameplay_and_social_endpoints(target_list: Array[ProtocolEnd
 	const AUTH_REQ := ProtocolEndpointDescriptor.AUTH_REQUIRED
 	const BOTH_ACTORS := ProtocolEndpointDescriptor.ACTOR_HUMAN_AND_AGENT
 	const UI_REQ := ProtocolEndpointDescriptor.UI_WIRING_REQUIRED
-	const UI_DEF := ProtocolEndpointDescriptor.UI_WIRING_DEFERRED
 
 	# 1. 核心玩法子域（战斗、经济、抽卡、任务、锻造、魔导书、生态与导航）
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_COMBAT, GameplaySocialProtocol.ACTION_GET_COMBAT_SNAPSHOT, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "combat", "get_combat_snapshot_async", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_COMBAT, GameplaySocialProtocol.ACTION_CAST_SKILL, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "combat", "cast_skill_async", UI_REQ)
 
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_SHOP_BUY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_AUCTION_BUYOUT, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_AUCTION_BID, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_SHOP_SELL, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_EXCHANGE_CURRENCY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_SHOP_BUY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_AUCTION_BUYOUT, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_AUCTION_BID, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_SHOP_SELL, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_ECONOMY, GameplaySocialProtocol.ACTION_EXCHANGE_CURRENCY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "economy", "dispatch_economy_action", UI_REQ)
 
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GACHA, GameplaySocialProtocol.ACTION_PULL_GACHA, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "gacha", "purchase", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GACHA, GameplaySocialProtocol.ACTION_PULL_GACHA, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "gacha", "purchase", UI_REQ)
 
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_QUEST, GameplaySocialProtocol.ACTION_ACCEPT_BOUNTY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "quest", "accept_bounty", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_QUEST, GameplaySocialProtocol.ACTION_TRANSITION_QUEST, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "quest", "transition_status", UI_REQ)
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_QUEST, GameplaySocialProtocol.ACTION_GET_QUESTS, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "quest", "transition_status", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_QUEST, GameplaySocialProtocol.ACTION_GET_QUESTS, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "quest", "transition_status", UI_REQ)
 
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_CRAFTING, GameplaySocialProtocol.ACTION_CRAFT_RECIPE, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "crafting", "dispatch_crafting_action", UI_REQ)
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_CRAFTING, GameplaySocialProtocol.ACTION_ENHANCE_EQUIPMENT, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "crafting", "dispatch_crafting_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_CRAFTING, GameplaySocialProtocol.ACTION_ENHANCE_EQUIPMENT, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "crafting", "dispatch_crafting_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_CRAFTING, GameplaySocialProtocol.ACTION_DISMANTLE_ITEM, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "crafting", "dispatch_crafting_action", UI_REQ)
 
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GRIMOIRE, GameplaySocialProtocol.ACTION_PUBLISH_GRIMOIRE, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "grimoire", "dispatch_grimoire_action", UI_REQ)
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GRIMOIRE, GameplaySocialProtocol.ACTION_LEARN_GRIMOIRE, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "grimoire", "dispatch_grimoire_action", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GRIMOIRE, GameplaySocialProtocol.ACTION_COMPILE_AST, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "grimoire", "dispatch_grimoire_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GRIMOIRE, GameplaySocialProtocol.ACTION_LEARN_GRIMOIRE, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "grimoire", "dispatch_grimoire_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GRIMOIRE, GameplaySocialProtocol.ACTION_COMPILE_AST, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "grimoire", "dispatch_grimoire_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GRIMOIRE, GameplaySocialProtocol.ACTION_CLAIM_ROYALTIES, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "grimoire", "dispatch_grimoire_action", UI_REQ)
 
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MONSTER_ECOLOGY, GameplaySocialProtocol.ACTION_EVALUATE_ECOLOGY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "world", "dispatch_world_directive", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MONSTER_ECOLOGY, GameplaySocialProtocol.ACTION_EVALUATE_ECOLOGY, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "world", "dispatch_world_directive", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_WORLD_NAVIGATION, GameplaySocialProtocol.ACTION_ADVANCE_MARCH, LINK_GAMEPLAY, AUTH_REQ, BOTH_ACTORS, "world", "dispatch_world_directive", UI_REQ)
 
 	# 2. 社交、存档导出与 GM 指令端点
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MAIL, GameplaySocialProtocol.ACTION_SAVE_DRAFT, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "mail", "dispatch_mail_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MAIL, GameplaySocialProtocol.ACTION_SEND_MAIL, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "mail", "dispatch_mail_action", UI_REQ)
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MAIL, GameplaySocialProtocol.ACTION_CLAIM_MAIL, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "mail", "claim_one", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MAIL, GameplaySocialProtocol.ACTION_CLAIM_MAIL, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "mail", "claim_one", UI_REQ)
 
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GUILD, GameplaySocialProtocol.ACTION_CHECK_PERMISSION, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "guild", "dispatch_guild_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GUILD, GameplaySocialProtocol.ACTION_CHECK_PERMISSION, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "guild", "dispatch_guild_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_GUILD, GameplaySocialProtocol.ACTION_MANAGE_MEMBER, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "guild", "dispatch_guild_action", UI_REQ)
 
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_CHECK_NAME, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_DEF, "M137_UI_WIRING")
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_REGISTER_NAME, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_CHECK_NAME, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_REGISTER_NAME, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_PICKUP_ALL, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_APPLY_DISGUISE, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_MISC_EDGE, GameplaySocialProtocol.ACTION_SEARCH_ITEMS, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "misc_edge", "dispatch_misc_action", UI_REQ)
 
-	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_SYSTEM_SAVE, GameplaySocialProtocol.ACTION_SAVE_TO_SLOT, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "save", "dispatch_save_action", UI_DEF, "M137_UI_WIRING")
+	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_SYSTEM_SAVE, GameplaySocialProtocol.ACTION_SAVE_TO_SLOT, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "save", "dispatch_save_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_SYSTEM_SAVE, GameplaySocialProtocol.ACTION_EXPORT_SLOT, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "save", "dispatch_save_action", UI_REQ)
 	_add_entry(target_list, GameplaySocialProtocol.DOMAIN_SYSTEM_SAVE, GameplaySocialProtocol.ACTION_REDEEM_CDKEY, LINK_SOCIAL, AUTH_REQ, BOTH_ACTORS, "save", "dispatch_save_action", UI_REQ)
 

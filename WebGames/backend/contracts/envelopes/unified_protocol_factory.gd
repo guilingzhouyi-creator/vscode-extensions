@@ -2,9 +2,11 @@
 # 模块归属: 跨端协议契约层 (Contracts · 统一协议工厂)
 # 文件路径: res://backend/contracts/envelopes/unified_protocol_factory.gd
 # 架构定位: Contract Factory / Object Pool
-# 依赖与触发: 上游: 前端领域边界, 业务调度器 | 下游: ClientRequestEnvelopeDTO, UnifiedResponseEnvelopeDTO, AgentActionPacketDTO
+# 依赖与触发: 上游: 前端领域边界, 业务调度器 | 下游: ClientRequestEnvelopeDTO, UnifiedResponseEnvelopeDTO,
+# AgentActionPacketDTO
 # 职责说明: 统一装箱人类 UI 请求信封、无头 Agent 动作包及响应信封，自维护租约序号与确定性时钟
-# 退出语义与设计依据: 工厂服务类；设计依据: 卡拉尔跨端请求信封与双通道适配工厂契约 (Inv-UNIFIED-ENVELOPE-1, Inv-DUAL-TRACK-DISCIPLINE-2, Inv-ZERO-HEAP-POOL-3)
+# 退出语义与设计依据: 工厂服务类；设计依据: 卡拉尔跨端请求信封与双通道适配工厂契约 (Inv-UNIFIED-ENVELOPE-1,
+# Inv-DUAL-TRACK-DISCIPLINE-2, Inv-ZERO-HEAP-POOL-3)
 # ==============================================================================
 
 ## UnifiedProtocolFactory：集中构造和重置请求信封与响应信封，支撑人类与 Agent 双通道通信

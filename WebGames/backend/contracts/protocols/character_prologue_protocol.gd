@@ -2,7 +2,8 @@
 # 模块归属: 跨端协议契约层 (Contracts · 创角与序章域协议契约)
 # 文件路径: res://backend/contracts/protocols/character_prologue_protocol.gd
 # 架构定位: Declarative Protocol Contract / Action Constants
-# 依赖与触发: 上游: CharacterCreationProtocolHandler, RealCharacterService, RealPrologueService, BackendProtocolCatalog | 下游: 无
+# 依赖与触发: 上游: CharacterCreationProtocolHandler, RealCharacterService, RealPrologueService,
+# BackendProtocolCatalog | 下游: 无
 # 职责说明: 单源声明权威创角、命途预览以及序章启动/状态读取/推进/完结/跳过协议常量
 # 退出语义与设计依据: 纯静态契约常量类；设计依据: 权威创角与序章交接链路契约 (Inv-FE-BE-CONTRACT-1)
 # ==============================================================================
