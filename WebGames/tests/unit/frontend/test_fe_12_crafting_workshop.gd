@@ -16,7 +16,7 @@ const FeMountHelper = preload("res://tests/unit/frontend/fe_mount_test_helper.gd
 ## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
-	var domain_name = "FE Vol 12: 制造与工坊系统（锻造强化/符文附魔/分解）"
+	var domain_name: String = "FE Vol 12: 制造与工坊系统（锻造强化/符文附魔/分解）"
 
 	results.append(_test_forge_enhancement_preview())
 	results.append(_test_salvage_materials_estimate())
@@ -41,19 +41,19 @@ static func _test_forge_enhancement_preview() -> Dictionary:
 	ServiceLocator.set_mode("mock")
 	var mock_view := CraftingWorkshopView.new()
 	mock_view.select_forge_item({ "item_id": "SWORD_01", "name": "双手重剑", "enhancement_level": 3 })
-	var mock_ok := (mock_view.enhancement_target_level == 4) and is_equal_approx(mock_view.predicted_success_rate, 0.8)
+	var mock_passed := (mock_view.enhancement_target_level == 4) and is_equal_approx(mock_view.predicted_success_rate, 0.8)
 	mock_view.free()
 
 	ServiceLocator.set_mode("real")
 	var real_view := CraftingWorkshopView.new()
 	real_view.select_forge_item({ "item_id": "SWORD_01", "name": "双手重剑", "enhancement_level": 3 })
-	var real_ok := (real_view.enhancement_target_level == 4) and is_equal_approx(real_view.predicted_success_rate, 0.9)
+	var real_passed := (real_view.enhancement_target_level == 4) and is_equal_approx(real_view.predicted_success_rate, 0.9)
 	real_view.free()
 	ServiceLocator.set_mode(prior_mode)
 
 	return {
 		"test": "TC-FE12-01: 装备强化目标阶梯预览与双模式成功率对齐计算",
-		"passed": mock_ok and real_ok
+		"passed": mock_passed and real_passed
 	}
 
 static func _test_salvage_materials_estimate() -> Dictionary:
