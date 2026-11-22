@@ -34,6 +34,8 @@ pub mod provenance;
 pub mod quality_contracts;
 pub mod quality_encoding;
 pub mod quality_evidence;
+mod quality_validator;
+mod quality_validator_evidence;
 pub mod quarantine;
 pub mod repo_path;
 pub mod signature;

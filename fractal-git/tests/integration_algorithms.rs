@@ -6,9 +6,11 @@
 #[path = "rust/test_algorithms.rs"]
 mod test_algorithms;
 
+#[cfg(feature = "bench")]
 #[path = "rust/test_benchmarks.rs"]
 mod test_benchmarks;
 
+#[cfg(feature = "bench")]
 #[path = "rust/test_benchmark_profile.rs"]
 mod test_benchmark_profile;
 

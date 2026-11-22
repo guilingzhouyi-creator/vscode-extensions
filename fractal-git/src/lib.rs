@@ -189,6 +189,8 @@ pub use fg_gate::verifier::{
 
 // Benchmark & Performance Ratchet exports
 pub mod audit_runner;
+#[cfg(feature = "bench")]
 pub mod bench;
 pub mod pathspec;
+#[cfg(feature = "bench")]
 pub use bench::{BaselineComparisonVerdict, BenchmarkLevel, BenchmarkMetric, TaxisBenchmarkSuite};

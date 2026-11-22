@@ -16,7 +16,9 @@ pub use apply_mailbox as am;
 pub mod apply;
 pub mod archive;
 pub mod audit_cmd;
+#[cfg(feature = "bench")]
 pub mod bench;
+#[cfg(feature = "bench")]
 pub mod bench_e2e;
 pub mod bisect;
 pub mod blackboard;

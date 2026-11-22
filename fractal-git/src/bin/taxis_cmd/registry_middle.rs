@@ -13,10 +13,12 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
+#[cfg(feature = "bench")]
+use super::bench;
 use super::{
-    am, apply, bench, blackboard, checkout, cherry_pick, format_patch, gate_slice, inspect,
-    lineage, log, merge, operation, plumbing_tree, promotion, read, rebase, reset, rev_list,
-    revert, stash, switch, tag, undo, verify, worktree,
+    am, apply, blackboard, checkout, cherry_pick, format_patch, gate_slice, inspect, lineage, log,
+    merge, operation, plumbing_tree, promotion, read, rebase, reset, rev_list, revert, stash,
+    switch, tag, undo, verify, worktree,
 };
 
 use super::registry::{cmd, CommandSpec};
@@ -81,6 +83,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["pm", "promo", "promotion"],
         promotion::handle_promotion,
     ),
+    #[cfg(feature = "bench")]
     cmd("bench", &["bench", "benchmark"], bench::handle_bench),
     cmd("undo", &["undo"], undo::handle_undo),
     cmd(
