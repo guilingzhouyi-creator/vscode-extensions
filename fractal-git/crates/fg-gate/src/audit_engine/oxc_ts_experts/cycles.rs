@@ -125,3 +125,41 @@ pub fn group_ts_imports(outcomes: &[FileAuditOutcome]) -> BTreeMap<&str, &[Strin
     }
     map
 }
+
+/// Scans TS/JS source text for tautological assertion padding (`GOV-GAM-001`).
+///
+/// # Errors
+///
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails.
+pub fn scan_ts_tautological_calls(
+    rel_path: &str,
+    source: &str,
+    findings: &mut Vec<AuditFinding>,
+) -> FractalResult<()> {
+    for (line_num, raw_line) in (1usize..).zip(source.split('\n')) {
+        let trimmed = raw_line.trim();
+        if trimmed.contains("expect(true).toBe(true)")
+            || trimmed.contains("expect(1).toBe(1)")
+            || trimmed.contains("assert(true)")
+        {
+            push_tautology_finding(rel_path, line_num, findings)?;
+        }
+    }
+    Ok(())
+}
+
+fn push_tautology_finding(
+    rel_path: &str,
+    line_num: usize,
+    findings: &mut Vec<AuditFinding>,
+) -> FractalResult<()> {
+    findings.push(build_registered_finding(
+        "GOV-GAM-001",
+        "governance",
+        AuditSeverity::Warning,
+        rel_path,
+        line_num,
+        String::from("Tautological assertion padding detected"),
+    )?);
+    Ok(())
+}

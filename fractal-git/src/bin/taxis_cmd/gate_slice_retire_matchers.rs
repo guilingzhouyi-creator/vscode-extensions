@@ -44,7 +44,7 @@ fn is_manifest_or_automation_path(caller_path: &str) -> bool {
     let base = posix_basename(caller_path);
     if matches!(
         base,
-        "package.json" | "suite-manifest.json" | "test-parallel.js"
+        "package.json" | "suite-manifest.json" | "test-parallel.js" | "suite-registry.ts"
     ) || [".ps1", ".sh", ".yml", ".yaml"]
         .iter()
         .any(|ext| caller_path.ends_with(ext))
@@ -88,6 +88,48 @@ fn has_import_or_require_keyword(prefix: &str) -> bool {
         || (trimmed.ends_with('(') && (trimmed.contains("require") || trimmed.contains("import")))
 }
 
+/// Checks each basename occurrence, excluding only complete paths to the compiled script.
+/// Quoted paths concatenated with other tokens remain ambiguous.
+fn has_live_script_basename(line_text: &str, deleted_path: &str, base: &str) -> bool {
+    let mut occurrences = line_text.match_indices(base);
+    if !base.ends_with(".js") || deleted_path.strip_prefix("auto-refactor/scripts/") != Some(base) {
+        return occurrences.next().is_some();
+    }
+
+    occurrences.any(|(start, _)| {
+        let prefix = &line_text[..start];
+        let Some(before) = ["scripts/dist/", "dist/cli/"]
+            .into_iter()
+            .find_map(|dir| prefix.strip_suffix(dir))
+        else {
+            return true;
+        };
+        let left = before.strip_suffix("auto-refactor/").unwrap_or(before);
+        let right = &line_text[start + base.len()..];
+        !is_delimited_script_path(left, right)
+    })
+}
+
+/// Checks the boundaries of an explicit emitted script path.
+fn is_delimited_script_path(left: &str, right: &str) -> bool {
+    let left_boundary = match left.strip_suffix(['\'', '"']) {
+        Some(before) => matches!(
+            before.as_bytes().last(),
+            None | Some(b' ' | b'\t' | b'\r' | b'\n' | b':' | b'=' | b',' | b'(' | b'[')
+        ),
+        None => matches!(
+            left.as_bytes().last(),
+            None | Some(b' ' | b'\t' | b'\r' | b'\n')
+        ),
+    };
+    let after = right.strip_prefix(['\'', '"']).unwrap_or(right);
+    left_boundary
+        && matches!(
+            after.as_bytes().first(),
+            None | Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b')' | b';' | b']' | b'}')
+        )
+}
+
 /// Checks whether a single line holds a live JS/TS import, require, or script invocation.
 pub(super) fn line_references_js_ts_file(
     caller_path: &str,
@@ -96,10 +138,6 @@ pub(super) fn line_references_js_ts_file(
 ) -> bool {
     if is_comment_line(line_text) {
         return false;
-    }
-    let base = posix_basename(deleted_path);
-    if is_manifest_or_automation_path(caller_path) && line_text.contains(base) {
-        return true;
     }
     let target_no_ext = strip_js_ts_ext(deleted_path);
     let target_dir =
@@ -125,7 +163,7 @@ pub(super) fn line_references_js_ts_file(
         }
         cursor += 1;
     }
-    [
+    let is_invocation = [
         "spawnSync(",
         "spawn(",
         "execFileSync(",
@@ -135,8 +173,9 @@ pub(super) fn line_references_js_ts_file(
         "path.resolve(",
     ]
     .iter()
-    .any(|token| line_text.contains(token))
-        && line_text.contains(base)
+    .any(|token| line_text.contains(token));
+    (is_manifest_or_automation_path(caller_path) || is_invocation)
+        && has_live_script_basename(line_text, deleted_path, posix_basename(deleted_path))
 }
 
 fn is_ident_boundary(haystack: &str, start: usize, len: usize) -> bool {

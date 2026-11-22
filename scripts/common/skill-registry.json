@@ -402,7 +402,7 @@
         "Optimized native code needs byte-parity proof against baseline"
       ],
       "verification": [
-        "node auto-refactor/scripts/bench-hot-paths.js",
+        "npm --prefix auto-refactor run build && npm --prefix auto-refactor run hotpath-bench",
         "node auto-refactor/scripts/validate-native-benchmark.js"
       ]
     },
@@ -535,8 +535,8 @@
         "Collapse >= 4 positional parameters into typed immutable options"
       ],
       "verification": [
-        "node auto-refactor/scripts/validate-facade-governance.js",
-        "node auto-refactor/scripts/validate-redundancy-governance.js"
+        "npm --prefix auto-refactor run validate-facade-governance",
+        "npm --prefix auto-refactor run gate:redundancy"
       ]
     },
     "fractal-git-dev": {
@@ -595,7 +595,7 @@
       ],
       "verification": [
         "cd auto-refactor && npm test",
-        "node auto-refactor/scripts/validate-trajectory-learning.js"
+        "npm --prefix auto-refactor run validate-trajectory-learning"
       ]
     },
     "release-package-workflow": {
@@ -670,7 +670,7 @@
         "Use NormalizedAst / oxc-parser slices without secondary parsing"
       ],
       "verification": [
-        "cd auto-refactor && npm test && node scripts/bench-hot-paths.js"
+        "cd auto-refactor && npm test && npm run hotpath-bench"
       ]
     },
     "spec-driven-development": {
@@ -745,7 +745,7 @@
         "Detect low semantic churn regressions triggering BLOCK_GAMING_DETECTED"
       ],
       "verification": [
-        "node auto-refactor/scripts/validate-autonomy-scorer.js && node auto-refactor/scripts/validate-project-neutrality.js"
+        "npm --prefix auto-refactor run validate-autonomy-scorer && npm --prefix auto-refactor run validate-project-neutrality"
       ]
     },
     "test-benchmark-engineering": {

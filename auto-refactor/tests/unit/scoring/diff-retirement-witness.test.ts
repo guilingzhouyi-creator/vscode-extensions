@@ -20,6 +20,67 @@ const envelopeJudge = require(path.join(LIB_DIR, 'diff-envelope-judge.js'));
 const batchJudge = require(path.join(LIB_DIR, 'diff-batch-judge.js'));
 
 describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
+    it.each([
+        ['auto-refactor/package.json', '"test": "node scripts/dist/sample-runner.js"', false],
+        ['auto-refactor/package.json', '"self:audit": "node dist/cli/sample-runner.js"', false],
+        ['auto-refactor/package.json', '"test": "node scripts/sample-runner.js"', true],
+        [
+            'auto-refactor/package.json',
+            '"test": "node scripts/dist/sample-runner.js && node scripts/sample-runner.js"',
+            true,
+        ],
+        ['scripts/sh/pre-push-gate.sh', 'node scripts/dist/sample-runner.js || exit 1', false],
+        [
+            'scripts/ps1/pre-push-gate.ps1',
+            'node "auto-refactor/scripts/dist/sample-runner.js"',
+            false,
+        ],
+        ['scripts/ps1/pre-push-gate.ps1', 'node "auto-refactor/dist/cli/sample-runner.js"', false],
+        [
+            'auto-refactor/scripts/common/suite-registry.ts',
+            'script: "scripts/dist/sample-runner.js"',
+            false,
+        ],
+        [
+            'auto-refactor/scripts/common/suite-registry.ts',
+            'script: "scripts/sample-runner.js"',
+            true,
+        ],
+        ['scripts/common/probe.js', 'spawn("node", ["scripts/dist/sample-runner.js"])', false],
+        ['scripts/common/probe.js', 'spawn("node", ["sample-runner.js"])', true],
+        ['scripts/sh/pre-push-gate.sh', 'node $root/scripts/dist/sample-runner.js', true],
+        ['scripts/sh/pre-push-gate.sh', 'node $root/dist/cli/sample-runner.js', true],
+        ['scripts/sh/pre-push-gate.sh', 'node "$root""scripts/dist/sample-runner.js"', true],
+        ['scripts/sh/pre-push-gate.sh', 'node scripts/dist/../sample-runner.js', true],
+        ['scripts/sh/pre-push-gate.sh', 'node dist/cli/../sample-runner.js', true],
+        ['scripts/sh/pre-push-gate.sh', 'node scripts/dist/sample-runner.js.bak', true],
+    ])('checks whether %s calls the retired script in %s', (caller, line, expected) => {
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                caller,
+                line,
+                'auto-refactor/scripts/sample-runner.js',
+            ),
+        ).toBe(expected);
+    });
+
+    it('counts the compiled path as live when that file is the deletion target', () => {
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/package.json',
+                '"test": "node scripts/dist/sample-runner.js"',
+                'auto-refactor/scripts/dist/sample-runner.js',
+            ),
+        ).toBe(true);
+        expect(
+            retirementWitness.lineReferencesJsTsFile(
+                'auto-refactor/package.json',
+                '"self:audit": "node dist/cli/sample-runner.js"',
+                'auto-refactor/dist/cli/sample-runner.js',
+            ),
+        ).toBe(true);
+    });
+
     it('distinguishes relative TS/JS imports, manifest hooks, comments, and same-basename sibling modules', () => {
         const deleted = 'auto-refactor/src/core/ast/typescript-adapter.ts';
         expect(
@@ -196,14 +257,24 @@ describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
     it('verifies zero-reference whole-file retirement against a real staged Git index', () => {
         const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'diff-retire-git-'));
         try {
-            const git = (args: string[]) => execFileSync('git', args, { cwd: tmpRepo, encoding: 'utf8', stdio: 'pipe' });
+            const git = (args: string[]) =>
+                execFileSync('git', args, { cwd: tmpRepo, encoding: 'utf8', stdio: 'pipe' });
             git(['init', '-q']);
             git(['config', 'user.email', 'test@example.com']);
             git(['config', 'user.name', 'Test']);
             fs.mkdirSync(path.join(tmpRepo, 'src'), { recursive: true });
-            fs.writeFileSync(path.join(tmpRepo, 'src', 'live-target.ts'), 'export const alive = 1;\n');
-            fs.writeFileSync(path.join(tmpRepo, 'src', 'dead-target.ts'), 'export const dead = 1;\nexport const dead2 = 2;\n');
-            fs.writeFileSync(path.join(tmpRepo, 'src', 'consumer.ts'), "import { alive } from './live-target';\nexport const x = alive;\n");
+            fs.writeFileSync(
+                path.join(tmpRepo, 'src', 'live-target.ts'),
+                'export const alive = 1;\n',
+            );
+            fs.writeFileSync(
+                path.join(tmpRepo, 'src', 'dead-target.ts'),
+                'export const dead = 1;\nexport const dead2 = 2;\n',
+            );
+            fs.writeFileSync(
+                path.join(tmpRepo, 'src', 'consumer.ts'),
+                "import { alive } from './live-target';\nexport const x = alive;\n",
+            );
             git(['add', '.']);
             git(['commit', '-q', '-m', 'init']);
 
@@ -221,9 +292,19 @@ describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
         const policy = require(path.join(LIB_DIR, 'diff-bounds-policy.js'));
         const parser = require(path.join(LIB_DIR, 'differential-diff-parser.js'));
 
-        const gdBefore = Array.from({ length: 12 }, (_, idx) => `func helper_${idx}() -> int:\n\treturn ${idx}\n`).join('');
-        const gdAfter = Array.from({ length: 12 }, (_, idx) => `## Helper ${idx} contract.\nfunc helper_${idx}() -> int:\n\treturn ${idx}\n`).join('');
-        const gdDiff = Array.from({ length: 12 }, (_, idx) => `@@ -${idx * 2 + 1},0 +${idx * 3 + 1},1 @@\n+## Helper ${idx} contract.`).join('\n');
+        const gdBefore = Array.from(
+            { length: 12 },
+            (_, idx) => `func helper_${idx}() -> int:\n\treturn ${idx}\n`,
+        ).join('');
+        const gdAfter = Array.from(
+            { length: 12 },
+            (_, idx) =>
+                `## Helper ${idx} contract.\nfunc helper_${idx}() -> int:\n\treturn ${idx}\n`,
+        ).join('');
+        const gdDiff = Array.from(
+            { length: 12 },
+            (_, idx) => `@@ -${idx * 2 + 1},0 +${idx * 3 + 1},1 @@\n+## Helper ${idx} contract.`,
+        ).join('\n');
         const gdMeasured = parser.evaluateStagedFile({
             path: 'WebGames/backend/domains/sample/sample_service.gd',
             status: 'M',
@@ -253,13 +334,19 @@ describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
         );
         expect(docBatchViolations).toHaveLength(0);
 
-        const plainChatterNotes = Array.from({ length: 12 }, (_, idx) => `# plain inline note ${idx}`).join('\n');
+        const plainChatterNotes = Array.from(
+            { length: 12 },
+            (_, idx) => `# plain inline note ${idx}`,
+        ).join('\n');
         const plainChatter = parser.evaluateStagedFile({
             path: 'WebGames/backend/domains/sample/sample_service.gd',
             status: 'M',
             before: gdBefore,
             after: `${plainChatterNotes}\n${gdBefore}`,
-            diff: Array.from({ length: 12 }, (_, idx) => `@@ -1,0 +${idx + 1},1 @@\n+# plain inline note ${idx}`).join('\n'),
+            diff: Array.from(
+                { length: 12 },
+                (_, idx) => `@@ -1,0 +${idx + 1},1 @@\n+# plain inline note ${idx}`,
+            ).join('\n'),
         });
         expect(plainChatter.docCommentAdd).toBe(0);
         expect(policy.isDocCommentBackfillFile(plainChatter)).toBe(false);

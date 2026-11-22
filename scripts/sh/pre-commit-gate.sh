@@ -257,7 +257,7 @@ fi
 
 # --- 项目增量编译与语法验证 (精准增量触发) ---
 TOUCHED_WT_COMPILE=$(echo "$STAGED_FILES" | grep -E '^workspace-timing/(src/.+\.ts|tsconfig.*\.json)' || true)
-TOUCHED_AR_COMPILE=$(echo "$STAGED_FILES" | grep -E '^auto-refactor/(src/.+\.ts|tsconfig.*\.json|crates/.+\.rs|crates/.+\.toml|crates/Cargo\.(toml|lock))' || true)
+TOUCHED_AR_COMPILE=$(echo "$STAGED_FILES" | grep -E '^auto-refactor/(src/.+\.ts|scripts/.+\.(ts|cts)|scripts/tsconfig\.json|templates/consumer/(run\.mts|tsconfig\.json)|tsconfig.*\.json|crates/.+\.rs|crates/.+\.toml|crates/Cargo\.(toml|lock))' || true)
 TOUCHED_AR_CRATES=$(echo "$STAGED_FILES" | grep -E '^auto-refactor/crates/.+(\.rs|\.toml)$' || true)
 TOUCHED_WG_AUDIT=$(echo "$STAGED_FILES" | grep -E '^WebGames/(config/|scripts/py/audit_config\.py)' || true)
 TOUCHED_FG_COMPILE=$(echo "$STAGED_FILES" | grep -E '^fractal-git/(crates/.+\.rs|src/.+\.rs|Cargo\.(toml|lock))' || true)

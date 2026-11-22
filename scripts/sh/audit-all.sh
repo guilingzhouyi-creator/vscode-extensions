@@ -162,10 +162,10 @@ fi
 PID_WG=$!
 
 if [[ "$FAST_MODE" -eq 1 ]]; then
-    (cd auto-refactor && "$NODE_BIN" scripts/validate-self-multidimensional-audit.js) >"$LOG_AR" 2>&1 &
+    (cd auto-refactor && "$NODE_BIN" scripts/dist/validate-self-multidimensional-audit.js) >"$LOG_AR" 2>&1 &
     PID_AR=$!
 else
-    (cd auto-refactor && "$NODE_BIN" scripts/test-parallel.js) >"$LOG_AR" 2>&1 &
+    (cd auto-refactor && "$NPM_BIN" test) >"$LOG_AR" 2>&1 &
     PID_AR=$!
 fi
 
@@ -310,8 +310,10 @@ rm -f "$LOG_AR" "$LOG_WT" "$LOG_WG" "$LOG_AR_SELF" "$LOG_FG"
 # 全量扫描必然重写 governance-supervisor.json 的 lastUpdated，若不归口会让工作树永久脏，
 # 进而锁死 release-tag.sh 的干净树门禁。此处只判定与回滚，绝不代替操作者提交。
 SNAPSHOT_NOTE=""
-if [[ -f "$ROOT_DIR/auto-refactor/scripts/lib/trajectory-ledger-redact.js" ]]; then
-    SNAPSHOT_NOTE=$("$NODE_BIN" "$ROOT_DIR/auto-refactor/scripts/lib/trajectory-ledger-redact.js" --revert-timestamp 2>&1) || true
+if [[ -f "$ROOT_DIR/auto-refactor/dist/cli/trajectory-ledger-redact.js" ]]; then
+    SNAPSHOT_NOTE=$("$NODE_BIN" "$ROOT_DIR/auto-refactor/dist/cli/trajectory-ledger-redact.js" --root "$ROOT_DIR" --revert-timestamp 2>&1) || true
+else
+    SNAPSHOT_NOTE="治理快照清理已跳过：Auto-refactor 尚未构建。"
 fi
 
 # 统一合并执行报告、十维质量看板与步骤摘要生成（经结构化 JSON 契约移交，消除位置参数漂移）

@@ -18,7 +18,7 @@ mod hex_codec;
 mod metrics;
 mod report;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ast-gate"))]
 mod unit_tests;
 
 use fg_algorithms::scoring::ProjectArchetype;

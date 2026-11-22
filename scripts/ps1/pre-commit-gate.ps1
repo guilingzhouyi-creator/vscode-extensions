@@ -405,7 +405,7 @@ Write-StepVerdict -StepId "COMMIT-MSG-COVERAGE-15" -Status $(if ($okCov) { "PASS
 
 # --- 项目增量编译与语法验证 (精准增量触发) ---
 $hasWtCompile = $stagedFiles | Where-Object { $_ -match "^workspace-timing/(src/.+\.ts|tsconfig.*\.json)" }
-$hasArCompile = $stagedFiles | Where-Object { $_ -match "^auto-refactor/(src/.+\.ts|tsconfig.*\.json|crates/.+\.(rs|toml)|crates/Cargo\.(toml|lock))" }
+$hasArCompile = $stagedFiles | Where-Object { $_ -match "^auto-refactor/(src/.+\.ts|scripts/.+\.(ts|cts)|scripts/tsconfig\.json|templates/consumer/(run\.mts|tsconfig\.json)|tsconfig.*\.json|crates/.+\.(rs|toml)|crates/Cargo\.(toml|lock))" }
 $hasArCrates = @($stagedFiles | Where-Object { $_ -match "^auto-refactor/crates/.+(\.rs|\.toml)$" })
 $hasWgAudit = $stagedFiles | Where-Object { $_ -match "^WebGames/(config/|scripts/py/audit_config\.py)" }
 $hasFgCompile = $stagedFiles | Where-Object { $_ -match "^fractal-git/(crates/.+\.rs|src/.+\.rs|Cargo\.(toml|lock))" }
@@ -467,10 +467,16 @@ if ($hasArCompile) {
         Write-StepVerdict -StepId "ENGINE-COMPILE-07" -Status $(if ($okArCompile) { "PASS" } else { "BLOCK" }) -Detail $(if ($okArCompile) { "auto-refactor Rust 增量编译通过" } else { "auto-refactor Rust 编译失败" })
     } else {
         $arDistEntry = Join-Path $repoRoot "auto-refactor/dist/index.js"
-        $arNeedsBuild = -not (Test-Path $arDistEntry)
+        $arScriptDistEntry = Join-Path $repoRoot "auto-refactor/scripts/dist/test-parallel.js"
+        $arConsumerEntry = Join-Path $repoRoot "auto-refactor/templates/consumer/run.mjs"
+        $arNeedsBuild = (-not (Test-Path $arDistEntry)) -or (-not (Test-Path $arScriptDistEntry)) -or (-not (Test-Path $arConsumerEntry))
         if (-not $arNeedsBuild) {
-            $arDistTime = (Get-Item $arDistEntry).LastWriteTimeUtc
-            foreach ($srcFile in @($stagedFiles | Where-Object { $_ -match "^auto-refactor/src/.+\.ts$" })) {
+            $arDistTime = @(
+                (Get-Item $arDistEntry).LastWriteTimeUtc,
+                (Get-Item $arScriptDistEntry).LastWriteTimeUtc,
+                (Get-Item $arConsumerEntry).LastWriteTimeUtc
+            ) | Sort-Object | Select-Object -First 1
+            foreach ($srcFile in @($stagedFiles | Where-Object { $_ -match "^auto-refactor/(src/.+\.ts|scripts/.+\.(ts|cts)|templates/consumer/run\.mts|.*tsconfig.*\.json)$" })) {
                 $srcPath = Join-Path $repoRoot $srcFile
                 if ((Test-Path $srcPath) -and ((Get-Item $srcPath).LastWriteTimeUtc -gt $arDistTime)) {
                     $arNeedsBuild = $true

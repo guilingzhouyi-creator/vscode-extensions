@@ -203,9 +203,9 @@ $procWg = if ($Fast) {
     Start-Process -FilePath $pythonCmd -ArgumentList @("WebGames/scripts/py/audit_runner.py") -WorkingDirectory $repoRoot -RedirectStandardOutput $logWgOut -RedirectStandardError $logWgErr -PassThru
 }
 $procAr = if ($Fast) {
-    Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/validate-self-multidimensional-audit.js") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
+    Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/dist/validate-self-multidimensional-audit.js") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
 } else {
-    Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/test-parallel.js") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
+    Start-Process -FilePath $npmCmd -ArgumentList @("test") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
 }
 $fgReportArgs = if ($Fast) {
     @("fractal-git/scripts/common/run-audit-report.js", "--fast")
@@ -357,18 +357,20 @@ Write-StepVerdict -StepId "RUST-AUDIT-06" -Status $(if ($statusFg -eq "PASS") { 
 # 全量扫描必然重写 governance-supervisor.json 的 lastUpdated，若不归口会让工作树永久脏，
 # 进而锁死 release-tag.sh 的干净树门禁。此处只判定与回滚，绝不代替操作者提交。
 $snapshotNote = ""
-$snapshotHelper = Join-Path $repoRoot "auto-refactor/scripts/lib/trajectory-ledger-redact.js"
+$snapshotHelper = Join-Path $repoRoot "auto-refactor/dist/cli/trajectory-ledger-redact.js"
 if (Test-Path $snapshotHelper) {
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $PSNativeCommandUseErrorActionPreference = $false
     try {
-        $snapshotOutput = & $nodeCmd $snapshotHelper --revert-timestamp 2>&1
+        $snapshotOutput = & $nodeCmd $snapshotHelper --root $repoRoot --revert-timestamp 2>&1
         if ($snapshotOutput) { $snapshotNote = ($snapshotOutput | Out-String).Trim() }
     } catch {
         $snapshotNote = ""
     } finally {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
+} else {
+    $snapshotNote = "治理快照清理已跳过：Auto-refactor 尚未构建。"
 }
 
 # 统一合并执行报告、十维质量看板与步骤摘要生成（经结构化 JSON 契约移交，消除位置参数漂移）

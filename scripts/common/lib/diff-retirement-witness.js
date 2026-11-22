@@ -30,7 +30,12 @@ const GREP_EXCLUDES = Object.freeze([
     ':!**/.refactor-trajectory/**', ':!**/baselines/**',
     ':!**/Cargo.lock', ':!**/package-lock.json', ':!**/pnpm-lock.yaml',
 ]);
-const MANIFEST_BASENAMES = new Set(['package.json', 'suite-manifest.json', 'test-parallel.js']);
+const MANIFEST_BASENAMES = new Set([
+    'package.json',
+    'suite-manifest.json',
+    'test-parallel.js',
+    'suite-registry.ts',
+]);
 const IMPORT_SPEC_RE = /(?:import\s+(?:type\s+)?[\s\S]*?\s+from|export\s+[\s\S]*?\s+from|require\s*\(|import\s*\()\s*['"]([^'"]+)['"]/g;
 const EXEC_REF_RE = /(?:spawnSync|spawn|execFileSync|execFile|fork|path\.join|path\.resolve)\s*\(/;
 
@@ -56,6 +61,36 @@ function isManifestOrAutomationPath(callerPath) {
     return ext === '.json' && (callerPath.startsWith('scripts/') || callerPath.startsWith('.github/'));
 }
 
+const SCRIPT_EMITTED_DIRS = Object.freeze(['scripts/dist/', 'dist/cli/']);
+
+/**
+ * Checks each basename occurrence, excluding only complete paths to the compiled script.
+ * Quoted paths concatenated with other tokens remain ambiguous.
+ *
+ * @param {string} lineText - Raw matched line text.
+ * @param {string} deletedPath - Repo-relative POSIX path of the deleted TS/JS file.
+ * @param {string} base - Basename of the deleted file.
+ * @returns {boolean} True when any occurrence can still reference the deleted file.
+ */
+function hasLiveScriptBasename(lineText, deletedPath, base) {
+    const first = lineText.indexOf(base);
+    if (first < 0) return false;
+    if (!base.endsWith('.js') || deletedPath !== `auto-refactor/scripts/${base}`) return true;
+
+    const projectDir = 'auto-refactor/';
+    for (let start = first; start >= 0; start = lineText.indexOf(base, start + base.length)) {
+        const prefix = lineText.slice(0, start);
+        const emittedDir = SCRIPT_EMITTED_DIRS.find((dir) => prefix.endsWith(dir));
+        if (!emittedDir) return true;
+        const before = prefix.slice(0, -emittedDir.length);
+        const left = before.endsWith(projectDir) ? before.slice(0, -projectDir.length) : before;
+        const right = lineText.slice(start + base.length);
+        if (!/(?:^|[ \t\r\n]|(?:^|[ \t\r\n:=,(\[])['"])$/.test(left)) return true;
+        if (!/^['"]?(?:$|[ \t\r\n,);\]}])/.test(right)) return true;
+    }
+    return false;
+}
+
 /**
  * Checks whether a single non-comment line holds a live import or invocation of a TS/JS file.
  *
@@ -66,8 +101,6 @@ function isManifestOrAutomationPath(callerPath) {
  */
 function lineReferencesJsTsFile(callerPath, lineText, deletedPath) {
     if (isCommentLine(lineText)) return false;
-    const base = path.posix.basename(deletedPath);
-    if (isManifestOrAutomationPath(callerPath) && lineText.includes(base)) return true;
     const targetNoExt = stripJsTsExt(deletedPath);
     const targetDir = path.posix.basename(targetNoExt) === 'index' ? path.posix.dirname(deletedPath) : null;
     const callerDir = path.posix.dirname(callerPath);
@@ -80,7 +113,8 @@ function lineReferencesJsTsFile(callerPath, lineText, deletedPath) {
         const resolved = stripJsTsExt(path.posix.normalize(path.posix.join(callerDir, spec)));
         if (resolved === targetNoExt || (targetDir && resolved === targetDir)) return true;
     }
-    return EXEC_REF_RE.test(lineText) && lineText.includes(base);
+    return (isManifestOrAutomationPath(callerPath) || EXEC_REF_RE.test(lineText))
+        && hasLiveScriptBasename(lineText, deletedPath, path.posix.basename(deletedPath));
 }
 
 /**

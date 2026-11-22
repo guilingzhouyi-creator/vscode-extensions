@@ -207,7 +207,7 @@
         "\\b(all\\s*(?:tests?\\s*)?green|100%\\s*pass(ed)?)\\b"
       ],
       "reason": "提交说明是长期技术档案，[Verification] 区块严禁使用'退出码0'、'双端返回0'、'XX项检查通过'等程序化流水账替代具体输入输出与断言细节。",
-      "guidance": "请陈述具体的验证边界用例、输入参数与功能断言，例如：'运行 node scripts/test-parallel.js，断言 4 个 Rust 嵌入式测试用例与 9 个量化维度路由断言成立'。",
+      "guidance": "请陈述具体的验证边界用例、输入参数与功能断言，例如：'运行 node scripts/dist/test-parallel.js 并断言 4 个 Rust 嵌入式测试用例与 9 个量化维度路由断言成立'。",
       "summary": "A step-by-step narration of the authoring session records how the work was produced rather than what the repository now contains, so the message must describe the resulting state."
     },
     {

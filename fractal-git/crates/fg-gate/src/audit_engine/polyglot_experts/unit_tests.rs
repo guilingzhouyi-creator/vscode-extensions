@@ -11,6 +11,7 @@ mod tests {
 
     use super::super::*;
 
+    #[cfg(feature = "ast-gate")]
     #[test]
     fn rust_syn_detects_unwrap_panic_and_missing_safety() {
         let unsafe_kw = concat!("un", "safe");
@@ -48,6 +49,7 @@ mod tests {
         assert!(py.findings.iter().any(|f| f.rule_id == "PYM-OPEN-001"));
     }
 
+    #[cfg(feature = "ast-gate")]
     #[test]
     fn rust_syn_exempts_top_level_tests_dir_from_unwrap_panic_and_doc_noise() {
         let unwrap_call = concat!("un", "wrap()");
@@ -66,5 +68,17 @@ mod tests {
             .any(|f| f.rule_id == "RSM-UNWRAP-001"));
         assert!(!report.findings.iter().any(|f| f.rule_id == "RSM-PNC-001"));
         assert!(!report.findings.iter().any(|f| f.rule_id == "CMT-DOC-001"));
+    }
+
+    #[cfg(not(feature = "ast-gate"))]
+    #[test]
+    fn slim_build_fails_closed_on_rust_ast_audit() {
+        let slice = SnapshotFileSlice {
+            rel_path: "crates/fg-demo/src/lib.rs",
+            content: b"pub fn ok() -> i32 { 1 }\n",
+        };
+        let err = analyze_polyglot_slice(&slice, SourceLanguage::Rust)
+            .expect_err("must fail closed without ast-gate");
+        assert!(err.to_string().contains("ast-gate"));
     }
 }

@@ -22,8 +22,10 @@ authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../LICENSE"
 
 [features]
-default = ["bench"]
+default = ["bench", "ast-gate", "mimalloc"]
 bench = []
+ast-gate = ["fg-gate/ast-gate"]
+mimalloc = ["dep:mimalloc"]
 
 [lib]
 # The library is consumed only by this package's own binary and its test targets, all of which link
@@ -43,7 +45,8 @@ fg-native = { path = "crates/fg-native" }
 fg-storage = { path = "crates/fg-storage" }
 fg-topology = { path = "crates/fg-topology" }
 fg-transport = { path = "crates/fg-transport" }
-fg-gate = { path = "crates/fg-gate" }
+fg-gate = { path = "crates/fg-gate", default-features = false }
+mimalloc = { version = "0.1", default-features = false, optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
@@ -54,6 +57,27 @@ parking_lot = "0.12"
 
 [dev-dependencies]
 tempfile = "3.8"
+
+# Hot crypto/compression/bitmap/AST dependencies are compiled at opt-level = 2 even in dev
+# so `cargo test` runs significantly faster while keeping local crate edits at opt-level = 0.
+[profile.dev.package.zlib-rs]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.sha1]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.roaring]
+opt-level = 2
+[profile.dev.package.imara-diff]
+opt-level = 2
+[profile.dev.package.oxc_parser]
+opt-level = 2
+[profile.dev.package.oxc_ast]
+opt-level = 2
+[profile.dev.package.oxc_allocator]
+opt-level = 2
 
 # ------------------------------------------------------------------------------
 # Build profiles.

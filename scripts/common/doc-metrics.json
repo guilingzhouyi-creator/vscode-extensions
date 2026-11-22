@@ -189,7 +189,7 @@
     {
       "id": "test-suite-count",
       "title": "auto-refactor 全量测试套件数",
-      "source": "auto-refactor/scripts/test-parallel.js#PARALLEL_SUITES + DAEMON_SUITES + SELF_AUDIT_SUITES + vitest",
+      "source": "auto-refactor/scripts/common/suite-registry.ts#PARALLEL_SUITES + DAEMON_SUITES + SELF_AUDIT_SUITES + vitest",
       "template": "**{value} 套测试套件**",
       "inline": "**{value} 套**"
     },

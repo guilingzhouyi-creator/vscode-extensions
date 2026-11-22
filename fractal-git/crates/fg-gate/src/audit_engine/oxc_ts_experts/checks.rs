@@ -7,14 +7,13 @@
 //! Responsibilities: Keep AST traversal handlers shallow while enforcing all TS/JS static rules.
 //! Exit Semantics & Design Rationale: Separates rule predicates cleanly from AST walker boilerplate.
 
-use fg_core::error::FractalResult;
 use oxc_ast::ast::{
     BinaryExpression, BinaryOperator, CallExpression, Declaration, ExportDeclaration, Expression,
     Statement,
 };
 
 use super::visitor::OxcTsVisitor;
-use crate::audit_engine::rule_registry::{build_registered_finding, AuditFinding, AuditSeverity};
+use crate::audit_engine::rule_registry::AuditSeverity;
 
 pub(crate) fn classify_import_specifier(visitor: &mut OxcTsVisitor<'_>, specifier: &str) {
     if specifier.starts_with('.') {
@@ -210,42 +209,4 @@ pub(crate) fn check_tautology_binary(visitor: &mut OxcTsVisitor<'_>, expr: &Bina
             );
         }
     }
-}
-
-/// Checks single-file tautological assertions cleanly even outside binary comparisons.
-///
-/// # Errors
-///
-/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails.
-pub fn scan_ts_tautological_calls(
-    rel_path: &str,
-    source: &str,
-    findings: &mut Vec<AuditFinding>,
-) -> FractalResult<()> {
-    for (line_num, raw_line) in (1usize..).zip(source.split('\n')) {
-        let trimmed = raw_line.trim();
-        if trimmed.contains("expect(true).toBe(true)")
-            || trimmed.contains("expect(1).toBe(1)")
-            || trimmed.contains("assert(true)")
-        {
-            push_tautology_finding(rel_path, line_num, findings)?;
-        }
-    }
-    Ok(())
-}
-
-fn push_tautology_finding(
-    rel_path: &str,
-    line_num: usize,
-    findings: &mut Vec<AuditFinding>,
-) -> FractalResult<()> {
-    findings.push(build_registered_finding(
-        "GOV-GAM-001",
-        "governance",
-        AuditSeverity::Warning,
-        rel_path,
-        line_num,
-        String::from("Tautological assertion padding detected"),
-    )?);
-    Ok(())
 }

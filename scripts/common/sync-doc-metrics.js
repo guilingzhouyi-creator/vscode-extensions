@@ -284,7 +284,7 @@ function countRunnerSuites(source, marker) {
  *   claim that no single lane count can justify.
  */
 function countTestSuiteLanes() {
-  const runner = path.join(REPO_ROOT, 'auto-refactor/scripts/test-parallel.js');
+  const runner = path.join(REPO_ROOT, 'auto-refactor/scripts/common/suite-registry.ts');
   const unreadable = { parallel: -1, daemon: -1, selfAudit: -1, vitest: 1, laneSum: -1, serialSum: -1, total: -1 };
   if (!fs.existsSync(runner)) return unreadable;
   const source = fs.readFileSync(runner, 'utf8');

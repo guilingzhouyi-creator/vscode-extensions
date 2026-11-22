@@ -243,7 +243,7 @@ fn is_prefixed_test_script_or_module(path: &str) -> bool {
         || (first == "auto-refactor"
             && second == "scripts"
             && third.starts_with("validate-")
-            && third.ends_with(".js")
+            && (third.ends_with(".js") || third.ends_with(".ts"))
             && third.len() > 12)
 }
 
@@ -447,6 +447,7 @@ mod tests {
         assert!(is_test_file_path("fractal-git/tests/rust/test_gate.rs"));
         assert!(is_test_file_path("scripts/common/test-gate-guards.js"));
         assert!(is_test_file_path("auto-refactor/scripts/validate-diff.js"));
+        assert!(is_test_file_path("auto-refactor/scripts/validate-diff.ts"));
         assert!(!is_test_file_path("src/core/scoring/governor.ts"));
 
         let new_test = SingleFile5dBounds::new(true, 360, 0, 340.0, 0.0, 0.85, 0.75);

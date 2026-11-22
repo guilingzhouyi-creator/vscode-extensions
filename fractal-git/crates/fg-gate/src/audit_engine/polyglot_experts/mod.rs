@@ -8,14 +8,19 @@
 //! Exit Semantics & Design Rationale: Zero filesystem mutation and zero child processes.
 
 mod python_expert;
+#[cfg(feature = "ast-gate")]
 mod rust_expert;
+#[cfg(feature = "ast-gate")]
 mod rust_visit_impl;
+#[cfg(feature = "ast-gate")]
 mod rust_visitor;
 mod shell_gdscript_experts;
 
 #[cfg(test)]
 mod unit_tests;
 
+#[cfg(not(feature = "ast-gate"))]
+use fg_core::error::FractalError;
 use fg_core::error::FractalResult;
 
 use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice, SourceLanguage};
@@ -41,14 +46,15 @@ pub struct PolyglotAstAnalysis {
 ///
 /// # Errors
 ///
-/// Propagates [`fg_core::error::FractalError::Gate`] if a rule ID fails registry validation.
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if a rule ID fails registry
+/// validation or if Rust AST evaluation is requested without the `ast-gate` feature.
 pub fn analyze_polyglot_slice(
     slice: &SnapshotFileSlice<'_>,
     language: SourceLanguage,
 ) -> FractalResult<PolyglotAstAnalysis> {
     let source = std::str::from_utf8(slice.content).unwrap_or("");
     match language {
-        SourceLanguage::Rust => rust_expert::analyze_rust_syn_ast(slice.rel_path, source),
+        SourceLanguage::Rust => analyze_rust_slice(slice.rel_path, source),
         SourceLanguage::Python => python_expert::analyze_python_slice(slice.rel_path, source),
         SourceLanguage::Shell => {
             shell_gdscript_experts::analyze_shell_slice(slice.rel_path, source)
@@ -58,6 +64,18 @@ pub fn analyze_polyglot_slice(
         }
         _ => Ok(empty_polyglot_analysis()),
     }
+}
+
+#[cfg(feature = "ast-gate")]
+fn analyze_rust_slice(rel_path: &str, source: &str) -> FractalResult<PolyglotAstAnalysis> {
+    rust_expert::analyze_rust_syn_ast(rel_path, source)
+}
+
+#[cfg(not(feature = "ast-gate"))]
+fn analyze_rust_slice(rel_path: &str, _source: &str) -> FractalResult<PolyglotAstAnalysis> {
+    Err(FractalError::PolicyViolation(format!(
+        "Rust AST audit for '{rel_path}' requires the 'ast-gate' Cargo feature"
+    )))
 }
 
 pub(super) fn empty_polyglot_analysis() -> PolyglotAstAnalysis {

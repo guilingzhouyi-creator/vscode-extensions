@@ -428,9 +428,9 @@ if [[ "$RUN_AR" -eq 1 ]]; then
     AR_FAIL=0
     run_gate_step "ENGINE-RUST-08" "$ROOT_DIR" bash auto-refactor/scripts/sh/gate-rust.sh || AR_FAIL=1
     run_gate_step "ENGINE-BUILD-09" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run build || AR_FAIL=1
-    run_gate_step "ENGINE-FACADE-10" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/validate-facade-governance.js || AR_FAIL=1
+    run_gate_step "ENGINE-FACADE-10" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run validate-facade-governance || AR_FAIL=1
     run_gate_step "ENGINE-SELF-11" "$ROOT_DIR/auto-refactor" "$NODE_BIN" dist/index.js self-gate self || AR_FAIL=1
-    run_gate_step "ENGINE-TESTS-12" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/test-parallel.js || AR_FAIL=1
+    run_gate_step "ENGINE-TESTS-12" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/dist/test-parallel.js || AR_FAIL=1
     if [[ "$AR_FAIL" -ne 0 ]]; then
         FAILED=1
     fi
@@ -444,7 +444,7 @@ fi
 
 # --- auto-refactor 多维自审与质量基线 ---
 if [[ "$RUN_AR" -eq 1 ]]; then
-    if ! run_gate_step "ENGINE-BASELINE-13" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/validate-self-multidimensional-audit.js; then
+    if ! run_gate_step "ENGINE-BASELINE-13" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/dist/validate-self-multidimensional-audit.js; then
         FAILED=1
     else
         log_gate "  ✔ auto-refactor 质量基线与自审达标"
@@ -594,7 +594,7 @@ if [[ "$RUN_AR" -eq 1 ]]; then
     run_gate_step "ENGINE-FORMAT-42" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run format:check || FAILED=1
     run_gate_step "ENGINE-LINT-43" "$ROOT_DIR/auto-refactor" "$NPM_BIN" run lint || FAILED=1
     run_gate_step "ENGINE-COMMENTS-44" "$ROOT_DIR/auto-refactor" "$NODE_BIN" dist/index.js self-gate comments || FAILED=1
-    run_gate_step "ENGINE-REDUNDANCY-45" "$ROOT_DIR/auto-refactor" "$NODE_BIN" scripts/validate-redundancy-governance.js || FAILED=1
+    run_gate_step "ENGINE-REDUNDANCY-45" "$ROOT_DIR/auto-refactor" "$NODE_BIN" dist/cli/self-gate-redundancy.js || FAILED=1
 else
     write_step_verdict "ENGINE-FORMAT-42" SKIP "auto-refactor 未受影响"
     write_step_verdict "ENGINE-LINT-43" SKIP "auto-refactor 未受影响"

@@ -6,22 +6,32 @@
 //! Responsibilities: Parse TS/JS files in zero-copy arenas and return metrics and SSOT findings.
 //! Exit Semantics & Design Rationale: Zero filesystem writes or external Node.js subprocess calls.
 
+#[cfg(feature = "ast-gate")]
 mod checks;
 mod cycles;
-#[cfg(test)]
+#[cfg(all(test, feature = "ast-gate"))]
 mod unit_tests;
+#[cfg(feature = "ast-gate")]
 mod visitor;
 
-pub use checks::scan_ts_tautological_calls;
-pub use cycles::{analyze_ts_dependency_cycles, group_ts_imports};
+pub use cycles::{analyze_ts_dependency_cycles, group_ts_imports, scan_ts_tautological_calls};
 
+#[cfg(not(feature = "ast-gate"))]
+use fg_core::error::FractalError;
 use fg_core::error::FractalResult;
+#[cfg(feature = "ast-gate")]
 use oxc_allocator::Allocator;
+#[cfg(feature = "ast-gate")]
 use oxc_ast_visit::Visit;
+#[cfg(feature = "ast-gate")]
 use oxc_parser::Parser;
+#[cfg(feature = "ast-gate")]
 use oxc_span::SourceType;
 
-use crate::audit_engine::rule_registry::{is_test_code_path, AuditFinding, SnapshotFileSlice};
+#[cfg(feature = "ast-gate")]
+use crate::audit_engine::rule_registry::is_test_code_path;
+use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice};
+#[cfg(feature = "ast-gate")]
 use visitor::OxcTsVisitor;
 
 /// Structural metrics and findings extracted by Oxc AST analysis of one TS/JS snapshot slice.
@@ -47,7 +57,9 @@ pub struct TsAstAnalysis {
 ///
 /// # Errors
 ///
-/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails.
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails or if
+/// the crate was compiled without the `ast-gate` feature.
+#[cfg(feature = "ast-gate")]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
     let source = std::str::from_utf8(slice.content).unwrap_or("");
     let source_type = SourceType::from_path(slice.rel_path).unwrap_or_else(|_| SourceType::ts());
@@ -93,6 +105,21 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
     })
 }
 
+/// Fail-closed stub when `fg-gate` is compiled without the `ast-gate` feature.
+///
+/// # Errors
+///
+/// Always returns [`fg_core::error::FractalError::PolicyViolation`] so AST evaluation never
+/// silently reports zero defects in slim builds.
+#[cfg(not(feature = "ast-gate"))]
+pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
+    Err(FractalError::PolicyViolation(format!(
+        "TypeScript AST audit for '{}' requires the 'ast-gate' Cargo feature",
+        slice.rel_path
+    )))
+}
+
+#[cfg(feature = "ast-gate")]
 fn collect_line_starts(bytes: &[u8], starts: &mut Vec<usize>) {
     let mut idx = 0;
     while idx < bytes.len() {
@@ -100,5 +127,20 @@ fn collect_line_starts(bytes: &[u8], starts: &mut Vec<usize>) {
             starts.push(idx + 1);
         }
         idx += 1;
+    }
+}
+
+#[cfg(all(test, not(feature = "ast-gate")))]
+mod slim_tests {
+    use super::*;
+
+    #[test]
+    fn slim_build_fails_closed_on_typescript_ast_audit() {
+        let slice = SnapshotFileSlice {
+            rel_path: "src/demo.ts",
+            content: b"export const x = 1;\n",
+        };
+        let err = analyze_typescript_ast(&slice).expect_err("must fail closed without ast-gate");
+        assert!(err.to_string().contains("ast-gate"));
     }
 }

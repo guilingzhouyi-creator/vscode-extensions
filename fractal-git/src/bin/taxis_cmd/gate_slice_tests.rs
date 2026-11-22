@@ -229,6 +229,115 @@ fn dual_ledger_reader_reads_work_root_taxis_ledger_and_bounded_tail() {
 }
 
 #[test]
+fn retirement_reference_detectors_distinguish_compiled_script_paths() {
+    let deleted = "auto-refactor/scripts/sample-runner.js";
+    let cases = [
+        (
+            "auto-refactor/package.json",
+            r#""test": "node scripts/dist/sample-runner.js""#,
+            false,
+        ),
+        (
+            "auto-refactor/package.json",
+            r#""self:audit": "node dist/cli/sample-runner.js""#,
+            false,
+        ),
+        (
+            "auto-refactor/package.json",
+            r#""test": "node scripts/sample-runner.js""#,
+            true,
+        ),
+        (
+            "auto-refactor/package.json",
+            r#""test": "node scripts/dist/sample-runner.js && node scripts/sample-runner.js""#,
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            "node scripts/dist/sample-runner.js || exit 1",
+            false,
+        ),
+        (
+            "scripts/ps1/pre-push-gate.ps1",
+            r#"node "auto-refactor/scripts/dist/sample-runner.js""#,
+            false,
+        ),
+        (
+            "scripts/ps1/pre-push-gate.ps1",
+            r#"node "auto-refactor/dist/cli/sample-runner.js""#,
+            false,
+        ),
+        (
+            "auto-refactor/scripts/common/suite-registry.ts",
+            r#"script: "scripts/dist/sample-runner.js""#,
+            false,
+        ),
+        (
+            "auto-refactor/scripts/common/suite-registry.ts",
+            r#"script: "scripts/sample-runner.js""#,
+            true,
+        ),
+        (
+            "scripts/common/probe.js",
+            r#"spawn("node", ["scripts/dist/sample-runner.js"])"#,
+            false,
+        ),
+        (
+            "scripts/common/probe.js",
+            r#"spawn("node", ["sample-runner.js"])"#,
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            "node $root/scripts/dist/sample-runner.js",
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            "node $root/dist/cli/sample-runner.js",
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            r#"node "$root""scripts/dist/sample-runner.js""#,
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            "node scripts/dist/../sample-runner.js",
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            "node dist/cli/../sample-runner.js",
+            true,
+        ),
+        (
+            "scripts/sh/pre-push-gate.sh",
+            "node scripts/dist/sample-runner.js.bak",
+            true,
+        ),
+    ];
+    for (caller, line, expected) in cases {
+        assert_eq!(
+            line_references_js_ts_file(caller, line, deleted),
+            expected,
+            "{caller}: {line}"
+        );
+    }
+    assert!(line_references_js_ts_file(
+        "auto-refactor/package.json",
+        r#""test": "node scripts/dist/sample-runner.js""#,
+        "auto-refactor/scripts/dist/sample-runner.js",
+    ));
+    assert!(line_references_js_ts_file(
+        "auto-refactor/package.json",
+        r#""self:audit": "node dist/cli/sample-runner.js""#,
+        "auto-refactor/dist/cli/sample-runner.js",
+    ));
+}
+
+#[test]
 fn retirement_reference_detectors_distinguish_live_and_dead_modules() {
     assert!(line_references_rust_file(
         "crates/fg-gate/src/lib.rs",

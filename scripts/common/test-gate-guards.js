@@ -811,7 +811,7 @@ check(
     if (!fs.existsSync(vitestEntry)) return true;
     const probe = spawnSync(
       process.execPath,
-      [vitestEntry, 'related', 'scripts/run-self-audit.js', '--run', '--passWithNoTests=false'],
+      [vitestEntry, 'related', 'scripts/test-parallel.ts', '--run', '--passWithNoTests=false'],
       { cwd: path.join(REPO_ROOT_DIR, 'auto-refactor'), encoding: 'utf8' },
     );
     return probe.status !== 0;
@@ -821,11 +821,12 @@ check(
 check(
   'rule dictionary closure guard detects unregistered orphan rule ids',
   (() => {
-    const closureScript = path.join(REPO_ROOT_DIR, 'auto-refactor/scripts/validate-rule-dictionary-closure.js');
-    if (!fs.existsSync(closureScript)) return false;
+    const closureSource = path.join(REPO_ROOT_DIR, 'auto-refactor/scripts/validate-rule-dictionary-closure.ts');
+    const closureScript = path.join(REPO_ROOT_DIR, 'auto-refactor/scripts/dist/validate-rule-dictionary-closure.js');
+    if (!fs.existsSync(closureSource)) return false;
     const registryDist = path.join(REPO_ROOT_DIR, 'auto-refactor/dist/core/rules/registry.js');
-    if (!fs.existsSync(registryDist)) {
-      return fs.readFileSync(closureScript, 'utf8').includes('orphan detection rejects an unregistered key');
+    if (!fs.existsSync(closureScript) || !fs.existsSync(registryDist)) {
+      return fs.readFileSync(closureSource, 'utf8').includes('orphan detection rejects an unregistered key');
     }
     const { spawnSync } = require('child_process');
     const run = spawnSync(process.execPath, [closureScript], {
