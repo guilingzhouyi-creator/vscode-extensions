@@ -127,23 +127,8 @@ fn removed_git_shell_inspect_commands_fail_closed() {
     assert_ne!(attr_code, 0, "check-attr must be removed");
     let (strip_code, _, _) = run_in(dir.path(), &["stripspace"]);
     assert_ne!(strip_code, 0, "stripspace must be removed");
-}
-
-#[test]
-fn var_lists_configuration_and_reports_absence_through_status() {
-    let dir = test_temp_dir("var-");
-    seeded_repo(dir.path());
-
-    let (list_code, list_out, _) = run_in(dir.path(), &["var", "-l"]);
-    assert_eq!(list_code, 0);
-    assert!(
-        !list_out.trim().is_empty(),
-        "a repository always has some configuration, got nothing"
-    );
-
-    let (miss_code, miss_out, _) = run_in(dir.path(), &["var", "no.such.key"]);
-    assert_eq!(miss_code, 1, "an unset variable must exit 1");
-    assert!(miss_out.trim().is_empty());
+    let (var_code, _, _) = run_in(dir.path(), &["var", "-l"]);
+    assert_ne!(var_code, 0, "var must be removed");
 }
 
 #[test]

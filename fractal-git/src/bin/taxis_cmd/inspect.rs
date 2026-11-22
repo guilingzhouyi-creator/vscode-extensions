@@ -28,7 +28,7 @@ use super::commit_walk::parse_commit_record;
 use super::common::{fail_fatal, fail_usage, print_json, CliContext};
 use super::repo_view::RepoView;
 
-pub use super::inspect_grep::{handle_grep, EXIT_NO_MATCH};
+pub use super::inspect_grep::handle_grep;
 
 /// Prints usage for `taxis count-objects`.
 pub fn print_count_objects_help() {
@@ -307,74 +307,5 @@ pub fn handle_count_objects(ctx: &CliContext) {
         println!("size-garbage: 0");
     } else {
         println!("{loose_count} objects, {} kilobytes", loose_bytes / 1024);
-    }
-}
-
-/// Prints usage for `taxis var`.
-pub fn print_var_help() {
-    println!(
-        "Usage: taxis var [-l] <name>\n\n\
-         Report a configuration value.\n\n\
-         Options:\n\
-           -l, --list          List every configured variable and its value"
-    );
-}
-
-/// Dispatches `taxis var`.
-pub fn handle_var(ctx: &CliContext) {
-    let mut list_all = false;
-    let mut name: Option<String> = None;
-    for argument in &ctx.args {
-        match argument.as_str() {
-            "-h" | "--help" => {
-                print_var_help();
-                return;
-            }
-            "-l" | "--list" => list_all = true,
-            other if other.starts_with('-') && other.len() > 1 => {
-                fail_usage(format!("var: unknown option '{other}'"));
-            }
-            other if name.is_none() => name = Some(other.to_string()),
-            other => fail_usage(format!("var: unexpected argument '{other}'")),
-        }
-    }
-
-    let config_path = ctx.git_dir.join("config");
-    let entries = match fg_index::config::read_config(&config_path) {
-        Ok(loaded) => loaded,
-        Err(config_err) => fail_fatal(format!("read config: {config_err}")),
-    };
-
-    if list_all || name.is_none() {
-        for entry in &entries {
-            let key = entry.key().to_dotted();
-            emit_var_key_value(&key, entry.value().unwrap_or(""), ctx.json_mode);
-        }
-        return;
-    }
-
-    let wanted = name.unwrap_or_default();
-    match entries
-        .iter()
-        .find(|entry| entry.key().to_dotted() == wanted)
-    {
-        Some(entry) => emit_single_var_value(&wanted, entry.value().unwrap_or(""), ctx.json_mode),
-        None => std::process::exit(EXIT_NO_MATCH),
-    }
-}
-
-fn emit_var_key_value(key: &str, value: &str, json_mode: bool) {
-    if json_mode {
-        print_json(&serde_json::json!({ "key": key, "value": value }));
-    } else {
-        println!("{key}={value}");
-    }
-}
-
-fn emit_single_var_value(key: &str, value: &str, json_mode: bool) {
-    if json_mode {
-        print_json(&serde_json::json!({ "key": key, "value": value }));
-    } else {
-        println!("{value}");
     }
 }

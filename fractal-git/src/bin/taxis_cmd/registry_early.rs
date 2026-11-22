@@ -62,5 +62,4 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["count-objects"],
         inspect::handle_count_objects,
     ),
-    cmd("var", &["var"], inspect::handle_var),
 ];
