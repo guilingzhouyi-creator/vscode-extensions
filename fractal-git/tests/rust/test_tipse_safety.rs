@@ -668,7 +668,7 @@ fn test_unarchive_to_odb_blocked_on_trunk_for_agent() {
     let dir = test_temp_dir("tipse_to_odb_guard_");
     let repo_dir = dir.path().join("repo");
     fs::create_dir_all(&repo_dir).expect("create repo dir");
-    run_taxis_ok(&repo_dir, &["init", "--git-compat"]);
+    run_taxis_ok(&repo_dir, &["init"]);
 
     let zip_path = dir.path().join("source.zip");
     write_zip(&zip_path, &[("code.rs", b"fn main() {}\n")]);
@@ -703,7 +703,7 @@ fn test_unarchive_to_odb_succeeds_on_feature_branch() {
     let dir = test_temp_dir("tipse_to_odb_feature_");
     let repo_dir = dir.path().join("repo");
     fs::create_dir_all(&repo_dir).expect("create repo dir");
-    run_taxis_ok(&repo_dir, &["init", "--git-compat"]);
+    run_taxis_ok(&repo_dir, &["init"]);
 
     let zip_path = dir.path().join("source.zip");
     write_zip(

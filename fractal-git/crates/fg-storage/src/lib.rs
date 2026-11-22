@@ -1,21 +1,18 @@
 //! Module: fg-storage — Storage Engines Facade
 //! File Path: crates/fg-storage/src/lib.rs
 //! Architecture Role: Concrete storage backends: the Git loose object store, the Git pack/idx/midx
-//!   reader, the Taxis-native immutable CAS block store, the crash-safe WAL journal, and the
-//!   LayerVFS materializer bridge.
+//!   reader and writer, Git bundle/commit-graph codecs, and the crash-safe TAXW WAL journal.
 //! Dependencies & Triggers: Upstream of Taxis CLI and storage benchmark suites.
-//! Responsibilities: Central facade for object storage and the compatibility object router.
+//! Responsibilities: Central facade for Git-protocol object storage and crash-safe journaling.
 //! Exit Semantics & Design Rationale:
-//!   - Both delta codecs are exported under distinct names. `DeltaOp` speaks Taxis' block format and
-//!     `GitDeltaOp` speaks Git's pack format; they are not interchangeable, and a caller that reached
-//!     for the wrong one would corrupt objects without any error.
+//!   - All object persistence speaks canonical Git object/pack/delta wire formats directly,
+//!     eliminating parallel proprietary block stores or bidirectional repository projection layers.
 
 #[cfg(feature = "archive")]
 pub mod archive;
 pub mod backends;
 pub mod bundle;
 pub mod cas_backend;
-pub mod cas_bridge;
 pub mod commit_graph;
 pub mod commit_materializer;
 pub mod delta_codec;
@@ -41,7 +38,6 @@ pub use backends::{
 };
 pub use bundle::{BundleEngine, BundleHeader, BundleReport, BUNDLE_V2_MAGIC};
 pub use cas_backend::CasBackend;
-pub use cas_bridge::{CasFileDescriptor, CasToGitMaterializer, MaterializeRequest};
 pub use commit_graph::{CommitGraphEntry, CommitGraphReader, CommitGraphWriter};
 pub use commit_materializer::{
     materialize_commit, persist_commit_object, persist_index_tree, serialize_commit_payload,
@@ -62,7 +58,7 @@ pub use in_place::{
 };
 pub use in_place::{BundleConsumeReport, InPlaceBundleConsumer, TailTruncator};
 pub use loose::{write_loose_object, LooseOdb};
-pub use projection::{export_native_to_git, import_git_to_native, ExportReport, ImportReport};
+pub use projection::{import_git_to_native, ImportReport};
 pub use reflink::{clone_file_cow, detach_for_write, is_readonly, set_readonly, ReflinkKind};
 pub use repack::{scan_loose_objects, RepackEngine, RepackOptions, RepackReport};
 #[cfg(any(test, feature = "bench"))]

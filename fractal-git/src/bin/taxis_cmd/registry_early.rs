@@ -28,7 +28,6 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("uninstall", &[], uninstall::handle_uninstall),
     cmd("doctor", &[], doctor::handle_doctor),
     cmd("relocate", &[], relocate::handle_relocate),
-    cmd("git-export", &["export"], projection::handle_git_export),
     cmd("git-import", &["import"], projection::handle_git_import),
     cmd("status", &["st"], status::handle_status),
     cmd("add", &[], stage::handle_add),

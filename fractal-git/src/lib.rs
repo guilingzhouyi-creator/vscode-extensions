@@ -28,18 +28,12 @@ pub use fg_algorithms as algorithms;
 pub use fg_core as core;
 pub use fg_gate as gate;
 pub use fg_index as index;
+pub use fg_native as native;
 pub use fg_object as object;
 pub use fg_pools as pools;
 pub use fg_storage as storage;
 pub use fg_topology as fractal;
 pub use fg_transport as server;
-
-// Backwards-compatible modular namespaces
-pub mod cas {
-    pub use fg_algorithms::cdc::*;
-    pub use fg_storage::cas_backend::*;
-    pub use fg_storage::cas_bridge::*;
-}
 
 pub mod error {
     pub use fg_core::error::*;
@@ -115,8 +109,6 @@ pub use fg_storage::backends::{
     IdxWriter, MultiPackIndex, OdbRouter, PackFile, PackIndex, PackLocation, PackWriter,
     PackedObject,
 };
-pub use fg_storage::cas_backend::CasBackend;
-pub use fg_storage::cas_bridge::{CasFileDescriptor, CasToGitMaterializer, MaterializeRequest};
 pub use fg_storage::commit_graph::{CommitGraphEntry, CommitGraphReader, CommitGraphWriter};
 pub use fg_storage::commit_materializer::{
     materialize_commit, persist_commit_object, persist_index_tree, read_full_tree_entries,

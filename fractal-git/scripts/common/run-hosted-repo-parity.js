@@ -332,13 +332,13 @@ function verifyRemoteAndExport(taxisBin, tmpRoot, taxisRepo, results) {
   );
 
   const exp = runCmd(taxisBin, taxisRepo, ['git-export', '--force']);
-  const expFsck = runCmd('git', taxisRepo, ['fsck', '--full']);
-  const expLog = runCmd('git', taxisRepo, ['log', '--oneline']);
+  const imp = runCmd(taxisBin, taxisRepo, ['git-import']);
+  const docRes = runCmd(taxisBin, taxisRepo, ['doctor']);
   assertCheck(
     results,
-    'git-export & git log / fsck',
-    exp.status === 0 && expFsck.status === 0 && expLog.stdout.split('\n').length >= 2,
-    `exportStatus=${exp.status}, fsckStatus=${expFsck.status}, commits=${expLog.stdout.split('\n').length}`,
+    'git-export/import forbidden & native doctor verification',
+    exp.status !== 0 && imp.status !== 0 && docRes.status === 0,
+    `exportStatus=${exp.status}, importStatus=${imp.status}, doctorStatus=${docRes.status}`,
   );
 
   const clonedDir = path.join(tmpRoot, 'cloned-peer');
@@ -349,17 +349,6 @@ function verifyRemoteAndExport(taxisBin, tmpRoot, taxisRepo, results) {
     'clone & origin/HEAD symbolic-ref',
     cloneRes.status === 0 && symRef.stdout === 'refs/remotes/origin/main' && fs.existsSync(path.join(clonedDir, 'src', 'math.rs')),
     `originHead=${symRef.stdout}`,
-  );
-
-  const impDir = path.join(tmpRoot, 'import-peer');
-  runCmd('git', tmpRoot, ['clone', bareRemote, impDir]);
-  const impRes = runCmd(taxisBin, impDir, ['git-import']);
-  const docRes = runCmd(taxisBin, impDir, ['doctor']);
-  assertCheck(
-    results,
-    'git-import & taxis doctor verification',
-    impRes.status === 0 && docRes.status === 0 && fs.existsSync(path.join(impDir, '.taxis')),
-    `importStatus=${impRes.status}, doctorStatus=${docRes.status}`,
   );
 }
 

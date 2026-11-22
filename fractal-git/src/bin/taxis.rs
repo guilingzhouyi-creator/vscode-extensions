@@ -84,11 +84,9 @@ fn print_help() {
         r#"Usage: taxis <command> [options]
 
 Native Fractal Commands (with Git Alias Mappings):
-  init               Create a Taxis-native repository (--dev | --release | --git-compat)
-  doctor             Inspect repository layout, guard file & section integrity
+  init               Create a Taxis-native repository (--dev | --release)
+  doctor             Inspect repository layout & section integrity
   relocate           Move a repository between the workspace and the store layout
-  git-export         Export native .taxis repository into standard .git projection
-  git-import         Import standard .git repository into native .taxis format
   status,   st       Display fractal ref topology, staged index & quota status
   branch,   br       List, create, delete, or verify branches (Trunk/Cell/Card/Sub)
   commit,   ci       Create atomic commit with agent metadata

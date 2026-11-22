@@ -794,7 +794,7 @@ fn tag_cli_parity() {
 #[test]
 fn unarchive_dry_run_cli_contract() {
     let repo = scratch_dir("unarchive_contract");
-    run_taxis(&repo, &["init", "--git-compat"]);
+    run_taxis(&repo, &["init"]);
 
     let zip_path = repo.join("test_sample.zip");
     let file = fs::File::create(&zip_path).expect("create zip");

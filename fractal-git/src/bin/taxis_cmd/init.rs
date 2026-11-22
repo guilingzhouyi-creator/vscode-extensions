@@ -29,7 +29,6 @@ use fractal_git::constants::cli::CliTag;
 struct InitRequest {
     workspace_root: PathBuf,
     release: bool,
-    git_compat: bool,
     conflict_mode: ConflictPresentationMode,
     branch_floor: BranchEnforcementTier,
     commit_floor: EnforcementTier,
@@ -41,11 +40,10 @@ struct InitRequest {
 pub fn print_init_help() {
     println!(
         "Usage: taxis init [options]\n\n\
-         Initializes a new Taxis-native or git-compatible repository.\n\n\
+         Initializes a new Taxis-native repository.\n\n\
          Options:\n\
            --dev                       Initialize with dev layout (.taxis in workspace root, default)\n\
            --release                   Initialize with release layout (global CAS store with link)\n\
-           --git-compat                Generate .git compatibility projection\n\
            --strict                    Enable strict 5-tier branch & commit governance vault\n\
            --branch-policy <tier>      Set branch governance tier: strict, advisory, or native\n\
            --commit-policy <tier>      Set commit governance tier: strict, conventional, or native\n\
@@ -129,18 +127,6 @@ pub fn handle_init(ctx: &CliContext) {
         }
     }
 
-    if request.git_compat {
-        let git_dir = request.workspace_root.join(".git");
-        if let Err(export_err) =
-            fg_storage::export_native_to_git(layout.repo_dir(), &git_dir, false)
-        {
-            reject(
-                CliTag::ERROR,
-                format!("failed to generate --git-compat projection: {export_err}"),
-            );
-        }
-    }
-
     report(ctx, &request, &document, &created);
 }
 
@@ -148,7 +134,6 @@ pub fn handle_init(ctx: &CliContext) {
 fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
     let mut release = false;
     let mut dev = false;
-    let mut git_compat = false;
     let mut conflict_mode: Option<ConflictPresentationMode> = None;
     let mut branch_floor: Option<BranchEnforcementTier> = None;
     let mut commit_floor: Option<EnforcementTier> = None;
@@ -162,7 +147,6 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
         match argument {
             "--dev" => dev = true,
             "--release" => release = true,
-            "--git-compat" => git_compat = true,
             "--strict" => {
                 branch_floor = Some(BranchEnforcementTier::Strict);
                 commit_floor = Some(EnforcementTier::Strict);
@@ -231,11 +215,7 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
             .map_err(|cwd_err| format!("resolve the current directory: {cwd_err}"))?,
     };
 
-    let resolved_conflict_mode = conflict_mode.unwrap_or(if git_compat {
-        ConflictPresentationMode::GitCompat
-    } else {
-        ConflictPresentationMode::AgentAlgebraic
-    });
+    let resolved_conflict_mode = conflict_mode.unwrap_or(ConflictPresentationMode::AgentAlgebraic);
 
     let mut effective_branch_floor = branch_floor.unwrap_or(BranchEnforcementTier::Native);
     if let Ok(env_raw) = std::env::var(BRANCH_GOVERNANCE_ENV) {
@@ -249,7 +229,6 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
     Ok(InitRequest {
         workspace_root: resolved_root,
         release,
-        git_compat,
         conflict_mode: resolved_conflict_mode,
         branch_floor: effective_branch_floor,
         commit_floor: commit_floor.unwrap_or(EnforcementTier::Strict),
@@ -314,7 +293,6 @@ fn report(
             "engine": "taxis",
             "operation": "init",
             "layout_mode": layout_class,
-            "git_compat": request.git_compat,
             "conflict_mode": request.conflict_mode.as_str(),
             "branch_policy": request.branch_floor.as_str(),
             "commit_policy": format!("{:?}", request.commit_floor),
@@ -340,12 +318,6 @@ fn report(
         "  Branch policy  : {} (.taxis-policy.txp)",
         request.branch_floor
     );
-    if request.git_compat {
-        println!(
-            "  Git compat     : projected at {}",
-            request.workspace_root.join(".git").display()
-        );
-    }
     if let Some(hidden) = created.hidden {
         println!("  Hidden         : {}", if hidden { "yes" } else { "no" });
     }
