@@ -91,15 +91,15 @@ static func test_cold_02_version_compatible_and_null_protocol_bridge() -> Dictio
 	, null, "snapshot", {"fallback": true})
 	_reset_cold_start_singletons()
 
-	var version_ok: bool = bool(version_reply.get("success", false)) \
+	var version_passed: bool = bool(version_reply.get("success", false)) \
 		and bool(version_reply.get("compatible", false)) \
 		and version_reply.has("version") \
 		and version_reply.has("latest_version")
 	var null_snapshot: Dictionary = null_reply.get("snapshot", {}) as Dictionary
-	var null_bridge_ok: bool = (not bool(null_reply.get("success", true))) \
+	var null_bridge_passed: bool = (not bool(null_reply.get("success", true))) \
 		and (str(null_reply.get("error_code", "")) == "ERR_PROTOCOL_NULL_RESPONSE") \
 		and bool(null_snapshot.get("fallback", false))
-	return TestCase.make_result("TC-COLD-02: RealVersionService 兼容握手字段完备与空响应桥接非静默失败", version_ok and null_bridge_ok, {
+	return TestCase.make_result("TC-COLD-02: RealVersionService 兼容握手字段完备与空响应桥接非静默失败", version_passed and null_bridge_passed, {
 		"version_reply": version_reply,
 		"null_reply": null_reply
 	})
@@ -110,9 +110,9 @@ static func test_cold_03_auth_create_character_error_code_mapping() -> Dictionar
 	_reset_cold_start_singletons()
 	TestFullChainBackendHelper.setup_env()
 	var auth := RealAuthService.new()
-	var missing_acct_reply: Dictionary = {}
+	var local_entry: Dictionary = {}
 	auth.create_character_async("NON_EXISTENT_COLD_ACCT", {"name": "ProbeHero", "slot_id": "slot_1"}, func(reply: Dictionary) -> void:
-		missing_acct_reply.merge(reply, true)
+		local_entry.merge(reply, true)
 	)
 	var empty_name_reply: Dictionary = {}
 	auth.create_character_async("ANY_ACCT", {"name": "   ", "slot_id": "slot_1"}, func(reply: Dictionary) -> void:
@@ -124,29 +124,29 @@ static func test_cold_03_auth_create_character_error_code_mapping() -> Dictionar
 	)
 	var duplicate_slot_reply: Dictionary = {}
 	var first_create_reply: Dictionary = {}
-	var acct_id: String = str(registered.get("account_id", ""))
-	if not acct_id.is_empty():
-		auth.create_character_async(acct_id, {"name": "ProbeSlotFirst", "slot_id": "SLOT_01"}, func(reply: Dictionary) -> void:
+	var account_identifier: String = str(registered.get("account_id", ""))
+	if not account_identifier.is_empty():
+		auth.create_character_async(account_identifier, {"name": "ProbeSlotFirst", "slot_id": "SLOT_01"}, func(reply: Dictionary) -> void:
 			first_create_reply.merge(reply, true)
 		)
-		auth.create_character_async(acct_id, {"name": "ProbeSlotSecond", "slot_id": "SLOT_01"}, func(reply: Dictionary) -> void:
+		auth.create_character_async(account_identifier, {"name": "ProbeSlotSecond", "slot_id": "SLOT_01"}, func(reply: Dictionary) -> void:
 			duplicate_slot_reply.merge(reply, true)
 		)
 	_reset_cold_start_singletons()
 
-	var missing_ok: bool = (not bool(missing_acct_reply.get("success", true))) \
-		and (str(missing_acct_reply.get("error_code", "")) == "ERR_ACCOUNT_NOT_FOUND")
-	var empty_ok: bool = (not bool(empty_name_reply.get("success", true))) \
+	var missing_passed: bool = (not bool(local_entry.get("success", true))) \
+		and (str(local_entry.get("error_code", "")) == "ERR_ACCOUNT_NOT_FOUND")
+	var empty_passed: bool = (not bool(empty_name_reply.get("success", true))) \
 		and (str(empty_name_reply.get("error_code", "")) == "ERR_NAME_EMPTY")
 	var dup_slot_code: String = str(duplicate_slot_reply.get("error_code", ""))
-	var dup_slot_msg: String = str(duplicate_slot_reply.get("message", ""))
-	var slot_ok: bool = bool(registered.get("success", false)) \
+	var dup_slot_message: String = str(duplicate_slot_reply.get("message", ""))
+	var slot_passed: bool = bool(registered.get("success", false)) \
 		and bool(first_create_reply.get("success", false)) \
 		and (not bool(duplicate_slot_reply.get("success", true))) \
 		and (dup_slot_code == "SLOT_OCCUPIED") \
-		and (dup_slot_msg == "ui.fe01.char_create.error_slot_occupied")
-	return TestCase.make_result("TC-COLD-03: 创角异步错误码与国际化键精确透传不退化", missing_ok and empty_ok and slot_ok, {
-		"missing_acct_reply": missing_acct_reply,
+		and (dup_slot_message == "ui.fe01.char_create.error_slot_occupied")
+	return TestCase.make_result("TC-COLD-03: 创角异步错误码与国际化键精确透传不退化", missing_passed and empty_passed and slot_passed, {
+		"missing_acct_reply": local_entry,
 		"empty_name_reply": empty_name_reply,
 		"first_create_reply": first_create_reply,
 		"duplicate_slot_reply": duplicate_slot_reply

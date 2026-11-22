@@ -28,8 +28,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_config_reload_rollback_retains_snapshot())
 
 	var all_passed: bool = true
-	for r in results:
-		if not bool(r.get("passed", false)):
+	for case_outcome in results:
+		if not bool(case_outcome.get("passed", false)):
 			all_passed = false
 			break
 	return {
@@ -43,17 +43,17 @@ static func test_change_detection_via_hash() -> Dictionary:
 	EditorHotReloadManager.reset_for_tests()
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)
 
-	var table_a := "domains.game_settings"
-	EditorHotReloadManager.register_table_baseline(table_a)
+	var table_first := "domains.game_settings"
+	EditorHotReloadManager.register_table_baseline(table_first)
 
 	# 初始检测应无变更
 	var no_change := EditorHotReloadManager.detect_changes()
 	var init_clean := no_change.is_empty()
 
 	# 篡改基线记录以触发真实哈希漂移检测
-	EditorHotReloadManager._last_hashes[table_a] = "outdated_synthetic_baseline_hash"
+	EditorHotReloadManager._last_hashes[table_first] = "outdated_synthetic_baseline_hash"
 	var detected := EditorHotReloadManager.detect_changes()
-	var change_detected := detected.has(table_a) and String(detected.get(table_a, "")) != "outdated_synthetic_baseline_hash"
+	var change_detected := detected.has(table_first) and String(detected.get(table_first, "")) != "outdated_synthetic_baseline_hash"
 	var passed := init_clean and change_detected
 	return {
 		"test": "TC-SV-17: 配置表内容 SHA-256 哈希变更精准检测断言",
@@ -68,24 +68,24 @@ static func test_domain_level_hot_reload_and_event() -> Dictionary:
 
 	# 捕获事件总线广播
 	var tracker: Dictionary = { "event_received": false, "received_domain": "" }
-	var callback := func(pkt: EventPacket) -> void:
-		var w: Dictionary = pkt.payload_data if pkt.payload_data is Dictionary else {}
-		if str(w.get("channel", "")) == "persistence.domain_hot_reloaded":
-			var payload: Dictionary = w.get("payload", {}) if w.get("payload", {}) is Dictionary else {}
+	var callback := func(event_packet: EventPacket) -> void:
+		var world_entry: Dictionary = event_packet.payload_data if event_packet.payload_data is Dictionary else {}
+		if str(world_entry.get("channel", "")) == "persistence.domain_hot_reloaded":
+			var payload: Dictionary = world_entry.get("payload", {}) if world_entry.get("payload", {}) is Dictionary else {}
 			tracker["event_received"] = true
 			tracker["received_domain"] = String(payload.get("domain_id", ""))
 
 	var bus := EventBusCore.get_instance()
-	var tok := bus.on_channel(EventChannelDefinition.DOMAIN_EVENT_GENERIC, callback)
+	var session_token := bus.on_channel(EventChannelDefinition.DOMAIN_EVENT_GENERIC, callback)
 
 	# 模拟 game_settings（白名单允许域）发生热更
 	EditorHotReloadManager.set_domain_scope("game_settings", true, false, "domains.game_settings")
-	var apply_res := EditorHotReloadManager.apply_hot_reload({ "domains.game_settings": "hash_val_test" })
+	var apply_outcome := EditorHotReloadManager.apply_hot_reload({ "domains.game_settings": "hash_val_test" })
 
-	tok.unbind()
+	session_token.unbind()
 
-	var success: bool = bool(apply_res.get("success", false))
-	var results: Dictionary = apply_res.get("results", {})
+	var success: bool = bool(apply_outcome.get("success", false))
+	var results: Dictionary = apply_outcome.get("results", {})
 	var domain_reloaded: bool = (results.get("game_settings", {}).get("status", "") == "reloaded")
 	var event_received: bool = bool(tracker["event_received"])
 	var received_domain: String = String(tracker["received_domain"])
@@ -105,9 +105,9 @@ static func test_whitelist_denial_guard() -> Dictionary:
 
 	# account 域禁止热更新（allow=false）
 	EditorHotReloadManager.set_domain_scope("account", false, false, "domains.account")
-	var apply_res := EditorHotReloadManager.apply_hot_reload({ "domains.account": "hash_account_hack" })
+	var apply_outcome := EditorHotReloadManager.apply_hot_reload({ "domains.account": "hash_account_hack" })
 
-	var results: Dictionary = apply_res.get("results", {})
+	var results: Dictionary = apply_outcome.get("results", {})
 	var account_status: Dictionary = results.get("account", {})
 	var skipped: bool = (account_status.get("status", "") == "skipped")
 	var reason: String = String(account_status.get("reason", ""))
@@ -127,9 +127,9 @@ static func test_requires_rebuild_denial_guard() -> Dictionary:
 
 	# currency_economy 域 requires_rebuild = true
 	EditorHotReloadManager.set_domain_scope("currency_economy", true, true, "domains.currency")
-	var apply_res := EditorHotReloadManager.apply_hot_reload({ "domains.currency": "hash_currency_val" })
+	var apply_outcome := EditorHotReloadManager.apply_hot_reload({ "domains.currency": "hash_currency_val" })
 
-	var results: Dictionary = apply_res.get("results", {})
+	var results: Dictionary = apply_outcome.get("results", {})
 	var econ_status: Dictionary = results.get("currency_economy", {})
 	var skipped: bool = (econ_status.get("status", "") == "skipped")
 	var reason: String = String(econ_status.get("reason", ""))
@@ -153,8 +153,8 @@ static func test_hot_reload_failure_rollback() -> Dictionary:
 
 	# 将该域改为禁止热更并注入新哈希，验证失败路径下原基线哈希完整保留（未半更新）
 	EditorHotReloadManager.set_domain_scope("quest_causality", false, false, "domains.quest")
-	var apply_res := EditorHotReloadManager.apply_hot_reload({ "domains.quest": "rejected_new_hash" })
-	var quest_status: String = String(apply_res.get("results", {}).get("quest_causality", {}).get("status", ""))
+	var apply_outcome := EditorHotReloadManager.apply_hot_reload({ "domains.quest": "rejected_new_hash" })
+	var quest_status: String = String(apply_outcome.get("results", {}).get("quest_causality", {}).get("status", ""))
 	var post_hash: String = EditorHotReloadManager._last_hashes.get("domains.quest", "")
 	var passed := not old_hash.is_empty() and quest_status == "skipped" and post_hash == old_hash
 	return {
@@ -180,18 +180,18 @@ static func test_no_full_config_reload() -> Dictionary:
 static func test_online_mode_blocks_hot_reload() -> Dictionary:
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.ONLINE)
 
-	var apply_res := EditorHotReloadManager.apply_hot_reload({ "domains.game_settings": "hash_online_test" })
-	var success := bool(apply_res.get("success", false))
-	var err := String(apply_res.get("error_code", ""))
+	var apply_outcome := EditorHotReloadManager.apply_hot_reload({ "domains.game_settings": "hash_online_test" })
+	var success := bool(apply_outcome.get("success", false))
+	var error_code_value := String(apply_outcome.get("error_code", ""))
 
 	# 还原模式
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)
 
-	var passed := not success and err == "HOT_RELOAD_BLOCKED_IN_ONLINE"
+	var passed := not success and error_code_value == "HOT_RELOAD_BLOCKED_IN_ONLINE"
 	return {
 		"test": "TC-SV-23: 联机模式物理阻断本地编辑器热更新断言",
 		"passed": passed,
-		"error_code": err
+		"error_code": error_code_value
 	}
 
 ## TC-SV-24: 数据源模式隔离（Inv-SV-8）
@@ -233,17 +233,17 @@ static func test_lifecycle_hooks_mode_isolation() -> Dictionary:
 static func test_state_pollution_prevention() -> Dictionary:
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.ONLINE)
 	# 联机下尝试保存
-	var save_res := SaveDataAccessLayer.save_game("online_slot_test", { "data": { "hp": 100 } })
-	var success := bool(save_res.get("success", false))
-	var err := String(save_res.get("error_code", ""))
+	var save_outcome := SaveDataAccessLayer.save_game("online_slot_test", { "data": { "hp": 100 } })
+	var success := bool(save_outcome.get("success", false))
+	var error_code_value := String(save_outcome.get("error_code", ""))
 
 	RuntimeModeGate.reset_for_tests()
 
-	var passed := not success and err == "ONLINE_SAVE_RESTRICTED"
+	var passed := not success and error_code_value == "ONLINE_SAVE_RESTRICTED"
 	return {
 		"test": "TC-SV-26: 联机模式禁止本地非权威持久化写盘断言",
 		"passed": passed,
-		"error_code": err
+		"error_code": error_code_value
 	}
 
 ## TC-SV-27: 四层隔离体系完备性判定（Inv-SV-8）
@@ -252,17 +252,17 @@ static func test_four_layer_isolation_comprehensive() -> Dictionary:
 	# 1. 模式枚举正交
 	var is_sp: bool = RuntimeModeGate.is_single_player()
 	# 2. 数据源隔离
-	var ds_ok: bool = (RuntimeModeGate.get_active_data_source() == SaveManager)
+	var ds_passed: bool = (RuntimeModeGate.get_active_data_source() == SaveManager)
 	# 3. 生命周期隔离
-	var lc_ok: bool = RuntimeModeGate.is_hot_reload_enabled()
+	var lc_passed: bool = RuntimeModeGate.is_hot_reload_enabled()
 	# 4. 服务入口隔离：联机模式下本地写盘与热更新双双阻断，复原后恢复单机
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.ONLINE)
 	var online_blocked := (not RuntimeModeGate.is_single_player()) \
 		and (not bool(EditorHotReloadManager.apply_hot_reload({"domains.game_settings": "x"}).get("success", true)))
 	RuntimeModeGate.reset_for_tests()
-	var gate_ok: bool = online_blocked and RuntimeModeGate.is_single_player()
+	var gate_passed: bool = online_blocked and RuntimeModeGate.is_single_player()
 
-	var passed: bool = is_sp and ds_ok and lc_ok and gate_ok
+	var passed: bool = is_sp and ds_passed and lc_passed and gate_passed
 	return {
 		"test": "TC-SV-27: 单机/联机（模式/数据源/生命周期/服务入口）四层隔离端到端断言",
 		"passed": passed
@@ -279,10 +279,10 @@ static func test_config_reload_change_set_not_empty() -> Dictionary:
 	var backup: Variant = GameConfig._tables.get(sentinel_key)
 	GameConfig._tables[sentinel_key] = { "marker": 8701 }
 
-	var result: Dictionary = GameConfig.reload_config()
-	var changed: Array = result.get("changed", [])
-	var removed: Array = result.get("removed", [])
-	var success: bool = bool(result.get("success", false))
+	var action_outcome: Dictionary = GameConfig.reload_config()
+	var changed: Array = action_outcome.get("changed", [])
+	var removed: Array = action_outcome.get("removed", [])
+	var success: bool = bool(action_outcome.get("success", false))
 
 	# 复位：哨兵并非磁盘真源内容，重载一次即回归
 	if had_sentinel:
@@ -314,7 +314,7 @@ static func test_config_reload_rollback_retains_snapshot() -> Dictionary:
 	var required_backup: Array = GameConfig._required_tables.duplicate()
 	GameConfig._required_tables.append("domains.hot_reload_nonexistent_probe")
 
-	var result: Dictionary = GameConfig.reload_config()
+	var action_outcome: Dictionary = GameConfig.reload_config()
 
 	# 判定采样必须先于复位
 	var snapshot_retained: bool = GameConfig._tables.has(sentinel_key)
@@ -324,8 +324,8 @@ static func test_config_reload_rollback_retains_snapshot() -> Dictionary:
 	GameConfig._required_tables = required_backup
 	GameConfig.reload_config()
 
-	var success: bool = bool(result.get("success", true))
-	var error_code: String = str(result.get("error_code", ""))
+	var success: bool = bool(action_outcome.get("success", true))
+	var error_code: String = str(action_outcome.get("error_code", ""))
 	var passed: bool = (not success) and error_code == "MISSING_REQUIRED_TABLE" and snapshot_retained and (version_after == version_before)
 	return {
 		"test": "TC-SV-36: 热重载拒绝发布时保留旧运行快照与版本（防失败回滚退化为空操作）",
