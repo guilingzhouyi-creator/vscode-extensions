@@ -193,10 +193,7 @@ test('5-tier structural parser and child branch derivation enforce D/F-safe cano
     assert.strictEqual(parseFractalTier('feat/fractal-git/branch-norm'), TIER_CARD);
     assert.strictEqual(parseFractalTier('cell/fractal-git/card/k1/sub/agent-1'), TIER_SUB);
 
-    const legacyCard = parseFractalCoordinate('cell/fractal-git/card/k1');
-    assert.ok(legacyCard);
-    assert.strictEqual(legacyCard.isLegacyFourSegmentCard, true);
-    assert.strictEqual(legacyCard.canonicalShortBranch, 'cell/fractal-git/card/k1/main');
+    assert.strictEqual(parseFractalCoordinate('cell/fractal-git/card/k1'), null);
 
     assert.strictEqual(deriveChildBranch('main', 'integration'), 'integration');
     assert.strictEqual(deriveChildBranch('integration', 'fractalgit'), 'cell/fractal-git/main');
@@ -214,7 +211,7 @@ test('5-tier structural parser and child branch derivation enforce D/F-safe cano
     );
     assert.throws(
         () => deriveChildBranch('cell/fractal-git/card/kernel-std', 'worker-1'),
-        /D\/F-colliding 4-segment card branch/,
+        /not a valid fractal coordinate/,
     );
     assert.throws(
         () => deriveChildBranch('main', 'cell-random'),

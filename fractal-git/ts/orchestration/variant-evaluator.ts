@@ -33,11 +33,6 @@ export interface VariantEvaluationOutcome {
 }
 
 /**
- * Legacy compatibility alias for VariantEvaluationOutcome.
- */
-export type TournamentOutcome = VariantEvaluationOutcome;
-
-/**
  * Evaluates competing candidate branch variants through pre-review verification gates.
  *
  * @param candidates - Collection of candidate variants to evaluate.
@@ -83,8 +78,3 @@ export function evaluateBranchVariants(candidates: readonly CandidateVariant[]):
         allScores: scores,
     };
 }
-
-/**
- * Legacy compatibility alias for evaluateBranchVariants.
- */
-export const runVariantTournament = evaluateBranchVariants;

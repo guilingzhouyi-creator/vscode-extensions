@@ -79,6 +79,8 @@ mod test_log_options_parity;
 mod test_log_projection;
 #[path = "rust/test_maintenance_ops_parity.rs"]
 mod test_maintenance_ops_parity;
+#[path = "rust/test_native_purification_invariants.rs"]
+mod test_native_purification_invariants;
 #[path = "rust/test_patch_commands.rs"]
 mod test_patch_commands;
 #[path = "rust/test_pathspec_resolution.rs"]

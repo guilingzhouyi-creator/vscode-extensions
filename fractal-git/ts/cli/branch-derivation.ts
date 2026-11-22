@@ -98,11 +98,6 @@ export function deriveChildBranch(
         if (facadeType) {
             throw new Error('--facade <type> cannot be used when deriving a Tier 4 subagent branch');
         }
-        if (parent.isLegacyFourSegmentCard) {
-            throw new Error(
-                `Cannot derive subagent under D/F-colliding 4-segment card branch '${parentRef}'; migrate to '${parent.canonicalShortBranch}'`,
-            );
-        }
         const subSlug = assertStrictSlug('subagent', childSlug);
         return `cell/${parent.cellId}/card/${parent.cardId}/sub/${subSlug}`;
     }

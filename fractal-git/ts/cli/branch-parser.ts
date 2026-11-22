@@ -3,7 +3,7 @@
  * File Path: ts/cli/branch-parser.ts
  * Architecture Role: Structural parser and kebab-case validator for five-tier fractal branches.
  * Dependencies & Triggers: Consumes constants from `../constants`; re-exported via `ts/cli/commands.ts`.
- * Responsibilities: Classify system trunk, integration trunk, cell main, canonical/legacy cards,
+ * Responsibilities: Classify system trunk, integration trunk, cell main, canonical cards,
  *   facade branches, and subagent leaves without relying on substring heuristics.
  * Exit Semantics & Design Rationale: Pure functions with CC <= 15 and Depth <= 4.
  */
@@ -43,7 +43,6 @@ export interface ParsedFractalCoordinate {
     readonly cardId?: string;
     readonly subagentId?: string;
     readonly canonicalShortBranch: string;
-    readonly isLegacyFourSegmentCard: boolean;
 }
 
 const HEADS_PREFIX = 'refs/heads/';
@@ -96,7 +95,6 @@ function parseCellBranchSegments(segments: readonly string[]): ParsedFractalCoor
             tier: TIER_CELL,
             cellId,
             canonicalShortBranch: `cell/${cellId}/main`,
-            isLegacyFourSegmentCard: false,
         };
     }
     if (segments.length === 5 && segments[2] === 'card' && segments[4] === FRACTAL_REF.CARD_CANONICAL_LEAF) {
@@ -106,17 +104,6 @@ function parseCellBranchSegments(segments: readonly string[]): ParsedFractalCoor
             cellId,
             cardId,
             canonicalShortBranch: `cell/${cellId}/card/${cardId}/${FRACTAL_REF.CARD_CANONICAL_LEAF}`,
-            isLegacyFourSegmentCard: false,
-        };
-    }
-    if (segments.length === 4 && segments[2] === 'card') {
-        const cardId = segments[3];
-        return {
-            tier: TIER_CARD,
-            cellId,
-            cardId,
-            canonicalShortBranch: `cell/${cellId}/card/${cardId}/${FRACTAL_REF.CARD_CANONICAL_LEAF}`,
-            isLegacyFourSegmentCard: true,
         };
     }
     if (segments.length === 6 && segments[2] === 'card' && segments[4] === 'sub') {
@@ -128,7 +115,6 @@ function parseCellBranchSegments(segments: readonly string[]): ParsedFractalCoor
             cardId,
             subagentId,
             canonicalShortBranch: `cell/${cellId}/card/${cardId}/sub/${subagentId}`,
-            isLegacyFourSegmentCard: false,
         };
     }
     return null;
@@ -141,10 +127,10 @@ export function parseFractalCoordinate(refName: string): ParsedFractalCoordinate
         return null;
     }
     if ((PROTECTED_SYSTEM_TRUNKS as readonly string[]).includes(bare)) {
-        return { tier: TIER_SYSTEM_TRUNK, canonicalShortBranch: bare, isLegacyFourSegmentCard: false };
+        return { tier: TIER_SYSTEM_TRUNK, canonicalShortBranch: bare };
     }
     if (bare === 'integration' || bare === 'trunk') {
-        return { tier: TIER_TRUNK, canonicalShortBranch: 'integration', isLegacyFourSegmentCard: false };
+        return { tier: TIER_TRUNK, canonicalShortBranch: 'integration' };
     }
     const segments = bare.split('/');
     const cellCoord = parseCellBranchSegments(segments);
@@ -158,7 +144,6 @@ export function parseFractalCoordinate(refName: string): ParsedFractalCoordinate
             cellId: segments[1],
             cardId,
             canonicalShortBranch: `cell/${segments[1]}/card/${cardId}/${FRACTAL_REF.CARD_CANONICAL_LEAF}`,
-            isLegacyFourSegmentCard: false,
         };
     }
     return null;
