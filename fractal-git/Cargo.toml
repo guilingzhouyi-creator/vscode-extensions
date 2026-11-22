@@ -22,10 +22,12 @@ authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../LICENSE"
 
 [features]
-default = ["bench", "ast-gate", "mimalloc"]
-bench = []
+default = ["bench", "ast-gate", "mimalloc", "network", "archive"]
+bench = ["fg-algorithms/bench", "fg-storage/bench"]
 ast-gate = ["fg-gate/ast-gate"]
 mimalloc = ["dep:mimalloc"]
+network = []
+archive = ["fg-storage/archive"]
 
 [lib]
 # The library is consumed only by this package's own binary and its test targets, all of which link
@@ -42,7 +44,7 @@ fg-index = { path = "crates/fg-index" }
 fg-algorithms = { path = "crates/fg-algorithms" }
 fg-pools = { path = "crates/fg-pools" }
 fg-native = { path = "crates/fg-native" }
-fg-storage = { path = "crates/fg-storage" }
+fg-storage = { path = "crates/fg-storage", default-features = false }
 fg-topology = { path = "crates/fg-topology" }
 fg-transport = { path = "crates/fg-transport" }
 fg-gate = { path = "crates/fg-gate", default-features = false }

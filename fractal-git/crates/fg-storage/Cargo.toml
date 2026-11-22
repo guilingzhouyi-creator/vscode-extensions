@@ -6,6 +6,11 @@ description = "Storage engines (Loose ODB, CAS Block Backend, Crash-Safe WAL Jou
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
 
+[features]
+default = ["archive"]
+archive = []
+bench = []
+
 [dependencies]
 fg-core = { path = "../fg-core" }
 fg-object = { path = "../fg-object" }
@@ -29,3 +34,8 @@ tempfile = "3.8"
 # call sites would otherwise fail to resolve only on the platform that uses them.
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+
+[[test]]
+name = "synth_repo_unit"
+path = "tests/synth_repo_unit.rs"
+required-features = ["bench"]

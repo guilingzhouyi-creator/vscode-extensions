@@ -6,6 +6,9 @@ description = "Pure algorithmic operators (FastCDC, Tree Diff, DAG traversal) fo
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
 
+[features]
+bench = []
+
 [dependencies]
 fg-core = { path = "../fg-core" }
 fg-object = { path = "../fg-object" }

@@ -38,6 +38,7 @@ use super::commit_identity::{
     resolve_bypass_grant, resolve_commit_policy, unvalidated_witness,
 };
 pub(crate) use super::commit_identity::{is_protected_trunk, resolve_actor_identity};
+#[cfg(feature = "archive")]
 pub(crate) use super::commit_ops::verify_project_lease_authorization;
 use super::commit_ops::*;
 use super::common::{fail_io, find_all_arg_values, find_arg_value, reject, CliContext};

@@ -33,7 +33,10 @@ pub fn handle_submodule(ctx: &CliContext) {
     match subcmd {
         "status" => handle_status(ctx, rest_args),
         "init" => handle_init(ctx, rest_args),
+        #[cfg(feature = "network")]
         "update" => super::submodule_update::handle_update(ctx, rest_args),
+        #[cfg(not(feature = "network"))]
+        "update" => super::common::fail_unavailable("network", "submodule update"),
         "deinit" => handle_deinit(ctx, rest_args),
         "sync" => handle_sync(ctx, rest_args),
         "add" => handle_add(ctx, rest_args),

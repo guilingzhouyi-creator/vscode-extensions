@@ -96,6 +96,7 @@ pub use fg_algorithms::merge::{
     CanonicalMergeResult, ConflictEntry, FastPathMerge, TextMergeResult, TextThreeWayMerge,
     ThreeWayMerge, ThreeWayMergeResult, VirtualMergeBaseSynthesizer,
 };
+#[cfg(feature = "bench")]
 pub use fg_algorithms::synthetic::{
     generate_commit_chain, generate_diamond_dag, generate_monorepo_trees, SyntheticCommitChain,
     SyntheticDag, SyntheticMonorepo,

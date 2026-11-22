@@ -418,6 +418,7 @@ pub(crate) fn record_block_provenance(
 }
 
 /// Asserts that all staged files belong to active controlled projects and no TTL lease has expired.
+#[cfg(feature = "archive")]
 pub(crate) fn verify_project_lease_authorization(git_dir: &Path, staged_files: &[String]) {
     let _ = verify_project_lease_authorization_cached(git_dir, staged_files);
 }

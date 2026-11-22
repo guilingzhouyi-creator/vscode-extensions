@@ -16,9 +16,11 @@ use std::path::{Path, PathBuf};
 
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
-    hook_argument_path, ActorIdentity, GitHookOutcome, GitHookRunner, GitHookStatus, HookContext,
-    HookPipeline, HookTier, Oid, TaxisPolicy,
+    hook_argument_path, GitHookOutcome, GitHookRunner, GitHookStatus, HookContext, HookPipeline,
+    Oid,
 };
+#[cfg(feature = "archive")]
+use fractal_git::{ActorIdentity, HookTier, TaxisPolicy};
 
 use super::common::reject;
 
@@ -192,6 +194,7 @@ where
 }
 
 /// Evaluates the built-in fractal hook pipeline before materializing a commit.
+#[cfg(feature = "archive")]
 pub fn assert_pipeline_approved(
     source_ref: &str,
     target_ref: &str,

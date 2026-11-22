@@ -10,6 +10,7 @@
 //!     `GitDeltaOp` speaks Git's pack format; they are not interchangeable, and a caller that reached
 //!     for the wrong one would corrupt objects without any error.
 
+#[cfg(feature = "archive")]
 pub mod archive;
 pub mod backends;
 pub mod bundle;
@@ -24,11 +25,14 @@ pub mod loose;
 pub mod projection;
 pub mod reflink;
 pub mod repack;
+#[cfg(any(test, feature = "bench"))]
 pub mod synth_spec;
+#[cfg(any(test, feature = "bench"))]
 pub mod synth_write;
 
 pub mod wal_journal;
 
+#[cfg(feature = "archive")]
 pub use archive::{ArchiveEntry, ArchiveFormat, ArchiveGenerator, TarWriter, ZipWriter};
 pub use backends::{
     crc32_ieee, DeltaBaseSource, IdxWriter, MidxWriter, MultiPackIndex, OdbRouter, PackBitmap,
@@ -49,18 +53,21 @@ pub use delta_codec::{
     DeltaOp, EncodedBlock, MAX_DELTA_CHAIN_DEPTH,
 };
 pub use delta_git::{apply_git_delta, decode_git_delta, GitDelta, GitDeltaOp};
+#[cfg(feature = "archive")]
 pub use in_place::{
     extract_tar_in_place, extract_tar_in_place_with_journal, extract_targz_forward_hole_punch,
     extract_zip_in_place, extract_zip_in_place_with_journal, plan_tar_in_place, plan_zip_in_place,
-    ArchiveRestorer, BundleConsumeReport, HolePuncher, InPlaceBundleConsumer,
-    InPlaceExtractionReport, InPlaceJournal, InPlaceLogEntry, InPlaceResumeState, TailTruncator,
-    TarMember, ZipMember,
+    ArchiveRestorer, HolePuncher, InPlaceExtractionReport, InPlaceJournal, InPlaceLogEntry,
+    InPlaceResumeState, TarMember, ZipMember,
 };
+pub use in_place::{BundleConsumeReport, InPlaceBundleConsumer, TailTruncator};
 pub use loose::{write_loose_object, LooseOdb};
 pub use projection::{export_native_to_git, import_git_to_native, ExportReport, ImportReport};
 pub use reflink::{clone_file_cow, detach_for_write, is_readonly, set_readonly, ReflinkKind};
 pub use repack::{scan_loose_objects, RepackEngine, RepackOptions, RepackReport};
+#[cfg(any(test, feature = "bench"))]
 pub use synth_spec::{SynthRepo, SynthRepoSpec, SynthRepoStats};
+#[cfg(any(test, feature = "bench"))]
 pub use synth_write::generate;
 pub use wal_journal::{WalJournal, WalRecord};
 

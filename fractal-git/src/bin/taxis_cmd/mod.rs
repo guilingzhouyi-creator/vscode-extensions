@@ -14,6 +14,7 @@ pub mod abbrev;
 pub mod apply_mailbox;
 pub use apply_mailbox as am;
 pub mod apply;
+#[cfg(feature = "archive")]
 pub mod archive;
 pub mod audit_cmd;
 #[cfg(feature = "bench")]
@@ -34,6 +35,7 @@ pub mod checkout_refs;
 mod checkout_tests;
 pub mod cherry_pick;
 pub mod cherry_pick_state;
+#[cfg(feature = "network")]
 pub mod clone;
 pub mod commit;
 pub mod commit_amend;
@@ -100,9 +102,13 @@ pub mod registry_early;
 pub mod registry_late;
 pub mod registry_middle;
 pub mod relocate;
+#[cfg(feature = "network")]
 pub mod remote;
+#[cfg(feature = "network")]
 pub mod remote_sync;
+#[cfg(feature = "network")]
 pub mod remote_sync_push;
+#[cfg(feature = "network")]
 pub mod remote_upstream;
 pub mod repack;
 pub mod repo_view;
@@ -120,12 +126,16 @@ pub mod status_collect;
 pub mod status_render;
 pub mod status_untracked;
 pub mod submodule;
+#[cfg(feature = "network")]
 pub mod submodule_update;
 pub mod switch;
 pub mod tag;
 pub mod tree_view;
+#[cfg(feature = "archive")]
 pub mod unarchive;
+#[cfg(feature = "archive")]
 pub mod unarchive_options;
+#[cfg(feature = "archive")]
 pub mod unarchive_space;
 pub mod undo;
 pub mod uninstall;

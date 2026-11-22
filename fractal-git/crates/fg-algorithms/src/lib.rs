@@ -21,6 +21,7 @@ pub mod poset;
 pub mod scoring;
 pub mod space_plan;
 pub mod succinct;
+#[cfg(any(test, feature = "bench"))]
 pub mod synthetic;
 pub mod traverse;
 
@@ -60,6 +61,7 @@ pub use space_plan::{
     DEFAULT_SAFETY_HEADROOM_BYTES, MAX_BATCH_WINDOW_BYTES, MIN_BATCH_WINDOW_BYTES,
 };
 pub use succinct::{EliasFano, EliasFanoBuilder, EliasFanoIter};
+#[cfg(any(test, feature = "bench"))]
 pub use synthetic::{
     generate_commit_chain, generate_diamond_dag, generate_monorepo_trees, SyntheticCommitChain,
     SyntheticDag, SyntheticMonorepo,

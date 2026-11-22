@@ -13,11 +13,15 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
+#[cfg(feature = "archive")]
+use super::{archive, unarchive};
 use super::{
-    archive, audit_cmd, bisect, blame, bundle, clone, config, daemon, diagnostics_tool,
-    maintenance, maintenance_ops, notes_replace, pack_plumbing, project, quality, quarantine,
-    reclaim, remote, repack, submodule, unarchive,
+    audit_cmd, bisect, blame, bundle, config, daemon, diagnostics_tool, maintenance,
+    maintenance_ops, notes_replace, pack_plumbing, project, quality, quarantine, reclaim, repack,
+    submodule,
 };
+#[cfg(feature = "network")]
+use super::{clone, remote};
 
 use super::registry::{cmd, CommandSpec};
 use crate::{handle_help, handle_version};
@@ -29,11 +33,16 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("clean", &["clean"], maintenance::handle_clean),
     cmd("prune", &["prune"], maintenance::handle_prune),
     cmd("fsck", &["fsck"], maintenance::handle_fsck),
+    #[cfg(feature = "network")]
     cmd("clone", &["clone"], clone::handle_clone),
     cmd("repack", &["repack", "pack-objects"], repack::handle_repack),
+    #[cfg(feature = "network")]
     cmd("remote", &["remote"], remote::handle_remote),
+    #[cfg(feature = "network")]
     cmd("fetch", &["fetch"], remote::handle_fetch),
+    #[cfg(feature = "network")]
     cmd("push", &["push"], remote::handle_push),
+    #[cfg(feature = "network")]
     cmd("pull", &["pull"], remote::handle_pull),
     cmd("config", &["config", "cfg"], config::handle_config),
     cmd(
@@ -49,7 +58,9 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["quarantine", "quar"],
         quarantine::handle_quarantine,
     ),
+    #[cfg(feature = "archive")]
     cmd("archive", &["archive"], archive::handle_archive),
+    #[cfg(feature = "archive")]
     cmd(
         "unarchive",
         &["unarchive", "extract"],
