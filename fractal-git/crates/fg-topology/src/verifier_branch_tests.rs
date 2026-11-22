@@ -125,40 +125,28 @@ fn test_assert_legal_rename_and_delete() {
         &cell_a,
         &card_a1,
         "cell/fractal-git/main",
-        "cell/fractal-git/card/k1/main",
-        false
+        "cell/fractal-git/card/k1/main"
     )
     .is_err());
     assert!(TopologyVerifier::assert_legal_rename(
         &card_a1,
         &card_b,
         "cell/fractal-git/card/k1/main",
-        "cell/webgames/card/k1/main",
-        false
+        "cell/webgames/card/k1/main"
     )
     .is_err());
     assert!(TopologyVerifier::assert_legal_rename(
         &card_a1,
         &card_a2,
         "cell/fractal-git/card/k1/main",
-        "cell/fractal-git/card/k2/main",
-        false
-    )
-    .is_ok());
-    assert!(TopologyVerifier::assert_legal_rename(
-        &card_a1,
-        &card_a1,
-        "cell/fractal-git/card/k1",
-        "cell/fractal-git/card/k1/main",
-        true
+        "cell/fractal-git/card/k2/main"
     )
     .is_ok());
     assert!(TopologyVerifier::assert_legal_rename(
         &sub_a1,
         &sub_a2,
         "cell/fractal-git/card/k1/sub/s1",
-        "cell/fractal-git/card/k1/sub/s2",
-        false
+        "cell/fractal-git/card/k1/sub/s2"
     )
     .is_ok());
 

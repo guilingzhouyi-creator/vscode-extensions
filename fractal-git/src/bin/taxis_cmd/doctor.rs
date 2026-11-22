@@ -330,20 +330,16 @@ fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
     let Ok(all_refs) = fg_topology::DiskRefStore::new(repo_dir).list_all() else {
         return;
     };
-    let mut legacy_cards = Vec::new();
     let mut non_canonical = Vec::new();
     for (full_ref, _) in all_refs {
         let Some(short) = full_ref.strip_prefix("refs/heads/") else {
             continue;
         };
-        if fg_topology::FractalRef::is_predecessor_card_ref(&full_ref) {
-            legacy_cards.push(short.to_owned());
-        }
-        if fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec, false).is_err() {
+        if fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec).is_err() {
             non_canonical.push(short.to_owned());
         }
     }
-    if legacy_cards.is_empty() && non_canonical.is_empty() {
+    if non_canonical.is_empty() {
         findings.push(Finding {
             check: "branch taxonomy",
             status: "PASS",
@@ -354,7 +350,7 @@ fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
             check: "branch taxonomy",
             status: "WARN",
             detail: format!(
-                "{} non-canonical/legacy branch(es): {}; run 'taxis branch migrate' or 'taxis branch -m'",
+                "{} non-canonical branch(es): {}; rename with 'taxis branch -m'",
                 non_canonical.len(),
                 non_canonical.join(", ")
             ),

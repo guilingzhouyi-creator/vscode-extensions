@@ -373,7 +373,7 @@ fn resolve_commit_target_and_policy(
                     .is_err()
             {
                 if let Err(err) =
-                    FractalRef::from_git_ref_checked(&target_ref_str, &branch_floor.spec, true)
+                    FractalRef::from_git_ref_checked(&target_ref_str, &branch_floor.spec)
                 {
                     reject(CliTag::VERIFY_FAIL, format!("{err}"));
                 }

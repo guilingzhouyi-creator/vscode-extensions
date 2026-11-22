@@ -153,7 +153,7 @@ fn assert_ref_mutation_allowed(
         && !ref_name.starts_with("refs/fractal/audit/")
         && ref_name != "HEAD"
     {
-        let parsed = match FractalRef::from_git_ref_checked(ref_name, &floor.spec, true) {
+        let parsed = match FractalRef::from_git_ref_checked(ref_name, &floor.spec) {
             Ok(parsed) => parsed,
             Err(err) => reject(CliTag::VERIFY_FAIL, err.to_string()),
         };
@@ -268,7 +268,7 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
                 reject(CliTag::VERIFY_FAIL, err.to_string());
             }
             if floor.tier == BranchEnforcementTier::Strict {
-                if let Err(err) = FractalRef::from_git_ref_checked(target, &floor.spec, true) {
+                if let Err(err) = FractalRef::from_git_ref_checked(target, &floor.spec) {
                     reject(CliTag::VERIFY_FAIL, err.to_string());
                 }
             }

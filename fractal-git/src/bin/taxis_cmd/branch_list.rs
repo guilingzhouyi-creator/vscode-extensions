@@ -256,12 +256,7 @@ fn print_fractal_tree(view: &RepoView, rows: &[ListedBranchRow]) {
         let (indent, tier_tag) = match parsed {
             Some(ref r) => {
                 let depth = usize::from(r.tier());
-                let legacy = if fractal_git::FractalRef::is_predecessor_card_ref(&row.label) {
-                    " [LEGACY-4SEG]"
-                } else {
-                    ""
-                };
-                ("  ".repeat(depth), format!("[Tier {}{legacy}]", r.tier()))
+                ("  ".repeat(depth), format!("[Tier {}]", r.tier()))
             }
             None if floor.spec.is_allowed_facade(&row.label) => {
                 ("      ".to_string(), "[Facade]".to_string())

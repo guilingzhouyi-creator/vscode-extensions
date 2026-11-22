@@ -108,22 +108,6 @@ impl FractalRef {
         }
     }
 
-    /// Returns `true` when `ref_str` denotes the 4-segment `cell/<cell>/card/<card>` card path
-    /// that lacks the terminal `/main` segment.
-    #[must_use]
-    pub fn is_predecessor_card_ref(ref_str: &str) -> bool {
-        let trimmed = ref_str.trim();
-        let bare = trimmed
-            .strip_prefix("refs/heads/")
-            .or_else(|| trimmed.strip_prefix("refs/fractal/"))
-            .unwrap_or(trimmed);
-        let Some((parts_buf, parts_len)) = split_ref_segments(bare) else {
-            return false;
-        };
-        let parts = &parts_buf[..parts_len];
-        parts.len() == 4 && parts[0] == "cell" && parts[2] == "card"
-    }
-
     /// Parses any standard Git branch reference (`refs/heads/*`, bare branch, or `refs/fractal/*`)
     /// into a strongly-typed FractalRef according to the 5-tier taxonomy.
     #[must_use]
@@ -150,12 +134,6 @@ impl FractalRef {
             && parts[2] == "card"
             && parts[4] == CARD_CANONICAL_LEAF
         {
-            return Some(Self::CardWorktree {
-                cell_id: parts[1].to_string(),
-                card_id: parts[3].to_string(),
-            });
-        }
-        if parts.len() == 4 && parts[0] == "cell" && parts[2] == "card" {
             return Some(Self::CardWorktree {
                 cell_id: parts[1].to_string(),
                 card_id: parts[3].to_string(),

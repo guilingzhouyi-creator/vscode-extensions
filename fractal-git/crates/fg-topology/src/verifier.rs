@@ -94,7 +94,6 @@ impl TopologyVerifier {
         new_ref: &FractalRef,
         old_raw: &str,
         new_raw: &str,
-        allow_card_migrate: bool,
     ) -> FractalResult<()> {
         if old_ref.is_protected() {
             return Err(FractalError::TopologyBreach {
@@ -122,7 +121,7 @@ impl TopologyVerifier {
                 },
                 FractalRef::CardWorktree {
                     cell_id: new_cell,
-                    card_id: new_card,
+                    ..
                 },
             ) => {
                 if old_cell != new_cell {
@@ -131,19 +130,6 @@ impl TopologyVerifier {
                         target_ref: new_raw.to_owned(),
                         reason: format!(
                             "cross-cell rename forbidden: card '{old_card}' belongs to cell '{old_cell}', cannot rename into '{new_cell}'"
-                        ),
-                    });
-                }
-                if allow_card_migrate
-                    && (old_card != new_card
-                        || !FractalRef::is_predecessor_card_ref(old_raw)
-                        || FractalRef::is_predecessor_card_ref(new_raw))
-                {
-                    return Err(FractalError::TopologyBreach {
-                        source_ref: old_raw.to_owned(),
-                        target_ref: new_raw.to_owned(),
-                        reason: format!(
-                            "migration rename must keep card_id '{old_card}' and target canonical 'cell/{old_cell}/card/{old_card}/main'"
                         ),
                     });
                 }

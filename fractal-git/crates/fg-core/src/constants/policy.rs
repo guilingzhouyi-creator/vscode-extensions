@@ -32,9 +32,6 @@ pub const DEFAULT_ROLE_WORKER: &str = "worker";
 /// Default human architect operator name.
 pub const DEFAULT_OPERATOR_HUMAN: &str = "Human Architect";
 
-/// Default GUI session proof token.
-pub const DEFAULT_GUI_SESSION_TOKEN: &str = "GUI_SESSION_VERIFIED";
-
 /// Staged promotion default TTL in seconds (1 hour).
 pub const DEFAULT_STAGED_PROMOTION_TTL_SECONDS: u64 = 3600;
 

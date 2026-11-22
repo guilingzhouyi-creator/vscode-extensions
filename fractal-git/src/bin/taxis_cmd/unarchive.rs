@@ -759,8 +759,7 @@ fn commit_ingested_odb_tree(
             explicit.to_string()
         }
         Some(explicit) if branch_floor.tier == fg_core::models::BranchEnforcementTier::Strict => {
-            if let Err(err) = FractalRef::from_git_ref_checked(explicit, &branch_floor.spec, false)
-            {
+            if let Err(err) = FractalRef::from_git_ref_checked(explicit, &branch_floor.spec) {
                 reject(CliTag::VERIFY_FAIL, err.to_string());
             }
             target_ref.to_git_ref()

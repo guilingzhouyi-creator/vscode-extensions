@@ -67,7 +67,7 @@ impl SealedPolicyPayload {
     /// Returns [`FractalError::PolicyViolation`] when list counts or serialized length exceed ceilings.
     pub fn encode_binary(&self) -> FractalResult<Vec<u8>> {
         let mut out = Vec::with_capacity(512);
-        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
         out.extend_from_slice(&self.repo_id);
         out.extend_from_slice(&self.revision.to_le_bytes());
         out.push(commit_tier_to_u8(self.commit_floor));
@@ -76,7 +76,6 @@ impl SealedPolicyPayload {
         out.extend_from_slice(&self.updated_at_secs.to_le_bytes());
 
         write_len_str(&mut out, &self.branch_spec.card_canonical_leaf)?;
-        out.push(u8::from(self.branch_spec.allow_legacy_card_read));
         out.push(u8::from(self.branch_spec.require_kebab_case));
         out.extend_from_slice(&self.branch_spec.max_segment_len.to_le_bytes());
         out.push(u8::from(self.branch_spec.enforce_dynamic_leases));
@@ -104,7 +103,7 @@ impl SealedPolicyPayload {
     pub fn decode_binary(payload: &[u8]) -> FractalResult<Self> {
         let mut cursor = 0usize;
         let schema_ver = read_u16(payload, &mut cursor, "schema_version")?;
-        if schema_ver != 1 {
+        if schema_ver != 2 {
             return Err(FractalError::PolicyViolation(format!(
                 "unsupported sealed policy payload schema version {schema_ver}"
             )));
@@ -118,7 +117,6 @@ impl SealedPolicyPayload {
         let updated_at_secs = read_i64(payload, &mut cursor, "updated_at_secs")?;
 
         let card_canonical_leaf = read_len_str(payload, &mut cursor, "card_canonical_leaf")?;
-        let allow_legacy_card_read = read_bool(payload, &mut cursor, "allow_legacy_card_read")?;
         let require_kebab_case = read_bool(payload, &mut cursor, "require_kebab_case")?;
         let max_segment_len = read_u16(payload, &mut cursor, "max_segment_len")?;
         let enforce_dynamic_leases = read_bool(payload, &mut cursor, "enforce_dynamic_leases")?;
@@ -144,7 +142,6 @@ impl SealedPolicyPayload {
             updated_at_secs,
             branch_spec: BranchPolicySpec {
                 card_canonical_leaf,
-                allow_legacy_card_read,
                 require_kebab_case,
                 max_segment_len,
                 enforce_dynamic_leases,

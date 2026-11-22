@@ -89,8 +89,6 @@ impl std::fmt::Display for BranchEnforcementTier {
 pub struct BranchPolicySpec {
     /// Canonical terminal leaf segment for Tier 3 card branches (standard: `"main"`).
     pub card_canonical_leaf: String,
-    /// Permits parsing 4-segment `cell/<cell>/card/<card>` references on read paths.
-    pub allow_legacy_card_read: bool,
     /// Requires every branch coordinate segment (`<cell-id>`, `<card-id>`, `<agent-id>`) to be `kebab-case`.
     pub require_kebab_case: bool,
     /// Maximum length in bytes of a single coordinate segment.
@@ -119,7 +117,6 @@ impl BranchPolicySpec {
     pub fn workspace_default() -> Self {
         Self {
             card_canonical_leaf: CARD_CANONICAL_LEAF.to_owned(),
-            allow_legacy_card_read: true,
             require_kebab_case: true,
             max_segment_len: u16::try_from(MAX_BRANCH_SEGMENT_LEN).unwrap_or(63),
             enforce_dynamic_leases: true,

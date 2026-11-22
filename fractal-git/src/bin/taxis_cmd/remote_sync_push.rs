@@ -266,7 +266,7 @@ fn check_remote_push_governance(
     }
 
     if dest_floor.tier == BranchEnforcementTier::Strict && !human_authorized {
-        let parsed = FractalRef::from_git_ref_checked(dst_ref, &dest_floor.spec, true)
+        let parsed = FractalRef::from_git_ref_checked(dst_ref, &dest_floor.spec)
             .map_err(|err| err.to_string())?;
         PreReceiveGuard::assert_actor_authorized(
             &parsed,

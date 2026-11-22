@@ -15,17 +15,12 @@ use super::{validate_strict_cell, validate_strict_segment};
 
 impl FractalRef {
     /// Strictly parses and validates a branch name against `policy`, rejecting ad-hoc names,
-    /// non-kebab segments, unknown domain cells, and (when `allow_four_segment_card == false`)
-    /// D/F-colliding 4-segment card branches.
+    /// non-kebab segments, unknown domain cells, and D/F-colliding 4-segment card branches.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::TopologyBreach`] with an actionable remediation message.
-    pub fn from_git_ref_checked(
-        ref_str: &str,
-        policy: &BranchPolicySpec,
-        allow_four_segment_card: bool,
-    ) -> FractalResult<Self> {
+    pub fn from_git_ref_checked(ref_str: &str, policy: &BranchPolicySpec) -> FractalResult<Self> {
         let trimmed = ref_str.trim();
         let bare = trimmed
             .strip_prefix("refs/heads/")
@@ -60,12 +55,7 @@ impl FractalRef {
                 reason: format!("branch '{bare}' exceeds maximum hierarchical segment depth"),
             });
         };
-        parse_structured_segments(
-            bare,
-            &parts_buf[..parts_len],
-            policy,
-            allow_four_segment_card,
-        )
+        parse_structured_segments(bare, &parts_buf[..parts_len], policy)
     }
 }
 
@@ -73,7 +63,6 @@ fn parse_structured_segments(
     bare: &str,
     parts: &[&str],
     policy: &BranchPolicySpec,
-    allow_four_segment_card: bool,
 ) -> FractalResult<FractalRef> {
     if parts.len() == 3 && parts[0] == "cell" && parts[2] == "main" {
         validate_strict_cell(bare, parts[1], policy)?;
@@ -96,12 +85,6 @@ fn parse_structured_segments(
     if parts.len() == 4 && parts[0] == "cell" && parts[2] == "card" {
         validate_strict_cell(bare, parts[1], policy)?;
         validate_strict_segment(bare, "card", parts[3], policy)?;
-        if allow_four_segment_card && policy.allow_legacy_card_read {
-            return Ok(FractalRef::CardWorktree {
-                cell_id: parts[1].to_owned(),
-                card_id: parts[3].to_owned(),
-            });
-        }
         return Err(FractalError::TopologyBreach {
             source_ref: bare.to_owned(),
             target_ref: format!("cell/{}/card/{}/{}", parts[1], parts[3], policy.card_canonical_leaf),

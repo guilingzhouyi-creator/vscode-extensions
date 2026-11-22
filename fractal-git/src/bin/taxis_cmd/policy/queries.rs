@@ -102,7 +102,7 @@ pub(super) fn handle_policy_check(ctx: &CliContext) {
     if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
-    let checked = FractalRef::from_git_ref_checked(branch, &floor.spec, false);
+    let checked = FractalRef::from_git_ref_checked(branch, &floor.spec);
     match checked {
         Ok(parsed) => {
             let short = parsed

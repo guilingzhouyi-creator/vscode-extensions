@@ -78,11 +78,10 @@ fn assert_cherry_pick_branch_allowed(
         reject(CliTag::AUTHORITY_BREACH, err.to_string());
     }
     if floor.tier == fg_core::models::BranchEnforcementTier::Strict && !human_authorized {
-        let parsed =
-            match fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec, true) {
-                Ok(parsed) => parsed,
-                Err(err) => reject(CliTag::AUTHORITY_BREACH, err.to_string()),
-            };
+        let parsed = match fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec) {
+            Ok(parsed) => parsed,
+            Err(err) => reject(CliTag::AUTHORITY_BREACH, err.to_string()),
+        };
         let actor = fg_gate::ActorIdentity::agent(fg_gate::AgentPushContext {
             agent_uid: format!("taxis-{op}"),
             cell_id: fg_core::constants::policy::DEFAULT_CELL_ID.into(),

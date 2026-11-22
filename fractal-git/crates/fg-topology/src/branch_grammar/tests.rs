@@ -11,7 +11,7 @@ fn strict_branch_grammar_accepts_canonical_and_blocks_adhoc() {
     let policy = BranchPolicySpec::workspace_default();
 
     assert_eq!(
-        FractalRef::from_git_ref_checked("cell/fractal-git/card/phase-4/main", &policy, false)
+        FractalRef::from_git_ref_checked("cell/fractal-git/card/phase-4/main", &policy)
             .expect("canonical tier 3"),
         FractalRef::CardWorktree {
             cell_id: "fractal-git".to_owned(),
@@ -19,7 +19,7 @@ fn strict_branch_grammar_accepts_canonical_and_blocks_adhoc() {
         }
     );
     assert_eq!(
-        FractalRef::from_git_ref_checked("ci/infra/pipeline-fix", &policy, false)
+        FractalRef::from_git_ref_checked("ci/infra/pipeline-fix", &policy)
             .expect("new facade type ci"),
         FractalRef::CardWorktree {
             cell_id: "infra".to_owned(),
@@ -36,7 +36,7 @@ fn strict_branch_grammar_accepts_canonical_and_blocks_adhoc() {
         "cell/fractal-git/card/no-leaf-collision",
     ] {
         assert!(
-            FractalRef::from_git_ref_checked(invalid, &policy, false).is_err(),
+            FractalRef::from_git_ref_checked(invalid, &policy).is_err(),
             "must reject invalid branch '{invalid}'"
         );
     }

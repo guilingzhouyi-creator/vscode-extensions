@@ -84,15 +84,13 @@ fn rename_and_delete_protections_block_trunk_and_cross_cell() {
     assert!(BranchGuard::check_branch_rename(
         &floor,
         "cell/fractal-git/card/k1/main",
-        "cell/webgames/card/k1/main",
-        false
+        "cell/webgames/card/k1/main"
     )
     .is_err());
     assert!(BranchGuard::check_branch_rename(
         &floor,
-        "cell/fractal-git/card/k1",
         "cell/fractal-git/card/k1/main",
-        true
+        "cell/fractal-git/card/k2/main"
     )
     .is_ok());
     assert!(BranchGuard::check_branch_delete(&floor, "integration", true, true).is_err());

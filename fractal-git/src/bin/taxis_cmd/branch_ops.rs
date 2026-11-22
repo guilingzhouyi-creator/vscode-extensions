@@ -128,7 +128,7 @@ pub(super) fn guard_branch_rename(git_dir: &Path, old_name: &str, new_name: &str
     if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
-    if let Err(err) = BranchGuard::check_branch_rename(&floor, old_name, new_name, false) {
+    if let Err(err) = BranchGuard::check_branch_rename(&floor, old_name, new_name) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
 }

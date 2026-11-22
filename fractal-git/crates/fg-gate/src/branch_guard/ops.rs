@@ -12,7 +12,7 @@ use super::floor::BranchGovernanceFloor;
 use super::BranchGuard;
 
 impl BranchGuard {
-    /// Validates `taxis branch -m` (and `taxis branch migrate`) across governance tiers.
+    /// Validates `taxis branch -m` across governance tiers.
     ///
     /// # Errors
     ///
@@ -22,7 +22,6 @@ impl BranchGuard {
         floor: &BranchGovernanceFloor,
         old_raw: &str,
         new_raw: &str,
-        allow_card_migrate: bool,
     ) -> FractalResult<()> {
         Self::assert_vault_healthy(floor)?;
 
@@ -34,11 +33,7 @@ impl BranchGuard {
             {
                 if let (Some(ref old_ref), Some(ref new_ref)) = (&old_parsed, &new_parsed) {
                     return TopologyVerifier::assert_legal_rename(
-                        old_ref,
-                        new_ref,
-                        old_raw,
-                        new_raw,
-                        allow_card_migrate,
+                        old_ref, new_ref, old_raw, new_raw,
                     );
                 }
                 return Err(FractalError::TopologyBreach {
@@ -50,26 +45,14 @@ impl BranchGuard {
                 });
             }
             if let (Some(ref old_ref), Some(ref new_ref)) = (&old_parsed, &new_parsed) {
-                TopologyVerifier::assert_legal_rename(
-                    old_ref,
-                    new_ref,
-                    old_raw,
-                    new_raw,
-                    allow_card_migrate,
-                )?;
+                TopologyVerifier::assert_legal_rename(old_ref, new_ref, old_raw, new_raw)?;
             }
             return Ok(());
         }
 
-        let old_ref = FractalRef::from_git_ref_checked(old_raw, &floor.spec, true)?;
-        let new_ref = FractalRef::from_git_ref_checked(new_raw, &floor.spec, false)?;
-        TopologyVerifier::assert_legal_rename(
-            &old_ref,
-            &new_ref,
-            old_raw,
-            new_raw,
-            allow_card_migrate,
-        )
+        let old_ref = FractalRef::from_git_ref_checked(old_raw, &floor.spec)?;
+        let new_ref = FractalRef::from_git_ref_checked(new_raw, &floor.spec)?;
+        TopologyVerifier::assert_legal_rename(&old_ref, &new_ref, old_raw, new_raw)
     }
 
     /// Validates `taxis branch -d / -D` against trunk and CellMain deletion protections.
@@ -111,8 +94,8 @@ impl BranchGuard {
         Self::assert_vault_healthy(floor)?;
 
         if floor.tier == BranchEnforcementTier::Strict {
-            let src_ref = FractalRef::from_git_ref_checked(source_raw, &floor.spec, true)?;
-            let dst_ref = FractalRef::from_git_ref_checked(target_raw, &floor.spec, true)?;
+            let src_ref = FractalRef::from_git_ref_checked(source_raw, &floor.spec)?;
+            let dst_ref = FractalRef::from_git_ref_checked(target_raw, &floor.spec)?;
             if is_rebase {
                 TopologyVerifier::assert_legal_rebase(&src_ref, &dst_ref)?;
             } else if src_ref != dst_ref {
@@ -186,7 +169,7 @@ impl BranchGuard {
             return Ok(());
         }
         if ref_name.starts_with("refs/heads/") || ref_name.starts_with("refs/fractal/cell/") {
-            let _ = FractalRef::from_git_ref_checked(ref_name, &floor.spec, false)?;
+            let _ = FractalRef::from_git_ref_checked(ref_name, &floor.spec)?;
             return Ok(());
         }
         Err(FractalError::TopologyBreach {
