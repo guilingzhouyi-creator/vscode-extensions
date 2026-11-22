@@ -77,7 +77,7 @@ fn write_private_staged_file(staged_path: &Path, encoded: &[u8]) -> FractalResul
         file.write_all(encoded)?;
         file.sync_all()?;
         std::fs::set_permissions(staged_path, std::fs::Permissions::from_mode(0o600))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(unix))]
     {

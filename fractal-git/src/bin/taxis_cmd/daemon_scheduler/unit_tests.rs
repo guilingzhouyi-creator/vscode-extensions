@@ -8,25 +8,39 @@
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "ast-gate")]
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
+    #[cfg(feature = "ast-gate")]
+    use std::sync::Mutex;
+    use std::sync::{mpsc, Arc};
 
+    #[cfg(feature = "ast-gate")]
     use fg_core::constants::git::{OBJ_BLOB, OBJ_COMMIT};
+    #[cfg(feature = "ast-gate")]
     use fg_core::models::FileMode;
+    #[cfg(feature = "ast-gate")]
     use fg_core::traits::{OdbStore, RefStore};
+    #[cfg(feature = "ast-gate")]
     use fg_index::InMemoryIndexTree;
+    #[cfg(feature = "ast-gate")]
     use fg_topology::refs::DiskRefStore;
+    #[cfg(feature = "ast-gate")]
     use fractal_git::LooseOdb;
 
+    #[cfg(feature = "ast-gate")]
     use super::super::cycle::load_committed_ref_snapshot;
     use super::super::eloc_diff::diff_file_semantic_eloc;
+    #[cfg(feature = "ast-gate")]
     use super::super::hydration::bootstrap_scheduler_telemetry;
     use super::super::loop_batch::drain_burst_triggers;
+    #[cfg(feature = "ast-gate")]
     use super::super::materialize::{materialize_cloned_snapshot, MaterializeArgs};
     use super::super::*;
+    #[cfg(feature = "ast-gate")]
     use crate::taxis_cmd::daemon::daemon_transport::resolve_taxis_runtime_dir;
 
+    #[cfg(feature = "ast-gate")]
     fn write_test_commit(
         odb: &LooseOdb,
         git_dir: &Path,
@@ -92,6 +106,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "ast-gate")]
     #[test]
     fn scheduler_dedupes_idle_tree_and_hydrates_wal_after_restart() {
         let dir = tempfile::tempdir().expect("tempdir");

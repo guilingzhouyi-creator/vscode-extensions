@@ -317,7 +317,7 @@ impl LooseOdb {
         let objects_dir = git_dir.join("objects");
         if let Ok(entries) = fs::read_dir(&objects_dir) {
             for entry in entries.flatten() {
-                if entry.file_type().map_or(false, |ft| ft.is_dir()) {
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                     if let Ok(dir_handle) = fs::File::open(entry.path()) {
                         let _ = dir_handle.sync_all();
                     }

@@ -147,3 +147,38 @@ fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAuditO
         }),
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_audit_evaluates_non_ast_languages_without_ast_gate() {
+        let slices = [SnapshotFileSlice {
+            rel_path: "scripts/sample.py",
+            content: b"def add(a, b):\n    return a + b\n",
+        }];
+        let bundle = audit_snapshot_slices(&slices).expect("python slice audit");
+        assert_eq!(bundle.file_outcomes.len(), 1);
+        assert_eq!(bundle.file_outcomes[0].language, SourceLanguage::Python);
+        assert_eq!(bundle.file_outcomes[0].exported_symbols, 1);
+    }
+
+    #[cfg(not(feature = "ast-gate"))]
+    #[test]
+    fn snapshot_audit_fails_closed_for_ts_and_rust_when_ast_gate_disabled() {
+        let ts_slice = [SnapshotFileSlice {
+            rel_path: "src/app.ts",
+            content: b"export const answer = 42;\n",
+        }];
+        let ts_err = audit_snapshot_slices(&ts_slice).expect_err("ts must fail closed");
+        assert!(ts_err.to_string().contains("ast-gate"));
+
+        let rs_slice = [SnapshotFileSlice {
+            rel_path: "src/lib.rs",
+            content: b"pub fn answer() -> i32 { 42 }\n",
+        }];
+        let rs_err = audit_snapshot_slices(&rs_slice).expect_err("rust must fail closed");
+        assert!(rs_err.to_string().contains("ast-gate"));
+    }
+}

@@ -27,6 +27,15 @@ use fg_gate::authority::resolve_authority_secret;
 use fractal_git::constants::cli::CliTag;
 use taxis_cmd::dispatch::{dispatch_command, resolve_canonical_subcommand};
 
+fn compiled_build_features() -> String {
+    format!(
+        "ast_gate={} bench={} mimalloc={}",
+        cfg!(feature = "ast-gate"),
+        cfg!(feature = "bench"),
+        cfg!(feature = "mimalloc")
+    )
+}
+
 fn handle_version(_ctx: &CliContext) {
     print_banner();
     let edition = fg_core::constants::Edition::CURRENT;
@@ -34,6 +43,7 @@ fn handle_version(_ctx: &CliContext) {
     println!("Version: 0.1.0 (Rust Stable, 10 Kernel Subsystems)");
     println!("Edition: {}", edition.as_str());
     println!("  {}", edition.description());
+    println!("  build_features: {}", compiled_build_features());
     // Capabilities are printed unconditionally, including the disabled ones. A reader asking "can
     // this push to a remote?" must find a definite no rather than the absence of a mention.
     println!(
