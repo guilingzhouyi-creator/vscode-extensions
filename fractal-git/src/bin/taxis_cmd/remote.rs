@@ -1,13 +1,13 @@
-//! Module: taxis_cmd::remote — Remote Management & Network Transport Dispatcher
+//! Module: taxis_cmd::remote — Remote Management & Local Repository Sync Dispatcher
 //! File Path: src/bin/taxis_cmd/remote.rs
 //! Architecture Role: Dispatches remote repository management (list, add, remove, get-url)
-//!   and network transport operations (fetch, push, pull) using LoopbackTransport for local
-//!   endpoints and structured diagnostics for unmounted external network endpoints.
+//!   and local repository transport operations (fetch, push, pull) over filesystem paths
+//!   and structured diagnostics for unmounted external network endpoints.
 //! Dependencies & Triggers: Dispatched by 'taxis remote', 'taxis fetch', 'taxis push', 'taxis pull'.
-//! Responsibilities: Manage remote entries in repo config, execute local sync via fg_transport,
+//! Responsibilities: Manage remote entries in repo config, execute local sync via remote_sync,
 //!   and emit structured diagnostics for network transports.
 //! Exit Semantics & Design Rationale:
-//!   - Local filesystem URLs and loopback endpoints synchronize in-process without network overhead.
+//!   - Local filesystem paths and `file://` mirrors synchronize directly against the target store.
 //!   - External network URLs report actionable guidance and structured JSON metadata.
 //!
 //! ### Domain Governance Rules (SSOT):
@@ -19,7 +19,6 @@ use std::path::Path;
 use fg_index::config::{
     read_config, set_value, unset_value, ConfigEntry, ConfigKey, ConfigWriteMode,
 };
-use fg_transport::remote::{LoopbackTransport, RemoteTransport};
 use fractal_git::constants::cli::CliTag;
 use serde_json::json;
 
@@ -143,16 +142,16 @@ pub fn handle_fetch(ctx: &CliContext) {
             fail_fatal("no remotes configured for fetch --all");
         }
         for remote_entry in &remotes {
-            let scheme = require_transport(ctx, "fetch", &remote_entry.name, &remote_entry.url);
-            execute_loopback_fetch(ctx, scheme, &remote_entry.name, &remote_entry.url);
+            require_local_transport(ctx, "fetch", &remote_entry.name, &remote_entry.url);
+            execute_local_fetch(ctx, &remote_entry.name, &remote_entry.url);
         }
         return;
     }
 
     let remote_target = positional.first().copied().unwrap_or("origin");
     let target_url = resolve_remote_url(&config_path, remote_target);
-    let scheme = require_transport(ctx, "fetch", remote_target, &target_url);
-    execute_loopback_fetch(ctx, scheme, remote_target, &target_url);
+    require_local_transport(ctx, "fetch", remote_target, &target_url);
+    execute_local_fetch(ctx, remote_target, &target_url);
 }
 
 /// Dispatches the `taxis push` command.
@@ -181,12 +180,7 @@ pub fn handle_push(ctx: &CliContext) {
     let config_path = ctx.git_dir.join("config");
     let target_url = resolve_remote_url(&config_path, remote_target);
 
-    let scheme = require_transport(ctx, "push", remote_target, &target_url);
-    if scheme != TransportScheme::LocalFile {
-        fail_fatal(format!(
-            "'{remote_target}' does not appear to be a local repository ({target_url})"
-        ));
-    }
+    require_local_transport(ctx, "push", remote_target, &target_url);
     let Some(dest_git_dir) = super::remote_sync::resolve_source_git_dir(&target_url) else {
         fail_fatal(format!(
             "'{remote_target}' does not appear to be a repository ({target_url})"
@@ -228,8 +222,8 @@ pub fn handle_pull(ctx: &CliContext) {
     let config_path = ctx.git_dir.join("config");
     let target_url = resolve_remote_url(&config_path, remote_target);
 
-    let scheme = require_transport(ctx, "pull", remote_target, &target_url);
-    execute_loopback_pull_with_flags(ctx, scheme, remote_target, &target_url, &merge_flags);
+    require_local_transport(ctx, "pull", remote_target, &target_url);
+    execute_local_pull_with_flags(ctx, remote_target, &target_url, &merge_flags);
 }
 
 /// Loads all configured remotes from the repository configuration file.
@@ -454,8 +448,7 @@ fn looks_like_url_or_path(value: &str) -> bool {
         || lowered.starts_with("http://")
         || lowered.starts_with("ssh://")
         || lowered.starts_with("git://")
-        || lowered.starts_with("file://")
-        || lowered.starts_with("loopback:");
+        || lowered.starts_with("file://");
     has_scheme
         || looks_like_scp_remote(value)
         || value.contains('/')
@@ -464,30 +457,11 @@ fn looks_like_url_or_path(value: &str) -> bool {
         || Path::new(value).is_absolute()
 }
 
-/// A transport scheme this build can actually reach.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TransportScheme {
-    /// In-process loopback, addressed as `loopback:<id>`.
-    Loopback,
-    /// A path on this machine, either a `file://` URL or a bare filesystem path.
-    LocalFile,
-}
-
-impl TransportScheme {
-    /// Human name reported in output and diagnostics.
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Loopback => "loopback",
-            Self::LocalFile => "local_file",
-        }
-    }
-}
-
 /// How a remote URL was classified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedTransport {
-    /// The build can reach this URL through the named scheme.
-    Available(TransportScheme),
+    /// A local path on this machine, either a `file://` URL or a bare filesystem path.
+    LocalFile,
     /// A network scheme was requested; this edition cannot serve it.
     NetworkDisabled {
         /// Scheme name, so the refusal can name what was asked for.
@@ -501,22 +475,9 @@ enum ResolvedTransport {
 }
 
 /// Classifies a remote URL by scheme instead of by substring sniffing.
-///
-/// The previous implementation tested `starts_with("file://")`, `starts_with("./")` and
-/// `Path::is_dir()` and then fell through to "network". That silently treated any unrecognised
-/// spelling as a network URL, so a caller could not tell a typo from an unsupported scheme, and a
-/// local path that merely did not exist yet landed in the network bucket. Naming the scheme first
-/// makes every branch explicit and lets the refusal name the capability that is missing.
-///
-/// `http`/`https`/`ssh`/`git` are recognised as network *on purpose even though unusable here*: the
-/// point is to answer "yes I know what that is, and I cannot do it" rather than "unknown".
 fn resolve_transport(url: &str) -> ResolvedTransport {
     let trimmed = url.trim();
     let lowered = trimmed.to_ascii_lowercase();
-
-    if lowered.starts_with("loopback:") {
-        return ResolvedTransport::Available(TransportScheme::Loopback);
-    }
 
     for network_scheme in ["https://", "http://", "ssh://", "git://"] {
         if lowered.starts_with(network_scheme) {
@@ -533,92 +494,35 @@ fn resolve_transport(url: &str) -> ResolvedTransport {
 
     let local_path = strip_file_url_prefix(trimmed).to_string();
     if Path::new(&local_path).exists() {
-        return ResolvedTransport::Available(TransportScheme::LocalFile);
+        return ResolvedTransport::LocalFile;
     }
     ResolvedTransport::MissingPath { path: local_path }
 }
 
-/// Obtains a usable transport for `url`, or terminates with an honest refusal.
-///
-/// Every failure path exits non-zero. Returning success while printing "not mounted" was the defect
-/// this replaces: `push` is the release path, and a `push && deploy` pipeline read that zero as
-/// confirmation that the commit had reached the remote.
-fn require_transport(
-    ctx: &CliContext,
-    operation: &str,
-    remote_target: &str,
-    url: &str,
-) -> TransportScheme {
+/// Verifies that `url` resolves to an existing local repository path, or terminates honestly.
+fn require_local_transport(ctx: &CliContext, operation: &str, remote_target: &str, url: &str) {
     match resolve_transport(url) {
-        ResolvedTransport::Available(scheme) => scheme,
+        ResolvedTransport::LocalFile => {}
         ResolvedTransport::NetworkDisabled { .. } => {
             let hint = format!(
-                "Run native `git {operation} {remote_target}` when online, or configure a local path / `file://` mirror or bundle."
+                "Configure a local path, `file://` mirror, or Git bundle for offline `{operation}`."
             );
             fail_network_unavailable(ctx, operation, url, &hint);
         }
         ResolvedTransport::MissingPath { path } => fail_fatal(format!(
-            "'{remote_target}' does not appear to be a git repository (no such path: {path})"
+            "'{remote_target}' does not appear to be a repository (no such path: {path})"
         )),
     }
 }
 
-/// Executes local loopback fetch without network sockets.
-fn execute_loopback_fetch(
-    ctx: &CliContext,
-    scheme: TransportScheme,
-    remote_target: &str,
-    target_url: &str,
-) {
-    if scheme == TransportScheme::LocalFile {
-        if let Some(src_git) = super::remote_sync::resolve_source_git_dir(target_url) {
-            super::remote_sync::sync_local_repository_fetch(
-                ctx,
-                &src_git,
-                remote_target,
-                target_url,
-            );
-            return;
-        }
-    }
-    let loopback = LoopbackTransport::new(target_url);
-    let advertised_refs = loopback.list_refs().unwrap_or_default();
-
-    if ctx.json_mode {
-        let refs_json: Vec<serde_json::Value> = advertised_refs
-            .iter()
-            .map(|target_ref| {
-                json!({
-                    "name": target_ref.name,
-                    "target": target_ref.target.to_hex()
-                })
-            })
-            .collect();
-
-        print_json(&json!({
-            "status": "ok",
-            "transport": scheme.as_str(),
-            "remote": remote_target,
-            "url": target_url,
-            "refs": refs_json
-        }));
-    } else {
-        println!(
-            "Fetching from {} endpoint '{remote_target}' ({target_url})...",
-            scheme.as_str()
-        );
-        if advertised_refs.is_empty() {
-            println!("No remote references advertised.");
-        } else {
-            for target_ref in &advertised_refs {
-                println!(
-                    "  * [up-to-date] {} -> {}",
-                    target_ref.name,
-                    target_ref.target.to_hex()
-                );
-            }
-        }
-    }
+/// Executes local repository fetch without network sockets.
+fn execute_local_fetch(ctx: &CliContext, remote_target: &str, target_url: &str) {
+    let Some(src_git) = super::remote_sync::resolve_source_git_dir(target_url) else {
+        fail_fatal(format!(
+            "'{remote_target}' does not appear to be a repository ({target_url})"
+        ));
+    };
+    super::remote_sync::sync_local_repository_fetch(ctx, &src_git, remote_target, target_url);
 }
 
 /// Reports the refs that a local push would publish without mutating the destination store.
@@ -681,32 +585,29 @@ fn report_local_push_dry_run(
     }
 }
 
-/// Executes local loopback pull (fetch + status confirmation or fast-forward).
-fn execute_loopback_pull_with_flags(
+/// Executes local repository pull (fetch + fast-forward or merge).
+fn execute_local_pull_with_flags(
     ctx: &CliContext,
-    scheme: TransportScheme,
     remote_target: &str,
     target_url: &str,
     merge_flags: &[String],
 ) {
-    execute_loopback_fetch(ctx, scheme, remote_target, target_url);
-    if scheme == TransportScheme::LocalFile {
-        let fetch_head = ctx.git_dir.join("FETCH_HEAD");
-        if fetch_head.is_file() {
-            if try_pull_into_unborn_head(ctx, &fetch_head) {
-                return;
-            }
-            let mut merge_args = Vec::with_capacity(1 + merge_flags.len());
-            merge_args.push("FETCH_HEAD".to_string());
-            merge_args.extend(merge_flags.iter().cloned());
-            let merge_ctx = CliContext {
-                git_dir: ctx.git_dir.clone(),
-                args: merge_args,
-                json_mode: ctx.json_mode,
-            };
-            super::merge::handle_merge(&merge_ctx);
+    execute_local_fetch(ctx, remote_target, target_url);
+    let fetch_head = ctx.git_dir.join("FETCH_HEAD");
+    if fetch_head.is_file() {
+        if try_pull_into_unborn_head(ctx, &fetch_head) {
             return;
         }
+        let mut merge_args = Vec::with_capacity(1 + merge_flags.len());
+        merge_args.push("FETCH_HEAD".to_string());
+        merge_args.extend(merge_flags.iter().cloned());
+        let merge_ctx = CliContext {
+            git_dir: ctx.git_dir.clone(),
+            args: merge_args,
+            json_mode: ctx.json_mode,
+        };
+        super::merge::handle_merge(&merge_ctx);
+        return;
     }
     if !ctx.json_mode {
         println!("Already up to date.");
