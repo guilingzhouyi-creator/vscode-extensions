@@ -83,11 +83,9 @@ fn index_matches_head_via_cache_tree(view: &RepoView, index: &GitIndex) -> bool 
 fn merge_worktree_changes(
     view: &RepoView,
     stage_zero: &[&IndexEntry],
-    matcher: &IgnoreMatcher,
-    attributes: &AttributeSet,
     changes: &mut BTreeMap<String, StatusEntry>,
 ) -> FractalResult<()> {
-    for (path, entry) in compare_worktree_to_index_slice(view, stage_zero, matcher, attributes)? {
+    for (path, entry) in compare_worktree_to_index_slice(view, stage_zero)? {
         merge_side(changes, path, entry);
     }
     Ok(())
@@ -100,22 +98,19 @@ fn merge_conflict_entries(index: &GitIndex, changes: &mut BTreeMap<String, Statu
     }
 }
 
-/// Builds the complete status report for `view`.
+/// Builds the complete status report for `view`, including untracked files.
 pub fn collect_status(view: &RepoView) -> FractalResult<Vec<StatusEntry>> {
+    collect_status_with_untracked(view, true)
+}
+
+/// Builds the status report for `view`, optionally skipping untracked worktree discovery.
+pub fn collect_status_with_untracked(
+    view: &RepoView,
+    include_untracked: bool,
+) -> FractalResult<Vec<StatusEntry>> {
     let index = resolve_status_index(view)?;
-    let matcher = view.ignore_matcher()?;
-    let attributes = view.attributes()?;
 
     let stage_zero: Vec<&IndexEntry> = index.entries_at_stage(IndexStage::Normal).collect();
-    let mut tracked: Vec<&str> = index
-        .entries()
-        .iter()
-        .map(|entry| entry.path.as_str())
-        .collect();
-    if !tracked.windows(2).all(|pair| pair[0] <= pair[1]) {
-        tracked.sort_unstable();
-    }
-
     let mut changes = if index_matches_head_via_cache_tree(view, &index) {
         BTreeMap::new()
     } else {
@@ -124,11 +119,22 @@ pub fn collect_status(view: &RepoView) -> FractalResult<Vec<StatusEntry>> {
         compare_index_to_head(view, &index_map, &head_tree)?
     };
 
-    merge_worktree_changes(view, &stage_zero, &matcher, &attributes, &mut changes)?;
+    merge_worktree_changes(view, &stage_zero, &mut changes)?;
     merge_conflict_entries(&index, &mut changes);
 
     let mut ordered: Vec<StatusEntry> = changes.into_values().collect();
-    ordered.extend(find_untracked(view, &tracked, &matcher)?.into_values());
+    if include_untracked {
+        let mut tracked: Vec<&str> = index
+            .entries()
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        if !tracked.windows(2).all(|pair| pair[0] <= pair[1]) {
+            tracked.sort_unstable();
+        }
+        let root_matcher = IgnoreMatcher::load_root(view.git_dir(), view.work_root())?;
+        ordered.extend(find_untracked(view, &tracked, &root_matcher)?.into_values());
+    }
     Ok(ordered)
 }
 
@@ -333,7 +339,7 @@ fn apply_rename_pairs(
     }
 }
 
-enum StatProbeOutcome {
+pub(super) enum StatProbeOutcome {
     Clean,
     Missing,
     Modified,
@@ -394,7 +400,7 @@ fn probe_chunk_candidates(
     candidates
 }
 
-fn collect_stat_candidates(
+pub(super) fn collect_stat_candidates(
     view: &RepoView,
     stage_zero: &[&IndexEntry],
 ) -> Vec<(usize, StatProbeOutcome)> {
@@ -436,14 +442,47 @@ fn collect_stat_candidates(
     merged
 }
 
-/// Compares the worktree against stage-0 index entries using parallel `lstat` probing.
+/// Compares the worktree against stage-0 index entries using parallel `lstat` probing and lazy
+/// ancestor-only loading for `.gitattributes` and `.gitignore`.
 fn compare_worktree_to_index_slice(
     view: &RepoView,
     stage_zero: &[&IndexEntry],
-    matcher: &IgnoreMatcher,
-    attributes: &AttributeSet,
 ) -> FractalResult<BTreeMap<String, StatusEntry>> {
     let candidates = collect_stat_candidates(view, stage_zero);
+    if candidates.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+
+    let missing_paths: Vec<&str> = candidates
+        .iter()
+        .filter(|(_, outcome)| matches!(outcome, StatProbeOutcome::Missing))
+        .map(|(idx, _)| stage_zero[*idx].path.as_str())
+        .collect();
+    let lazy_matcher = if missing_paths.is_empty() {
+        None
+    } else {
+        Some(IgnoreMatcher::load_for_paths(
+            view.git_dir(),
+            view.work_root(),
+            missing_paths,
+        )?)
+    };
+
+    let hash_paths: Vec<&str> = candidates
+        .iter()
+        .filter(|(_, outcome)| matches!(outcome, StatProbeOutcome::NeedsHash))
+        .map(|(idx, _)| stage_zero[*idx].path.as_str())
+        .collect();
+    let lazy_attributes = if hash_paths.is_empty() {
+        None
+    } else {
+        Some(AttributeSet::load_for_paths(
+            view.git_dir(),
+            view.work_root(),
+            hash_paths,
+        )?)
+    };
+
     let mut results = BTreeMap::new();
     for (idx, outcome) in candidates {
         let staged = stage_zero[idx];
@@ -451,7 +490,10 @@ fn compare_worktree_to_index_slice(
             StatProbeOutcome::Clean => {}
             StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
             StatProbeOutcome::Missing => {
-                if !matcher.is_ignored(&staged.path, false) {
+                let ignored = lazy_matcher
+                    .as_ref()
+                    .is_some_and(|matcher| matcher.is_ignored(&staged.path, false));
+                if !ignored {
                     results.insert(
                         staged.path.clone(),
                         StatusEntry::new(CODE_UNCHANGED, CODE_DELETED, &staged.path),
@@ -465,11 +507,13 @@ fn compare_worktree_to_index_slice(
                 );
             }
             StatProbeOutcome::NeedsHash => {
-                if !hash_matches(view, staged, attributes)? {
-                    results.insert(
-                        staged.path.clone(),
-                        StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
-                    );
+                if let Some(attributes) = lazy_attributes.as_ref() {
+                    if !hash_matches(view, staged, attributes)? {
+                        results.insert(
+                            staged.path.clone(),
+                            StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
+                        );
+                    }
                 }
             }
         }

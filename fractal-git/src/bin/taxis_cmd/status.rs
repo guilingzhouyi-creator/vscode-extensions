@@ -14,7 +14,7 @@ use super::common::{fail_fatal, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 use super::status_render::{branch_header, render_long};
 
-pub use super::status_collect::collect_status;
+pub use super::status_collect::{collect_status, collect_status_with_untracked};
 use super::tree_view::write_record;
 
 /// Status code for an unmodified side.
@@ -149,6 +149,7 @@ struct ParsedStatusFlags {
     nul_terminated: bool,
     format: StatusFormat,
     show_branch: bool,
+    include_untracked: bool,
 }
 
 fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
@@ -156,6 +157,7 @@ fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
         nul_terminated: false,
         format: StatusFormat::Long,
         show_branch: false,
+        include_untracked: true,
     };
 
     for argument in args {
@@ -166,6 +168,13 @@ fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
             OPT_PORCELAIN | OPT_PORCELAIN_V1 => flags.format = StatusFormat::Porcelain,
             OPT_PORCELAIN_V2 => flags.format = StatusFormat::PorcelainV2,
             OPT_BRANCH_SHORT | OPT_BRANCH => flags.show_branch = true,
+            "-uno" | "--untracked-files=no" => flags.include_untracked = false,
+            "-u"
+            | "-unormal"
+            | "-uall"
+            | "--untracked-files"
+            | "--untracked-files=normal"
+            | "--untracked-files=all" => flags.include_untracked = true,
             other if other.starts_with('-') => return Err(other.to_string()),
             _ => {}
         }
@@ -200,7 +209,7 @@ pub fn handle_status(ctx: &CliContext) {
         ),
     };
 
-    let entries = match collect_status(&view) {
+    let entries = match collect_status_with_untracked(&view, flags.include_untracked) {
         Ok(collected) => collected,
         Err(status_err) => reject(CliTag::ERROR, status_err),
     };
