@@ -16,9 +16,9 @@
 #[cfg(feature = "bench")]
 use super::bench;
 use super::{
-    am, apply, blackboard, checkout, cherry_pick, format_patch, gate_slice, inspect, lineage, log,
-    merge, operation, plumbing_tree, promotion, read, rebase, reset, rev_list, revert, stash,
-    switch, tag, undo, verify, worktree,
+    apply, blackboard, checkout, cherry_pick, gate_slice, inspect, lineage, log, merge, operation,
+    plumbing_tree, promotion, read, rebase, reset, rev_list, revert, stash, switch, tag, undo,
+    verify, worktree,
 };
 
 use super::registry::{cmd, CommandSpec};
@@ -41,13 +41,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         cherry_pick::handle_cherry_pick,
     ),
     cmd("revert", &["revert"], revert::handle_revert),
-    cmd(
-        "format-patch",
-        &["format-patch"],
-        format_patch::handle_format_patch,
-    ),
     cmd("apply", &["apply"], apply::handle_apply),
-    cmd("am", &["am"], am::handle_am),
     cmd("range-diff", &["range-diff"], lineage::handle_range_diff),
     cmd("cherry", &["cherry"], lineage::handle_cherry),
     cmd("patch-id", &["patch-id"], lineage::handle_patch_id),

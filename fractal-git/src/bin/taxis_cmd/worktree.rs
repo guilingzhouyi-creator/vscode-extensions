@@ -439,7 +439,7 @@ fn materialize_from_odb(
         let dst_file = fg_core::safe_join(destination, rel_path)
             .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
         let _ = ensure_parent_dir(&dst_file, created_parents);
-        plans.push((view.resolve_replace_oid(&entry.oid), dst_file, in_scope));
+        plans.push((entry.oid, dst_file, in_scope));
     }
 
     let workers = materialize_worker_count(plans.len());

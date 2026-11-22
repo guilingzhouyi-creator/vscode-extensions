@@ -101,9 +101,7 @@ Native Fractal Commands (with Git Alias Mappings):
   tag                Create, list, or delete lightweight and annotated Git tags
   cherry-pick, cp    Apply commit delta onto current HEAD branch
   revert             Create inverse commit delta reverting a past commit
-  format-patch       Prepare each commit for email submission by creating a patch file
   apply              Apply a patch to files and/or to the index (--stat, --check, --cached)
-  am                 Apply a series of patches from a mailbox (--abort, --skip, --resolved)
   range-diff         Compare two commit ranges
   cherry             Find commits yet to be applied to upstream (-v)
   patch-id           Compute unique ID for a patch from stdin
@@ -144,8 +142,6 @@ Native Fractal Commands (with Git Alias Mappings):
   bench,    benchmark Run performance benchmarks (--level <1|2|3|all>, -m <mult>)
   daemon,   serve    Display protocol daemon status & IPC endpoints
   audit,    aud      Inspect, query, pause/resume, or run background/snapshot Fractal Audit Trees
-  notes              Add, inspect, or remove commit notes (list, show, add, remove)
-  replace            Create, list, or delete replace refs for objects (-l, -d)
   commit-graph       Write or verify Git Commit-Graph (CGPH) generation indices
   maintenance        Run repository optimization tasks (commit-graph, repack, midx)
   unpack-objects     Unpack objects from a packed archive on stdin into loose store

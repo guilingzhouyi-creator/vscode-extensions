@@ -1,8 +1,7 @@
-//! Test Suite: Patch Flow (format-patch, apply, am)
+//! Test Suite: Patch Flow (apply)
 //! File Path: tests/rust/test_patch_commands.rs
 //!
-//! Validates patch generation, hunk application, dry-run checking, index patching,
-//! and mbox patch sequencing and commit reconstruction.
+//! Validates patch hunk application, dry-run checking, and worktree patching.
 
 use std::fs;
 use std::path::Path;
@@ -27,49 +26,6 @@ fn init_repo_with_commit(dir: &Path) {
          [Verification / 验证结论]\n- 文件已就绪并通过测试断言验证有效性。";
     let (code, stdout, stderr) = run_in(dir, &["commit", "-m", msg]);
     assert_eq!(code, 0, "commit failed: {stdout}\n{stderr}");
-}
-
-#[test]
-fn format_patch_generates_valid_patch_file_with_metadata() {
-    let temp = test_temp_dir("fp_gen");
-    let dir = temp.path();
-    init_repo_with_commit(dir);
-
-    // Make second commit
-    fs::write(dir.join("hello.txt"), "Hello world\nLine two\n").unwrap();
-    run_in(dir, &["add", "hello.txt"]);
-    let msg2 = "feat(core): 增加第二行内容供差异比对\n\n\
-         [Project / 项目归属]\n- fractal-git\n\n\
-         [Why / 动机背景]\n- 增加行以产生具有实际差异的补丁文件块。\n\n\
-         [Added / 新增内容]\n- hello.txt 增补第二行内容。\n\n\
-         [Verification / 验证结论]\n- 提交已完成并通过哈希校验确认无误。";
-    run_in(dir, &["commit", "-m", msg2]);
-
-    // Format last 1 commit
-    let (code, stdout, stderr) = run_in(dir, &["format-patch", "-1", "-o", "patches"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.contains("0001-"), "stdout was: {stdout}");
-
-    let patch_file = dir.join(stdout.trim());
-    assert!(patch_file.exists());
-    let patch_content = fs::read_to_string(&patch_file).unwrap();
-    assert!(patch_content.contains("From "));
-    assert!(patch_content.contains("Subject: [PATCH]"));
-    assert!(patch_content.contains("+Line two"));
-}
-
-#[test]
-fn format_patch_to_stdout_outputs_mbox_headers() {
-    let temp = test_temp_dir("fp_stdout");
-    let dir = temp.path();
-    init_repo_with_commit(dir);
-
-    let (code, stdout, stderr) = run_in(dir, &["format-patch", "-1", "--stdout"]);
-    assert_eq!(code, 0, "stderr: {stderr}");
-    assert!(stdout.starts_with("From "));
-    assert!(stdout.contains("Subject: [PATCH] feat(core): 初次创建验证基线测试提交"));
-    assert!(stdout.contains("diff --git a/hello.txt b/hello.txt"));
-    assert!(stdout.contains("+Hello world"));
 }
 
 #[test]
@@ -123,41 +79,4 @@ fn apply_mutates_worktree_cleanly() {
 
     let content = fs::read_to_string(dir.join("hello.txt")).unwrap();
     assert!(content.contains("Line added by apply"));
-}
-
-#[test]
-fn am_applies_patch_series_and_creates_commits() {
-    let temp_src = test_temp_dir("am_src");
-    let src_dir = temp_src.path();
-    init_repo_with_commit(src_dir);
-
-    // Make second commit in src
-    fs::write(src_dir.join("feature.txt"), "feature content\n").unwrap();
-    run_in(src_dir, &["add", "feature.txt"]);
-    let msg = "feat(core): 新特性功能落地与邮件补丁测试\n\n\
-         [Project / 项目归属]\n- fractal-git\n\n\
-         [Why / 动机背景]\n- 增加功能测试以验证邮箱格式化补丁的应用能力。\n\n\
-         [Added / 新增内容]\n- feature.txt 包含特性文本。\n\n\
-         [Verification / 验证结论]\n- 提交已生成并通过哈希断言确认一致性。";
-    let (code, stdout, stderr) = run_in(src_dir, &["commit", "-m", msg]);
-    assert_eq!(code, 0, "second commit failed: {stdout}\n{stderr}");
-
-    // Export patch
-    let (code, stdout, _) = run_in(src_dir, &["format-patch", "-1", "-o", "mbox"]);
-    assert_eq!(code, 0);
-    let patch_content = fs::read(src_dir.join(stdout.trim())).unwrap();
-
-    // Destination repo
-    let temp_dst = test_temp_dir("am_dst");
-    let dst_dir = temp_dst.path();
-    init_repo_with_commit(dst_dir);
-
-    fs::write(dst_dir.join("inbox.patch"), &patch_content).unwrap();
-    let (code, stdout, stderr) = run_in(dst_dir, &["am", "inbox.patch"]);
-    assert_eq!(code, 0, "am failed: {stdout}\n{stderr}");
-    assert!(stdout.contains("Applying: feat(core): 新特性功能落地"));
-
-    assert!(dst_dir.join("feature.txt").exists());
-    let feature_content = fs::read_to_string(dst_dir.join("feature.txt")).unwrap();
-    assert_eq!(feature_content, "feature content\n");
 }

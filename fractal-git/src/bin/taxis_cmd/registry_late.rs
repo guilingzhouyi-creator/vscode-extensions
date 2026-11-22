@@ -17,8 +17,7 @@
 use super::{archive, unarchive};
 use super::{
     audit_cmd, bisect, blame, bundle, config, daemon, diagnostics_tool, maintenance,
-    maintenance_ops, notes_replace, pack_plumbing, project, quality, quarantine, reclaim, repack,
-    submodule,
+    maintenance_ops, pack_plumbing, project, quality, quarantine, reclaim, repack, submodule,
 };
 #[cfg(feature = "network")]
 use super::{clone, remote};
@@ -70,8 +69,6 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("blame", &["blame"], blame::handle_blame),
     cmd("bisect", &["bisect"], bisect::handle_bisect),
     cmd("daemon", &["serve", "daemon"], daemon::handle_daemon),
-    cmd("notes", &["notes"], notes_replace::handle_notes),
-    cmd("replace", &["replace"], notes_replace::handle_replace),
     cmd(
         "commit-graph",
         &["commit-graph"],

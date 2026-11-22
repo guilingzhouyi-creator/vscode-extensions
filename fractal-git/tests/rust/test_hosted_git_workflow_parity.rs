@@ -200,11 +200,11 @@ fn test_cherry_pick_revert_rebase_and_format_patch_am_pipeline() {
         "revert HEAD must undo cherry-picked file addition"
     );
 
-    // Export topic_oid via format-patch, check with apply --stat / --check, and apply via `am`
-    let patch_text = run_taxis_ok(&repo, &["format-patch", "-1", &topic_oid, "--stdout"]);
+    // Export diff patch from topic_oid and verify apply --stat / --check / apply
+    let patch_text = run_taxis_ok(&repo, &["diff", "HEAD~2", &topic_oid, "--", "picked.rs"]);
     assert!(
-        patch_text.contains("Subject: [PATCH") && patch_text.contains("picked.rs"),
-        "format-patch --stdout must emit mbox patch: {patch_text}"
+        patch_text.contains("picked.rs"),
+        "diff must emit unified patch for picked.rs: {patch_text}"
     );
     let patch_file = tmp.path().join("0001-picked.patch");
     fs::write(&patch_file, &patch_text).expect("write patch file");
@@ -216,10 +216,19 @@ fn test_cherry_pick_revert_rebase_and_format_patch_am_pipeline() {
         "apply --stat must summarize changed file: {stat_out}"
     );
     run_taxis_ok(&repo, &["apply", "--check", &patch_file_str]);
-    run_taxis_ok(&repo, &["am", &patch_file_str]);
+    run_taxis_ok(&repo, &["apply", &patch_file_str]);
     assert!(
         repo.join("picked.rs").is_file(),
-        "taxis am must apply mailbox patch and materialize picked.rs"
+        "taxis apply must materialize picked.rs"
+    );
+    run_taxis_ok(&repo, &["add", "picked.rs"]);
+    run_taxis_ok(
+        &repo,
+        &[
+            "commit",
+            "-m",
+            &compliant_msg("feat(picked): reapply picked helper via patch", "picked"),
+        ],
     );
 
     // Rebase topic onto main

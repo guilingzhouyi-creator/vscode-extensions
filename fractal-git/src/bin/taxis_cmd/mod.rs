@@ -11,8 +11,6 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
 pub mod abbrev;
-pub mod apply_mailbox;
-pub use apply_mailbox as am;
 pub mod apply;
 #[cfg(feature = "archive")]
 pub mod archive;
@@ -52,7 +50,6 @@ pub mod diff_render;
 pub mod diff_tree;
 pub mod dispatch;
 pub mod doctor;
-pub mod format_patch;
 pub mod fractal_context;
 pub mod gate_slice;
 pub mod gate_slice_ledger;
@@ -77,7 +74,6 @@ pub mod maintenance_ops;
 pub mod merge;
 pub mod merge_finish;
 pub mod merge_lineage;
-pub mod notes_replace;
 pub mod operation;
 pub mod pack_plumbing;
 pub mod patch_parser;
