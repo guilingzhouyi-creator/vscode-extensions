@@ -112,7 +112,9 @@ impl DiskRefStore {
             return Ok(head.symbolic_target().map(str::to_owned));
         }
         let conf = RepoDocument::load_conf_section(container).map_err(map_native_err)?;
-        Ok(conf.get("symref", Some(ref_name), "target").map(str::to_owned))
+        Ok(conf
+            .get("symref", Some(ref_name), "target")
+            .map(str::to_owned))
     }
 
     /// Writes a symbolic reference inside `repo.txc`.
@@ -153,11 +155,7 @@ impl DiskRefStore {
     }
 
     /// Persists `ORIG_HEAD` inside `repo.txc` `REFS` without writing a loose file.
-    pub(crate) fn native_write_orig_head(
-        &self,
-        container: &Path,
-        oid: &Oid,
-    ) -> FractalResult<()> {
+    pub(crate) fn native_write_orig_head(&self, container: &Path, oid: &Oid) -> FractalResult<()> {
         RepoDocument::update_head_and_refs_atomic(container, |_head, refs| {
             refs.upsert(RefRecord {
                 name: "ORIG_HEAD".to_owned(),

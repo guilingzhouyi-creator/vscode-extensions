@@ -280,7 +280,10 @@ pub(super) fn create_branch(
     }
 
     if let Err(write_err) = ref_store.update_ref(&full_ref, &target_oid, None) {
-        reject(CliTag::ERROR, format!("failed to write branch ref: {write_err}"));
+        reject(
+            CliTag::ERROR,
+            format!("failed to write branch ref: {write_err}"),
+        );
     }
 
     record_branch_lineage(
@@ -344,7 +347,10 @@ fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
     match ref_store.delete_ref(&full_ref) {
         Ok(true) => {}
         Ok(false) => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
-        Err(delete_err) => reject(CliTag::ERROR, format!("delete branch '{name}': {delete_err}")),
+        Err(delete_err) => reject(
+            CliTag::ERROR,
+            format!("delete branch '{name}': {delete_err}"),
+        ),
     }
 
     if ctx.json_mode {
@@ -422,10 +428,16 @@ fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &
     if let Err(write_err) =
         ref_store.update_ref_with_message(&new_full_ref, &oid, None, &rename_message)
     {
-        reject(CliTag::ERROR, format!("rename branch '{new_name}': {write_err}"));
+        reject(
+            CliTag::ERROR,
+            format!("rename branch '{new_name}': {write_err}"),
+        );
     }
     if let Err(delete_err) = ref_store.delete_ref(&old_full_ref) {
-        reject(CliTag::ERROR, format!("rename branch '{effective_old}': {delete_err}"));
+        reject(
+            CliTag::ERROR,
+            format!("rename branch '{effective_old}': {delete_err}"),
+        );
     }
 
     let is_active = view

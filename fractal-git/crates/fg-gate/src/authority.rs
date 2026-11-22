@@ -25,7 +25,8 @@ pub const AUTHORITY_TOKEN_ENV: &str = "TAXIS_AUTHORITY_TOKEN";
 /// Reads `core.authoritysecret` from the native TAXC `CONF` section first, falling back to an
 /// INI config file when no container is present.
 pub fn read_core_authority_secret(repo_dir: &Path) -> Option<String> {
-    if let Some(value) = fg_topology::read_native_conf_value(repo_dir, "core", None, "authoritysecret")
+    if let Some(value) =
+        fg_topology::read_native_conf_value(repo_dir, "core", None, "authoritysecret")
     {
         let trimmed = value.trim();
         if !trimmed.is_empty() {

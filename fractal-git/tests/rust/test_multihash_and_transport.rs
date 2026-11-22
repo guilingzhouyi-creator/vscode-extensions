@@ -4,8 +4,8 @@
 use fg_core::models::{HashAlgorithm, Oid, TypedOid};
 use fg_transport::{
     validate_ipc_frame_bounds, validate_packetline_bounds, validate_protocol_version,
-    IpcDaemonReceipt, IpcMessage, LoopbackTransport, PacketLine, ProtocolV2Handler, RemoteTransport,
-    SmartV2Command,
+    IpcDaemonReceipt, IpcMessage, LoopbackTransport, PacketLine, ProtocolV2Handler,
+    RemoteTransport, SmartV2Command,
 };
 
 #[test]

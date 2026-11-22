@@ -158,12 +158,7 @@ impl ConfSection {
     }
 
     /// Returns every value matching `(section, subsection, name)` in stored order.
-    pub fn get_all(
-        &self,
-        section: &str,
-        subsection: Option<&str>,
-        name: &str,
-    ) -> Vec<&str> {
+    pub fn get_all(&self, section: &str, subsection: Option<&str>, name: &str) -> Vec<&str> {
         let lower_section = section.to_ascii_lowercase();
         let lower_name = name.to_ascii_lowercase();
         let start = self.lower_bound(&lower_section, subsection, &lower_name);

@@ -546,9 +546,9 @@ fn execute_three_way_merge(
                 };
                 finish_clean_merge(&m_ctx, &merged_tree);
             } else {
-                let conflict_mode = opts
-                    .conflict_mode
-                    .unwrap_or_else(|| super::config::load_repo_config(view.git_dir()).conflict_mode());
+                let conflict_mode = opts.conflict_mode.unwrap_or_else(|| {
+                    super::config::load_repo_config(view.git_dir()).conflict_mode()
+                });
                 let c_ctx = ConflictedMergeContext {
                     view,
                     opts,

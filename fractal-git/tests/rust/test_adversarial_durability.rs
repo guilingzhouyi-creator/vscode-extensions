@@ -177,7 +177,7 @@ fn test_adversarial_wal_frame_durability_and_torn_tail_crash_recovery() {
 fn test_adversarial_taxc_body_length_wrap_and_git_tree_iter_termination() {
     let mut bytes = vec![0u8; 32];
     bytes[0..4].copy_from_slice(b"TAXC");
-    bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+    bytes[4..6].copy_from_slice(&fg_native::TAXC_FORMAT_VERSION.to_le_bytes());
     let section_count = 10u32;
     bytes[8..12].copy_from_slice(&section_count.to_le_bytes());
     let table_end = 24u64 + u64::from(section_count) * 28;

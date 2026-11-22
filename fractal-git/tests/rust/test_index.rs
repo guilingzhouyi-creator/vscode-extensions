@@ -2,9 +2,7 @@
 //! File Path: tests/rust/test_index.rs
 
 use crate::cli_harness::test_temp_dir;
-use fg_native::{
-    IndexEntry as NativeIndexEntry, IndxSection, RepoDocument, RepoLayout, StatCache,
-};
+use fg_native::{IndexEntry as NativeIndexEntry, IndxSection, RepoDocument, RepoLayout, StatCache};
 use fractal_git::core::models::FileMode;
 use fractal_git::core::models::Oid;
 use fractal_git::index::{ConflictStageSlot, InMemoryIndexTree, IndexStage};

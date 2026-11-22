@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use fg_core::models::ConflictPresentationMode;
+pub use fg_index::config::RepoConfig;
 use fg_index::config::{
     read_config, read_value, set_value, unset_value, ConfigEntry, ConfigError, ConfigKey,
     ConfigWriteMode,
 };
-pub use fg_index::config::RepoConfig;
 use fg_native::RepoDocument;
 use fractal_git::constants::cli::CliTag;
 
@@ -54,11 +54,9 @@ pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
                 if entry.section == "symref" {
                     continue;
                 }
-                if let Ok(key) = ConfigKey::new(
-                    &entry.section,
-                    entry.subsection.as_deref(),
-                    &entry.name,
-                ) {
+                if let Ok(key) =
+                    ConfigKey::new(&entry.section, entry.subsection.as_deref(), &entry.name)
+                {
                     cfg.apply_entry(&key, Some(&entry.value));
                 }
             }
@@ -76,11 +74,9 @@ pub(crate) fn read_repo_config(config_path: &Path) -> Result<Vec<ConfigEntry>, C
             if entry.section == "symref" {
                 continue;
             }
-            if let Ok(key) = ConfigKey::new(
-                &entry.section,
-                entry.subsection.as_deref(),
-                &entry.name,
-            ) {
+            if let Ok(key) =
+                ConfigKey::new(&entry.section, entry.subsection.as_deref(), &entry.name)
+            {
                 out.push(ConfigEntry::new(key, Some(entry.value.clone())));
             }
         }

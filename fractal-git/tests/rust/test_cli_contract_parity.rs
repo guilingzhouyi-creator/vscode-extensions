@@ -560,8 +560,16 @@ fn status_matches_git_for_clean_and_unborn_repositories() {
         let git = run_git_raw(&clean_git, args);
         let taxis = run_taxis(&clean_taxis, args);
         assert_eq!(taxis.status.code(), git.status.code(), "status clean exit");
-        assert_eq!(stdout_text(&taxis), stdout_text(&git), "status clean stdout");
-        assert_eq!(stderr_text(&taxis), stderr_text(&git), "status clean stderr");
+        assert_eq!(
+            stdout_text(&taxis),
+            stdout_text(&git),
+            "status clean stdout"
+        );
+        assert_eq!(
+            stderr_text(&taxis),
+            stderr_text(&git),
+            "status clean stderr"
+        );
     }
 
     let unborn_git = scratch_dir("status_unborn_git");
@@ -573,8 +581,16 @@ fn status_matches_git_for_clean_and_unborn_repositories() {
         let git = run_git_raw(&unborn_git, args);
         let taxis = run_taxis(&unborn_taxis, args);
         assert_eq!(taxis.status.code(), git.status.code(), "status unborn exit");
-        assert_eq!(stdout_text(&taxis), stdout_text(&git), "status unborn stdout");
-        assert_eq!(stderr_text(&taxis), stderr_text(&git), "status unborn stderr");
+        assert_eq!(
+            stdout_text(&taxis),
+            stdout_text(&git),
+            "status unborn stdout"
+        );
+        assert_eq!(
+            stderr_text(&taxis),
+            stderr_text(&git),
+            "status unborn stderr"
+        );
     }
     let _ = fs::remove_dir_all(&clean_git);
     let _ = fs::remove_dir_all(&clean_taxis);
@@ -725,7 +741,10 @@ fn diff_cli_parity_working_tree_and_staged() {
     for (args, topic) in [
         (&["diff"][..], "working tree diff"),
         (&["diff", "--stat"][..], "working tree diff --stat"),
-        (&["diff", "--name-only"][..], "working tree diff --name-only"),
+        (
+            &["diff", "--name-only"][..],
+            "working tree diff --name-only",
+        ),
     ] {
         let git = run_git_raw(&oracle, args);
         let taxis = run_taxis(&candidate, args);

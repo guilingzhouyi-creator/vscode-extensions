@@ -591,9 +591,16 @@ fn test_first_squash_or_fixup_rejected_before_any_repository_change() {
     );
 
     // Zero repository change: no tip movement, no state directory, no ORIG_HEAD, clean worktree.
-    assert_eq!(taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]), before_head);
+    assert_eq!(
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        before_head
+    );
     assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
-    assert!(!run_taxis_with_env(&seed.repo, &["rev-parse", "ORIG_HEAD"], &[]).status.success());
+    assert!(
+        !run_taxis_with_env(&seed.repo, &["rev-parse", "ORIG_HEAD"], &[])
+            .status
+            .success()
+    );
     assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
     assert_eq!(
         taxis_stdout(&seed.repo, &["rev-parse", "feature"]),
@@ -622,7 +629,10 @@ fn test_first_squash_or_fixup_rejected_before_any_repository_change() {
         stderr_fixup.contains("cannot 'fixup' without a previous commit"),
         "unexpected stderr: {stderr_fixup}"
     );
-    assert_eq!(taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]), before_head);
+    assert_eq!(
+        taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),
+        before_head
+    );
     assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
     assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
 }

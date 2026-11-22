@@ -105,9 +105,10 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
 
 /// Reads `ORIG_HEAD` (falling back to effective `HEAD`) as the commit state to restore on `--abort`.
 fn read_abort_restore_oid(view: &RepoView) -> Option<Oid> {
-    if let Ok(Some(oid)) =
-        <DiskRefStore as fractal_git::RefStore>::get_ref(&DiskRefStore::new(view.git_dir()), "ORIG_HEAD")
-    {
+    if let Ok(Some(oid)) = <DiskRefStore as fractal_git::RefStore>::get_ref(
+        &DiskRefStore::new(view.git_dir()),
+        "ORIG_HEAD",
+    ) {
         return Some(oid);
     }
     view.effective_head_commit()

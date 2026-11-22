@@ -538,10 +538,8 @@ mod tests {
         assert_eq!(reloaded.meta, doc.meta);
         assert_eq!(reloaded.head, doc.head);
 
-        RepoDocument::update_conf_atomic(&path, |conf| {
-            conf.set("conflict", None, "mode", "diff3")
-        })
-        .expect("update conf");
+        RepoDocument::update_conf_atomic(&path, |conf| conf.set("conflict", None, "mode", "diff3"))
+            .expect("update conf");
         RepoDocument::update_head_and_refs_atomic(&path, |head, refs| {
             *head = HeadState::Symbolic {
                 target: "refs/heads/feature".to_owned(),

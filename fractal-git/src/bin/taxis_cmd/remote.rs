@@ -617,12 +617,10 @@ fn execute_local_pull_with_flags(
 
 /// Resolves the first fetched commit OID from `DiskRefStore` (`repo.txc`) or loose `FETCH_HEAD`.
 fn read_fetch_head_oid(git_dir: &Path) -> Option<fg_core::models::Oid> {
-    if let Ok(Some(oid)) =
-        <fractal_git::DiskRefStore as fractal_git::RefStore>::get_ref(
-            &fractal_git::DiskRefStore::new(git_dir),
-            "FETCH_HEAD",
-        )
-    {
+    if let Ok(Some(oid)) = <fractal_git::DiskRefStore as fractal_git::RefStore>::get_ref(
+        &fractal_git::DiskRefStore::new(git_dir),
+        "FETCH_HEAD",
+    ) {
         return Some(oid);
     }
     let content = std::fs::read_to_string(git_dir.join("FETCH_HEAD")).ok()?;

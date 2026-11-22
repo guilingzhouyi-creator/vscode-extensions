@@ -47,7 +47,9 @@ impl StagingIndex {
 
     /// Iterates over entries occupying `stage`.
     pub fn entries_at_stage(&self, stage: IndexStage) -> impl Iterator<Item = &IndexEntry> {
-        self.entries.iter().filter(move |entry| entry.stage == stage)
+        self.entries
+            .iter()
+            .filter(move |entry| entry.stage == stage)
     }
 
     /// Loads the `INDX` section from `<git_dir>/repo.txc`, returning `Ok(None)` if absent.

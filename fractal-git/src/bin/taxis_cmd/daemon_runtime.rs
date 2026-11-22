@@ -498,7 +498,11 @@ mod tests {
         let blob_a = Oid::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").expect("oid a");
         let blob_b = Oid::from_hex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").expect("oid b");
         RepoDocument::update_indx_atomic(&txc_path, |indx| {
-            indx.upsert(NativeIndexEntry::new("src/a.rs", FileMode::RegularFile, blob_a))
+            indx.upsert(NativeIndexEntry::new(
+                "src/a.rs",
+                FileMode::RegularFile,
+                blob_a,
+            ))
         })
         .expect("save indx 1");
 
@@ -508,7 +512,11 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(25));
         RepoDocument::update_indx_atomic(&txc_path, |indx| {
-            indx.upsert(NativeIndexEntry::new("src/b.rs", FileMode::RegularFile, blob_b))
+            indx.upsert(NativeIndexEntry::new(
+                "src/b.rs",
+                FileMode::RegularFile,
+                blob_b,
+            ))
         })
         .expect("save indx 2");
 

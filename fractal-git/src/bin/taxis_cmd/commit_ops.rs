@@ -97,7 +97,10 @@ pub(crate) fn sync_committed_index_and_container_cached(
             }) {
                 reject(
                     CliTag::ERROR,
-                    format!("update container index '{}': {err}", container_path.display()),
+                    format!(
+                        "update container index '{}': {err}",
+                        container_path.display()
+                    ),
                 );
             }
         }

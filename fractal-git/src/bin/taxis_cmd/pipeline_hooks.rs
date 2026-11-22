@@ -8,9 +8,9 @@
 //!   startup latency, OS-dependent shell fragility, and external hook script execution.
 
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{HookContext, HookPipeline};
 #[cfg(feature = "archive")]
 use fractal_git::{ActorIdentity, HookTier, TaxisPolicy};
+use fractal_git::{HookContext, HookPipeline};
 
 use super::common::reject;
 

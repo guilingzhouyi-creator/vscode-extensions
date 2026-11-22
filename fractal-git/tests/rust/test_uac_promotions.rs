@@ -5,8 +5,8 @@
 //!   and IPC wire codec roundtrips.
 
 use fractal_git::{
-    AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, LooseOdb,
-    OdbStore, Oid, PromotionStagingLedger, RefStore, StagedPromotionRequest, StagedPromotionStatus,
+    AutoQualityScoreEnvelope, DiskRefStore, ElevationAttestation, LooseOdb, OdbStore, Oid,
+    PromotionStagingLedger, RefStore, StagedPromotionRequest, StagedPromotionStatus,
     StandardNonceAuthorizer, TaxisPolicy,
 };
 use std::path::{Path, PathBuf};

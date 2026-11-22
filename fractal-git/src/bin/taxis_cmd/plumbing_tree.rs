@@ -163,7 +163,8 @@ pub fn handle_read_tree(ctx: &CliContext) {
     }
 
     staged_entries.sort_by(|a, b| a.path.cmp(&b.path));
-    if let Err(err) = super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
+    if let Err(err) =
+        super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
     {
         fail_fatal(format!("failed updating index: {err}"));
     }

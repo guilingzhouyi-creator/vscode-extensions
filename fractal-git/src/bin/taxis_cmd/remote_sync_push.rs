@@ -378,7 +378,10 @@ fn update_local_tracking_ref(git_dir: &Path, remote_target: &str, branch: &str, 
 
 fn ensure_remote_head_resolvable(dest_git_dir: &Path, pushed_head_ref: &str) {
     let store = DiskRefStore::new(dest_git_dir);
-    if let Ok(fg_topology::HeadState::Symbolic { target: Some(_), .. }) = store.head() {
+    if let Ok(fg_topology::HeadState::Symbolic {
+        target: Some(_), ..
+    }) = store.head()
+    {
         return;
     }
     let _ = store.update_head_symbolic(pushed_head_ref);

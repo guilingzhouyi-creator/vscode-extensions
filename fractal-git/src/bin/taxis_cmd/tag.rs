@@ -174,7 +174,10 @@ fn delete_tag(view: &RepoView, tag_name: &str, ctx: &CliContext) {
     match ref_store.delete_ref(&tag_ref) {
         Ok(true) => {}
         Ok(false) => reject(CliTag::ERROR, format!("error: tag '{tag_name}' not found.")),
-        Err(delete_err) => reject(CliTag::ERROR, format!("delete tag '{tag_name}': {delete_err}")),
+        Err(delete_err) => reject(
+            CliTag::ERROR,
+            format!("delete tag '{tag_name}': {delete_err}"),
+        ),
     }
 
     if ctx.json_mode {

@@ -586,7 +586,10 @@ fn updating_a_reference_appends_reflog_entries() {
     store
         .update_ref_with_message("refs/heads/main", &second, None, "commit: probe")
         .expect("second update must succeed");
-    assert_eq!(store.get_ref("refs/heads/main").expect("read"), Some(second));
+    assert_eq!(
+        store.get_ref("refs/heads/main").expect("read"),
+        Some(second)
+    );
 
     store
         .update_ref("HEAD", &head_update, None)
@@ -894,7 +897,9 @@ fn reset_hard_discards_dirty_edits_and_staged_only_files() {
 
     fs::write(repo.join("tracked.txt"), "dirty\n").expect("the dirt must be writable");
     fs::write(repo.join("staged-only.txt"), "staged\n").expect("the addition must be writable");
-    assert!(run_taxis(&repo, &["add", "staged-only.txt"]).status.success());
+    assert!(run_taxis(&repo, &["add", "staged-only.txt"])
+        .status
+        .success());
 
     let reset = run_taxis(&repo, &["reset", "--hard", "HEAD~1"]);
     assert!(
