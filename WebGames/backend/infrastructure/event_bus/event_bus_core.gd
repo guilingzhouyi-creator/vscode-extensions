@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · EventBus)
 # 文件路径: res://backend/infrastructure/event_bus/event_bus_core.gd
 # 架构定位: Event Broker / Decoupling Foundation
-# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置: config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
+# 依赖与触发: 上游: 全域 47 业务域服务、GM追缴、网络层 | 下游: EventChannel, EventSubscriberToken | 配置:
+# config/infrastructure/event_bus_config.json | 信号: 全域领域事件中心分发
 # 职责说明: 全域解耦事件中枢核心单例：提供强类型事件订阅、通道路由、同步即时派发与异步队列缓冲支持；包含强弱引用生命周期管理，彻底防范观察者内存泄漏与悬挂指针双重广播。
 # 退出语义与设计依据: 事件总线解耦规范 / 前后端通信隔离契约
 # ==============================================================================
@@ -12,6 +13,13 @@ class_name EventBusCore
 extends RefCounted
 
 const DYNAMIC_CHANNEL_ID_BASE: int = 0x10000
+const DEFAULT_CELL_SIZE_METERS: float = 16.0
+const DEFAULT_MAX_DISPATCH_RADIUS_METERS: float = 256.0
+const DEFAULT_RING_BUFFER_CAPACITY: int = 4096
+const DEFAULT_EVENT_POOL_CAPACITY: int = 4096
+const DEFAULT_MAX_DISPATCH_DEPTH: int = 16
+const DEFAULT_HIGH_FREQUENCY_THRESHOLD: int = 10000
+const MIN_HIGH_FREQUENCY_THRESHOLD: int = 100
 
 static var _instance: EventBusCore = null
 
@@ -28,14 +36,14 @@ var _ring_buffer: PingPongRingBuffer = null
 var _pool: EventPool = null
 var _sequence_counter: int = 0
 var _dispatch_depth: int = 0
-var _max_depth: int = 16
+var _max_depth: int = DEFAULT_MAX_DISPATCH_DEPTH
 var _target_scratch: Array = [] # 按递归深度索引的目标暂存池（复用免热路径堆分配）
 var _seen_scratch: Array = [] # 按递归深度索引的通配去重池（O(n) 去重，替代线性 has 扫描）
 var _dead_tokens_scratch: Array = [] # 失效订阅令牌回收暂存池（复用免热路径堆分配）
 
 # ---- 遥测指标 (Metrics & Profiling) ----
 var _is_profiling_enabled: bool = true
-var _high_frequency_threshold: int = 10000
+var _high_frequency_threshold: int = DEFAULT_HIGH_FREQUENCY_THRESHOLD
 var _dispatched_count: int = 0
 var _enqueued_count: int = 0
 var _dropped_count: int = 0
@@ -50,12 +58,12 @@ static var _domain_event_key_cache: Dictionary = {}
 const MAX_DOMAIN_EVENT_KEY_CACHE: int = 1024
 
 func _init() -> void:
-	_spatial_grid = HeadlessSpatialHashGrid3D.new(16.0)
-	_ring_buffer = PingPongRingBuffer.new(4096)
-	_pool = EventPool.new(4096)
-	_max_depth = 16
+	_spatial_grid = HeadlessSpatialHashGrid3D.new(DEFAULT_CELL_SIZE_METERS)
+	_ring_buffer = PingPongRingBuffer.new(DEFAULT_RING_BUFFER_CAPACITY)
+	_pool = EventPool.new(DEFAULT_EVENT_POOL_CAPACITY)
+	_max_depth = DEFAULT_MAX_DISPATCH_DEPTH
 	_is_profiling_enabled = true
-	_high_frequency_threshold = 10000
+	_high_frequency_threshold = DEFAULT_HIGH_FREQUENCY_THRESHOLD
 	_ensure_channel_registry_loaded()
 
 ## 应用级单例（生产模式与 GameBootstrap 统一入口；单元测试建议 EventBusCore.new() 独立实例）
@@ -169,16 +177,16 @@ func resolve_channel_name(channel_id: int) -> String:
 
 ## 从 event_bus_config.json 驱动装配参数（单元尺寸/缓冲容量/池容量/熔断深度/遥测钩子）
 func initialize_from_config() -> void:
-	var cell_size: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/cell_size_meters", 16.0)
-	var max_dispatch_radius: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/max_dispatch_radius_meters", 256.0)
+	var cell_size: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/cell_size_meters", DEFAULT_CELL_SIZE_METERS)
+	var max_dispatch_radius: float = GameConfig.get_float("infrastructure.event_bus_config", "spatial_routing/max_dispatch_radius_meters", DEFAULT_MAX_DISPATCH_RADIUS_METERS)
 	_spatial_grid = HeadlessSpatialHashGrid3D.new(maxf(1.0, cell_size), maxf(1.0, max_dispatch_radius))
-	var ring_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "frame_batching/ring_buffer_capacity", 4096)
+	var ring_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "frame_batching/ring_buffer_capacity", DEFAULT_RING_BUFFER_CAPACITY)
 	_ring_buffer = PingPongRingBuffer.new(maxi(1, ring_capacity))
-	var pool_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "pool/capacity", 4096)
+	var pool_capacity: int = GameConfig.get_int("infrastructure.event_bus_config", "pool/capacity", DEFAULT_EVENT_POOL_CAPACITY)
 	_pool = EventPool.new(maxi(1, pool_capacity))
-	_max_depth = maxi(1, GameConfig.get_int("infrastructure.event_bus_config", "circuit_breaker/max_dispatch_depth", 16))
+	_max_depth = maxi(1, GameConfig.get_int("infrastructure.event_bus_config", "circuit_breaker/max_dispatch_depth", DEFAULT_MAX_DISPATCH_DEPTH))
 	_is_profiling_enabled = GameConfig.get_bool("infrastructure.event_bus_config", "metrics/enable_profiling_hooks", true)
-	_high_frequency_threshold = maxi(100, GameConfig.get_int("infrastructure.event_bus_config", "metrics/high_frequency_warning_threshold_ops", 10000))
+	_high_frequency_threshold = maxi(MIN_HIGH_FREQUENCY_THRESHOLD, GameConfig.get_int("infrastructure.event_bus_config", "metrics/high_frequency_warning_threshold_ops", DEFAULT_HIGH_FREQUENCY_THRESHOLD))
 	_ensure_channel_registry_loaded()
 
 ## 测试隔离：清空路由与状态
@@ -194,15 +202,15 @@ func clear_for_tests() -> void:
 	if _spatial_grid != null:
 		_spatial_grid.clear()
 	else:
-		_spatial_grid = HeadlessSpatialHashGrid3D.new(16.0)
+		_spatial_grid = HeadlessSpatialHashGrid3D.new(DEFAULT_CELL_SIZE_METERS)
 	if _ring_buffer != null:
 		_ring_buffer.clear()
 	else:
-		_ring_buffer = PingPongRingBuffer.new(4096)
+		_ring_buffer = PingPongRingBuffer.new(DEFAULT_RING_BUFFER_CAPACITY)
 	if _pool != null:
 		_pool.clear()
 	else:
-		_pool = EventPool.new(4096)
+		_pool = EventPool.new(DEFAULT_EVENT_POOL_CAPACITY)
 	_sequence_counter = 0
 	_dispatch_depth = 0
 	_dead_tokens_scratch.clear()

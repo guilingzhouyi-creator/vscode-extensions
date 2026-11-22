@@ -16,6 +16,7 @@ extends RefCounted
 # 一、状态与静态正则
 # ==============================================================================
 
+## CompiledTemplate：预编译命名占位符模板的分段字面量与索引缓存结构
 class CompiledTemplate:
 	extends RefCounted
 	var template_text: String = ""

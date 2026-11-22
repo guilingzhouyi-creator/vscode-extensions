@@ -2,8 +2,10 @@
 # 模块归属: 基础设施层 (Infrastructure · Configuration Core)
 # 文件路径: res://backend/infrastructure/binary_config_writer.gd
 # 架构定位: Infrastructure Encoder / .kdat High-Purity Binary Stream Writer
-# 依赖与触发: 上游: WorldModArchiveOpsHelper, 测试与构建管线 | 下游: KDataHeaderDTO, BinaryConfigReader, ClientSecretVault, StreamPeerBuffer
-# 职责说明: 将 Variant/Dictionary 数据编译为 .kdat 二进制流（32 字节定长头 + 字符串驻留池 + 递归 TLV + DEFLATE + CRC32），与 Python kdat_payload_codec 保持字节级双向互通。
+# 依赖与触发: 上游: WorldModArchiveOpsHelper, 测试与构建管线 | 下游: KDataHeaderDTO, BinaryConfigReader,
+# ClientSecretVault, StreamPeerBuffer
+# 职责说明: 将 Variant/Dictionary 数据编译为 .kdat 二进制流（32 字节定长头 + 字符串驻留池 + 递归 TLV + DEFLATE + CRC32），与
+# Python kdat_payload_codec 保持字节级双向互通。
 # 退出语义与设计依据: 生产级二进制容器规约与双端契约一致性 (Inv-KDAT-MAGIC-PARITY-1)
 # ==============================================================================
 

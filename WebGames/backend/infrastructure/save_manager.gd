@@ -2,8 +2,12 @@
 # 模块归属: 基础设施层 (Infrastructure · Persistence & Save)
 # 文件路径: res://backend/infrastructure/save_manager.gd
 # 架构定位: Persistence Facade / Save Engine
-# 依赖与触发: 上游: WorldState, CharacterProgression, Inventory | 下游: FileAccess, VersionedRuntimeContext | 配置: config/infrastructure/persistence.json | 信号: 存档开始 / 成功 / 失败事件
-# 职责说明: 负责 .kalar_save 自洽存档文件的原子读写与 SHA-256 数据完整性校验。 存档目录/扩展名/信封版本/引擎标识/日志文案全部由 config/infrastructure/persistence.json 驱动。  完整性契约（重要）: 信封中【只存 data_json 一个数据字段】，不存在与之平行的 "data" 对象； 校验与消费必须指向同一字节序列：校验 data_json 的 SHA-256，并从该字符串反序列化返回。 原子写契约: 写入唯一 .tmp -> 校验写盘错误码 flush/close -> 备份旧档为 .bak -> rename 原子替换。 历史无签名 legacy 存档严格拒收（返回 INVALID_ENVELOPE）。
+# 依赖与触发: 上游: WorldState, CharacterProgression, Inventory | 下游: FileAccess,
+# VersionedRuntimeContext | 配置: config/infrastructure/persistence.json | 信号: 存档开始 / 成功 / 失败事件
+# 职责说明: 负责 .kalar_save 自洽存档文件的原子读写与 SHA-256 数据完整性校验。 存档目录/扩展名/信封版本/引擎标识/日志文案全部由
+# config/infrastructure/persistence.json 驱动。  完整性契约（重要）: 信封中【只存 data_json 一个数据字段】，不存在与之平行的
+# "data" 对象； 校验与消费必须指向同一字节序列：校验 data_json 的 SHA-256，并从该字符串反序列化返回。 原子写契约: 写入唯一 .tmp -> 校验写盘错误码
+# flush/close -> 备份旧档为 .bak -> rename 原子替换。 历史无签名 legacy 存档严格拒收（返回 INVALID_ENVELOPE）。
 # 退出语义与设计依据: 事务型存档原子写入规范
 # ==============================================================================
 
@@ -11,6 +15,7 @@
 class_name SaveManager extends RefCounted
 
 const OP_RESTORE: String = "restore"
+const MSG_KEY_BACKUP_CORRUPT: String = "backup_corrupt"
 
 # ==============================================================================
 # 一、状态与常量
@@ -237,25 +242,25 @@ static func restore_backup(save_name: String) -> Dictionary:
 	# 也拒绝覆盖正档（坏数据不得替换好数据）；预检失败正档保持原样
 	var backup_json := JSON.new()
 	if backup_json.parse(backup_content) != OK:
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": backup_json.get_error_message()}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": backup_json.get_error_message()}))
 	var parsed_backup: Variant = backup_json.get_data()
 	if not parsed_backup is Dictionary:
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_TOPLEVEL_NOT_OBJECT}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_TOPLEVEL_NOT_OBJECT}))
 	var backup_envelope: Dictionary = parsed_backup
 	var backup_version: String = String(backup_envelope.get("format_version", ""))
 	var current_version := GameConfig.get_string("infrastructure.persistence", "format_version", "1.0.0")
 	var min_version := GameConfig.get_string("infrastructure.persistence", "min_supported_version", "1.0.0")
 	if backup_version.is_empty() or _version_newer_than(backup_version, current_version) or _version_newer_than(min_version, backup_version):
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
 	var backup_payload_json: String = String(backup_envelope.get("data_json", ""))
 	var backup_signature: String = String(backup_envelope.get("signature_sha256", ""))
 	if backup_payload_json.is_empty() or backup_signature.is_empty():
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_NO_VALID_PAYLOAD}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_NO_VALID_PAYLOAD}))
 	if not CryptoIntegrityLib.constant_time_equals(backup_payload_json.sha256_text(), backup_signature):
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": SystemBaseMessages.MSG_SAVE_UNVERIFIED_BACKUP}))
 	var payload_json_parser := JSON.new()
 	if payload_json_parser.parse(backup_payload_json) != OK or not (payload_json_parser.get_data() is Dictionary):
-		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg("backup_corrupt", {"path": payload_json_parser.get_error_message()}))
+		return _fail(OP_RESTORE, "BACKUP_CORRUPT", _msg(MSG_KEY_BACKUP_CORRUPT, {"path": payload_json_parser.get_error_message()}))
 
 	# 2. 写恢复临时文件并原子交换至正档（不先删除正档）
 	var replace_result: Dictionary = AtomicFileWriter.replace_via_tmp(file_path, backup_content, _tmp_suffix())

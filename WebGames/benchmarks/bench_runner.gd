@@ -32,16 +32,16 @@ func _init() -> void:
 	categories.append_array(BenchRuntimeCommsScript.run_benchmarks())
 
 	var total_metrics: int = 0
-	for cat in categories:
-		total_metrics += (cat.get("metrics", []) as Array).size()
+	for category_entry in categories:
+		total_metrics += (category_entry.get("metrics", []) as Array).size()
 
 	print("\n" + "-".repeat(78))
-	for cat in categories:
-		print("[CATEGORY] %s" % cat.get("category", "?"))
-		for m in cat.get("metrics", []):
+	for category_entry in categories:
+		print("[CATEGORY] %s" % category_entry.get("category", "?"))
+		for metric_entry in category_entry.get("metrics", []):
 			print("  %-46s %8d iters  %9.2f ops/s  (%7.1f ms)" % [
-				m.get("name", "?"), m.get("iterations", 0),
-				m.get("ops_per_sec", 0.0), float(m.get("elapsed_us", 0)) / 1000.0
+				metric_entry.get("name", "?"), metric_entry.get("iterations", 0),
+				metric_entry.get("ops_per_sec", 0.0), float(metric_entry.get("elapsed_us", 0)) / 1000.0
 			])
 		print("")
 	print("-".repeat(78))
@@ -62,9 +62,9 @@ func _init() -> void:
 
 ## 报告路径解析：优先取命令行用户参数（-- 之后第一个），缺省写 res:// 下最新报告
 func _resolve_report_path() -> String:
-	var args := OS.get_cmdline_user_args()
-	if args.size() > 0 and not (args[0] as String).is_empty():
-		return args[0]
+	var user_arguments := OS.get_cmdline_user_args()
+	if user_arguments.size() > 0 and not (user_arguments[0] as String).is_empty():
+		return user_arguments[0]
 	return "res://benchmarks/reports/bench_latest.json"
 
 func _host_name() -> String:
@@ -76,8 +76,8 @@ func _host_name() -> String:
 
 ## 写入 JSON 报告（目录自动创建，幂等）
 func _write_report(path: String, report: Dictionary) -> void:
-	var dir_path := path.get_base_dir()
-	BenchHarness.ensure_dir(dir_path)
+	var report_directory := path.get_base_dir()
+	BenchHarness.ensure_dir(report_directory)
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		push_error("BenchRunner: 无法写入报告 %s (err=%d)" % [path, FileAccess.get_open_error()])

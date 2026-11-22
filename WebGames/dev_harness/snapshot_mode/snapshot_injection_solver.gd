@@ -42,12 +42,12 @@ static func get_injected_mod_adaptation() -> Dictionary:
 ## 全域注入与状态装载入口（支持传入 TestSnapshotBundleDTO 或 Dictionary）
 static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "") -> Dictionary:
     # 1. 环境安全守卫判定（生产构建绝对熔断）
-    var env_check := SnapshotEnvironmentGuard.validate_injection_environment()
-    if not bool(env_check.get("permitted", false)):
+    var environment_check := SnapshotEnvironmentGuard.validate_injection_environment()
+    if not bool(environment_check.get("permitted", false)):
         return {
             "success": false,
-            "error_code": env_check.get("error_code", "ERR_TEST_MODE_DISABLED"),
-            "message": env_check.get("message", "Test mode disabled in production.")
+            "error_code": environment_check.get("error_code", "ERR_TEST_MODE_DISABLED"),
+            "message": environment_check.get("message", "Test mode disabled in production.")
         }
 
     var bundle: TestSnapshotBundleDTO = _normalize_snapshot_bundle(snapshot)
@@ -73,11 +73,11 @@ static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "")
 
     # 5. 通过 SaveDataAccessLayer 进行全域数据反装配灌溉
     var save_payload := _build_save_payload(bundle, wallet)
-    var dal_res := SaveDataAccessLayer.apply_save_data(save_payload)
-    var restored_domains: Array = dal_res.get("restored", {}).keys()
+    var dal_outcome := SaveDataAccessLayer.apply_save_data(save_payload)
+    var restored_domains: Array = dal_outcome.get("restored", {}).keys()
 
     # 6. 会话上下文 SessionFlowContextDTO 池化获取与全量注入
-    var ctx := _acquire_and_populate_context(bundle)
+    var flow_context := _acquire_and_populate_context(bundle)
 
     # 7. 生命周期状态机跃迁推进至 RUNNING 态
     GameLifecycleManager.reset_for_test()
@@ -87,35 +87,35 @@ static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "")
 
     # 8. 主界面 HUD 快照同步汇聚
     var auth_hud_snapshot := AuthoritativeHudSyncService.trigger_initial_sync({
-        "account_id": ctx.account_id,
-        "character_id": ctx.character_id,
-        "character_name": ctx.character_name,
+        "account_id": flow_context.account_id,
+        "character_id": flow_context.character_id,
+        "character_name": flow_context.character_name,
         "race_id": bundle.race_id,
         "physiology": physiology,
         "wallet": wallet,
         "current_location_id": bundle.location_name
     })
     var hud_snapshot := auth_hud_snapshot
-    ctx.hud_snapshot = hud_snapshot.to_dto() if hud_snapshot != null else {}
-    ctx.physiology_snapshot = bundle.physiology_data.duplicate(true)
-    ctx.wallet_snapshot = bundle.wallet_data.duplicate(true)
-    _active_context = ctx
+    flow_context.hud_snapshot = hud_snapshot.to_dto() if hud_snapshot != null else {}
+    flow_context.physiology_snapshot = bundle.physiology_data.duplicate(true)
+    flow_context.wallet_snapshot = bundle.wallet_data.duplicate(true)
+    _active_context = flow_context
     _active_wallet = wallet
     _active_physiology = physiology
 
     # 9. 目标阶段定位与桩位标记
     var effective_stage := target_stage_key if not target_stage_key.is_empty() else bundle.target_stage_key
-    ctx.stage_results["INJECTED_SNAPSHOT"] = {
+    flow_context.stage_results["INJECTED_SNAPSHOT"] = {
         "snapshot_id": bundle.snapshot_id,
         "target_stage_key": effective_stage,
         "timestamp_utc": int(Time.get_unix_time_from_system())
     }
-    ctx.current_stage_index = _resolve_stage_index(effective_stage)
+    flow_context.current_stage_index = _resolve_stage_index(effective_stage)
 
     return {
         "success": true,
         "error_code": "OK",
-        "session_context": ctx,
+        "session_context": flow_context,
         "hud_snapshot": hud_snapshot,
         "target_stage_key": effective_stage,
         "hydrated_domains": restored_domains,
@@ -127,7 +127,7 @@ static func inject_and_hydrate(snapshot: Variant, target_stage_key: String = "")
     }
 
 ## 测试结束后的对称清理与状态复位
-static func teardown_snapshot(ctx: SessionFlowContextDTO = null) -> void:
+static func teardown_snapshot(flow_context: SessionFlowContextDTO = null) -> void:
     if not _injected_account_id.is_empty():
         AccountRepository.get_instance().delete_account(_injected_account_id)
         _injected_account_id = ""
@@ -137,8 +137,8 @@ static func teardown_snapshot(ctx: SessionFlowContextDTO = null) -> void:
     _active_physiology = null
     _injected_mod_adaptation.clear()
     AuthService.clear_sessions()
-    if ctx != null:
-        SessionFlowContextDTO.release(ctx)
+    if flow_context != null:
+        SessionFlowContextDTO.release(flow_context)
     GameLifecycleManager.reset_for_test()
     SaveDataAccessLayer.reset_for_tests()
     RuntimeModeGate.reset_for_tests()
@@ -162,36 +162,36 @@ static func _hydrate_virtual_destiny_mods(raw_snapshot: Variant, bundle: TestSna
     var has_virtual_mods: bool = false
 
     if raw_snapshot is Dictionary:
-        var snap_dict: Dictionary = raw_snapshot as Dictionary
-        if snap_dict.has("virtual_destiny_mods") and snap_dict["virtual_destiny_mods"] is Array:
-            virtual_mods = snap_dict["virtual_destiny_mods"] as Array
+        var snapshot_map: Dictionary = raw_snapshot as Dictionary
+        if snapshot_map.has("virtual_destiny_mods") and snapshot_map["virtual_destiny_mods"] is Array:
+            virtual_mods = snapshot_map["virtual_destiny_mods"] as Array
             has_virtual_mods = true
-        if snap_dict.has("enabled_mod_ids") and snap_dict["enabled_mod_ids"] is Array:
-            enabled_mod_ids = snap_dict["enabled_mod_ids"] as Array
+        if snapshot_map.has("enabled_mod_ids") and snapshot_map["enabled_mod_ids"] is Array:
+            enabled_mod_ids = snapshot_map["enabled_mod_ids"] as Array
 
     if not has_virtual_mods and bundle.domain_extensions.has("virtual_destiny_mods"):
-        var ext_mods: Variant = bundle.domain_extensions.get("virtual_destiny_mods", [])
-        if ext_mods is Array:
-            virtual_mods = ext_mods as Array
+        var extension_mods: Variant = bundle.domain_extensions.get("virtual_destiny_mods", [])
+        if extension_mods is Array:
+            virtual_mods = extension_mods as Array
             has_virtual_mods = true
-        var ext_enabled: Variant = bundle.domain_extensions.get("enabled_mod_ids", ["*"])
-        if ext_enabled is Array:
-            enabled_mod_ids = ext_enabled as Array
+        var extension_enabled: Variant = bundle.domain_extensions.get("enabled_mod_ids", ["*"])
+        if extension_enabled is Array:
+            enabled_mod_ids = extension_enabled as Array
 
     if not has_virtual_mods:
         return
 
-    var adapt_res: Dictionary = ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(virtual_mods, enabled_mod_ids)
-    _injected_mod_adaptation = adapt_res.duplicate(true)
+    var adaptation_result: Dictionary = ModPrecheckAndAdaptationSolver.precheck_and_adapt_mod_list(virtual_mods, enabled_mod_ids)
+    _injected_mod_adaptation = adaptation_result.duplicate(true)
 
 ## 构造生理实体
 static func _build_physiology_sheet(snapshot: TestSnapshotBundleDTO) -> CharacterPhysiologySheet:
     var physiology := CharacterPhysiologySheet.new()
     physiology.race_id = snapshot.race_id
-    var raw_attr: Variant = snapshot.attributes
-    if raw_attr is Dictionary:
-        for k in (raw_attr as Dictionary).keys():
-            physiology.attribute_levels[String(k).to_upper()] = int(raw_attr[k])
+    var raw_attributes: Variant = snapshot.attributes
+    if raw_attributes is Dictionary:
+        for attribute_key in (raw_attributes as Dictionary).keys():
+            physiology.attribute_levels[String(attribute_key).to_upper()] = int(raw_attributes[attribute_key])
     return physiology
 
 ## 构造钱包实体
@@ -251,40 +251,40 @@ static func _build_save_payload(snapshot: TestSnapshotBundleDTO, wallet: Charact
         },
         "quest_causality": snapshot.quest_dag_state
     }
-    for ext_k in snapshot.domain_extensions.keys():
-        save_payload[ext_k] = snapshot.domain_extensions[ext_k]
+    for extension_key in snapshot.domain_extensions.keys():
+        save_payload[extension_key] = snapshot.domain_extensions[extension_key]
     return save_payload
 
 ## 获取并填充会话上下文
 static func _acquire_and_populate_context(snapshot: TestSnapshotBundleDTO) -> SessionFlowContextDTO:
-    var ctx := SessionFlowContextDTO.acquire()
-    ctx.account_id = snapshot.account_id if not snapshot.account_id.is_empty() else "ACC_DEV_INJECTED"
-    ctx.session_token = snapshot.session_token if not snapshot.session_token.is_empty() else "TOK_DEV_INJECTED"
-    ctx.username = snapshot.username if not snapshot.username.is_empty() else "DevAdventurer"
-    ctx.current_slot_id = snapshot.slot_id if not snapshot.slot_id.is_empty() else "SLOT_01"
-    ctx.character_id = snapshot.character_id if not snapshot.character_id.is_empty() else "CHAR_DEV_INJECTED"
-    ctx.character_name = snapshot.character_name if not snapshot.character_name.is_empty() else "InjectedHero"
-    ctx.race_id = snapshot.race_id
-    ctx.gender = snapshot.gender
-    ctx.current_world_id = snapshot.world_id
-    return ctx
+    var flow_context := SessionFlowContextDTO.acquire()
+    flow_context.account_id = snapshot.account_id if not snapshot.account_id.is_empty() else "ACC_DEV_INJECTED"
+    flow_context.session_token = snapshot.session_token if not snapshot.session_token.is_empty() else "TOK_DEV_INJECTED"
+    flow_context.username = snapshot.username if not snapshot.username.is_empty() else "DevAdventurer"
+    flow_context.current_slot_id = snapshot.slot_id if not snapshot.slot_id.is_empty() else "SLOT_01"
+    flow_context.character_id = snapshot.character_id if not snapshot.character_id.is_empty() else "CHAR_DEV_INJECTED"
+    flow_context.character_name = snapshot.character_name if not snapshot.character_name.is_empty() else "InjectedHero"
+    flow_context.race_id = snapshot.race_id
+    flow_context.gender = snapshot.gender
+    flow_context.current_world_id = snapshot.world_id
+    return flow_context
 
 ## 将快照账号实体装配注入 AccountRepository 仓储索引
 static func _hydrate_account_to_repository(snapshot: TestSnapshotBundleDTO) -> String:
     if snapshot.account_id.is_empty() and snapshot.username.is_empty():
         return ""
-    var acc := AccountProfile.new()
-    acc.account_id = snapshot.account_id if not snapshot.account_id.is_empty() else "ACC_DEV_INJECTED"
-    acc.username = snapshot.username if not snapshot.username.is_empty() else "DevAdventurer"
-    acc.active_slot_id = snapshot.slot_id if not snapshot.slot_id.is_empty() else "SLOT_01"
+    var account_profile := AccountProfile.new()
+    account_profile.account_id = snapshot.account_id if not snapshot.account_id.is_empty() else "ACC_DEV_INJECTED"
+    account_profile.username = snapshot.username if not snapshot.username.is_empty() else "DevAdventurer"
+    account_profile.active_slot_id = snapshot.slot_id if not snapshot.slot_id.is_empty() else "SLOT_01"
     var target_world: String = snapshot.world_id if not snapshot.world_id.is_empty() else "WORLD_DEFAULT_SP_01"
-    acc.world_state_ref = target_world
-    acc.bind_world_slot(target_world, acc.active_slot_id)
-    var now_ts: int = int(Time.get_unix_time_from_system())
-    acc.created_timestamp_utc = now_ts
-    acc.last_login_timestamp_utc = now_ts
-    AccountRepository.get_instance().save_account(acc)
-    return acc.account_id
+    account_profile.world_state_ref = target_world
+    account_profile.bind_world_slot(target_world, account_profile.active_slot_id)
+    var now_timestamp: int = int(Time.get_unix_time_from_system())
+    account_profile.created_timestamp_utc = now_timestamp
+    account_profile.last_login_timestamp_utc = now_timestamp
+    AccountRepository.get_instance().save_account(account_profile)
+    return account_profile.account_id
 
 ## 解析阶段键名对应的阶段序号
 static func _resolve_stage_index(stage_key: String) -> int:

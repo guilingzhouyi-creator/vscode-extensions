@@ -42,8 +42,8 @@ static func run_benchmarks() -> Dictionary:
 	# 注意：必须用 Callable(load(本脚本), 静态方法) 而非匿名 lambda 订阅单例总线——
 	#       匿名闭包在进程 teardown 时会导致 Godot 4.7 headless 段错误（探针验证）。
 	var bus := EventBusCore.get_instance()
-	var script_ref := load("res://benchmarks/bench_infrastructure.gd")
-	var bench_tok := bus.on_channel(EventChannelDefinition.NARRATIVE_EVENT_TEXT, Callable(script_ref, "_on_narrative_event"))
+	var bench_script := load("res://benchmarks/bench_infrastructure.gd")
+	var subscription_token := bus.on_channel(EventChannelDefinition.NARRATIVE_EVENT_TEXT, Callable(bench_script, "_on_narrative_event"))
 	metrics.append(BenchHarness.measure(
 		"EventBus.emit_narrative_by_key 叙事广播", 50_000,
 		func(): bus.emit_narrative_by_key("currency/sink_transaction", "economy", [1, "BENCH"])
@@ -56,7 +56,7 @@ static func run_benchmarks() -> Dictionary:
 		"EventBus.emit_log 日志广播", 50_000,
 		func(): bus.emit_log("info", "bench")
 	))
-	bench_tok.unbind()
+	subscription_token.unbind()
 
 	# --- 世界时钟吞吐 ---
 	var clock := WorldClockMaster.new()

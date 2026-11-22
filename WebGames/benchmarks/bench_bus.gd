@@ -31,19 +31,19 @@ static func run_benchmarks() -> Dictionary:
 
 	# --- 总线形态 B：1 个接收方信道分发（订阅回调链） ---
 	_receiver_count = 0
-	var narr_tok := bus.on_channel(EventChannelDefinition.NARRATIVE_EVENT_TEXT, _on_narrative)
+	var narrative_token := bus.on_channel(EventChannelDefinition.NARRATIVE_EVENT_TEXT, _on_narrative)
 	metrics.append(BenchHarness.measure(
 		"Bus.narrative 1接收方分发", 100_000,
 		func(): bus.emit_narrative("基准叙事文本", "combat", {})
 	))
-	narr_tok.unbind()
+	narrative_token.unbind()
 	_receiver_count = 0
-	var dom_tok := bus.on_channel(EventChannelDefinition.DOMAIN_EVENT_GENERIC, _on_domain)
+	var domain_token := bus.on_channel(EventChannelDefinition.DOMAIN_EVENT_GENERIC, _on_domain)
 	metrics.append(BenchHarness.measure(
 		"Bus.domain_event 1接收方分发", 100_000,
 		func(): bus.emit_domain_event("combat.round_started", {"category_key": "combat"})
 	))
-	dom_tok.unbind()
+	domain_token.unbind()
 
 	# --- 总线形态 C：日志 + 叙事双通道协同（emit_log 直发 + 叙事渲染广播） ---
 	metrics.append(BenchHarness.measure(

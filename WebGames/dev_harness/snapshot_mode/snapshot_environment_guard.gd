@@ -45,12 +45,12 @@ static func validate_injection_environment() -> Dictionary:
 			"message": "Debug test environment confirmed."
 		}
 
-	var err_msg := SystemBaseMessages.MSG_SNAPSHOT_PROD_BLOCKED if SystemBaseMessages else "Snapshot test mode is permitted in Debug/Test builds only."
-	EventBusCore.get_instance().emit_log(LogConstants.LEVEL_LOWER_ERROR, err_msg)
+	var error_message := SystemBaseMessages.MSG_SNAPSHOT_PROD_BLOCKED if SystemBaseMessages else "Snapshot test mode is permitted in Debug/Test builds only."
+	EventBusCore.get_instance().emit_log(LogConstants.LEVEL_LOWER_ERROR, error_message)
 	return {
 		"permitted": false,
 		"error_code": ERROR_PRODUCTION_BLOCKED if OS.has_feature("release") else ERROR_TEST_MODE_DISABLED,
-		"message": err_msg
+		"message": error_message
 	}
 
 ## 仅用于单元测试守卫自身的模拟切换

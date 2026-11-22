@@ -146,49 +146,49 @@ func to_dict() -> Dictionary:
 	}
 
 ## 从字典还原快照对象
-static func from_dict(d: Dictionary) -> RefCounted:
+static func from_dict(source_map: Dictionary) -> RefCounted:
 	var bundle := new()
-	bundle.snapshot_id = String(d.get("snapshot_id", ""))
-	bundle.description = String(d.get("description", ""))
-	bundle.target_stage_key = String(d.get("target_stage_key", "STAGE_06_HUD_SYNC"))
-	bundle.timestamp_utc = int(d.get("timestamp_utc", 0))
-	bundle.account_id = String(d.get("account_id", ""))
-	bundle.session_token = String(d.get("session_token", ""))
-	bundle.username = String(d.get("username", ""))
-	bundle.world_id = String(d.get("world_id", "WORLD_DEFAULT_SP_01"))
-	bundle.slot_id = String(d.get("slot_id", "SLOT_01"))
-	bundle.character_id = String(d.get("character_id", ""))
-	bundle.character_name = String(d.get("character_name", ""))
-	bundle.race_id = String(d.get("race_id", "HUMAN"))
-	bundle.gender = String(d.get("gender", "MALE"))
-	bundle.level = int(d.get("level", 1))
+	bundle.snapshot_id = String(source_map.get("snapshot_id", ""))
+	bundle.description = String(source_map.get("description", ""))
+	bundle.target_stage_key = String(source_map.get("target_stage_key", "STAGE_06_HUD_SYNC"))
+	bundle.timestamp_utc = int(source_map.get("timestamp_utc", 0))
+	bundle.account_id = String(source_map.get("account_id", ""))
+	bundle.session_token = String(source_map.get("session_token", ""))
+	bundle.username = String(source_map.get("username", ""))
+	bundle.world_id = String(source_map.get("world_id", "WORLD_DEFAULT_SP_01"))
+	bundle.slot_id = String(source_map.get("slot_id", "SLOT_01"))
+	bundle.character_id = String(source_map.get("character_id", ""))
+	bundle.character_name = String(source_map.get("character_name", ""))
+	bundle.race_id = String(source_map.get("race_id", "HUMAN"))
+	bundle.gender = String(source_map.get("gender", "MALE"))
+	bundle.level = int(source_map.get("level", 1))
 
-	var raw_attr: Variant = d.get("attributes", null)
-	if raw_attr is Dictionary:
-		bundle.attributes = (raw_attr as Dictionary).duplicate(true)
+	var raw_attributes: Variant = source_map.get("attributes", null)
+	if raw_attributes is Dictionary:
+		bundle.attributes = (raw_attributes as Dictionary).duplicate(true)
 
-	var raw_phys: Variant = d.get("physiology_data", null)
-	if raw_phys is Dictionary:
-		bundle.physiology_data = (raw_phys as Dictionary).duplicate(true)
+	var raw_physiology: Variant = source_map.get("physiology_data", null)
+	if raw_physiology is Dictionary:
+		bundle.physiology_data = (raw_physiology as Dictionary).duplicate(true)
 
-	var raw_wallet: Variant = d.get("wallet_data", null)
+	var raw_wallet: Variant = source_map.get("wallet_data", null)
 	if raw_wallet is Dictionary:
 		bundle.wallet_data = (raw_wallet as Dictionary).duplicate(true)
 
-	var raw_inv: Variant = d.get("inventory_items", null)
-	if raw_inv is Array:
-		bundle.inventory_items = (raw_inv as Array).duplicate(true)
+	var raw_inventory: Variant = source_map.get("inventory_items", null)
+	if raw_inventory is Array:
+		bundle.inventory_items = (raw_inventory as Array).duplicate(true)
 
-	bundle.location_name = String(d.get("location_name", "CENTRAL_CITY_PLAZA"))
-	bundle.coordinates_x = float(d.get("coordinates_x", 0.0))
-	bundle.coordinates_y = float(d.get("coordinates_y", 0.0))
+	bundle.location_name = String(source_map.get("location_name", "CENTRAL_CITY_PLAZA"))
+	bundle.coordinates_x = float(source_map.get("coordinates_x", 0.0))
+	bundle.coordinates_y = float(source_map.get("coordinates_y", 0.0))
 
-	var raw_quest: Variant = d.get("quest_dag_state", null)
+	var raw_quest: Variant = source_map.get("quest_dag_state", null)
 	if raw_quest is Dictionary:
 		bundle.quest_dag_state = (raw_quest as Dictionary).duplicate(true)
 
-	var raw_ext: Variant = d.get("domain_extensions", null)
-	if raw_ext is Dictionary:
-		bundle.domain_extensions = (raw_ext as Dictionary).duplicate(true)
+	var raw_extensions: Variant = source_map.get("domain_extensions", null)
+	if raw_extensions is Dictionary:
+		bundle.domain_extensions = (raw_extensions as Dictionary).duplicate(true)
 
 	return bundle

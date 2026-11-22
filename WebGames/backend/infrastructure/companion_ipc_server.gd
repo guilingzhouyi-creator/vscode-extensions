@@ -2,7 +2,8 @@
 # 模块归属: 基础设施层 (Infrastructure · 伴侣跨进程 IPC 服务)
 # 文件路径: res://backend/infrastructure/companion_ipc_server.gd
 # 架构定位: Local Loopback Companion JSON-RPC TCP Server (127.0.0.1)
-# 依赖与触发: 上游: ModWorkbench / Headless Harness | 下游: CompanionIPCRouter | 外部客户端: Python/Node Companion SDK
+# 依赖与触发: 上游: ModWorkbench / Headless Harness | 下游: CompanionIPCRouter | 外部客户端: Python/Node
+# Companion SDK
 # 职责说明: 管理 127.0.0.1 回环端口监听套接字与有界客户端连接池，按行切片转发 UTF-8 JSON 帧至 CompanionIPCRouter 并对称清理全部句柄。
 # 退出语义与设计依据: 仅限本地回环绑定，支持端口自动分配与对称 teardown() 资源释放契约
 # ==============================================================================

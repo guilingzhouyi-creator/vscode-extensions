@@ -405,9 +405,8 @@ static func _decode_and_check_unsafe_payload(raw_path: String) -> Dictionary:
 		var lower := candidate.to_lower()
 		if candidate.to_utf8_buffer().has(0) or lower.contains("%00"):
 			return {"unsafe": true, "decoded": ""}
-		for forbidden_control in ["\r", "\n", "\t"]:
-			if candidate.contains(forbidden_control):
-				return {"unsafe": true, "decoded": ""}
+		if candidate.contains("\r") or candidate.contains("\n") or candidate.contains("\t"):
+			return {"unsafe": true, "decoded": ""}
 		var step_output := _percent_decode_once_checked(candidate)
 		if bool(step_output.get("unsafe", false)):
 			return {"unsafe": true, "decoded": ""}
