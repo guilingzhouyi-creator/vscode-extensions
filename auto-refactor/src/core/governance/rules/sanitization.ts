@@ -374,11 +374,24 @@ export const ProseTerminologySanitizationRule: GovernanceRule = {
         ) {
             return null;
         }
+        if (!hasDefaultTerminologyCandidate(ctx.content)) {
+            return null;
+        }
 
         const candidateComments: string[] = [];
         const candidateLineNumbers: number[] = [];
         for (let i = 0; i < ctx.lines.length; i++) {
             const line = ctx.lines[i];
+            if (line.indexOf('//') === -1 && line.indexOf('*') === -1 && line.indexOf('#') === -1) {
+                continue;
+            }
+            if (
+                line.indexOf('//') === -1 &&
+                line.indexOf('*') === -1 &&
+                line.indexOf('#') === -1
+            ) {
+                continue;
+            }
             if (isCommentLineFast(line) && hasDefaultTerminologyCandidate(line)) {
                 candidateComments.push(line);
                 candidateLineNumbers.push(i + 1);

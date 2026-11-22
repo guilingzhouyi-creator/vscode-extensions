@@ -439,7 +439,9 @@ export const RuleCatalogIntegrityRule: GovernanceRule = {
         const lines = ctx.lines;
 
         for (let i = 0; i < lines.length; i++) {
-            inspectRuleCatalogLine(lines[i], i, violations);
+            const line = lines[i];
+            if (!line.includes(TOKEN_HYPHEN)) continue;
+            inspectRuleCatalogLine(line, i, violations);
         }
 
         return violations.length > 0 ? violations : null;

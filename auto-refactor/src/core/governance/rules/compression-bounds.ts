@@ -51,9 +51,6 @@ const DENSITY_THRESHOLD = 0.22;
 /** Operator count below which density is not considered. */
 const DENSITY_MIN_OPERATORS = 8;
 
-/** Any operator character or digraph counted toward cognitive density. */
-const OPERATOR_RE = /[&|^~]|<<|>>|\+|-|\*|\/|%|\?|:/g;
-
 /** Declaration heads whose lines are declarations, not compressible expressions. */
 const DECLARATION_PREFIX_RE =
     /^\s*(?:type\s+[A-Za-z0-9_$]+\s*=|interface\s+[A-Za-z0-9_$]+|import\s+|export\s+(?:type|interface)\b)/;
@@ -119,15 +116,68 @@ const CHAR_AMPERSAND = 38;
 const CHAR_PIPE = 124;
 const CHAR_SPACE = 32;
 
+interface LineScanCursor {
+    line: number;
+    lineStart: number;
+}
+
 /**
- * Checks whether a line has at least two question marks and a colon.
+ * Advances a line cursor forward to the line containing `targetOffset` and returns `lineEnd`.
  */
-function hasLineTernaryCandidate(line: string): boolean {
-    const firstQ = line.indexOf(TOKEN_QUESTION);
-    if (firstQ === -1) return false;
-    const secondQ = line.indexOf(TOKEN_QUESTION, firstQ + 1);
-    if (secondQ === -1) return false;
-    return line.indexOf(TOKEN_COLON, firstQ + 1) !== -1;
+function advanceCursorToOffset(
+    content: string,
+    cursor: LineScanCursor,
+    targetOffset: number,
+): number {
+    let pos = cursor.lineStart;
+    let line = cursor.line;
+    while (pos <= targetOffset) {
+        const nl = content.indexOf('\n', pos);
+        if (nl === -1) {
+            cursor.line = line;
+            cursor.lineStart = pos;
+            return content.length;
+        }
+        if (nl >= targetOffset) {
+            cursor.line = line;
+            cursor.lineStart = pos;
+            return nl;
+        }
+        line++;
+        pos = nl + 1;
+    }
+    cursor.line = line;
+    cursor.lineStart = pos;
+    const nextNl = content.indexOf('\n', pos);
+    return nextNl === -1 ? content.length : nextNl;
+}
+
+/**
+ * Checks whether a line has at least two real ternary question marks and a colon.
+ */
+function hasRealTernaryCandidate(line: string): boolean {
+    let candidates = 0;
+    let i = line.indexOf(TOKEN_QUESTION);
+    const len = line.length;
+    while (i !== -1 && i + 1 < len) {
+        const next = line.charCodeAt(i + 1);
+        // Ignore ?. and ?? without regex string allocations
+        if (next === 46 /* '.' */ || next === 63 /* '?' */) {
+            i = line.indexOf(TOKEN_QUESTION, i + 2);
+            continue;
+        }
+        // Ignore optional-property / Elvis `?:` where only whitespace lies between ? and :
+        let k = i + 1;
+        while (k < len && line.charCodeAt(k) <= CHAR_SPACE) k++;
+        if (k < len && line.charCodeAt(k) !== 58 /* ':' */) {
+            candidates++;
+            if (candidates >= 2) {
+                return line.indexOf(TOKEN_COLON, i + 1) !== -1;
+            }
+        }
+        i = line.indexOf(TOKEN_QUESTION, i + 1);
+    }
+    return false;
 }
 
 /**
@@ -149,12 +199,13 @@ function countLogicalOperatorChars(line: string): number {
  */
 function hasLineLogicalCandidate(line: string, hasAnd: boolean, hasOr: boolean): boolean {
     if (line.length < MIN_LOGICAL_CANDIDATE_LINE_LENGTH) return false;
-    if (hasAnd) {
-        const andIdx = line.indexOf(TOKEN_LOGICAL_AND);
-        if (andIdx !== -1) {
-            if (!hasOr && line.indexOf(TOKEN_LOGICAL_AND, andIdx + 2) === -1) return false;
-            return countLogicalOperatorChars(line) >= MAX_LOGICAL_OPERATORS * 2;
-        }
+    const andIdx = hasAnd ? line.indexOf(TOKEN_LOGICAL_AND) : -1;
+    if (andIdx !== -1) {
+        const hasSecond =
+            line.indexOf(TOKEN_LOGICAL_AND, andIdx + 2) !== -1 ||
+            (hasOr && line.indexOf(TOKEN_LOGICAL_OR) !== -1);
+        if (!hasSecond) return false;
+        return countLogicalOperatorChars(line) >= MAX_LOGICAL_OPERATORS * 2;
     }
     if (!hasOr) return false;
     const orIdx = line.indexOf(TOKEN_LOGICAL_OR);
@@ -172,7 +223,7 @@ function hasCandidateOperatorCounts(
     hasOr: boolean,
 ): boolean {
     if (line.length < 9) return false;
-    if (hasTernary && hasLineTernaryCandidate(line)) return true;
+    if (hasTernary && hasRealTernaryCandidate(line)) return true;
     return (hasAnd || hasOr) && hasLineLogicalCandidate(line, hasAnd, hasOr);
 }
 
@@ -185,7 +236,7 @@ function classifyGiantExpression(
     let isNestedTernary = false;
     let isUnboundedLogical = false;
 
-    if (hasLineTernaryCandidate(code)) {
+    if (hasRealTernaryCandidate(code)) {
         const withoutOptional = code
             .replace(OPTIONAL_CHAIN_RE, '  ')
             .replace(NULLISH_COALESCING_RE, '  ');
@@ -242,6 +293,81 @@ function evaluateGiantExpressionLine(
     };
 }
 
+function collectTernaryCandidateLines(content: string, lineSet: Set<number>): void {
+    const cursor: LineScanCursor = { line: 0, lineStart: 0 };
+    let q1 = content.indexOf(TOKEN_QUESTION);
+    while (q1 !== -1) {
+        const q2 = content.indexOf(TOKEN_QUESTION, q1 + 1);
+        if (q2 === -1) break;
+        const nl = content.indexOf('\n', q1);
+        if (nl !== -1 && q2 >= nl) {
+            q1 = q2;
+            continue;
+        }
+        const lineEnd = nl === -1 ? content.length : nl;
+        const colon = content.indexOf(TOKEN_COLON, q1 + 1);
+        if (colon !== -1 && colon < lineEnd) {
+            advanceCursorToOffset(content, cursor, q1);
+            lineSet.add(cursor.line);
+        }
+        q1 = content.indexOf(TOKEN_QUESTION, lineEnd + 1);
+    }
+}
+
+function nextLogicalHit(content: string, pos: number, hasAnd: boolean, hasOr: boolean): number {
+    const a = hasAnd ? content.indexOf(TOKEN_LOGICAL_AND, pos) : -1;
+    const o = hasOr ? content.indexOf(TOKEN_LOGICAL_OR, pos) : -1;
+    if (a === -1) return o;
+    if (o === -1) return a;
+    return a < o ? a : o;
+}
+
+function collectLogicalCandidateLines(
+    content: string,
+    hasAnd: boolean,
+    hasOr: boolean,
+    lineSet: Set<number>,
+): void {
+    const cursor: LineScanCursor = { line: 0, lineStart: 0 };
+    let hit = nextLogicalHit(content, 0, hasAnd, hasOr);
+    while (hit !== -1) {
+        const second = nextLogicalHit(content, hit + 2, hasAnd, hasOr);
+        if (second === -1) break;
+        const nl = content.indexOf('\n', hit);
+        if (nl !== -1 && second >= nl) {
+            hit = second;
+            continue;
+        }
+        const lineEnd = nl === -1 ? content.length : nl;
+        let opCount = 2;
+        let p = second + 2;
+        while (p < lineEnd) {
+            const nxt = nextLogicalHit(content, p, hasAnd, hasOr);
+            if (nxt === -1 || nxt >= lineEnd) break;
+            opCount++;
+            if (opCount >= MAX_LOGICAL_OPERATORS) {
+                advanceCursorToOffset(content, cursor, hit);
+                lineSet.add(cursor.line);
+                break;
+            }
+            p = nxt + 2;
+        }
+        hit = nextLogicalHit(content, lineEnd + 1, hasAnd, hasOr);
+    }
+}
+
+function collectGiantCandidateLines(
+    content: string,
+    hasTernary: boolean,
+    hasAnd: boolean,
+    hasOr: boolean,
+): number[] {
+    const lineSet = new Set<number>();
+    if (hasTernary) collectTernaryCandidateLines(content, lineSet);
+    if (hasAnd || hasOr) collectLogicalCandidateLines(content, hasAnd, hasOr, lineSet);
+    return Array.from(lineSet).sort((a, b) => a - b);
+}
+
 /**
  * CMP-EXP-001: Giant Unbounded Expression Rule.
  * Rejects giant expressions packed with deeply nested ternaries or long logical chains.
@@ -258,22 +384,27 @@ export const GiantExpressionRule: GovernanceRule = {
         'Giant expressions with deeply nested ternaries or long unparenthesized logical chains create cognitive overload and obscure branching logic.',
     isFixable: false,
     checkFile(ctx: RuleEvaluationContext): GovernanceViolation[] | null {
-        const hasTernary = hasLineTernaryCandidate(ctx.content);
-        const hasAnd = ctx.content.includes(TOKEN_LOGICAL_AND);
-        const hasOr = ctx.content.includes(TOKEN_LOGICAL_OR);
+        const content = ctx.content;
+        const hasTernary =
+            content.indexOf(TOKEN_QUESTION) !== -1 && content.indexOf(TOKEN_COLON) !== -1;
+        const hasAnd = content.includes(TOKEN_LOGICAL_AND);
+        const hasOr = content.includes(TOKEN_LOGICAL_OR);
         if (!hasTernary && !hasAnd && !hasOr) return null;
+
+        const candidates = collectGiantCandidateLines(content, hasTernary, hasAnd, hasOr);
+        if (candidates.length === 0) return null;
 
         const violations: GovernanceViolation[] = [];
         const masked = ctx.masked;
-        const len = ctx.lines.length;
-
-        for (let i = 0; i < len; i++) {
-            const line = masked[i];
+        for (let k = 0; k < candidates.length; k++) {
+            const lineIdx = candidates[k];
+            const line = masked[lineIdx];
             if (!line || !hasCandidateOperatorCounts(line, hasTernary, hasAnd, hasOr)) continue;
+            if (DECLARATION_PREFIX_RE.test(line)) continue;
             const code = line.trim();
-            if (!code || DECLARATION_PREFIX_RE.test(code)) continue;
+            if (!code) continue;
 
-            const violation = evaluateGiantExpressionLine(ctx.lines[i], code, i);
+            const violation = evaluateGiantExpressionLine(ctx.lines[lineIdx], code, lineIdx);
             if (violation) violations.push(violation);
         }
 
@@ -378,14 +509,11 @@ function evaluateSingleLineStatement(
 /**
  * Checks whether a line has any non-whitespace character after the first semicolon.
  */
-function hasPackedSemicolonCandidate(line: string): boolean {
+function hasNonWsAfterIndex(line: string, startAfter: number): boolean {
     const len = line.length;
-    if (len < 4) return false;
-    const firstSemi = line.indexOf(TOKEN_SEMICOLON);
-    if (firstSemi === -1 || firstSemi === len - 1) return false;
     if (line.charCodeAt(len - 1) > CHAR_SPACE) return true;
-    for (let i = len - 2; i > firstSemi; i--) {
-        if (line.charCodeAt(i) > CHAR_SPACE) return true;
+    for (let j = len - 2; j > startAfter; j--) {
+        if (line.charCodeAt(j) > CHAR_SPACE) return true;
     }
     return false;
 }
@@ -413,7 +541,11 @@ export const SingleLineMultiSemanticRule: GovernanceRule = {
 
         for (let i = 0; i < len; i++) {
             const line = masked[i];
-            if (!line || !hasPackedSemicolonCandidate(line)) continue;
+            if (!line || line.length < 4) continue;
+            const firstSemi = line.indexOf(TOKEN_SEMICOLON);
+            if (firstSemi === -1 || firstSemi === line.length - 1) continue;
+            if (!hasNonWsAfterIndex(line, firstSemi)) continue;
+            if (DECLARATION_PREFIX_RE.test(line)) continue;
             const code = line.trim();
             if (!code) continue;
 
@@ -429,9 +561,13 @@ export const SingleLineMultiSemanticRule: GovernanceRule = {
  * Determines whether a code line initiates a nested inline callback closure.
  */
 function opensCallbackClosure(code: string): boolean {
-    if (!code.includes(TOKEN_OPEN_BRACE)) return false;
-    const hasArrow = code.includes(TOKEN_ARROW);
-    if (!hasArrow) {
+    const braceIdx = code.indexOf(TOKEN_OPEN_BRACE);
+    if (braceIdx === -1) return false;
+    const arrowIdx = code.indexOf(TOKEN_ARROW);
+    if (arrowIdx !== -1 && arrowIdx > braceIdx && !code.includes(TOKEN_FUNCTION)) {
+        return false;
+    }
+    if (arrowIdx === -1) {
         if (!code.includes(TOKEN_FUNCTION)) return false;
         if (
             code.startsWith('function ') ||
@@ -509,21 +645,21 @@ function evaluateCallbackLine(
 }
 
 /**
- * Fast line-level pre-filter for callback nesting depth tracking.
+ * Quick line-level pre-filter for inline callback chain tracking.
  */
 function shouldSkipCallbackLine(
     line: string,
     callbackDepth: number,
-    hasArrow: boolean,
-    hasFn: boolean,
+    triggerMask: number,
 ): boolean {
+    if (!line) return true;
     if (callbackDepth === 0) {
-        if (line.length < 6 || !line.includes(TOKEN_OPEN_BRACE)) return true;
-        return (
-            !(hasArrow && line.includes(TOKEN_ARROW)) && !(hasFn && line.includes(TOKEN_FUNCTION))
-        );
+        if (line.length < 6 || line.indexOf(TOKEN_OPEN_BRACE) === -1) return true;
+        const hasArrow = (triggerMask & 1) !== 0 && line.indexOf(TOKEN_ARROW) !== -1;
+        const hasFn = (triggerMask & 2) !== 0 && line.indexOf(TOKEN_FUNCTION) !== -1;
+        return !hasArrow && !hasFn;
     }
-    return !line.includes(TOKEN_CLOSE_BRACE) && !line.includes(TOKEN_OPEN_BRACE);
+    return line.indexOf(TOKEN_CLOSE_BRACE) === -1 && line.indexOf(TOKEN_OPEN_BRACE) === -1;
 }
 
 /**
@@ -542,11 +678,13 @@ export const CallbackDepthRule: GovernanceRule = {
         'Deeply nested inline callback chains create callback hell, complicate exception propagation, and mask race conditions.',
     isFixable: false,
     checkFile(ctx: RuleEvaluationContext): GovernanceViolation[] | null {
-        const hasArrow = ctx.content.includes(TOKEN_ARROW);
-        const hasFn = ctx.content.includes(TOKEN_FUNCTION);
+        const content = ctx.content;
+        const hasArrow = content.includes(TOKEN_ARROW);
+        const hasFn = content.includes(TOKEN_FUNCTION);
         if (!hasArrow && !hasFn) {
             return null;
         }
+        const triggerMask = (hasArrow ? 1 : 0) | (hasFn ? 2 : 0);
         const violations: GovernanceViolation[] = [];
         let callbackDepth = 0;
         const masked = ctx.masked;
@@ -554,7 +692,9 @@ export const CallbackDepthRule: GovernanceRule = {
 
         for (let i = 0; i < len; i++) {
             const line = masked[i];
-            if (!line || shouldSkipCallbackLine(line, callbackDepth, hasArrow, hasFn)) continue;
+            if (shouldSkipCallbackLine(line, callbackDepth, triggerMask)) {
+                continue;
+            }
             const code = line.trim();
             if (!code) continue;
             callbackDepth = evaluateCallbackLine(ctx.lines[i], code, i, callbackDepth, violations);
@@ -569,6 +709,11 @@ const BIT_NOT = 2;
 const BIT_SHL = 4;
 const BIT_SHR = 8;
 
+const SINGLE_CHAR_OPERATOR_LUT = new Uint8Array(128);
+for (const code of [38, 124, 94, 126, 43, 45, 42, 47, 37, 63, 58]) {
+    SINGLE_CHAR_OPERATOR_LUT[code] = 1;
+}
+
 /**
  * Computes a bitmask of strong bitwise operators present in the file text.
  */
@@ -578,18 +723,6 @@ function computeStrongBitwiseMask(content: string): number {
         (content.includes(TOKEN_BIT_NOT) ? BIT_NOT : 0) |
         (content.includes(TOKEN_SHL) ? BIT_SHL : 0) |
         (content.includes(TOKEN_SHR) ? BIT_SHR : 0)
-    );
-}
-
-/**
- * Checks whether a line contains any strong bitwise operator indicated by `mask`.
- */
-function hasLineStrongBitwise(line: string, mask: number): boolean {
-    return (
-        ((mask & BIT_XOR) !== 0 && line.includes(TOKEN_BIT_XOR)) ||
-        ((mask & BIT_NOT) !== 0 && line.includes(TOKEN_BIT_NOT)) ||
-        ((mask & BIT_SHL) !== 0 && line.includes(TOKEN_SHL)) ||
-        ((mask & BIT_SHR) !== 0 && line.includes(TOKEN_SHR))
     );
 }
 
@@ -608,10 +741,20 @@ function countNonWhitespace(str: string): number {
  * Counts operators matching OPERATOR_RE in a string without allocating arrays.
  */
 function countOperators(code: string): number {
-    OPERATOR_RE.lastIndex = 0;
     let count = 0;
-    while (OPERATOR_RE.exec(code) !== null) {
-        count++;
+    const len = code.length;
+    for (let i = 0; i < len; i++) {
+        const c = code.charCodeAt(i);
+        if (c < 128 && SINGLE_CHAR_OPERATOR_LUT[c] === 1) {
+            count++;
+        } else if (
+            (c === 60 /* < */ || c === 62) /* > */ &&
+            i + 1 < len &&
+            code.charCodeAt(i + 1) === c
+        ) {
+            count++;
+            i++;
+        }
     }
     return count;
 }
@@ -671,6 +814,10 @@ export const CognitiveDensityRule: GovernanceRule = {
         const mask = computeStrongBitwiseMask(ctx.content);
         if (mask === 0) return null;
 
+        const hasXor = (mask & BIT_XOR) !== 0;
+        const hasNot = (mask & BIT_NOT) !== 0;
+        const hasShl = (mask & BIT_SHL) !== 0;
+        const hasShr = (mask & BIT_SHR) !== 0;
         const violations: GovernanceViolation[] = [];
         const masked = ctx.masked;
         const len = ctx.lines.length;
@@ -678,7 +825,14 @@ export const CognitiveDensityRule: GovernanceRule = {
         for (let i = 0; i < len; i++) {
             const line = masked[i];
             if (!line || line.length < DENSITY_MIN_LENGTH) continue;
-            if (!hasLineStrongBitwise(line, mask)) continue;
+            if (
+                !(hasXor && line.indexOf(TOKEN_BIT_XOR) !== -1) &&
+                !(hasNot && line.indexOf(TOKEN_BIT_NOT) !== -1) &&
+                !(hasShl && line.indexOf(TOKEN_SHL) !== -1) &&
+                !(hasShr && line.indexOf(TOKEN_SHR) !== -1)
+            ) {
+                continue;
+            }
             const code = line.trim();
             const violation = checkDensityLine(ctx.lines[i], code, i);
             if (violation) violations.push(violation);

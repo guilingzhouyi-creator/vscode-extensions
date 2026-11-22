@@ -348,6 +348,9 @@ function collectImportedTiers(filePath: string, lines: readonly string[]): Set<s
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
+        if (!line.includes("'") && !line.includes('"')) {
+            continue;
+        }
         if (!hasImportOrRequireToken(line)) {
             continue;
         }

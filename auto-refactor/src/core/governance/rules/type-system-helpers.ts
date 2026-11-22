@@ -364,6 +364,10 @@ export function checkExportedFunctionReturnTypes(
     }
 
     for (let i = 0; i < masked.length; i++) {
+        const line = masked[i];
+        if (!line.includes('export') || (!line.includes('function') && !line.includes('const'))) {
+            continue;
+        }
         inspectExportedLine(masked, i, violations);
     }
 }
