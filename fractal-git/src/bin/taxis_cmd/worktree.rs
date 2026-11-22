@@ -142,10 +142,10 @@ fn handle_worktree_list(ctx: &CliContext) {
 /// initialized, where the honest answer is "no worktrees".
 fn list_registered_worktrees(git_dir: &Path) -> Vec<WorktreeRecord> {
     let container_path = repository_container_path(git_dir);
-    let Ok(document) = RepoDocument::load(&container_path) else {
+    let Ok(wktr) = RepoDocument::load_wktr_section(&container_path) else {
         return Vec::new();
     };
-    document.wktr.records().to_vec()
+    wktr.records().to_vec()
 }
 
 /// Resolves the repository container path.
@@ -172,25 +172,15 @@ fn to_container_mode(mode: WorktreeMode) -> fg_native::WorktreeMode {
 /// directory with no record of it.
 fn register_worktree(git_dir: &Path, record: WorktreeRecord) {
     let container_path = repository_container_path(git_dir);
-    let mut document = match RepoDocument::load(&container_path) {
-        Ok(loaded) => loaded,
-        Err(load_err) => fail_io(
-            format!("load repository container '{}'", container_path.display()),
-            load_err,
-        ),
-    };
-
-    if let Err(upsert_err) = document.wktr.upsert(record) {
-        reject(CliTag::ERROR, upsert_err);
-    }
-    if let Err(save_err) = document.save_atomic(&container_path) {
-        fail_io(
-            format!(
-                "publish repository container '{}'",
-                container_path.display()
+    if let Err(err) = RepoDocument::update_wktr_atomic(&container_path, |wktr| wktr.upsert(record))
+    {
+        match err {
+            fg_native::NativeError::Io(_) => fail_io(
+                format!("update repository container '{}'", container_path.display()),
+                err,
             ),
-            save_err,
-        );
+            other => reject(CliTag::ERROR, other),
+        }
     }
 }
 
@@ -456,19 +446,24 @@ fn materialize_worktree_files(
     let mut tracked_paths = std::collections::BTreeSet::new();
 
     let index_file = git_dir.join("index");
-    if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
+    let loaded_git_index = if let Ok(git_index) = fg_index::GitIndex::load(&index_file) {
         for e in git_index.entries() {
             if should_materialize_path(projection, mode, &e.path).0 {
                 tracked_paths.insert(e.path.clone());
             }
         }
-    }
+        true
+    } else {
+        false
+    };
 
-    let container_path = fg_native::container_path(git_dir);
-    if let Ok(doc) = RepoDocument::load(&container_path) {
-        for e in doc.indx.entries() {
-            if should_materialize_path(projection, mode, &e.path).0 {
-                tracked_paths.insert(e.path.clone());
+    if !loaded_git_index {
+        let container_path = fg_native::container_path(git_dir);
+        if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
+            for e in indx.entries() {
+                if should_materialize_path(projection, mode, &e.path).0 {
+                    tracked_paths.insert(e.path.clone());
+                }
             }
         }
     }

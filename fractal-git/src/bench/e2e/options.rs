@@ -68,15 +68,28 @@ pub fn get_peak_rss_mb() -> f64 {
     #[cfg(not(windows))]
     {
         if let Ok(status) = fs::read_to_string("/proc/self/status") {
+            let mut vm_peak_mb: Option<f64> = None;
             for line in status.lines() {
-                if line.starts_with("VmHWM:") || line.starts_with("VmPeak:") {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 2 {
-                        if let Ok(kb) = parts[1].parse::<f64>() {
-                            return kb / 1024.0;
-                        }
+                if let Some(rest) = line.strip_prefix("VmHWM:") {
+                    if let Some(kb) = rest
+                        .split_whitespace()
+                        .next()
+                        .and_then(|val| val.parse::<f64>().ok())
+                    {
+                        return kb / 1024.0;
+                    }
+                } else if vm_peak_mb.is_none() {
+                    if let Some(rest) = line.strip_prefix("VmPeak:") {
+                        vm_peak_mb = rest
+                            .split_whitespace()
+                            .next()
+                            .and_then(|val| val.parse::<f64>().ok())
+                            .map(|kb| kb / 1024.0);
                     }
                 }
+            }
+            if let Some(fallback) = vm_peak_mb {
+                return fallback;
             }
         }
         0.0

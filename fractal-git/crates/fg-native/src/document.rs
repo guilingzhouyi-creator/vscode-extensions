@@ -129,6 +129,59 @@ impl RepoDocument {
         Self::from_bytes(&bytes)
     }
 
+    /// Reads and decodes only the `WKTR` worktree registry section from disk without decoding
+    /// unrelated sections such as `INDX` or `REFS`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates I/O failures, container header/table validation errors, and `WKTR` decode errors.
+    pub fn load_wktr_section(path: &Path) -> NativeResult<WktrSection> {
+        let bytes = std::fs::read(path)?;
+        let view = ContainerView::parse(&bytes)?;
+        decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)
+    }
+
+    /// Reads and decodes only the `INDX` staging index section from disk without decoding
+    /// unrelated sections.
+    ///
+    /// # Errors
+    ///
+    /// Propagates I/O failures, container header/table validation errors, and `INDX` decode errors.
+    pub fn load_indx_section(path: &Path) -> NativeResult<IndxSection> {
+        let bytes = std::fs::read(path)?;
+        let view = ContainerView::parse(&bytes)?;
+        decode_or_default(view.payload(SectionTag::Indx), IndxSection::decode)
+    }
+
+    /// Mutates only the `WKTR` section and atomically republishes the container while passing
+    /// every untouched section's raw payload bytes through verbatim (zero decode/re-encode).
+    ///
+    /// # Errors
+    ///
+    /// Propagates I/O failures, container validation errors, mutation rejections, and atomic write
+    /// failures.
+    pub fn update_wktr_atomic<F>(path: &Path, mutate: F) -> NativeResult<()>
+    where
+        F: FnOnce(&mut WktrSection) -> NativeResult<()>,
+    {
+        let bytes = std::fs::read(path)?;
+        let view = ContainerView::parse(&bytes)?;
+        let mut wktr = decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)?;
+        mutate(&mut wktr)?;
+        let encoded_wktr = wktr.encode()?;
+
+        let mut builder = ContainerBuilder::new().with_flags(view.header().flags);
+        for entry in view.entries() {
+            if entry.tag == SectionTag::Wktr {
+                continue;
+            }
+            let raw = view.raw_payload(entry.tag)?;
+            builder.add_section(entry.tag, raw.to_vec())?;
+        }
+        builder.add_section(SectionTag::Wktr, encoded_wktr)?;
+        builder.write_atomic(path)
+    }
+
     /// Decodes a container from an in-memory byte slice.
     ///
     /// # Errors
@@ -471,5 +524,60 @@ mod tests {
         let bytes = builder.build();
 
         assert!(RepoDocument::from_bytes(&bytes).is_err());
+    }
+
+    #[test]
+    fn update_wktr_atomic_preserves_untouched_sections_verbatim() {
+        use crate::sections::indx::{IndexEntry, StatCache};
+        use crate::sections::worktree_registry::WorktreeRecord;
+        use fg_core::models::{FileMode, IndexStage, Oid};
+
+        let mut doc = fresh_document();
+        doc.indx
+            .upsert(IndexEntry {
+                path: "src/lib.rs".to_string(),
+                mode: FileMode::RegularFile,
+                oid: Oid::from_bytes([0xAB; 20]),
+                stage: IndexStage::Normal,
+                stat: StatCache::default(),
+                flags: 0,
+            })
+            .expect("upsert indx");
+
+        let scratch = std::env::current_dir()
+            .expect("cwd")
+            .join("target")
+            .join("test_tmp")
+            .join(format!("doc_wktr_{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).expect("create scratch");
+        let path = scratch.join("repo.txc");
+        doc.save_atomic(&path).expect("initial save");
+
+        assert!(RepoDocument::load_wktr_section(&path)
+            .expect("load wktr")
+            .is_empty());
+        assert_eq!(
+            RepoDocument::load_indx_section(&path)
+                .expect("load indx")
+                .entries()
+                .len(),
+            1
+        );
+
+        RepoDocument::update_wktr_atomic(&path, |wktr| {
+            wktr.upsert(WorktreeRecord::sparse(
+                ".wt/a".to_string(),
+                vec!["src/".to_string()],
+            ))
+        })
+        .expect("update wktr");
+
+        let reloaded = RepoDocument::load(&path).expect("reload full doc");
+        assert_eq!(reloaded.wktr.records().len(), 1);
+        assert_eq!(reloaded.wktr.records()[0].path, ".wt/a");
+        assert_eq!(reloaded.indx, doc.indx);
+        assert_eq!(reloaded.meta, doc.meta);
+        assert_eq!(reloaded.head, doc.head);
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }
