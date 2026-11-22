@@ -85,7 +85,6 @@ pub mod path_filter;
 pub mod plumbing_tree;
 pub mod policy;
 pub mod project;
-pub mod projection;
 pub mod promotion;
 pub mod quality;
 pub mod quarantine;

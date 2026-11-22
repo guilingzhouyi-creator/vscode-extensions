@@ -15,7 +15,7 @@
 
 use super::{
     branch, commit, diff, doctor, hash_object, index_plumbing, init, inspect, install, list_files,
-    policy, projection, read, refs, relocate, stage, status, uninstall,
+    policy, read, refs, relocate, stage, status, uninstall,
 };
 
 use super::registry::{cmd, CommandSpec};
@@ -28,7 +28,6 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("uninstall", &[], uninstall::handle_uninstall),
     cmd("doctor", &[], doctor::handle_doctor),
     cmd("relocate", &[], relocate::handle_relocate),
-    cmd("git-import", &["import"], projection::handle_git_import),
     cmd("status", &["st"], status::handle_status),
     cmd("add", &[], stage::handle_add),
     cmd("rm", &[], stage::handle_rm),

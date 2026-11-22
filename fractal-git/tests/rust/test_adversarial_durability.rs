@@ -17,10 +17,11 @@ use fractal_git::algorithms::cdc::apply_edits::{apply_edits, EditOp};
 use fractal_git::algorithms::cdc::FastCdcChunker;
 use fractal_git::algorithms::succinct::EliasFano;
 use fractal_git::core::models::{compute_object_oid, FileMode, ObjectKind, Oid};
+use fractal_git::core::traits::OdbStore;
 use fractal_git::storage::backends::idx_writer::IdxWriter;
 use fractal_git::storage::backends::pack_writer::PackEntryMeta;
 use fractal_git::storage::backends::OdbRouter;
-use fractal_git::storage::cas_backend::CasBackend;
+use fractal_git::storage::loose::LooseOdb;
 use fractal_git::storage::wal_journal::{WalJournal, WalRecord};
 use fractal_git::{
     CanonicalMergeResult, FractalError, GitTree, GitTreeEntry, GitTreeRef, PacketLine,
@@ -159,16 +160,16 @@ fn test_adversarial_wal_frame_durability_and_torn_tail_crash_recovery() {
         "WAL recovery must identify 7 discarded torn-tail bytes"
     );
 
-    // 4. Verify Asynchronous CAS Writeback can persist recovered payloads
-    let cas = CasBackend::without_cache(test_dir.join("cas"));
+    // 4. Verify Asynchronous LooseOdb Writeback can persist recovered payloads
+    let odb = LooseOdb::without_cache(test_dir);
     let sample_payload = b"Sample durable Git object content written asynchronously";
-    let persisted_oid = cas
-        .put_block(ObjectKind::Blob, sample_payload)
-        .expect("cas writeback");
+    let persisted_oid = odb
+        .write_object("blob", sample_payload)
+        .expect("odb writeback");
     let expected_oid = compute_object_oid(ObjectKind::Blob, sample_payload);
     assert_eq!(
         persisted_oid, expected_oid,
-        "CAS writeback OID must match computed Git SHA-1"
+        "LooseOdb writeback OID must match computed Git SHA-1"
     );
 }
 
@@ -234,23 +235,6 @@ fn test_adversarial_ref_delta_and_cas_pfx_cycle_rejection() {
         .read(&oid_a)
         .expect_err("cyclic REF_DELTA must fail without resetting budget");
     assert!(matches!(pack_err, FractalError::CorruptStore(_)));
-
-    // CAS .pfx cycle rejection
-    let cas = CasBackend::without_cache(tmp.path().join("cas"));
-    let cas_a = Oid::from_bytes([0x71; 20]);
-    let cas_b = Oid::from_bytes([0x72; 20]);
-    for (oid, base) in [(cas_a, cas_b), (cas_b, cas_a)] {
-        let pfx_path = cas.pfx_block_path(&oid);
-        fs::create_dir_all(pfx_path.parent().expect("parent")).expect("mkdir");
-        let mut raw = vec![0x03u8, ObjectKind::Blob.as_u8()];
-        raw.extend_from_slice(base.as_bytes());
-        raw.push(1);
-        fs::write(&pfx_path, &raw).expect("write pfx");
-    }
-    let cas_err = cas
-        .get_block(&cas_a)
-        .expect_err("cyclic .pfx chain must return error");
-    assert!(matches!(cas_err, FractalError::ObjectCodec(_)));
 }
 
 #[test]

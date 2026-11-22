@@ -12,14 +12,11 @@
 pub mod archive;
 pub mod backends;
 pub mod bundle;
-pub mod cas_backend;
 pub mod commit_graph;
 pub mod commit_materializer;
-pub mod delta_codec;
 pub mod delta_git;
 pub mod in_place;
 pub mod loose;
-pub mod projection;
 pub mod reflink;
 pub mod repack;
 #[cfg(any(test, feature = "bench"))]
@@ -37,16 +34,11 @@ pub use backends::{
     BITMAP_VERSION_1, DEFAULT_ROUTER_CACHE_BYTES, MAX_CHAIN_DEPTH,
 };
 pub use bundle::{BundleEngine, BundleHeader, BundleReport, BUNDLE_V2_MAGIC};
-pub use cas_backend::CasBackend;
 pub use commit_graph::{CommitGraphEntry, CommitGraphReader, CommitGraphWriter};
 pub use commit_materializer::{
     materialize_commit, persist_commit_object, persist_index_tree, serialize_commit_payload,
     serialize_tree_payload, write_index_commit_objects_with_parents, CommitMaterializationRequest,
     IndexCommitRequest, MaterializedCommit,
-};
-pub use delta_codec::{
-    apply_delta_program, decode_block_payload, generate_delta_program, select_block_encoding,
-    DeltaOp, EncodedBlock, MAX_DELTA_CHAIN_DEPTH,
 };
 pub use delta_git::{apply_git_delta, decode_git_delta, GitDelta, GitDeltaOp};
 #[cfg(feature = "archive")]
@@ -58,7 +50,6 @@ pub use in_place::{
 };
 pub use in_place::{BundleConsumeReport, InPlaceBundleConsumer, TailTruncator};
 pub use loose::{write_loose_object, LooseOdb};
-pub use projection::{import_git_to_native, ImportReport};
 pub use reflink::{clone_file_cow, detach_for_write, is_readonly, set_readonly, ReflinkKind};
 pub use repack::{scan_loose_objects, RepackEngine, RepackOptions, RepackReport};
 #[cfg(any(test, feature = "bench"))]

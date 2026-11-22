@@ -21,10 +21,11 @@ use fg_algorithms::cdc::apply_edits::{apply_edits, EditOp};
 use fg_algorithms::cdc::fast_cdc::{ChunkDescriptor, FastCdcChunker};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, FileMode, ObjectKind, Oid};
+use fg_core::traits::OdbStore;
 use fg_index::InMemoryIndexTree;
 use fg_object::borrowed::GitCommitRef;
-use fg_storage::cas_backend::CasBackend;
 use fg_storage::in_place::bundle_consumer::{BundleConsumeOptions, InPlaceBundleConsumer};
+use fg_storage::loose::LooseOdb;
 use fg_storage::wal_journal::{WalJournal, WalRecord};
 use fg_storage::OdbRouter;
 use fg_topology::worktree::ScopeProjection;
@@ -349,8 +350,8 @@ pub(super) fn run_durability_writeback(
     }
 
     let async_timer = Instant::now();
-    let cas = CasBackend::without_cache(ctx.taxis_git_dir.join("cas"));
-    cas.put_block(ObjectKind::Blob, &edit_res.modified_bytes)?;
+    let odb = LooseOdb::without_cache(ctx.taxis_git_dir);
+    odb.write_object("blob", &edit_res.modified_bytes)?;
     let async_writeback_duration_us = async_timer.elapsed().as_micros().max(1) as u64;
 
     Ok(DurabilityMeasurement {
