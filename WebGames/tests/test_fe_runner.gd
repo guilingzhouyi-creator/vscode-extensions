@@ -11,6 +11,39 @@
 class_name TestFeRunner
 extends SceneTree
 
+const SuiteFeBoundaryGuard = preload("res://tests/guards/test_frontend_boundary_guard.gd")
+const SuiteFeBoundary = preload("res://tests/unit/frontend/test_frontend_boundary.gd")
+const SuiteFeArch = preload("res://tests/unit/frontend/test_frontend_architecture_and_bootstrap.gd")
+const SuiteFeUiState = preload("res://tests/unit/frontend/test_frontend_ui_state_and_mock.gd")
+const SuiteFeInfra = preload("res://tests/unit/frontend/test_frontend_infrastructure.gd")
+const SuiteFeRobust = preload("res://tests/unit/frontend/test_frontend_robustness.gd")
+const SuiteFeErrorDomain = preload("res://tests/unit/frontend/test_frontend_error_domain.gd")
+const SuiteFe01 = preload("res://tests/unit/frontend/test_fe_01_account_entry.gd")
+const SuiteFe02 = preload("res://tests/unit/frontend/test_fe_02_main_hud.gd")
+const SuiteFe03 = preload("res://tests/unit/frontend/test_fe_03_character_progression.gd")
+const SuiteFe04 = preload("res://tests/unit/frontend/test_fe_04_combat_view.gd")
+const SuiteFe05 = preload("res://tests/unit/frontend/test_fe_05_economy_trade.gd")
+const SuiteFe06 = preload("res://tests/unit/frontend/test_fe_06_gacha_wish.gd")
+const SuiteFe07 = preload("res://tests/unit/frontend/test_fe_07_quest_causality.gd")
+const SuiteFe08 = preload("res://tests/unit/frontend/test_fe_08_mail_system.gd")
+const SuiteFe09 = preload("res://tests/unit/frontend/test_fe_09_guild_social.gd")
+const SuiteFe10 = preload("res://tests/unit/frontend/test_fe_10_world_map.gd")
+const SuiteFe11 = preload("res://tests/unit/frontend/test_fe_11_monster_ecology.gd")
+const SuiteFe12 = preload("res://tests/unit/frontend/test_fe_12_crafting_workshop.gd")
+const SuiteFe13 = preload("res://tests/unit/frontend/test_fe_13_grimoire_authoring.gd")
+const SuiteFe14 = preload("res://tests/unit/frontend/test_fe_14_notification_bulletin.gd")
+const SuiteFe15 = preload("res://tests/unit/frontend/test_fe_15_settings_center.gd")
+const SuiteFe16 = preload("res://tests/unit/frontend/test_fe_16_system_save.gd")
+const SuiteFe17 = preload("res://tests/unit/frontend/test_fe_17_misc_edge.gd")
+const SuiteFeModStudio = preload("res://tests/unit/frontend/test_fe_mod_workbench_studio.gd")
+
+const TEST_SUITES := [
+	SuiteFeBoundaryGuard, SuiteFeBoundary, SuiteFeArch, SuiteFeUiState, SuiteFeInfra,
+	SuiteFeRobust, SuiteFeErrorDomain, SuiteFe01, SuiteFe02, SuiteFe03, SuiteFe04,
+	SuiteFe05, SuiteFe06, SuiteFe07, SuiteFe08, SuiteFe09, SuiteFe10, SuiteFe11,
+	SuiteFe12, SuiteFe13, SuiteFe14, SuiteFe15, SuiteFe16, SuiteFe17, SuiteFeModStudio,
+]
+
 var _has_executed: bool = false
 
 func _initialize() -> void:
@@ -28,59 +61,33 @@ func _execute_fe_suites() -> void:
 	print("  🎨  卡拉尔世界引擎 (KALAR WORLD ENGINE) - 前端全域专项测试执行  🎨")
 	print("==============================================================================\n")
 
-	var test_classes := [
-		preload("res://tests/guards/test_frontend_boundary_guard.gd"),
-		preload("res://tests/unit/frontend/test_frontend_boundary.gd"),
-		preload("res://tests/unit/frontend/test_frontend_architecture_and_bootstrap.gd"),
-		preload("res://tests/unit/frontend/test_frontend_ui_state_and_mock.gd"),
-		preload("res://tests/unit/frontend/test_frontend_infrastructure.gd"),
-		preload("res://tests/unit/frontend/test_frontend_robustness.gd"),
-		preload("res://tests/unit/frontend/test_frontend_error_domain.gd"),
-		preload("res://tests/unit/frontend/test_fe_01_account_entry.gd"),
-		preload("res://tests/unit/frontend/test_fe_02_main_hud.gd"),
-		preload("res://tests/unit/frontend/test_fe_03_character_progression.gd"),
-		preload("res://tests/unit/frontend/test_fe_04_combat_view.gd"),
-		preload("res://tests/unit/frontend/test_fe_05_economy_trade.gd"),
-		preload("res://tests/unit/frontend/test_fe_06_gacha_wish.gd"),
-		preload("res://tests/unit/frontend/test_fe_07_quest_causality.gd"),
-		preload("res://tests/unit/frontend/test_fe_08_mail_system.gd"),
-		preload("res://tests/unit/frontend/test_fe_09_guild_social.gd"),
-		preload("res://tests/unit/frontend/test_fe_10_world_map.gd"),
-		preload("res://tests/unit/frontend/test_fe_11_monster_ecology.gd"),
-		preload("res://tests/unit/frontend/test_fe_12_crafting_workshop.gd"),
-		preload("res://tests/unit/frontend/test_fe_13_grimoire_authoring.gd"),
-		preload("res://tests/unit/frontend/test_fe_14_notification_bulletin.gd"),
-		preload("res://tests/unit/frontend/test_fe_15_settings_center.gd"),
-		preload("res://tests/unit/frontend/test_fe_16_system_save.gd"),
-		preload("res://tests/unit/frontend/test_fe_17_misc_edge.gd"),
-		preload("res://tests/unit/frontend/test_fe_mod_workbench_studio.gd"),
-	]
+	var test_classes := TEST_SUITES
 
 	var initial_orphan_count := int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
-	var all_ok := true
+	var all_passed := true
 	var total_tests := 0
 	var passed_tests := 0
 
-	for tc in test_classes:
-		var suite_stats := _run_single_fe_suite(tc)
+	for suite_class in test_classes:
+		var suite_stats := _run_single_fe_suite(suite_class)
 		total_tests += int(suite_stats.get("total", 0))
 		passed_tests += int(suite_stats.get("passed", 0))
 		if not bool(suite_stats.get("all_passed", false)):
-			all_ok = false
+			all_passed = false
 
 	_reset_all_fe_singletons()
 	var orphan_delta := maxi(0, int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)) - initial_orphan_count)
 	if orphan_delta > 0:
-		all_ok = false
+		all_passed = false
 		print("[ FAIL ] ObjectDB / Orphan Node 泄漏检测: delta=%d" % orphan_delta)
 
 	print("\n==============================================================================")
-	if all_ok:
+	if all_passed:
 		print("  总计: %d/%d 测试用例通过 | 孤立节点增量: %d | 结果: ALL PASS" % [passed_tests, total_tests, orphan_delta])
 	else:
 		print("  总计: %d/%d 通过 | 孤立节点增量: %d | 结果: FAIL" % [passed_tests, total_tests, orphan_delta])
 	print("==============================================================================\n")
-	quit(0 if all_ok else 1)
+	quit(0 if all_passed else 1)
 
 ## 执行单个前端测试套件并返回标准化统计字典（保持主循环控制流扁平）
 func _run_single_fe_suite(test_script: Variant) -> Dictionary:
@@ -99,9 +106,9 @@ func _run_single_fe_suite(test_script: Variant) -> Dictionary:
 	for item_variant in suite_result.get("results", []):
 		if item_variant is Dictionary and not bool((item_variant as Dictionary).get("passed", false)):
 			var failed_entry := item_variant as Dictionary
-			var detail_msg := str(failed_entry.get("detail", failed_entry.get("error", ""))).strip_edges()
+			var detail_text := str(failed_entry.get("detail", failed_entry.get("error", ""))).strip_edges()
 			var case_title := str(failed_entry.get("test", failed_entry.get("name", "未命名测试")))
-			print("    ❌  %s%s" % [case_title, "" if detail_msg.is_empty() else (" (%s)" % detail_msg)])
+			print("    ❌  %s%s" % [case_title, "" if detail_text.is_empty() else (" (%s)" % detail_text)])
 	return {"all_passed": false, "passed": passed_count, "total": total_count}
 
 ## 对称释放全部前端基础设施与领域服务单例，防止 headless 退出时触发 ObjectDB/Node 析构悬空

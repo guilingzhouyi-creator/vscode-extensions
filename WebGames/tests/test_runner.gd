@@ -22,8 +22,8 @@ func _is_valid_suite(test_cls: Variant) -> bool:
 	if test_cls.has_method("run_all_tests"):
 		return true
 	if test_cls is Object:
-		for m in test_cls.get_script_method_list():
-			if m.get("name") == "run_all_tests":
+		for method_entry in test_cls.get_script_method_list():
+			if method_entry.get("name") == "run_all_tests":
 				return true
 	return false
 
@@ -39,62 +39,62 @@ func _report_invalid_suite(test_cls: Variant, failure_reports: Array[Dictionary]
 	print("[ FAIL ] === %s === (0/1 PASS)" % domain_name)
 	print("    ❌  测试套件未暴露 run_all_tests() 入口")
 	if test_cls is GDScript:
-		var can_inst: bool = test_cls.can_instantiate()
+		var can_instantiate_script: bool = test_cls.can_instantiate()
 		var reload_code: int = test_cls.reload()
-		print("        [DEBUG] can_instantiate=%s, reload=%d" % [can_inst, reload_code])
+		print("        [DEBUG] can_instantiate=%s, reload=%d" % [can_instantiate_script, reload_code])
 	print("")
 	failure_reports.append({ "domain": domain_name, "test": "未暴露 run_all_tests() 入口" })
 
 ## 打印单个套件内各测试项结果
-func _print_suite_item_results(domain_name: String, all_ok: bool, res_list: Array, failure_reports: Array[Dictionary]) -> void:
-	if all_ok:
-		for item: Variant in res_list:
+func _print_suite_item_results(domain_name: String, suite_all_passed: bool, result_entries: Array, failure_reports: Array[Dictionary]) -> void:
+	if suite_all_passed:
+		for item: Variant in result_entries:
 			if item is Dictionary:
-				var d: Dictionary = item as Dictionary
-				print("    ✅  %s" % d.get("test", d.get("name", d.get("title", "未命名测试项"))))
+				var entry_map: Dictionary = item as Dictionary
+				print("    ✅  %s" % entry_map.get("test", entry_map.get("name", entry_map.get("title", "未命名测试项"))))
 		return
 
-	for item: Variant in res_list:
+	for item: Variant in result_entries:
 		if not (item is Dictionary):
 			continue
-		var d: Dictionary = item as Dictionary
-		var t_pass: bool = d.get("passed", false)
-		var t_name: String = d.get("test", d.get("name", d.get("title", "未命名测试项")))
-		if t_pass:
-			print("    ✅  %s" % t_name)
+		var entry_map: Dictionary = item as Dictionary
+		var case_passed: bool = entry_map.get("passed", false)
+		var case_name: String = entry_map.get("test", entry_map.get("name", entry_map.get("title", "未命名测试项")))
+		if case_passed:
+			print("    ✅  %s" % case_name)
 		else:
-			var detail_val: Variant = d.get("details", d.get("detail", d.get("message", d.get("error", ""))))
-			var detail_msg: String = str(detail_val) if detail_val != null and str(detail_val) != "{}" else ""
-			if detail_msg != "":
-				print("    ❌  %s [FAILED]: %s" % [t_name, detail_msg])
+			var detail_raw: Variant = entry_map.get("details", entry_map.get("detail", entry_map.get("message", entry_map.get("error", ""))))
+			var detail_text: String = str(detail_raw) if detail_raw != null and str(detail_raw) != "{}" else ""
+			if detail_text != "":
+				print("    ❌  %s [FAILED]: %s" % [case_name, detail_text])
 			else:
-				print("    ❌  %s [FAILED]" % t_name)
-			failure_reports.append({ "domain": domain_name, "test": t_name })
+				print("    ❌  %s [FAILED]" % case_name)
+			failure_reports.append({ "domain": domain_name, "test": case_name })
 
-	if res_list.is_empty():
+	if result_entries.is_empty():
 		print("    ❌  测试套件未返回任何结果项")
 		failure_reports.append({ "domain": domain_name, "test": "未返回任何结果项" })
 
 ## 执行单套件并打印日志，返回单套件统计
 func _run_suite_and_report(test_cls: Variant, failure_reports: Array[Dictionary]) -> Dictionary:
-	var result: Dictionary = test_cls.call("run_all_tests") if not test_cls.has_method("run_all_tests") else test_cls.run_all_tests()
-	var domain_name: String = result.get("domain", "未知测试套件")
-	var all_ok: bool = result.get("all_passed", false)
-	var res_list: Array = result.get("results", [])
-	var t_cnt: int = result.get("total_count", res_list.size())
-	var p_cnt: int = result.get("passed_count", 0)
+	var suite_report: Dictionary = test_cls.call("run_all_tests") if not test_cls.has_method("run_all_tests") else test_cls.run_all_tests()
+	var domain_name: String = suite_report.get("domain", "未知测试套件")
+	var suite_all_passed: bool = suite_report.get("all_passed", false)
+	var result_entries: Array = suite_report.get("results", [])
+	var total_cases: int = suite_report.get("total_count", result_entries.size())
+	var passed_cases: int = suite_report.get("passed_count", 0)
 
-	if p_cnt == 0 and not res_list.is_empty():
-		for it: Variant in res_list:
-			if it is Dictionary and (it as Dictionary).get("passed", false):
-				p_cnt += 1
+	if passed_cases == 0 and not result_entries.is_empty():
+		for entry_variant: Variant in result_entries:
+			if entry_variant is Dictionary and (entry_variant as Dictionary).get("passed", false):
+				passed_cases += 1
 
-	var status_tag: String = "[ PASS ]" if all_ok else "[ FAIL ]"
-	print("%s === %s === (%d/%d PASS)" % [status_tag, domain_name, p_cnt, t_cnt])
-	_print_suite_item_results(domain_name, all_ok, res_list, failure_reports)
+	var status_tag: String = "[ PASS ]" if suite_all_passed else "[ FAIL ]"
+	print("%s === %s === (%d/%d PASS)" % [status_tag, domain_name, passed_cases, total_cases])
+	_print_suite_item_results(domain_name, suite_all_passed, result_entries, failure_reports)
 	print("")
 
-	return { "is_ok": all_ok, "passed": p_cnt, "total": t_cnt }
+	return { "is_ok": suite_all_passed, "passed": passed_cases, "total": total_cases }
 
 ## 输出最终验收报告
 func _print_final_summary(

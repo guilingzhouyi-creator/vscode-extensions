@@ -25,54 +25,54 @@ static func run_all_tests() -> Dictionary:
 ## TC-FE-ROB-02：i18n 三条格式化分支（千分位 / 百分比 / 时长 / 数值对）精确可达
 static func _test_i18n_exact_formatting() -> Dictionary:
 	var gold := PlaceholderFiller.fill("{amount}", {"amount": 5000})
-	var ok := TestCase.assert_eq(gold, "5,000", "千分位格式化生效")
-	var pct := PlaceholderFiller.fill("{percent}", {"percent": 0.35})
-	ok = ok and TestCase.assert_eq(pct, "35%", "百分比格式化生效")
-	var dur := PlaceholderFiller.fill("{time}", {"time": 125})
-	ok = ok and TestCase.assert_eq(dur, "2分05秒", "时长格式化生效")
+	var is_passed := TestCase.assert_eq(gold, "5,000", "千分位格式化生效")
+	var percent := PlaceholderFiller.fill("{percent}", {"percent": 0.35})
+	is_passed = is_passed and TestCase.assert_eq(percent, "35%", "百分比格式化生效")
+	var duration := PlaceholderFiller.fill("{time}", {"time": 125})
+	is_passed = is_passed and TestCase.assert_eq(duration, "2分05秒", "时长格式化生效")
 	var pair := PlaceholderFiller.fill("{cur}/{max}", {"cur": 30, "max": 100})
-	ok = ok and TestCase.assert_eq(pair, "30/100", "HP 数值对格式化生效")
-	return TestCase.make_result("i18n_exact_formatting", ok)
+	is_passed = is_passed and TestCase.assert_eq(pair, "30/100", "HP 数值对格式化生效")
+	return TestCase.make_result("i18n_exact_formatting", is_passed)
 
 ## A / TC-FE-ROB-02：子串误命中回归——展示型文本与无关键名不得被二次格式化
 static func _test_i18n_counter_examples() -> Dictionary:
-	var ok := TestCase.assert_eq(PlaceholderFiller.fill("{time}", {"time": "刚刚"}), "刚刚", "time=展示文本 不被时长格式化")
-	ok = ok and TestCase.assert_eq(PlaceholderFiller.fill("{rate}", {"rate": "3.5000"}), "3.5000", "rate=展示文本 不被百分比格式化")
-	ok = ok and TestCase.assert_eq(PlaceholderFiller.fill("{rate_limit}", {"rate_limit": 60}), "60", "rate_limit 不误命中百分比")
-	ok = ok and TestCase.assert_eq(PlaceholderFiller.fill("{moderate}", {"moderate": 5}), "5", "moderate 不误命中百分比")
-	ok = ok and TestCase.assert_eq(PlaceholderFiller.fill("{timestamp}", {"timestamp": "2026-09-11"}), "2026-09-11", "timestamp 不误命中时长")
-	return TestCase.make_result("i18n_counter_examples", ok)
+	var is_passed := TestCase.assert_eq(PlaceholderFiller.fill("{time}", {"time": "刚刚"}), "刚刚", "time=展示文本 不被时长格式化")
+	is_passed = is_passed and TestCase.assert_eq(PlaceholderFiller.fill("{rate}", {"rate": "3.5000"}), "3.5000", "rate=展示文本 不被百分比格式化")
+	is_passed = is_passed and TestCase.assert_eq(PlaceholderFiller.fill("{rate_limit}", {"rate_limit": 60}), "60", "rate_limit 不误命中百分比")
+	is_passed = is_passed and TestCase.assert_eq(PlaceholderFiller.fill("{moderate}", {"moderate": 5}), "5", "moderate 不误命中百分比")
+	is_passed = is_passed and TestCase.assert_eq(PlaceholderFiller.fill("{timestamp}", {"timestamp": "2026-09-11"}), "2026-09-11", "timestamp 不误命中时长")
+	return TestCase.make_result("i18n_counter_examples", is_passed)
 
 ## resolve 路径须真正触达千分位格式化（单引擎收敛后不再空转）
 static func _test_i18n_formatters_reachable() -> Dictionary:
-	var s := UITextResolver.resolve("ui.fe05.wallet.gold", {"amount": 5000})
-	var ok := TestCase.assert_true(s.contains("5,000"), "resolve 路径触达千分位格式化: %s" % s)
+	var text_sample := UITextResolver.resolve("ui.fe05.wallet.gold", {"amount": 5000})
+	var is_passed := TestCase.assert_true(text_sample.contains("5,000"), "resolve 路径触达千分位格式化: %s" % text_sample)
 	var gem_text := UITextResolver.resolve("ui.fe12.mat_category.gem")
 	var relic_text := UITextResolver.resolve("ui.fe12.mat_category.relic")
-	ok = ok and TestCase.assert_true(gem_text != "ui.fe12.mat_category.gem" and not gem_text.is_empty(), "gem 材料分类词条已装配: %s" % gem_text)
-	ok = ok and TestCase.assert_true(relic_text != "ui.fe12.mat_category.relic" and not relic_text.is_empty(), "relic 材料分类词条已装配: %s" % relic_text)
-	return TestCase.make_result("i18n_formatters_reachable", ok)
+	is_passed = is_passed and TestCase.assert_true(gem_text != "ui.fe12.mat_category.gem" and not gem_text.is_empty(), "gem 材料分类词条已装配: %s" % gem_text)
+	is_passed = is_passed and TestCase.assert_true(relic_text != "ui.fe12.mat_category.relic" and not relic_text.is_empty(), "relic 材料分类词条已装配: %s" % relic_text)
+	return TestCase.make_result("i18n_formatters_reachable", is_passed)
 
 ## 视图模型空值 / 非有限 / 越界防御读取零崩溃，日志有界
 static func _test_view_model_defensive_read() -> Dictionary:
-	var vm := CombatViewModel.new()
-	vm.update_from_snapshot({"boss_parts": null})
-	var ok := TestCase.assert_eq(vm.boss_parts.size(), 0, "非 Array 输入回退空数组")
-	vm.update_from_snapshot({"boss_hp": NAN, "boss_max_hp": INF})
-	ok = ok and TestCase.assert_true(is_finite(vm.boss_hp_current) and vm.boss_hp_current >= 0.0, "NaN/INF 防御后为有限非负值")
-	for i in range(CombatViewModel.MAX_BATTLE_LOGS + 25):
-		vm.append_log("dmg", "hit %d" % i)
-	ok = ok and TestCase.assert_lte(vm.battle_logs.size(), CombatViewModel.MAX_BATTLE_LOGS, "战报日志有界不超上限")
-	return TestCase.make_result("view_model_defensive_read", ok)
+	var view_model := CombatViewModel.new()
+	view_model.update_from_snapshot({"boss_parts": null})
+	var is_passed := TestCase.assert_eq(view_model.boss_parts.size(), 0, "非 Array 输入回退空数组")
+	view_model.update_from_snapshot({"boss_hp": NAN, "boss_max_hp": INF})
+	is_passed = is_passed and TestCase.assert_true(is_finite(view_model.boss_hp_current) and view_model.boss_hp_current >= 0.0, "NaN/INF 防御后为有限非负值")
+	for slot_index in range(CombatViewModel.MAX_BATTLE_LOGS + 25):
+		view_model.append_log("dmg", "hit %d" % slot_index)
+	is_passed = is_passed and TestCase.assert_lte(view_model.battle_logs.size(), CombatViewModel.MAX_BATTLE_LOGS, "战报日志有界不超上限")
+	return TestCase.make_result("view_model_defensive_read", is_passed)
 
 ## 未注册 Screen 跳转失败路径栈深不变，无孤儿节点
 static func _test_nav_stack_consistency_on_failure() -> Dictionary:
 	var nav := NavManager.get_instance()
 	var before := nav.get_stack_depth()
-	var res := nav.replace_screen("__not_registered__")
-	var ok := TestCase.assert_null(res, "未注册 Screen 返回 null")
-	ok = ok and TestCase.assert_eq(nav.get_stack_depth(), before, "失败路径栈深不变")
-	return TestCase.make_result("nav_stack_consistency_on_failure", ok)
+	var call_outcome := nav.replace_screen("__not_registered__")
+	var is_passed := TestCase.assert_null(call_outcome, "未注册 Screen 返回 null")
+	is_passed = is_passed and TestCase.assert_eq(nav.get_stack_depth(), before, "失败路径栈深不变")
+	return TestCase.make_result("nav_stack_consistency_on_failure", is_passed)
 
 ## TC-FE-ROB-03：连续压入超上限 Toast 不死循环，子节点数 ≤ MAX_TOASTS
 static func _test_toast_eviction_no_hang() -> Dictionary:
@@ -83,10 +83,10 @@ static func _test_toast_eviction_no_hang() -> Dictionary:
 		tree.root.add_child(layer)
 		attached = true
 	if attached:
-		for i in range(ToastLayer.MAX_TOASTS + 1):
-			layer.show_toast("burst %d" % i)
-	var ok := TestCase.assert_lte(layer.get_child_count(), ToastLayer.MAX_TOASTS, "9 连发后子节点数 ≤ 上限 %d" % ToastLayer.MAX_TOASTS)
+		for slot_index in range(ToastLayer.MAX_TOASTS + 1):
+			layer.show_toast("burst %d" % slot_index)
+	var is_passed := TestCase.assert_lte(layer.get_child_count(), ToastLayer.MAX_TOASTS, "9 连发后子节点数 ≤ 上限 %d" % ToastLayer.MAX_TOASTS)
 	if attached:
 		tree.root.remove_child(layer)
 	layer.free()
-	return TestCase.make_result("toast_eviction_no_hang", ok)
+	return TestCase.make_result("toast_eviction_no_hang", is_passed)
