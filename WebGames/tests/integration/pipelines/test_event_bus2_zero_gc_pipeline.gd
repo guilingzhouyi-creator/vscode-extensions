@@ -61,12 +61,12 @@ static func _test_event_pool_zero_deep_copy_conservation() -> Dictionary:
 	pool.recycle(primer)
 	var init_free: int = pool.get_free_count()
 	var iterations: int = 100000
-	for i in range(iterations):
-		var pkt: EventPacket = pool.borrow()
-		pkt.channel_id = EventChannelDefinition.SYSTEM_HEARTBEAT_TICK
-		pkt.category_mask = EventCategoryMask.SYSTEM_TELEMETRY
-		pkt.payload_data = {"tick": i}
-		pool.recycle(pkt)
+	for slot_index in range(iterations):
+		var event_packet: EventPacket = pool.borrow()
+		event_packet.channel_id = EventChannelDefinition.SYSTEM_HEARTBEAT_TICK
+		event_packet.category_mask = EventCategoryMask.SYSTEM_TELEMETRY
+		event_packet.payload_data = {"tick": slot_index}
+		pool.recycle(event_packet)
 	if pool.get_free_count() != init_free:
 		return {"name": tname, "test": tname, "passed": false, "message": "借还失衡 free=%d" % pool.get_free_count()}
 	if pool.get_borrowed_count() != 0:
@@ -84,14 +84,14 @@ static func _test_spatial_hash_grid_aoi_zero_wakeup() -> Dictionary:
 	var grid := HeadlessSpatialHashGrid3D.new(16.0)
 	var near := {"n": 0}
 	var far := {"n": 0}
-	grid.register_listener(1, Vector3(10, 0, 10), 15.0, func(_p: EventPacket) -> void: near["n"] += 1)
-	grid.register_listener(2, Vector3(500, 0, 500), 15.0, func(_p: EventPacket) -> void: far["n"] += 1)
+	grid.register_listener(1, Vector3(10, 0, 10), 15.0, func(_path_entry: EventPacket) -> void: near["n"] += 1)
+	grid.register_listener(2, Vector3(500, 0, 500), 15.0, func(_next_path_entry: EventPacket) -> void: far["n"] += 1)
 
-	var pkt := EventPacket.new()
-	pkt.channel_id = EventChannelDefinition.SPATIAL_EXPLOSION_IMPACT
-	pkt.category_mask = EventCategoryMask.SPATIAL_VFX
-	pkt.set_spatial_header(Vector3(12, 0, 12), 20.0)
-	grid.dispatch_packet(pkt)
+	var event_packet := EventPacket.new()
+	event_packet.channel_id = EventChannelDefinition.SPATIAL_EXPLOSION_IMPACT
+	event_packet.category_mask = EventCategoryMask.SPATIAL_VFX
+	event_packet.set_spatial_header(Vector3(12, 0, 12), 20.0)
+	grid.dispatch_packet(event_packet)
 
 	if near["n"] != 1:
 		return {"name": tname, "test": tname, "passed": false, "message": "近邻应精确唤醒 1 次，实际 %d" % near["n"]}
@@ -105,14 +105,14 @@ static func _test_dispatch_now_strict_causal_inlining() -> Dictionary:
 	var bus := EventBusCore.new()
 	var state := {"player_hp": 100}
 	var token := _track_subscription(bus.subscribe(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.CORE_STATE,
-		func(_pkt: EventPacket) -> void: state["player_hp"] -= 35)
+		func(_event_packet: EventPacket) -> void: state["player_hp"] -= 35)
 	)
-	var pkt := bus.borrow_packet(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.CORE_STATE, {"damage": 35})
-	bus.dispatch_now(pkt)
-	bus.recycle_packet(pkt)
-	var ok: bool = (int(state["player_hp"]) == 65)
+	var event_packet := bus.borrow_packet(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.CORE_STATE, {"damage": 35})
+	bus.dispatch_now(event_packet)
+	bus.recycle_packet(event_packet)
+	var is_passed: bool = (int(state["player_hp"]) == 65)
 	token.unbind()
-	if not ok:
+	if not is_passed:
 		return {"name": tname, "test": tname, "passed": false, "message": "同步因果漂移，当前HP=%d" % int(state["player_hp"])}
 	return {"name": tname, "test": tname, "passed": true, "message": "dispatch_now 返回时状态已结算"}
 
@@ -122,26 +122,26 @@ static func _test_enqueue_frame_ping_pong_batch_flush() -> Dictionary:
 	var bus := EventBusCore.new()
 	var received: Array[int] = []
 	_track_subscription(bus.subscribe(EventChannelDefinition.HUD_WALLET_MUTATED, EventCategoryMask.SPATIAL_VFX,
-		func(pkt: EventPacket) -> void: received.append(int((pkt.payload_data as Dictionary).get("seq", -1))))
+		func(event_packet: EventPacket) -> void: received.append(int((event_packet.payload_data as Dictionary).get("seq", -1))))
 	)
 	var bus_pool := bus.get_pool()
 	var warmup: Array[EventPacket] = []
-	for i in range(10):
+	for slot_index in range(10):
 		warmup.append(bus_pool.borrow())
-	for p in warmup:
-		bus_pool.recycle(p)
+	for path_entry in warmup:
+		bus_pool.recycle(path_entry)
 	var init_free: int = bus_pool.get_free_count()
-	for i in range(10):
-		var pkt := bus.borrow_packet(EventChannelDefinition.HUD_WALLET_MUTATED, EventCategoryMask.SPATIAL_VFX, {"seq": i})
-		if not bus.enqueue_frame(pkt):
+	for next_slot_index in range(10):
+		var next_event_packet := bus.borrow_packet(EventChannelDefinition.HUD_WALLET_MUTATED, EventCategoryMask.SPATIAL_VFX, {"seq": next_slot_index})
+		if not bus.enqueue_frame(next_event_packet):
 			return {"name": tname, "test": tname, "passed": false, "message": "入队失败"}
 	if received.size() != 0:
 		return {"name": tname, "test": tname, "passed": false, "message": "flush 前不应分发"}
 	bus.flush_frame_events()
 	if received.size() != 10:
 		return {"name": tname, "test": tname, "passed": false, "message": "清算数量不符，实际 %d" % received.size()}
-	for i in range(10):
-		if received[i] != i:
+	for alt_slot_index in range(10):
+		if received[alt_slot_index] != alt_slot_index:
 			return {"name": tname, "test": tname, "passed": false, "message": "FIFO 乱序"}
 	if bus_pool.get_free_count() != init_free:
 		return {"name": tname, "test": tname, "passed": false, "message": "帧清算未自动回收事件包 free=%d init=%d" % [bus_pool.get_free_count(), init_free]}
@@ -151,21 +151,21 @@ static func _test_enqueue_frame_ping_pong_batch_flush() -> Dictionary:
 static func _test_category_bitmask_orthogonal_isolation() -> Dictionary:
 	var tname := "TC-EB2-05: 五类正交二进制位掩码隔离"
 	var bus := EventBusCore.new()
-	var state_c := {"n": 0}
-	var audio_c := {"n": 0}
-	var tok_state := _track_subscription(bus.subscribe(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.CORE_STATE,
-		func(_p: EventPacket) -> void: state_c["n"] += 1)
+	var state_candidate := {"n": 0}
+	var audio_candidate := {"n": 0}
+	var token_state := _track_subscription(bus.subscribe(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.CORE_STATE,
+		func(_path_entry: EventPacket) -> void: state_candidate["n"] += 1)
 	)
-	var tok_audio := _track_subscription(bus.subscribe(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.SPATIAL_AUDIO,
-		func(_p: EventPacket) -> void: audio_c["n"] += 1)
+	var token_audio := _track_subscription(bus.subscribe(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.SPATIAL_AUDIO,
+		func(_next_path_entry: EventPacket) -> void: audio_candidate["n"] += 1)
 	)
-	var pkt := bus.borrow_packet(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.SPATIAL_AUDIO, {})
-	bus.dispatch_now(pkt)
-	bus.recycle_packet(pkt)
-	tok_state.unbind()
-	tok_audio.unbind()
-	if state_c["n"] != 0 or audio_c["n"] != 1:
-		return {"name": tname, "test": tname, "passed": false, "message": "位掩码隔离失效 state=%d audio=%d" % [state_c["n"], audio_c["n"]]}
+	var event_packet := bus.borrow_packet(EventChannelDefinition.COMBAT_HIT_RESOLVED, EventCategoryMask.SPATIAL_AUDIO, {})
+	bus.dispatch_now(event_packet)
+	bus.recycle_packet(event_packet)
+	token_state.unbind()
+	token_audio.unbind()
+	if state_candidate["n"] != 0 or audio_candidate["n"] != 1:
+		return {"name": tname, "test": tname, "passed": false, "message": "位掩码隔离失效 state=%d audio=%d" % [state_candidate["n"], audio_candidate["n"]]}
 	return {"name": tname, "test": tname, "passed": true, "message": "正交位掩码隔离通过"}
 
 # ---- 6. 订阅令牌幂等解绑 ----
@@ -174,7 +174,7 @@ static func _test_subscription_token_lifecycle() -> Dictionary:
 	var bus := EventBusCore.new()
 	var counter := {"n": 0}
 	var token := _track_subscription(bus.subscribe(EventChannelDefinition.SYSTEM_HEARTBEAT_TICK, EventCategoryMask.SYSTEM_TELEMETRY,
-		func(_p: EventPacket) -> void: counter["n"] += 1)
+		func(_path_entry: EventPacket) -> void: counter["n"] += 1)
 	)
 	var packet_first := bus.borrow_packet(EventChannelDefinition.SYSTEM_HEARTBEAT_TICK, EventCategoryMask.SYSTEM_TELEMETRY, {})
 	bus.dispatch_now(packet_first)
@@ -210,19 +210,19 @@ static func _test_spatial_listener_motion_migration() -> Dictionary:
 	var tname := "TC-EB2-08: 空间实体位移跨桶原子迁移"
 	var grid := HeadlessSpatialHashGrid3D.new(16.0)
 	var counter := {"n": 0}
-	var cb := func(_p: EventPacket) -> void: counter["n"] += 1
-	grid.register_listener(99, Vector3(5, 0, 5), 10.0, cb)
-	grid.update_listener_position(99, Vector3(100, 0, 100), 10.0, cb)
+	var completion_callable := func(_path_entry: EventPacket) -> void: counter["n"] += 1
+	grid.register_listener(99, Vector3(5, 0, 5), 10.0, completion_callable)
+	grid.update_listener_position(99, Vector3(100, 0, 100), 10.0, completion_callable)
 
-	var p_old := EventPacket.new()
-	p_old.set_spatial_header(Vector3(5, 0, 5), 10.0)
-	grid.dispatch_packet(p_old)
+	var path_old := EventPacket.new()
+	path_old.set_spatial_header(Vector3(5, 0, 5), 10.0)
+	grid.dispatch_packet(path_old)
 	if counter["n"] != 0:
 		return {"name": tname, "test": tname, "passed": false, "message": "旧位置幽灵唤醒"}
 
-	var p_new := EventPacket.new()
-	p_new.set_spatial_header(Vector3(102, 0, 102), 10.0)
-	grid.dispatch_packet(p_new)
+	var path_new := EventPacket.new()
+	path_new.set_spatial_header(Vector3(102, 0, 102), 10.0)
+	grid.dispatch_packet(path_new)
 	if counter["n"] != 1:
 		return {"name": tname, "test": tname, "passed": false, "message": "新位置未精确唤醒"}
 	return {"name": tname, "test": tname, "passed": true, "message": "跨格迁移零幽灵唤醒通过"}
@@ -232,14 +232,14 @@ static func _test_reentrancy_circuit_breaker() -> Dictionary:
 	var tname := "TC-EB2-09: 递归重入断路器熔断保护"
 	var bus := EventBusCore.new()
 	var depth := {"d": 0}
-	var recursive_cb: Callable
-	recursive_cb = func(_pkt: EventPacket) -> void:
+	var recursive_callback: Callable
+	recursive_callback = func(_event_packet: EventPacket) -> void:
 		depth["d"] += 1
 		if depth["d"] < 64:
 			var loop := bus.borrow_packet(0x0999, EventCategoryMask.CORE_STATE, {})
 			bus.dispatch_now(loop)
 			bus.recycle_packet(loop)
-	_track_subscription(bus.subscribe(0x0999, EventCategoryMask.CORE_STATE, recursive_cb))
+	_track_subscription(bus.subscribe(0x0999, EventCategoryMask.CORE_STATE, recursive_callback))
 	var start := bus.borrow_packet(0x0999, EventCategoryMask.CORE_STATE, {})
 	bus.dispatch_now(start)
 	bus.recycle_packet(start)
@@ -253,17 +253,17 @@ static func _test_iteration_safety_under_concurrent_modification() -> Dictionary
 	var bus := EventBusCore.new()
 	var order: Array[int] = []
 	var token_holder: Array = [null]
-	var token1 := _track_subscription(bus.subscribe(0x0888, EventCategoryMask.CORE_STATE, func(_p: EventPacket) -> void:
+	var token1 := _track_subscription(bus.subscribe(0x0888, EventCategoryMask.CORE_STATE, func(_path_entry: EventPacket) -> void:
 		order.append(1)
 		if token_holder[0] != null:
 			(token_holder[0] as EventBusSubscriptionToken).unbind()
 	))
 	token_holder[0] = token1
-	_track_subscription(bus.subscribe(0x0888, EventCategoryMask.CORE_STATE, func(_p: EventPacket) -> void: order.append(2)))
+	_track_subscription(bus.subscribe(0x0888, EventCategoryMask.CORE_STATE, func(_next_path_entry: EventPacket) -> void: order.append(2)))
 
-	var pkt := bus.borrow_packet(0x0888, EventCategoryMask.CORE_STATE, {})
-	bus.dispatch_now(pkt)
-	bus.recycle_packet(pkt)
+	var event_packet := bus.borrow_packet(0x0888, EventCategoryMask.CORE_STATE, {})
+	bus.dispatch_now(event_packet)
+	bus.recycle_packet(event_packet)
 	if order != [1, 2]:
 		return {"name": tname, "test": tname, "passed": false, "message": "回调内解绑导致跳项: %s" % str(order)}
 	order.clear()
@@ -279,17 +279,17 @@ static func _test_2d_projection_and_headless_routing() -> Dictionary:
 	var tname := "TC-EB2-11: 2D/2.5D 平面投影坐标映射路由"
 	var bus := EventBusCore.new()
 	var counter := {"n": 0}
-	_track_subscription(bus.on_spatial_2d(Vector2(100, 200), 20.0, func(_p: EventPacket) -> void: counter["n"] += 1))
+	_track_subscription(bus.on_spatial_2d(Vector2(100, 200), 20.0, func(_path_entry: EventPacket) -> void: counter["n"] += 1))
 
-	var p_near := bus.borrow_packet(EventChannelDefinition.SPATIAL_COLLISION_CONTACT, EventCategoryMask.SPATIAL_VFX, {})
-	bus.dispatch_spatial_2d(p_near, Vector2(105, 205), 20.0)
-	bus.recycle_packet(p_near)
+	var path_near := bus.borrow_packet(EventChannelDefinition.SPATIAL_COLLISION_CONTACT, EventCategoryMask.SPATIAL_VFX, {})
+	bus.dispatch_spatial_2d(path_near, Vector2(105, 205), 20.0)
+	bus.recycle_packet(path_near)
 	if counter["n"] != 1:
 		return {"name": tname, "test": tname, "passed": false, "message": "2D 近邻未唤醒"}
 
-	var p_far := bus.borrow_packet(EventChannelDefinition.SPATIAL_COLLISION_CONTACT, EventCategoryMask.SPATIAL_VFX, {})
-	bus.dispatch_spatial_2d(p_far, Vector2(1000, 2000), 20.0)
-	bus.recycle_packet(p_far)
+	var path_far := bus.borrow_packet(EventChannelDefinition.SPATIAL_COLLISION_CONTACT, EventCategoryMask.SPATIAL_VFX, {})
+	bus.dispatch_spatial_2d(path_far, Vector2(1000, 2000), 20.0)
+	bus.recycle_packet(path_far)
 	if counter["n"] != 1:
 		return {"name": tname, "test": tname, "passed": false, "message": "2D 远端误唤醒"}
 	return {"name": tname, "test": tname, "passed": true, "message": "2D 投影与空间裁剪通过"}
@@ -323,12 +323,12 @@ static func _test_high_throughput_100k_burst_ops() -> Dictionary:
 	bus.initialize_from_config()
 	var counter := {"n": 0}
 	var token := _track_subscription(bus.subscribe(EventChannelDefinition.SYSTEM_HEARTBEAT_TICK, EventCategoryMask.SYSTEM_TELEMETRY,
-		func(_p: EventPacket) -> void: counter["n"] += 1
+		func(_path_entry: EventPacket) -> void: counter["n"] += 1
 	))
-	for i in range(100000):
-		var pkt := bus.borrow_packet(EventChannelDefinition.SYSTEM_HEARTBEAT_TICK, EventCategoryMask.SYSTEM_TELEMETRY, {"i": i})
-		bus.dispatch_now(pkt)
-		bus.recycle_packet(pkt)
+	for slot_index in range(100000):
+		var event_packet := bus.borrow_packet(EventChannelDefinition.SYSTEM_HEARTBEAT_TICK, EventCategoryMask.SYSTEM_TELEMETRY, {"i": slot_index})
+		bus.dispatch_now(event_packet)
+		bus.recycle_packet(event_packet)
 	token.unbind()
 	var metrics := bus.get_metrics_snapshot()
 	if counter["n"] != 100000:
@@ -344,24 +344,24 @@ static func _test_dense_spatial_1000_entity_burst() -> Dictionary:
 	var tname := "TC-EB2-14: 1000实体高密度空间聚合与无开方距离平方裁剪"
 	var bus := EventBusCore.new()
 	var woken := {"count": 0}
-	var cb := func(_p: EventPacket) -> void:
+	var completion_callable := func(_path_entry: EventPacket) -> void:
 		woken["count"] += 1
 	# 在中心点 (50, 0, 50) 周围 20m 范围内密集注册 1000 个实体
-	for i in range(1000):
-		var angle: float = (float(i) / 1000.0) * TAU
-		var r: float = float(i % 20)
-		var pos := Vector3(50.0 + cos(angle) * r, 0.0, 50.0 + sin(angle) * r)
-		_track_subscription(bus.on_spatial(pos, 2.0, cb))
+	for slot_index in range(1000):
+		var angle: float = (float(slot_index) / 1000.0) * TAU
+		var case_outcome: float = float(slot_index % 20)
+		var position := Vector3(50.0 + cos(angle) * case_outcome, 0.0, 50.0 + sin(angle) * case_outcome)
+		_track_subscription(bus.on_spatial(position, 2.0, completion_callable))
 	# 在 (50, 0, 50) 触发半径 25m 的爆炸（应全量覆盖这 1000 个实体）
-	var pkt := bus.borrow_packet(EventChannelDefinition.SPATIAL_EXPLOSION_IMPACT, EventCategoryMask.SPATIAL_VFX)
-	var hit_count := bus.dispatch_spatial(pkt, Vector3(50.0, 0.0, 50.0), 25.0)
-	bus.recycle_packet(pkt)
+	var event_packet := bus.borrow_packet(EventChannelDefinition.SPATIAL_EXPLOSION_IMPACT, EventCategoryMask.SPATIAL_VFX)
+	var hit_count := bus.dispatch_spatial(event_packet, Vector3(50.0, 0.0, 50.0), 25.0)
+	bus.recycle_packet(event_packet)
 	if hit_count != 1000 or woken["count"] != 1000:
 		return {"name": tname, "test": tname, "passed": false, "message": "高密度空间裁剪失真 hit=%d woken=%d" % [hit_count, woken["count"]]}
 	# 在远离中心点 (500, 0, 500) 触发半径 10m 的爆炸（半影外必须 0 唤醒）
-	var pkt_far := bus.borrow_packet(EventChannelDefinition.SPATIAL_EXPLOSION_IMPACT, EventCategoryMask.SPATIAL_VFX)
-	var hit_far := bus.dispatch_spatial(pkt_far, Vector3(500.0, 0.0, 500.0), 10.0)
-	bus.recycle_packet(pkt_far)
+	var packet_far := bus.borrow_packet(EventChannelDefinition.SPATIAL_EXPLOSION_IMPACT, EventCategoryMask.SPATIAL_VFX)
+	var hit_far := bus.dispatch_spatial(packet_far, Vector3(500.0, 0.0, 500.0), 10.0)
+	bus.recycle_packet(packet_far)
 	if hit_far != 0 or woken["count"] != 1000:
 		return {"name": tname, "test": tname, "passed": false, "message": "半影外存在幽灵唤醒 far_hit=%d" % hit_far}
 	return {"name": tname, "test": tname, "passed": true, "message": "1000高密度实体无开方距离平方裁剪 100% 精确"}
@@ -371,17 +371,17 @@ static func _test_ring_buffer_saturation_and_drop_metrics() -> Dictionary:
 	var tname := "TC-EB2-15: 环形缓冲饱和背压与丢弃遥测验证"
 	var bus := EventBusCore.new()
 	bus.initialize_from_config()
-	var cap: int = bus.get_frame_buffer_capacity()
+	var capacity: int = bus.get_frame_buffer_capacity()
 	# 连续入队超过容量的事件（cap + 50 个）
-	for i in range(cap + 50):
-		var pkt := bus.borrow_packet(EventChannelDefinition.SPATIAL_AUDIO_PLAY, EventCategoryMask.SPATIAL_AUDIO, {"i": i})
-		bus.enqueue_frame(pkt)
+	for slot_index in range(capacity + 50):
+		var event_packet := bus.borrow_packet(EventChannelDefinition.SPATIAL_AUDIO_PLAY, EventCategoryMask.SPATIAL_AUDIO, {"i": slot_index})
+		bus.enqueue_frame(event_packet)
 	var metrics := bus.get_metrics_snapshot()
 	if metrics["dropped_count"] != 50:
 		return {"name": tname, "test": tname, "passed": false, "message": "丢弃计数不符合 expected=50 actual=%d" % metrics["dropped_count"]}
 	var flushed := bus.flush_frame_events()
-	if flushed != cap:
-		return {"name": tname, "test": tname, "passed": false, "message": "清算数量应等于容量 expected=%d actual=%d" % [cap, flushed]}
+	if flushed != capacity:
+		return {"name": tname, "test": tname, "passed": false, "message": "清算数量应等于容量 expected=%d actual=%d" % [capacity, flushed]}
 	if bus.get_pool().get_borrowed_count() != 0:
 		return {"name": tname, "test": tname, "passed": false, "message": "溢出事件回收残留 borrowed=%d" % bus.get_pool().get_borrowed_count()}
 	return {"name": tname, "test": tname, "passed": true, "message": "环形缓冲饱和背压与丢弃自动回收零残留"}
@@ -392,15 +392,15 @@ static func _test_dead_spatial_listener_auto_eviction() -> Dictionary:
 	var grid := HeadlessSpatialHashGrid3D.new(16.0)
 	var dummy := RefCounted.new()
 	var valid_called := {"n": 0}
-	var valid_cb := func(_p: EventPacket) -> void: valid_called["n"] += 1
-	grid.register_listener(1, Vector3(0, 0, 0), 10.0, valid_cb)
+	var valid_callback := func(_path_entry: EventPacket) -> void: valid_called["n"] += 1
+	grid.register_listener(1, Vector3(0, 0, 0), 10.0, valid_callback)
 	grid.register_listener(2, Vector3(0, 0, 0), 10.0, Callable(dummy, "get_instance_id"))
 	if grid.get_listener_count() != 2:
 		return {"name": tname, "test": tname, "passed": false, "message": "初始注册数异常"}
 	dummy = null
-	var pkt := EventPacket.new()
-	pkt.set_spatial_header(Vector3(0, 0, 0), 10.0)
-	grid.dispatch_packet(pkt)
+	var event_packet := EventPacket.new()
+	event_packet.set_spatial_header(Vector3(0, 0, 0), 10.0)
+	grid.dispatch_packet(event_packet)
 	if grid.get_listener_count() != 1:
 		return {"name": tname, "test": tname, "passed": false, "message": "死亡监听器未自动清理 remaining=%d" % grid.get_listener_count()}
 	if valid_called["n"] != 1:
@@ -412,18 +412,18 @@ static func _test_config_driven_channel_resolution() -> Dictionary:
 	var tname := "TC-EB2-17: 配置驱动全域信道动态解析与快速派发"
 	var bus := EventBusCore.new()
 	bus.initialize_from_config()
-	var ch_auth := bus.resolve_channel_id("account.registered")
-	if ch_auth != EventChannelDefinition.AUTH_REGISTERED:
+	var channel_auth := bus.resolve_channel_id("account.registered")
+	if channel_auth != EventChannelDefinition.AUTH_REGISTERED:
 		return {"name": tname, "test": tname, "passed": false, "message": "account.registered 解析错误"}
-	var ch_hud := bus.resolve_channel_id("world_state.snapshot_published")
-	if ch_hud != EventChannelDefinition.HUD_STATUS_SNAPSHOT:
+	var channel_hud := bus.resolve_channel_id("world_state.snapshot_published")
+	if channel_hud != EventChannelDefinition.HUD_STATUS_SNAPSHOT:
 		return {"name": tname, "test": tname, "passed": false, "message": "world_state.snapshot_published 解析错误"}
 	var received := {"hit": false}
-	var tok := _track_subscription(bus.on_channel("account.registered", func(_p: EventPacket) -> void:
+	var session_token := _track_subscription(bus.on_channel("account.registered", func(_path_entry: EventPacket) -> void:
 		received["hit"] = true
 	))
 	bus.emit_domain_event("account.registered", {"user": "hero"})
-	tok.unbind()
+	session_token.unbind()
 	if not received["hit"]:
 		return {"name": tname, "test": tname, "passed": false, "message": "字符串信道广播未命中订阅"}
 	return {"name": tname, "test": tname, "passed": true, "message": "配置驱动全域信道动态解析与广播机制验证"}
@@ -433,27 +433,27 @@ static func _test_dynamic_channel_isolation_and_mask_routing() -> Dictionary:
 	var tname := "TC-EB2-18: 动态命名信道隔离与配置掩码路由校验"
 	var bus := EventBusCore.new()
 	bus.initialize_from_config()
-	var dyn_alpha := bus.resolve_channel_id("mod_custom.alpha")
-	var dyn_beta := bus.resolve_channel_id("mod_custom.beta")
-	if dyn_alpha < EventBusCore.DYNAMIC_CHANNEL_ID_BASE or dyn_alpha == dyn_beta or dyn_alpha == EventChannelDefinition.DOMAIN_EVENT_GENERIC:
-		return {"name": tname, "test": tname, "passed": false, "message": "动态信道分配冲突 alpha=%d beta=%d" % [dyn_alpha, dyn_beta]}
-	if bus.resolve_channel_id("mod_custom.alpha") != dyn_alpha or bus.resolve_channel_name(dyn_alpha) != "mod_custom.alpha":
+	var dynamic_alpha := bus.resolve_channel_id("mod_custom.alpha")
+	var dynamic_beta := bus.resolve_channel_id("mod_custom.beta")
+	if dynamic_alpha < EventBusCore.DYNAMIC_CHANNEL_ID_BASE or dynamic_alpha == dynamic_beta or dynamic_alpha == EventChannelDefinition.DOMAIN_EVENT_GENERIC:
+		return {"name": tname, "test": tname, "passed": false, "message": "动态信道分配冲突 alpha=%d beta=%d" % [dynamic_alpha, dynamic_beta]}
+	if bus.resolve_channel_id("mod_custom.alpha") != dynamic_alpha or bus.resolve_channel_name(dynamic_alpha) != "mod_custom.alpha":
 		return {"name": tname, "test": tname, "passed": false, "message": "动态信道双向映射不稳定"}
 
 	var alpha_hits := {"n": 0}
 	var beta_hits := {"n": 0}
 	var observed_mask := {"mask": 0, "is_domain": false}
-	var tok_alpha := _track_subscription(bus.on_channel("mod_custom.alpha", func(_p: EventPacket) -> void: alpha_hits["n"] += 1))
-	var tok_beta := _track_subscription(bus.on_channel("mod_custom.beta", func(_p: EventPacket) -> void: beta_hits["n"] += 1))
-	var tok_life := _track_subscription(bus.on_channel("lifecycle.teardown_completed", func(pkt: EventPacket) -> void:
-		observed_mask["mask"] = pkt.category_mask
-		observed_mask["is_domain"] = pkt.is_domain_event
+	var token_alpha := _track_subscription(bus.on_channel("mod_custom.alpha", func(_path_entry: EventPacket) -> void: alpha_hits["n"] += 1))
+	var token_beta := _track_subscription(bus.on_channel("mod_custom.beta", func(_next_path_entry: EventPacket) -> void: beta_hits["n"] += 1))
+	var token_life := _track_subscription(bus.on_channel("lifecycle.teardown_completed", func(event_packet: EventPacket) -> void:
+		observed_mask["mask"] = event_packet.category_mask
+		observed_mask["is_domain"] = event_packet.is_domain_event
 	))
 	bus.emit_domain_event("mod_custom.alpha", {"v": 1})
 	bus.emit_domain_event("lifecycle.teardown_completed", {"category_key": "lifecycle"})
-	tok_alpha.unbind()
-	tok_beta.unbind()
-	tok_life.unbind()
+	token_alpha.unbind()
+	token_beta.unbind()
+	token_life.unbind()
 
 	if alpha_hits["n"] != 1 or beta_hits["n"] != 0:
 		return {"name": tname, "test": tname, "passed": false, "message": "动态信道交叉串扰 alpha=%d beta=%d" % [alpha_hits["n"], beta_hits["n"]]}
@@ -467,7 +467,7 @@ static func _test_soa_spatial_linear_hash_parity() -> Dictionary:
 	var grid := HeadlessSpatialHashGrid3D.new(16.0, 256.0)
 	var hit_ids: Array[int] = []
 	var make_callback := func(slot_index: int) -> Callable:
-		return func(_pkt: EventPacket) -> void: hit_ids.append(slot_index)
+		return func(_event_packet: EventPacket) -> void: hit_ids.append(slot_index)
 
 	for entity_index in range(80):
 		grid.register_listener(1000 + entity_index, Vector3(float(entity_index * 2), 0.0, 0.0), 10.0, make_callback.call(entity_index))
