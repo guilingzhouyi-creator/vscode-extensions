@@ -20,7 +20,7 @@ pub mod smart_protocol;
 
 pub use ipc::{IpcCodec, IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 pub use packetline::{PacketLine, PKT_DELIM, PKT_FLUSH};
-pub use remote::{LoopbackTransport, MockTransport, RemoteRef, RemoteTransport};
+pub use remote::{LoopbackTransport, RemoteRef, RemoteTransport};
 pub use smart_protocol::{ProtocolV2Handler, SmartV2Command, SmartV2Request};
 
 /// Canonical wire version for the local Agent IPC framing protocol.

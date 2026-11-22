@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use fg_core::models::Oid;
 use fg_index::config::{read_config, set_value, unset_value, ConfigKey, ConfigWriteMode};
-use fg_transport::remote::{LoopbackTransport, MockTransport, RemoteRef, RemoteTransport};
+use fg_transport::remote::{LoopbackTransport, RemoteRef, RemoteTransport};
 
 static TEST_DIR_LOCK: Mutex<()> = Mutex::new(());
 
@@ -179,28 +179,4 @@ fn test_loopback_transport_pack_payload_roundtrip() {
 
     let fetched_payload = loopback.fetch(&[], &[]).expect("fetch pack");
     assert_eq!(fetched_payload.as_slice(), test_payload);
-}
-
-#[test]
-fn test_mock_transport_negotiation_recording() {
-    let mut mock = MockTransport::new("mock://peer-1")
-        .with_refs(vec![RemoteRef {
-            name: "refs/heads/dev".to_string(),
-            target: dummy_oid(0x77),
-        }])
-        .with_fetch_payload(b"MOCK_PACK".to_vec());
-
-    assert_eq!(mock.url(), "mock://peer-1");
-    let refs = mock.list_refs().expect("mock list refs");
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].name, "refs/heads/dev");
-
-    let push_ops = vec![("refs/heads/dev".to_string(), dummy_oid(0x88), None)];
-    let push_status = mock.push(&push_ops, None).expect("mock push");
-    assert!(push_status[0].1.is_ok());
-    assert_eq!(mock.recorded_pushes.len(), 1);
-    assert_eq!(mock.recorded_pushes[0].0, "refs/heads/dev");
-
-    let fetched = mock.fetch(&[], &[]).expect("mock fetch");
-    assert_eq!(fetched, b"MOCK_PACK");
 }

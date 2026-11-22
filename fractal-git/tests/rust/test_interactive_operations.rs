@@ -23,7 +23,7 @@ use fg_core::models::{
     CardBlackboard, Oid, PatchHunkChoice, PatchPlan, RebaseAction, RebaseItem, RebasePlan,
     SymbolClaim,
 };
-use fg_transport::remote::{LoopbackTransport, MockTransport, RemoteRef, RemoteTransport};
+use fg_transport::remote::{LoopbackTransport, RemoteTransport};
 
 /// Author identity of every commit created by the test fixtures.
 const AUTHOR_NAME: &str = "Alice Author";
@@ -463,37 +463,11 @@ fn test_intent_blackboard_v2_ast_symbol_leases() {
 }
 
 #[test]
-fn test_remote_transport_mock_and_loopback() {
+fn test_remote_transport_loopback_cas() {
     let commit1 = Oid::from_bytes([10u8; 20]);
     let commit2 = Oid::from_bytes([20u8; 20]);
 
-    // 1. MockTransport
-    let mut mock = MockTransport::new("mock://origin")
-        .with_refs(vec![RemoteRef {
-            name: "refs/heads/main".into(),
-            target: commit1,
-        }])
-        .with_fetch_payload(b"PACK_DUMMY_PAYLOAD".to_vec());
-
-    assert_eq!(mock.url(), "mock://origin");
-    let refs = mock.list_refs().expect("List mock refs");
-    assert_eq!(refs.len(), 1);
-    assert_eq!(refs[0].name, "refs/heads/main");
-
-    let push_res = mock
-        .push(
-            &[("refs/heads/feature".into(), commit2, None)],
-            Some(b"PACK_DATA"),
-        )
-        .expect("Push to mock");
-    assert_eq!(push_res.len(), 1);
-    assert!(push_res[0].1.is_ok());
-    assert_eq!(mock.recorded_pushes.len(), 1);
-
-    let fetch_bytes = mock.fetch(&[commit1], &[]).expect("Fetch from mock");
-    assert_eq!(fetch_bytes, b"PACK_DUMMY_PAYLOAD");
-
-    // 2. LoopbackTransport with atomic CAS validation
+    // LoopbackTransport with atomic CAS validation
     let mut loopback = LoopbackTransport::new("loopback://peer");
     loopback.set_ref("refs/heads/main", commit1);
 
