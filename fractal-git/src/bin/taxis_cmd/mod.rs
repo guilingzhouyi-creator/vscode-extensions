@@ -72,6 +72,7 @@ pub mod log_render;
 pub mod maintenance;
 pub mod maintenance_ops;
 pub mod merge;
+pub mod merge_finish;
 pub mod merge_lineage;
 pub mod notes_replace;
 pub mod operation;
