@@ -40,28 +40,6 @@ pub fn print_count_objects_help() {
     );
 }
 
-/// Finds any commit reachable from a ref, used when HEAD itself is unborn.
-///
-/// The engineering edition lands commits on a sandbox ref while HEAD still names the protected
-/// trunk, so "HEAD is unborn" does not mean "the repository is empty". Returning the first commit
-/// tip keeps read-only queries useful instead of reporting emptiness that is not there.
-fn any_commit_tip(view: &RepoView) -> Option<Oid> {
-    let references = fractal_git::DiskRefStore::new(view.git_dir())
-        .list_all()
-        .ok()?;
-    let mut candidates: Vec<(String, Oid)> = references;
-    candidates.sort_by(|left, right| left.0.cmp(&right.0));
-    for (_name, oid) in candidates {
-        let peeled = view.peel(&oid).unwrap_or(oid);
-        if let Ok(object) = view.object(&peeled) {
-            if object.kind == fg_core::models::ObjectKind::Commit {
-                return Some(peeled);
-            }
-        }
-    }
-    None
-}
-
 /// Dispatches `taxis shortlog`.
 pub fn handle_shortlog(ctx: &CliContext) {
     let verbose = ctx.args.iter().any(|arg| arg == "-v" || arg == "--verbose");
@@ -71,22 +49,16 @@ pub fn handle_shortlog(ctx: &CliContext) {
     }
 
     let view = RepoView::open_or_exit(ctx);
-    // HEAD is unborn whenever the first commit landed on a sandbox ref, which the engineering
-    // edition does by default. Falling back to every ref keeps the command answering the question
-    // that was asked instead of reporting "nothing" while commits plainly exist.
-    let start = match view.head_commit() {
-        Ok(Some(oid)) => oid,
-        Ok(None) => match any_commit_tip(&view) {
-            Some(oid) => oid,
-            None => {
-                if ctx.json_mode {
-                    print_json(&serde_json::json!({
-                        "engine": "taxis", "operation": "shortlog", "authors": []
-                    }));
-                }
-                return;
+    let start = match view.effective_head_commit() {
+        Ok(Some((_, oid))) => oid,
+        Ok(None) => {
+            if ctx.json_mode {
+                print_json(&serde_json::json!({
+                    "engine": "taxis", "operation": "shortlog", "authors": []
+                }));
             }
-        },
+            return;
+        }
         Err(head_err) => fail_fatal(format!("read HEAD: {head_err}")),
     };
 
@@ -172,8 +144,7 @@ fn resolve_describe_target(view: &RepoView, revision: Option<String>) -> Oid {
     }
     match view.effective_head_commit() {
         Ok(Some((_, oid))) => oid,
-        Ok(None) => any_commit_tip(view)
-            .unwrap_or_else(|| fail_fatal("no commit exists yet; nothing to describe")),
+        Ok(None) => fail_fatal("no commit exists yet; nothing to describe"),
         Err(head_err) => fail_fatal(format!("read HEAD: {head_err}")),
     }
 }

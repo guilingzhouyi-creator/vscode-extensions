@@ -866,19 +866,35 @@ fn reset_hard_discards_dirty_edits_and_staged_only_files() {
         eprintln!("skip: system git is unavailable or restricted");
         return;
     }
-    let repo = init_git_repo("cli_reset_hard_dirty", 1);
-    fs::write(repo.join("tracked.txt"), "base\n").expect("the tracked file must be writable");
-    run_git(&repo, &["add", "tracked.txt"]);
-    run_git(&repo, &["commit", "-q", "-m", "add tracked"]);
-    run_git(&repo, &["checkout", "-q", "-b", "feat"]);
-    fs::write(repo.join("tracked.txt"), "feat content\n").expect("the edit must be writable");
-    run_git(&repo, &["commit", "-q", "-am", "change tracked"]);
-    let moved_from = git_stdout(&repo, &["rev-parse", "HEAD"]);
-    let moved_to = git_stdout(&repo, &["rev-parse", "HEAD~1"]);
+    let git_src = init_git_repo("cli_reset_hard_src", 1);
+    fs::write(git_src.join("tracked.txt"), "base\n").expect("the tracked file must be writable");
+    run_git(&git_src, &["add", "tracked.txt"]);
+    run_git(&git_src, &["commit", "-q", "-m", "add tracked"]);
+    run_git(&git_src, &["checkout", "-q", "-b", "feat"]);
+    fs::write(git_src.join("tracked.txt"), "feat content\n").expect("the edit must be writable");
+    run_git(&git_src, &["commit", "-q", "-am", "change tracked"]);
+    let moved_from = git_stdout(&git_src, &["rev-parse", "HEAD"]);
+    let moved_to = git_stdout(&git_src, &["rev-parse", "HEAD~1"]);
+
+    let repo = scratch_repo("cli_reset_hard_dirty");
+    let _ = fs::remove_dir_all(&repo);
+    let cloned = run_taxis(
+        &git_src,
+        &[
+            "clone",
+            git_src.to_str().expect("utf8 git_src"),
+            repo.to_str().expect("utf8 repo"),
+        ],
+    );
+    assert!(
+        cloned.status.success(),
+        "taxis clone must succeed: {}",
+        String::from_utf8_lossy(&cloned.stderr)
+    );
 
     fs::write(repo.join("tracked.txt"), "dirty\n").expect("the dirt must be writable");
     fs::write(repo.join("staged-only.txt"), "staged\n").expect("the addition must be writable");
-    run_git(&repo, &["add", "staged-only.txt"]);
+    assert!(run_taxis(&repo, &["add", "staged-only.txt"]).status.success());
 
     let reset = run_taxis(&repo, &["reset", "--hard", "HEAD~1"]);
     assert!(
@@ -888,18 +904,24 @@ fn reset_hard_discards_dirty_edits_and_staged_only_files() {
         String::from_utf8_lossy(&reset.stderr)
     );
     assert_eq!(
-        fs::read_to_string(repo.join(".git/ORIG_HEAD")).expect("ORIG_HEAD must be readable"),
-        format!("{moved_from}\n")
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "ORIG_HEAD"]).stdout).trim(),
+        moved_from
     );
-    assert_eq!(git_stdout(&repo, &["rev-parse", "feat"]), moved_to);
+    assert_eq!(
+        String::from_utf8_lossy(&run_taxis(&repo, &["rev-parse", "feat"]).stdout).trim(),
+        moved_to
+    );
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).expect("the target file must exist"),
         "base\n"
     );
     assert!(!repo.join("staged-only.txt").exists());
     assert!(
-        git_stdout(&repo, &["status", "--porcelain"]).is_empty(),
+        String::from_utf8_lossy(&run_taxis(&repo, &["status", "--porcelain"]).stdout)
+            .trim()
+            .is_empty(),
         "the reset worktree must be clean"
     );
+    let _ = fs::remove_dir_all(&git_src);
     let _ = fs::remove_dir_all(&repo);
 }

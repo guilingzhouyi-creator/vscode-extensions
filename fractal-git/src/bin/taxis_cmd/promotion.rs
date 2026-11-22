@@ -518,7 +518,14 @@ fn handle_elevation_approval(
         timestamp_ms: current_time_ms,
     };
 
-    let authorizer = StandardNonceAuthorizer::new();
+    let authority_secret = match resolve_authority_secret(&ctx.git_dir) {
+        Ok(secret) => secret,
+        Err(secret_err) => reject(
+            CliTag::ELEVATION_APPROVAL_FAILED,
+            format!("AuthoritySecret required for elevation approval: {secret_err}"),
+        ),
+    };
+    let authorizer = StandardNonceAuthorizer::new().with_authority_secret(authority_secret);
     let ref_store = DiskRefStore::new(&ctx.git_dir);
     let odb = LooseOdb::without_cache(&ctx.git_dir);
 

@@ -143,24 +143,22 @@ impl ElevationAuthorizer for StandardNonceAuthorizer {
             ));
         }
 
-        // 5. Constant-time cryptographic proof verification (HMAC-SM3 when secret is bound)
-        if let Some(ref secret) = self.authority_secret {
-            let expected_mac = Self::sign_elevation_proof(
-                secret,
-                request,
-                &proof.operator_name,
-                &proof.approval_session_token,
-                proof.timestamp_ms,
-            );
-            if !ct_eq_bytes(&proof.signed_nonce, &expected_mac) {
-                return Err(FractalError::AuthProofInvalid(
-                    "Elevation HMAC-SM3 proof mismatch: proof failed cryptographic signature verification"
-                        .into(),
-                ));
-            }
-        } else if !ct_eq_bytes(&proof.signed_nonce, &request.challenge_nonce) {
+        // 5. Constant-time cryptographic proof verification (HMAC-SM3 required; no raw-nonce bypass)
+        let Some(ref secret) = self.authority_secret else {
             return Err(FractalError::AuthProofInvalid(
-                "Elevation challenge nonce mismatch: proof contains invalid cryptographic nonce"
+                "Elevation rejected: AuthoritySecret is required for HMAC-SM3 verification".into(),
+            ));
+        };
+        let expected_mac = Self::sign_elevation_proof(
+            secret,
+            request,
+            &proof.operator_name,
+            &proof.approval_session_token,
+            proof.timestamp_ms,
+        );
+        if !ct_eq_bytes(&proof.signed_nonce, &expected_mac) {
+            return Err(FractalError::AuthProofInvalid(
+                "Elevation HMAC-SM3 proof mismatch: proof failed cryptographic signature verification"
                     .into(),
             ));
         }

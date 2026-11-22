@@ -12,14 +12,12 @@ use std::path::Path;
 
 use fg_core::models::Oid;
 use fg_index::IndexEntry;
-use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::sections::refs::RefRecord;
-use fg_native::RepoDocument;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, RefStore};
 
-use super::checkout::{build_native_index_section, CheckoutOptions};
-use super::common::reject;
+use super::checkout::CheckoutOptions;
+use super::common::{fail_io, reject};
+use super::native_index::StagingIndex;
 use super::switch::record_prev_head;
 
 fn legacy_compat_cell_ref(git_dir: &Path, branch: &str) -> Option<String> {
@@ -101,64 +99,18 @@ pub(super) fn write_references_with_hooks(
     }
 }
 
-fn apply_container_refs(
-    doc: &mut RepoDocument,
-    git_dir: &Path,
-    target_commit: Oid,
-    branch_name: Option<&str>,
-) {
-    if let Some(branch) = branch_name {
-        let target_ref = if branch.starts_with("refs/") {
-            branch.to_string()
-        } else {
-            format!("refs/heads/{branch}")
-        };
-        let cell_ref = legacy_compat_cell_ref(git_dir, branch);
-        let head_in_doc = doc.refs.get(&target_ref).is_some();
-        let cell_in_doc = cell_ref.as_deref().and_then(|c| doc.refs.get(c)).is_some();
-
-        if !head_in_doc && cell_in_doc {
-            if let Some(c_ref) = cell_ref {
-                let _ = doc.refs.upsert(RefRecord {
-                    name: c_ref,
-                    oid: target_commit,
-                    peeled: None,
-                });
-            }
-        } else {
-            let _ = doc.refs.upsert(RefRecord {
-                name: target_ref.clone(),
-                oid: target_commit,
-                peeled: None,
-            });
-            if cell_in_doc {
-                if let Some(c_ref) = cell_ref {
-                    let _ = doc.refs.upsert(RefRecord {
-                        name: c_ref,
-                        oid: target_commit,
-                        peeled: None,
-                    });
-                }
-            }
-        }
-        doc.head = NativeHeadState::Symbolic { target: target_ref };
-    } else {
-        doc.head = NativeHeadState::Detached { oid: target_commit };
-    }
-}
-
 pub(super) fn sync_container_index_and_refs(
     git_dir: &Path,
     entries: &[IndexEntry],
-    target_commit: Oid,
-    branch_name: Option<&str>,
+    _target_commit: Oid,
+    _branch_name: Option<&str>,
 ) {
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            doc.indx = build_native_index_section(entries);
-            apply_container_refs(&mut doc, git_dir, target_commit, branch_name);
-            let _ = doc.save_atomic(&container_path);
+    if fg_native::container_path(git_dir).is_file() {
+        if let Err(err) = StagingIndex::save_atomic(git_dir, entries) {
+            fail_io(
+                format!("write staging index in '{}'", git_dir.display()),
+                err,
+            );
         }
     }
 }
@@ -170,14 +122,6 @@ pub(crate) fn update_references(
     branch_name: Option<&str>,
 ) {
     write_references_with_hooks(git_dir, work_root, target_commit, branch_name);
-
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.is_file() {
-        if let Ok(mut doc) = RepoDocument::load(&container_path) {
-            apply_container_refs(&mut doc, git_dir, target_commit, branch_name);
-            let _ = doc.save_atomic(&container_path);
-        }
-    }
 }
 
 /// Prints the confirmation Git writes to stderr after a successful checkout.

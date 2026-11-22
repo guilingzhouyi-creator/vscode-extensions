@@ -492,8 +492,17 @@ fn record_reference_update(
     }
 }
 
-/// Reads the repository HEAD into a typed state.
+/// Reads the repository HEAD into a typed state, routing native TAXC containers through `repo.txc`.
 fn read_head_state(git_dir: &Path) -> FractalResult<HeadState> {
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        let (head, _) = fg_native::RepoDocument::load_head_and_refs(&container)
+            .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+        return Ok(match head {
+            fg_native::HeadState::Symbolic { target } => HeadState::Symbolic(target),
+            fg_native::HeadState::Detached { oid } => HeadState::Detached(oid),
+        });
+    }
     let head_path = git_dir.join("HEAD");
     match fs::read_to_string(&head_path) {
         Ok(body) => {
@@ -517,9 +526,21 @@ fn read_head_state(git_dir: &Path) -> FractalResult<HeadState> {
     }
 }
 
-/// Resolves a reference to its object id, preferring loose refs over `packed-refs`.
+/// Resolves a reference to its object id, using `repo.txc` when present or loose/`packed-refs`.
 fn read_ref_oid(git_dir: &Path, name: &str) -> FractalResult<Option<Oid>> {
     validate_ref_name_like(name)?;
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        let (head, refs) = fg_native::RepoDocument::load_head_and_refs(&container)
+            .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+        if name == "HEAD" {
+            return Ok(match head {
+                fg_native::HeadState::Detached { oid } => Some(oid),
+                fg_native::HeadState::Symbolic { target } => refs.get(&target).map(|r| r.oid),
+            });
+        }
+        return Ok(refs.get(name).map(|r| r.oid));
+    }
     let mut current_name = name.to_string();
     for _ in 0..MAX_SYMBOLIC_HOPS {
         let loose_path = ref_path_inside(git_dir, &current_name)?;
@@ -624,8 +645,12 @@ fn ref_path_inside(git_dir: &Path, name: &str) -> FractalResult<PathBuf> {
     Ok(joined)
 }
 
-/// Publishes one reference update with compare-and-swap semantics under a `<name>.lock` file.
+/// Publishes one reference update with compare-and-swap semantics inside `repo.txc` or `<name>.lock`.
 fn cas_write_ref(git_dir: &Path, update: &BundleRefUpdate) -> FractalResult<()> {
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        return cas_write_native_ref(&container, update);
+    }
     let name = update.target.as_str();
     let lock_path = ref_path_inside(git_dir, &format!("{name}{REF_LOCK_SUFFIX}"))?;
     if let Some(parent) = lock_path.parent() {
@@ -660,6 +685,53 @@ fn cas_write_ref(git_dir: &Path, update: &BundleRefUpdate) -> FractalResult<()> 
         return Err(FractalError::Io(rename_error));
     }
     Ok(())
+}
+
+/// Applies one CAS reference update directly inside `repo.txc` under `ContainerFileLock`.
+fn cas_write_native_ref(container: &Path, update: &BundleRefUpdate) -> FractalResult<()> {
+    let name = update.target.as_str();
+    let mut outcome: FractalResult<()> = Ok(());
+    fg_native::RepoDocument::update_head_and_refs_atomic(container, |head, refs| {
+        if name == "HEAD" {
+            let current = match head {
+                fg_native::HeadState::Detached { oid } => Some(*oid),
+                fg_native::HeadState::Symbolic { .. } => {
+                    outcome = Err(FractalError::RefConflict(
+                        "HEAD became symbolic while the bundle ingest held its lock".into(),
+                    ));
+                    return Ok(());
+                }
+            };
+            if current != update.expected_old {
+                outcome = Err(FractalError::RefConflict(format!(
+                    "CAS ref update conflict on HEAD: expected {:?}, got {:?}",
+                    update.expected_old.map(|oid| oid.to_hex()),
+                    current.map(|oid| oid.to_hex()),
+                )));
+                return Ok(());
+            }
+            *head = fg_native::HeadState::Detached {
+                oid: update.new_oid,
+            };
+            return Ok(());
+        }
+        let current = refs.get(name).map(|rec| rec.oid);
+        if current != update.expected_old {
+            outcome = Err(FractalError::RefConflict(format!(
+                "CAS ref update conflict on {name}: expected {:?}, got {:?}",
+                update.expected_old.map(|oid| oid.to_hex()),
+                current.map(|oid| oid.to_hex()),
+            )));
+            return Ok(());
+        }
+        refs.upsert(fg_native::RefRecord {
+            name: name.to_owned(),
+            oid: update.new_oid,
+            peeled: None,
+        })
+    })
+    .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+    outcome
 }
 
 /// Verifies the expected old value under the lock and writes the new object id into the lock file.
