@@ -129,6 +129,44 @@ function pinRustc(resolution) {
 }
 
 /**
+ * Checks whether the user's global Cargo configuration or environment already directs build
+ * artifacts to a dedicated directory (`build-dir` or `target-dir`), such as a Dev Drive.
+ *
+ * @param {string} homeRoot - User home directory path.
+ * @returns {boolean} True when Cargo already routes intermediates or outputs externally.
+ */
+function hasGlobalCargoBuildOrTargetDir(homeRoot) {
+  if (process.env.CARGO_BUILD_BUILD_DIR || process.env.CARGO_BUILD_TARGET_DIR) {
+    return true;
+  }
+  const candidates = [
+    path.join(homeRoot, '.cargo', 'config.toml'),
+    path.join(homeRoot, '.cargo', 'config'),
+  ];
+  for (const configPath of candidates) {
+    if (!isFile(configPath)) continue;
+    try {
+      const content = fs.readFileSync(configPath, 'utf8');
+      let inBuildSection = false;
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.replace(/#.*$/, '').trim();
+        if (!line) continue;
+        if (line.startsWith('[')) {
+          inBuildSection = line === '[build]';
+          continue;
+        }
+        if (inBuildSection && /^(?:build-dir|target-dir)\s*=\s*.+/.test(line)) {
+          return true;
+        }
+      }
+    } catch (_err) {
+      // Unreadable config falls back to legacy temp target isolation.
+    }
+  }
+  return false;
+}
+
+/**
  * Resolves cargo and prepares the environment for it.
  *
  * @returns {{ command: string, source: string } | null} Resolution, or null when nothing was found.
@@ -145,7 +183,7 @@ function prepareCargo() {
         process.env.PATH = `${mingwBin}${path.delimiter}${curPath}`;
       }
     }
-    if (!process.env.CARGO_TARGET_DIR) {
+    if (!process.env.CARGO_TARGET_DIR && !hasGlobalCargoBuildOrTargetDir(homeRoot)) {
       const defaultTarget = path.join(os.tmpdir(), 'taxis-cargo-target');
       if (!fs.existsSync(defaultTarget)) {
         try {

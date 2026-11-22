@@ -175,14 +175,54 @@ function Resolve-GateRuntimeTools {
     System.String - absolute path or bare command name; $null when nothing was found and
     `-Required` was not passed.
 #>
+<#
+.SYNOPSIS
+    Checks whether global Cargo config or environment already sets build-dir or target-dir.
+#>
+function Test-GlobalCargoBuildOrTargetDir {
+    [CmdletBinding()]
+    param([string]$HomeRoot)
+
+    if (-not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_BUILD_DIR) -or
+        -not [string]::IsNullOrWhiteSpace($env:CARGO_BUILD_TARGET_DIR)) {
+        return $true
+    }
+    if ([string]::IsNullOrWhiteSpace($HomeRoot)) {
+        return $false
+    }
+    foreach ($fileName in @("config.toml", "config")) {
+        $configPath = Join-Path (Join-Path $HomeRoot ".cargo") $fileName
+        if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { continue }
+        try {
+            $inBuildSection = $false
+            foreach ($rawLine in (Get-Content -LiteralPath $configPath -Encoding utf8)) {
+                $line = ($rawLine -replace '#.*$', '').Trim()
+                if (-not $line) { continue }
+                if ($line.StartsWith('[')) {
+                    $inBuildSection = ($line -eq '[build]')
+                    continue
+                }
+                if ($inBuildSection -and ($line -match '^(?:build-dir|target-dir)\s*=\s*.+')) {
+                    return $true
+                }
+            }
+        } catch {
+            # Unreadable config falls back to legacy temp target isolation.
+        }
+    }
+    return $false
+}
+
 function Resolve-GateCargoCommand {
     [CmdletBinding()]
     param([switch]$Required)
 
     $resolved = $null
+    $resolvedSource = $null
     $override = $env:TAXIS_CARGO_BIN
     if ($override -and (Test-Path -LiteralPath $override -PathType Leaf)) {
         $resolved = $override
+        $resolvedSource = 'override'
     }
 
     $homeRoot = [Environment]::GetFolderPath('UserProfile')
@@ -190,6 +230,7 @@ function Resolve-GateCargoCommand {
         $shim = Join-Path $homeRoot ".cargo/bin/cargo.exe"
         if (Test-Path -LiteralPath $shim -PathType Leaf) {
             $resolved = $shim
+            $resolvedSource = 'rustup-shim'
         } else {
             $toolchains = Join-Path $homeRoot ".rustup/toolchains"
             if (Test-Path -LiteralPath $toolchains -PathType Container) {
@@ -201,6 +242,7 @@ function Resolve-GateCargoCommand {
                     $candidate = Join-Path $hostDir.FullName "bin/cargo.exe"
                     if (Test-Path -LiteralPath $candidate -PathType Leaf) {
                         $resolved = $candidate
+                        $resolvedSource = 'rustup-toolchain'
                         break
                     }
                 }
@@ -210,7 +252,10 @@ function Resolve-GateCargoCommand {
 
     if (-not $resolved) {
         $onPath = Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue
-        if ($onPath) { $resolved = $onPath.Source }
+        if ($onPath) {
+            $resolved = $onPath.Source
+            $resolvedSource = 'path'
+        }
     }
 
     if (-not $resolved) {
@@ -220,11 +265,14 @@ function Resolve-GateCargoCommand {
         return $null
     }
 
-    # 环境准备：同构对齐 resolve-cargo.js 的 pinRustc 语义并规避工作区 NTFS 权限冲突
+    # 环境准备：严格同构对齐 resolve-cargo.js 的 pinRustc 语义——仅在命中裸 toolchain 二进制时钉住 RUSTC，
+    # 避免对 rustup shim 写入 RUSTC 导致与普通 cargo CLI 产生不同的指纹哈希而触发全量 LTO 重编。
     $toolchainBin = Split-Path -Parent $resolved
-    $rustcCandidate = Join-Path $toolchainBin "rustc.exe"
-    if (Test-Path -LiteralPath $rustcCandidate -PathType Leaf) {
-        $env:RUSTC = $rustcCandidate
+    if ($resolvedSource -eq 'rustup-toolchain') {
+        $rustcCandidate = Join-Path $toolchainBin "rustc.exe"
+        if (Test-Path -LiteralPath $rustcCandidate -PathType Leaf) {
+            $env:RUSTC = $rustcCandidate
+        }
     }
     $pathParts = ($env:PATH -split [System.IO.Path]::PathSeparator)
     if ($pathParts -notcontains $toolchainBin) {
@@ -238,7 +286,7 @@ function Resolve-GateCargoCommand {
         }
     }
 
-    if (-not $env:CARGO_TARGET_DIR) {
+    if (-not $env:CARGO_TARGET_DIR -and -not (Test-GlobalCargoBuildOrTargetDir -HomeRoot $homeRoot)) {
         $defaultTarget = Join-Path ([System.IO.Path]::GetTempPath()) "taxis-cargo-target"
         if (-not (Test-Path -LiteralPath $defaultTarget)) {
             New-Item -ItemType Directory -Path $defaultTarget -Force | Out-Null
