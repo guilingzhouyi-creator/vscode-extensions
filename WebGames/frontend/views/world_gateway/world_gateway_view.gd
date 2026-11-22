@@ -12,6 +12,8 @@ class_name WorldGatewayView
 extends BaseScreen
 
 const TabsClass = preload("res://frontend/views/world_gateway/world_gateway_tabs.gd")
+const COOLDOWN_ACTION_MS: int = 250
+const COOLDOWN_REFRESH_MS: int = 200
 
 var current_account_id: String = ""
 var current_session_token: String = ""
@@ -161,32 +163,32 @@ func _on_open_mod_workbench_debounced() -> void:
 		})
 
 func _on_logout_debounced() -> void:
-	if try_consume_action_cooldown("wg_logout", 250):
+	if try_consume_action_cooldown("wg_logout", COOLDOWN_ACTION_MS):
 		WorldGatewayRealmSessionHelper.logout_to_account_entry(self, _get_tabs())
 
 func _on_quit_debounced() -> void:
-	if try_consume_action_cooldown("wg_quit", 250):
+	if try_consume_action_cooldown("wg_quit", COOLDOWN_ACTION_MS):
 		WorldGatewayRealmSessionHelper.quit_desktop_application(self)
 
 func _on_world_item_selected(item_index: int) -> void:
 	_get_tabs().select_world_by_index(item_index)
 
 func _on_create_world_debounced() -> void:
-	if not try_consume_action_cooldown("wg_create_world", 250):
+	if not try_consume_action_cooldown("wg_create_world", COOLDOWN_ACTION_MS):
 		return
 	var target_world_id := new_world_id_edit.text.strip_edges() if new_world_id_edit != null else ""
 	_get_tabs().create_and_select_world(target_world_id)
 
 func _on_enter_world_debounced() -> void:
-	if try_consume_action_cooldown("wg_enter_world", 250):
+	if try_consume_action_cooldown("wg_enter_world", COOLDOWN_ACTION_MS):
 		_get_tabs().enter_selected_world()
 
 func _on_delete_world_debounced() -> void:
-	if try_consume_action_cooldown("wg_delete_world", 250):
+	if try_consume_action_cooldown("wg_delete_world", COOLDOWN_ACTION_MS):
 		_get_tabs().delete_selected_world()
 
 func _on_refresh_worlds_debounced() -> void:
-	if try_consume_action_cooldown("wg_refresh_worlds", 200):
+	if try_consume_action_cooldown("wg_refresh_worlds", COOLDOWN_REFRESH_MS):
 		_get_tabs().refresh_gateway_state()
 
 func _on_realm_item_selected(item_index: int) -> void:
@@ -194,9 +196,9 @@ func _on_realm_item_selected(item_index: int) -> void:
 	WorldGatewayRenderHelper.render_realm_status(self)
 
 func _on_verify_realm_debounced() -> void:
-	if try_consume_action_cooldown("wg_verify_realm", 250):
+	if try_consume_action_cooldown("wg_verify_realm", COOLDOWN_ACTION_MS):
 		WorldGatewayRealmSessionHelper.verify_and_enter_selected_realm(self, _get_tabs())
 
 func _on_refresh_realms_debounced() -> void:
-	if try_consume_action_cooldown("wg_refresh_realms", 200):
+	if try_consume_action_cooldown("wg_refresh_realms", COOLDOWN_REFRESH_MS):
 		WorldGatewayRealmSessionHelper.refresh_remote_realms(self)
