@@ -47,6 +47,7 @@ pub mod daemon;
 pub mod diagnostics_tool;
 pub mod diff;
 pub mod diff_render;
+pub mod diff_tree;
 pub mod dispatch;
 pub mod doctor;
 pub mod format_patch;

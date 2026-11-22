@@ -31,6 +31,7 @@ use fractal_git::constants::cli::CliTag;
 use super::checkout::plan_worktree_path;
 use super::common::{fail_fatal, reject, CliContext};
 use super::diff_render::{report_json, report_text};
+use super::diff_tree::{collect_pruned_tree_diff, resolve_optional_tree_oid};
 use super::repo_view::RepoView;
 use super::tree_view::{
     flatten_commit_tree, flatten_tree_for_diff, stat_cache_trusted, SideBlob, TreeEntry,
@@ -387,6 +388,9 @@ pub(crate) fn collect_comparisons(
     view: &RepoView,
     request: &DiffRequest,
 ) -> FractalResult<Vec<FileComparison>> {
+    if request.scope == DiffScope::Revisions {
+        return collect_revisions_comparisons(view, request);
+    }
     let index = match view.index()? {
         Some(loaded) => loaded,
         None => empty_index()?,
@@ -396,20 +400,10 @@ pub(crate) fn collect_comparisons(
     let mut old = match request.scope {
         DiffScope::Worktree => Snapshot::objects(view, index_object_map(&index)),
         DiffScope::Staged => head_snapshot(view)?,
-        DiffScope::CommitToWorktree => {
+        DiffScope::CommitToWorktree | DiffScope::CommitToIndex => {
             Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?)
         }
-        DiffScope::CommitToIndex => {
-            Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?)
-        }
-        DiffScope::Revisions => {
-            let left = request
-                .revisions
-                .first()
-                .map(String::as_str)
-                .unwrap_or("HEAD");
-            Snapshot::objects(view, resolve_tree_map(view, left)?)
-        }
+        DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
     };
     let mut new = match request.scope {
         DiffScope::Worktree | DiffScope::CommitToWorktree => {
@@ -418,14 +412,7 @@ pub(crate) fn collect_comparisons(
         DiffScope::Staged | DiffScope::CommitToIndex => {
             Snapshot::objects(view, index_object_map(&index))
         }
-        DiffScope::Revisions => {
-            let right = request
-                .revisions
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or("HEAD");
-            Snapshot::objects(view, resolve_tree_map(view, right)?)
-        }
+        DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
     };
     if !request.pathspecs.is_empty() {
         old.entries
@@ -433,6 +420,52 @@ pub(crate) fn collect_comparisons(
         new.entries
             .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
     }
+    let mut comparisons = compare_snapshots(&mut old, &mut new)?;
+    if let Some(slice) = request.slice.as_ref() {
+        comparisons.retain(|comparison| {
+            slice.admits(&comparison.new_path) || slice.admits(&comparison.old_path)
+        });
+    }
+    Ok(comparisons)
+}
+
+/// Fast revision-to-revision diff using canonical dual-tree OID pruning so unchanged subtrees
+/// are skipped in O(1) without decompressing their tree objects or loading `.git/index`.
+fn collect_revisions_comparisons(
+    view: &RepoView,
+    request: &DiffRequest,
+) -> FractalResult<Vec<FileComparison>> {
+    let left_rev = request
+        .revisions
+        .first()
+        .map(String::as_str)
+        .unwrap_or("HEAD");
+    let right_rev = request
+        .revisions
+        .get(1)
+        .map(String::as_str)
+        .unwrap_or("HEAD");
+    let left_tree = resolve_optional_tree_oid(view, left_rev)?;
+    let right_tree = resolve_optional_tree_oid(view, right_rev)?;
+
+    let mut old_entries = BTreeMap::new();
+    let mut new_entries = BTreeMap::new();
+    collect_pruned_tree_diff(
+        view,
+        left_tree,
+        right_tree,
+        &mut old_entries,
+        &mut new_entries,
+    )?;
+
+    if !request.pathspecs.is_empty() {
+        old_entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+        new_entries
+            .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
+    }
+    let mut old = Snapshot::objects(view, old_entries);
+    let mut new = Snapshot::objects(view, new_entries);
     let mut comparisons = compare_snapshots(&mut old, &mut new)?;
     if let Some(slice) = request.slice.as_ref() {
         comparisons.retain(|comparison| {
