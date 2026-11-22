@@ -190,10 +190,10 @@ pub(crate) fn resolve_git_signature(
     }
 }
 
-/// Reads a single key from `<git_dir>/config` via `fg_index::config::read_value`.
+/// Reads a single key from `repo.txc` `CONF` or `<git_dir>/config`.
 fn read_repo_config_value(git_dir: &Path, spec: &str) -> Option<String> {
     let key = fg_index::config::ConfigKey::parse(spec).ok()?;
-    fg_index::config::read_value(&git_dir.join("config"), &key)
+    super::config::read_repo_value(&git_dir.join("config"), &key)
         .ok()
         .flatten()
         .filter(|val| !val.trim().is_empty())

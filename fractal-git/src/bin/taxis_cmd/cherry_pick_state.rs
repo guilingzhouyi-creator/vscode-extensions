@@ -37,7 +37,6 @@ use super::checkout::{
 use super::cherry_pick::{DeltaTransplantSpec, TransplantTrees};
 use super::commit_walk::CommitRecord;
 use super::common::{fail_io, print_json, reject, CliContext};
-use super::config::RepoConfig;
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 
@@ -217,7 +216,7 @@ pub(crate) fn persist_conflicted_transplant_state(
     remove_stale_files(view.work_root(), &trees.ours_files, &keep_on_disk);
     let mut index_entries = materialize_files(view, &clean_files);
 
-    let mode = RepoConfig::load(view.git_dir()).conflict_mode();
+    let mode = super::config::load_repo_config(view.git_dir()).conflict_mode();
     for conflict in conflicts {
         write_conflicted_transplant_entry(
             view,

@@ -9,7 +9,6 @@
 //! 2. A command that could not do its job exits non-zero. `push` returning success while printing
 //!    that it had not pushed is the defect that made `push && deploy` deploy an unsent commit.
 
-use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
@@ -24,16 +23,28 @@ fn init_repo(root: &Path) {
         .status()
         .expect("init must run");
     assert!(status.success(), "init --dev must succeed");
+    assert!(
+        !root.join(".taxis").join("config").exists(),
+        "init must store configuration inside repo.txc CONF without creating .taxis/config"
+    );
 }
 
-/// Appends a remote stanza to the repository configuration.
+/// Registers a remote inside the native repository configuration.
 fn add_remote(root: &Path, name: &str, url: &str) {
-    let config = root.join(".taxis").join("config");
-    let mut handle = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&config)
-        .expect("config must exist after init");
-    write!(handle, "\n[remote \"{name}\"]\n\turl = {url}\n").expect("append remote stanza");
+    let output = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .args(["remote", "add", name, url])
+        .current_dir(root)
+        .output()
+        .expect("remote add must run");
+    assert!(
+        output.status.success(),
+        "remote add must succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !root.join(".taxis").join("config").exists(),
+        "remote add must persist into repo.txc CONF without creating .taxis/config"
+    );
 }
 
 /// Runs taxis inside `root`, returning the exit code and combined output.

@@ -141,6 +141,11 @@ pub struct ConfigEntry {
 }
 
 impl ConfigEntry {
+    /// Builds a configuration entry from a validated key and optional value.
+    pub fn new(key: ConfigKey, value: Option<String>) -> Self {
+        Self { key, value }
+    }
+
     /// Returns the key addressed by this entry.
     pub fn key(&self) -> &ConfigKey {
         &self.key
@@ -250,7 +255,7 @@ impl RepoConfig {
     }
 
     /// Applies one entry; a later occurrence overrides an earlier one exactly as Git does.
-    fn apply_entry(&mut self, key: &ConfigKey, value: Option<&str>) {
+    pub fn apply_entry(&mut self, key: &ConfigKey, value: Option<&str>) {
         match (key.section(), key.subsection(), key.name()) {
             ("core", None, "filemode") => {
                 self.trust_executable_bit = parse_bool(value).unwrap_or(true);

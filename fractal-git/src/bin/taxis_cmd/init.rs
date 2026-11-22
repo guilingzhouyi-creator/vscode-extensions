@@ -108,14 +108,6 @@ pub fn handle_init(ctx: &CliContext) {
         Err(init_err) => reject(CliTag::ERROR, format!("initialize repository: {init_err}")),
     };
 
-    let config_path = created.repo_dir.join("config");
-    let _ = super::config::write_config_entry(
-        &config_path,
-        "conflict",
-        "mode",
-        request.conflict_mode.as_str(),
-    );
-
     if request.release {
         if let Err(link_err) = link_workspace_entry(&request.workspace_root, layout.repo_dir()) {
             reject(

@@ -13,17 +13,148 @@
 //!     rewrite, and a failed rewrite reports [CONFIG_WRITE_INVALID] instead of leaving a
 //!     half-written config behind.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use fg_core::models::ConflictPresentationMode;
 use fg_index::config::{
-    read_config, read_value, set_value, unset_value, ConfigError, ConfigKey, ConfigWriteMode,
+    read_config, read_value, set_value, unset_value, ConfigEntry, ConfigError, ConfigKey,
+    ConfigWriteMode,
 };
-pub use fg_index::config::{write_config_entry, RepoConfig};
+pub use fg_index::config::RepoConfig;
+use fg_native::RepoDocument;
 use fractal_git::constants::cli::CliTag;
 
 use super::common::{fail_io, fail_usage, print_json, reject, CliContext, EXIT_REJECTED};
+
+/// Resolves the sibling `repo.txc` container when `config_path` addresses `<repo_dir>/config`.
+fn native_container_for_config(config_path: &Path) -> Option<PathBuf> {
+    if config_path.file_name().and_then(|n| n.to_str()) != Some("config") {
+        return None;
+    }
+    let repo_dir = config_path.parent()?;
+    let container = fg_native::container_path(repo_dir);
+    container.is_file().then_some(container)
+}
+
+fn map_native_config_err(err: fg_native::NativeError) -> ConfigError {
+    match err {
+        fg_native::NativeError::Io(io_err) => ConfigError::Io(io_err),
+        other => ConfigError::InvalidKey(other.to_string()),
+    }
+}
+
+/// Loads effective repository configuration, overlaying TAXC `CONF` entries over user/system layers.
+pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
+    let mut cfg = RepoConfig::load(git_dir);
+    let container = fg_native::container_path(git_dir);
+    if container.is_file() {
+        if let Ok(conf) = RepoDocument::load_conf_section(&container) {
+            for entry in conf.entries() {
+                if entry.section == "symref" {
+                    continue;
+                }
+                if let Ok(key) = ConfigKey::new(
+                    &entry.section,
+                    entry.subsection.as_deref(),
+                    &entry.name,
+                ) {
+                    cfg.apply_entry(&key, Some(&entry.value));
+                }
+            }
+        }
+    }
+    cfg
+}
+
+/// Reads all user-visible configuration entries from `repo.txc` `CONF` or an external config file.
+pub(crate) fn read_repo_config(config_path: &Path) -> Result<Vec<ConfigEntry>, ConfigError> {
+    if let Some(container) = native_container_for_config(config_path) {
+        let conf = RepoDocument::load_conf_section(&container).map_err(map_native_config_err)?;
+        let mut out = Vec::with_capacity(conf.entries().len());
+        for entry in conf.entries() {
+            if entry.section == "symref" {
+                continue;
+            }
+            if let Ok(key) = ConfigKey::new(
+                &entry.section,
+                entry.subsection.as_deref(),
+                &entry.name,
+            ) {
+                out.push(ConfigEntry::new(key, Some(entry.value.clone())));
+            }
+        }
+        return Ok(out);
+    }
+    read_config(config_path)
+}
+
+/// Reads the last value for `key` from `repo.txc` `CONF` or an external config file.
+pub(crate) fn read_repo_value(
+    config_path: &Path,
+    key: &ConfigKey,
+) -> Result<Option<String>, ConfigError> {
+    if let Some(container) = native_container_for_config(config_path) {
+        let conf = RepoDocument::load_conf_section(&container).map_err(map_native_config_err)?;
+        return Ok(conf
+            .get(key.section(), key.subsection(), key.name())
+            .map(str::to_owned));
+    }
+    read_value(config_path, key)
+}
+
+/// Updates one key in `repo.txc` `CONF` (zero loose `.taxis/config` file) or an external config file.
+pub(crate) fn set_repo_value(
+    config_path: &Path,
+    key: &ConfigKey,
+    value: &str,
+    mode: ConfigWriteMode,
+) -> Result<(), ConfigError> {
+    if let Some(container) = native_container_for_config(config_path) {
+        return RepoDocument::update_conf_atomic(&container, |conf| match mode {
+            ConfigWriteMode::Replace => {
+                conf.set(key.section(), key.subsection(), key.name(), value)
+            }
+            ConfigWriteMode::Add => conf.add(key.section(), key.subsection(), key.name(), value),
+        })
+        .map_err(map_native_config_err);
+    }
+    if let Some(parent) = config_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    set_value(config_path, key, value, mode)
+}
+
+/// Unsets matching entries in `repo.txc` `CONF` or an external config file.
+pub(crate) fn unset_repo_value(
+    config_path: &Path,
+    key: &ConfigKey,
+    literal: Option<&str>,
+) -> Result<usize, ConfigError> {
+    if let Some(container) = native_container_for_config(config_path) {
+        return RepoDocument::update_conf_atomic(&container, |conf| {
+            Ok(conf.unset(key.section(), key.subsection(), key.name(), literal))
+        })
+        .map_err(map_native_config_err);
+    }
+    if let Some(parent) = config_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    unset_value(config_path, key, literal)
+}
+
+/// Container-aware section-spec config writer.
+pub(crate) fn write_config_entry(
+    config_path: &Path,
+    section_spec: &str,
+    name: &str,
+    value: &str,
+) -> std::io::Result<()> {
+    let key = ConfigKey::from_section_spec(section_spec, name)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))?;
+    set_repo_value(config_path, &key, value, ConfigWriteMode::Replace)
+        .map_err(|err| std::io::Error::other(err.to_string()))
+}
 
 /// The operation a 'taxis config' invocation asks for.
 #[derive(Debug)]
@@ -228,7 +359,7 @@ fn validate_conflict_mode(key: &ConfigKey, value: &str) {
 
 /// Prints every entry in file order, bare keys without a separator exactly like git --list.
 fn run_list(ctx: &CliContext, config_path: &std::path::Path) {
-    let entries = match read_config(config_path) {
+    let entries = match read_repo_config(config_path) {
         Ok(entries) => entries,
         Err(error) => report_config_error("read configuration", error),
     };
@@ -256,7 +387,7 @@ fn run_list(ctx: &CliContext, config_path: &std::path::Path) {
 /// Prints the last value for one key; a bare key prints an empty line and an absent key exits 1.
 fn run_get(config_path: &std::path::Path, spec: &str) {
     let key = resolve_key(spec);
-    let stored = match read_value(config_path, &key) {
+    let stored = match read_repo_value(config_path, &key) {
         Ok(stored) => stored,
         Err(error) => report_config_error("read configuration", error),
     };
@@ -269,7 +400,7 @@ fn run_get(config_path: &std::path::Path, spec: &str) {
 /// Prints every value for one key in file order; no match exits 1 like git --get-all.
 fn run_get_all(config_path: &std::path::Path, spec: &str) {
     let key = resolve_key(spec);
-    let entries = match read_config(config_path) {
+    let entries = match read_repo_config(config_path) {
         Ok(entries) => entries,
         Err(error) => report_config_error("read configuration", error),
     };
@@ -293,10 +424,7 @@ fn run_set(
 ) {
     let key = resolve_key(spec);
     validate_conflict_mode(&key, value);
-    if let Some(parent) = config_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Err(error) = set_value(config_path, &key, value, mode) {
+    if let Err(error) = set_repo_value(config_path, &key, value, mode) {
         report_config_error("write configuration", error);
     }
     if ctx.json_mode {
@@ -311,10 +439,7 @@ fn run_set(
 /// Removes matching entries; nothing removed exits 5 so callers see git's --unset contract.
 fn run_unset(ctx: &CliContext, config_path: &std::path::Path, spec: &str, literal: Option<&str>) {
     let key = resolve_key(spec);
-    if let Some(parent) = config_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let removed = match unset_value(config_path, &key, literal) {
+    let removed = match unset_repo_value(config_path, &key, literal) {
         Ok(removed) => removed,
         Err(error) => report_config_error("write configuration", error),
     };

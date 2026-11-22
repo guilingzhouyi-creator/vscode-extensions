@@ -65,7 +65,7 @@ impl RepoView {
         let work_root = resolve_work_root(&git_dir);
         let odb = OdbRouter::open(git_dir.join("objects"))?;
         let refs = DiskRefStore::new(&git_dir);
-        let config = RepoConfig::load(&git_dir);
+        let config = super::config::load_repo_config(&git_dir);
         Ok(Self {
             git_dir,
             work_root,

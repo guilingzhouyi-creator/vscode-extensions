@@ -41,7 +41,6 @@ use super::checkout::{
     update_references,
 };
 use super::common::{fail_io, print_json, reject, CliContext};
-use super::config::RepoConfig;
 use super::merge_finish::{
     finish_conflicted_merge, record_merge_operation, ConflictedMergeContext,
 };
@@ -549,7 +548,7 @@ fn execute_three_way_merge(
             } else {
                 let conflict_mode = opts
                     .conflict_mode
-                    .unwrap_or_else(|| RepoConfig::load(view.git_dir()).conflict_mode());
+                    .unwrap_or_else(|| super::config::load_repo_config(view.git_dir()).conflict_mode());
                 let c_ctx = ConflictedMergeContext {
                     view,
                     opts,

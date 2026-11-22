@@ -14,7 +14,7 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
-use fg_index::config::{read_config, ConfigEntry};
+use fg_index::config::ConfigEntry;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, Oid};
 
@@ -115,7 +115,7 @@ pub(crate) fn list_branches_with_options(view: &RepoView, opts: &ListingOptions,
 
     let max_width = rows.iter().map(|r| r.label.len()).max().unwrap_or(0);
     let config_entries = if opts.verbosity >= 2 {
-        read_config(&view.git_dir().join("config")).unwrap_or_default()
+        super::config::read_repo_config(&view.git_dir().join("config")).unwrap_or_default()
     } else {
         Vec::new()
     };

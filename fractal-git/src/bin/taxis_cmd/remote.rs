@@ -16,14 +16,15 @@
 
 use std::path::Path;
 
-use fg_index::config::{
-    read_config, set_value, unset_value, ConfigEntry, ConfigKey, ConfigWriteMode,
-};
+use fg_index::config::{ConfigEntry, ConfigKey, ConfigWriteMode};
 use fractal_git::constants::cli::CliTag;
 use serde_json::json;
 
 use super::common::{
     fail_fatal, fail_unavailable, fail_usage, print_json, reject, CliContext, EXIT_UNAVAILABLE,
+};
+use super::config::{
+    read_repo_config as read_config, set_repo_value as set_value, unset_repo_value as unset_value,
 };
 use super::repo_view::RepoView;
 

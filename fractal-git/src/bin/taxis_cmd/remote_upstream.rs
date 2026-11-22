@@ -18,11 +18,12 @@
 
 use std::path::Path;
 
-use fg_index::config::{set_value, ConfigKey, ConfigWriteMode};
+use fg_index::config::{ConfigKey, ConfigWriteMode};
 use fractal_git::constants::cli::CliTag;
 use serde_json::json;
 
 use super::common::{print_json, reject, CliContext};
+use super::config::set_repo_value as set_value;
 use super::remote::load_configured_remotes;
 use super::repo_view::RepoView;
 

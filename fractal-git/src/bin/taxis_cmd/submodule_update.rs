@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fg_core::models::{FileMode, Oid, SubmoduleEntry};
-use fg_index::config::{read_config, set_value, ConfigKey, ConfigWriteMode};
+use fg_index::config::{ConfigKey, ConfigWriteMode};
 use fg_index::submodules::GitModules;
 use fg_index::GitIndex;
 use fg_topology::submodule::SubmoduleController;
@@ -30,7 +30,9 @@ use fractal_git::DiskRefStore;
 
 use super::checkout::{materialize_files, remove_stale_files, update_dirc_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, reject, CliContext};
-use super::config::write_config_entry;
+use super::config::{
+    read_repo_config as read_config, set_repo_value as set_value, write_config_entry,
+};
 use super::repo_view::RepoView;
 use super::submodule::collect_head_tree_gitlinks;
 use super::tree_view::flatten_commit_tree;

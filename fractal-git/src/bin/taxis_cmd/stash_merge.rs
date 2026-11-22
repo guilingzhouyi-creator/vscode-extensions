@@ -31,7 +31,6 @@ use super::checkout::{
     update_dirc_index,
 };
 use super::common::{print_json, reject, CliContext};
-use super::config::RepoConfig;
 use super::repo_view::RepoView;
 use super::status::collect_status;
 use super::tree_view::TreeEntry;
@@ -246,7 +245,7 @@ pub(crate) fn write_conflicted_stash_state(
     }
     index_entries.extend(clean_map.into_values());
 
-    let mode = RepoConfig::load(view.git_dir()).conflict_mode();
+    let mode = super::config::load_repo_config(view.git_dir()).conflict_mode();
     for conflict in conflicts {
         println!("CONFLICT (content): Merge conflict in {}", conflict.path);
         push_stash_conflict_slots(view, &trees, conflict, mode, &mut index_entries);
