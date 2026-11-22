@@ -89,6 +89,38 @@ impl StagingEntry {
     }
 }
 
+/// One staged entry with its cached filesystem metadata and behavioural flags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// Worktree-relative path using `/` separators.
+    pub path: String,
+    /// Kind of file recorded.
+    pub mode: FileMode,
+    /// Object the entry resolves to.
+    pub oid: Oid,
+    /// Merge stage the entry belongs to.
+    pub stage: IndexStage,
+    /// Cached `st_size` from the last hash.
+    pub size: u32,
+    /// Cached modification time, seconds since the epoch.
+    pub mtime_seconds: u32,
+    /// Cached modification time nanoseconds.
+    pub mtime_nanos: u32,
+    /// Whether the entry is marked assume-valid.
+    pub assume_valid: bool,
+    /// Whether the entry is marked skip-worktree.
+    pub skip_worktree: bool,
+    /// Whether the entry records an intent-to-add path.
+    pub intent_to_add: bool,
+}
+
+impl IndexEntry {
+    /// Projects this entry onto the minimal in-memory staging record.
+    pub fn to_staging_entry(&self) -> StagingEntry {
+        StagingEntry::with_stage(self.path.clone(), self.mode, self.oid, self.stage)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fg_core::models::{FileMode, IndexStage, Oid};

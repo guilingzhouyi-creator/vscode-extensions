@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 
 use fg_core::models::{FileMode, Oid};
 
-use crate::index_file::IndexEntry;
+use crate::entry::IndexEntry;
 
 /// Collision classification for dirty worktree protection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,7 +271,7 @@ impl DirtyWorktreeGuard {
 #[cfg(test)]
 mod tests {
     use super::{DirtyCollisionKind, DirtyWorktreeGuard};
-    use crate::index_file::IndexEntry;
+    use crate::entry::IndexEntry;
     use fg_core::models::{FileMode, IndexStage, Oid};
     use std::collections::BTreeMap;
 
