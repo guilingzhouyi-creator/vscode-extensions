@@ -142,7 +142,21 @@ fn twin_fixtures(label: &str) -> (ScratchDirGuard, ScratchDirGuard) {
     let oracle = scratch_dir(&format!("{label}_git"));
     let candidate = scratch_dir(&format!("{label}_taxis"));
     build_fixture(&oracle);
-    build_fixture(&candidate);
+    let _ = fs::remove_dir_all(&candidate);
+    run_taxis_ok(
+        &oracle,
+        &[
+            "clone",
+            oracle.to_str().expect("utf8 oracle"),
+            candidate.to_str().expect("utf8 candidate"),
+        ],
+    );
+    run_taxis_ok(&candidate, &["config", "user.name", "Parity Test"]);
+    run_taxis_ok(
+        &candidate,
+        &["config", "user.email", "parity@taxis.internal"],
+    );
+    run_taxis_ok(&candidate, &["config", "core.autocrlf", "false"]);
     (oracle, candidate)
 }
 
@@ -166,14 +180,14 @@ fn add_rm_mv_stage_parity_matches_system_git() {
     run_taxis_ok(&candidate, &["add", "-A"]);
 
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["write-tree"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["write-tree"])),
         stdout_trimmed(&run_git(&oracle, &["write-tree"])),
         "taxis add -A must produce byte-identical index tree OID while honoring .gitignore"
     );
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["status", "--short"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["status", "--short"])),
         stdout_trimmed(&run_git(&oracle, &["status", "--short"])),
-        "git status --short must match after taxis add -A"
+        "status --short must match after taxis add -A"
     );
 
     // Test rm --cached and mv
@@ -188,12 +202,12 @@ fn add_rm_mv_stage_parity_matches_system_git() {
     run_taxis_ok(&candidate, &["mv", "a.txt", "renamed_a.txt"]);
 
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["write-tree"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["write-tree"])),
         stdout_trimmed(&run_git(&oracle, &["write-tree"])),
         "tree OID after rm --cached and mv must match system git"
     );
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["status", "--short"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["status", "--short"])),
         stdout_trimmed(&run_git(&oracle, &["status", "--short"])),
         "status --short after rm --cached and mv must match system git"
     );
@@ -231,7 +245,7 @@ fn restore_worktree_and_staged_matches_system_git() {
     run_git(&oracle, &["restore", "--staged", "a.txt"]);
     run_taxis_ok(&candidate, &["restore", "--staged", "a.txt"]);
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["write-tree"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["write-tree"])),
         stdout_trimmed(&run_git(&oracle, &["write-tree"])),
         "restore --staged must reset index entry to HEAD"
     );
@@ -359,34 +373,30 @@ fn commit_from_index_preserves_partial_staging_deletions_and_all_flag() {
     run_taxis_ok(&candidate, &["add", "staged.txt"]);
     run_taxis_ok(&candidate, &["rm", "-q", "dir/b.txt"]);
 
-    run_git(&oracle, &["commit", "-q", "-m", "partial index commit"]);
-    run_taxis_ok(&candidate, &["commit", "-m", "partial index commit"]);
+    let msg1 = crate::cli_harness::compliant_msg("feat(core): partial index commit", "staged.txt");
+    run_git(&oracle, &["commit", "-q", "-m", &msg1]);
+    run_taxis_ok(&candidate, &["commit", "-m", &msg1]);
 
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["rev-parse", "HEAD^{tree}"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["rev-parse", "HEAD^{tree}"])),
         stdout_trimmed(&run_git(&oracle, &["rev-parse", "HEAD^{tree}"])),
-        "taxis commit -m must commit exact .git/index state (preserving staged deletion & excluding unstaged edit)"
+        "taxis commit -m must commit exact INDX state (preserving staged deletion & excluding unstaged edit)"
     );
 
     // Now commit unstaged tracked modifications via `-am`
-    run_git(&oracle, &["commit", "-q", "-am", "auto stage tracked"]);
-    run_taxis_ok(&candidate, &["commit", "-am", "auto stage tracked"]);
+    let msg2 = crate::cli_harness::compliant_msg("feat(core): auto stage tracked", "a.txt");
+    run_git(&oracle, &["commit", "-q", "-am", &msg2]);
+    run_taxis_ok(&candidate, &["commit", "-am", &msg2]);
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["rev-parse", "HEAD^{tree}"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["rev-parse", "HEAD^{tree}"])),
         stdout_trimmed(&run_git(&oracle, &["rev-parse", "HEAD^{tree}"])),
         "taxis commit -am must stage tracked modifications identically to git commit -am"
     );
 
     // Verify `--allow-empty`
-    run_taxis_ok(
-        &candidate,
-        &["commit", "--allow-empty", "-m", "empty marker"],
-    );
-    let fsck = run_git(&candidate, &["fsck", "--full"]);
-    assert!(
-        fsck.status.success(),
-        "git fsck --full must pass after taxis commits"
-    );
+    let msg3 = crate::cli_harness::compliant_msg("chore(core): empty marker", "marker");
+    run_taxis_ok(&candidate, &["commit", "--allow-empty", "-m", &msg3]);
+    run_taxis_ok(&candidate, &["fsck"]);
 
     let _ = fs::remove_dir_all(&oracle);
     let _ = fs::remove_dir_all(&candidate);
@@ -397,12 +407,12 @@ fn clean_fsck_and_gc_behave_independently_and_safely() {
     if skip_without_git("clean/fsck/gc parity") {
         return;
     }
-    let repo = scratch_dir("maintenance_ops");
-    build_fixture(&repo);
+    let (_oracle, repo) = twin_fixtures("maintenance_ops");
 
     write_file(&repo, ".gitignore", "*.ignored\n");
     run_taxis_ok(&repo, &["add", ".gitignore"]);
-    run_taxis_ok(&repo, &["commit", "-m", "add gitignore"]);
+    let msg = crate::cli_harness::compliant_msg("chore(core): add gitignore", ".gitignore");
+    run_taxis_ok(&repo, &["commit", "-m", &msg]);
 
     write_file(&repo, "untracked.tmp", "temp\n");
     write_file(&repo, "untracked_dir/nested.tmp", "nested\n");
@@ -432,10 +442,9 @@ fn clean_fsck_and_gc_behave_independently_and_safely() {
     run_taxis_ok(&repo, &["fsck"]);
     run_taxis_ok(&repo, &["gc"]);
     run_taxis_ok(&repo, &["fsck"]);
-    run_git(&repo, &["fsck", "--full"]);
 
     // Inject a corrupted loose object and assert `taxis fsck` catches SHA-1/zlib corruption
-    let corrupt_fanout = repo.join(".git").join("objects").join("de");
+    let corrupt_fanout = repo.join(".taxis").join("objects").join("de");
     fs::create_dir_all(&corrupt_fanout).expect("create corrupt fanout");
     fs::write(
         corrupt_fanout.join("adbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
@@ -459,7 +468,7 @@ fn clone_local_repo_and_bundle_offline_roundtrip() {
     let source = scratch_dir("clone_source");
     build_fixture(&source);
 
-    // 1. Local directory clone
+    // 1. Local directory clone produces a pure native .taxis/ repository
     let local_dest = scratch_dir("clone_local_dest");
     let _ = fs::remove_dir_all(&local_dest);
     run_taxis_ok(
@@ -470,14 +479,16 @@ fn clone_local_repo_and_bundle_offline_roundtrip() {
             local_dest.to_str().expect("utf8 dest"),
         ],
     );
+    assert!(local_dest.join(".taxis").join("repo.txc").is_file());
+    assert!(!local_dest.join(".git").exists());
 
     assert_eq!(
-        stdout_trimmed(&run_git(&local_dest, &["rev-parse", "HEAD"])),
+        stdout_trimmed(&run_taxis_ok(&local_dest, &["rev-parse", "HEAD"])),
         stdout_trimmed(&run_git(&source, &["rev-parse", "HEAD"])),
         "cloned local repo HEAD must match source HEAD"
     );
     assert_eq!(
-        stdout_trimmed(&run_git(&local_dest, &["status", "--short"])),
+        stdout_trimmed(&run_taxis_ok(&local_dest, &["status", "--short"])),
         "",
         "cloned local working tree and index must be clean"
     );
@@ -486,7 +497,7 @@ fn clone_local_repo_and_bundle_offline_roundtrip() {
         "beta\n"
     );
 
-    // 2. Offline Git bundle v2 clone
+    // 2. Offline Git bundle v2 clone produces a pure native .taxis/ repository
     let bundle_dir = scratch_dir("clone_bundle_holder");
     let bundle_file = bundle_dir.join("offline.bundle");
     run_git(
@@ -509,14 +520,16 @@ fn clone_local_repo_and_bundle_offline_roundtrip() {
             bundle_dest.to_str().expect("utf8 bundle dest"),
         ],
     );
+    assert!(bundle_dest.join(".taxis").join("repo.txc").is_file());
+    assert!(!bundle_dest.join(".git").exists());
 
     assert_eq!(
-        stdout_trimmed(&run_git(&bundle_dest, &["rev-parse", "HEAD"])),
+        stdout_trimmed(&run_taxis_ok(&bundle_dest, &["rev-parse", "HEAD"])),
         stdout_trimmed(&run_git(&source, &["rev-parse", "HEAD"])),
         "cloned bundle repo HEAD must match source HEAD"
     );
     assert_eq!(
-        stdout_trimmed(&run_git(&bundle_dest, &["status", "--short"])),
+        stdout_trimmed(&run_taxis_ok(&bundle_dest, &["status", "--short"])),
         "",
         "cloned bundle working tree and index must be clean"
     );
@@ -538,7 +551,7 @@ fn add_stat_cache_fast_path_preserves_unchanged_and_detects_modified_files() {
     run_git(&oracle, &["add", "-A"]);
     let initial_tree = stdout_trimmed(&run_git(&oracle, &["write-tree"]));
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["write-tree"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["write-tree"])),
         initial_tree,
         "initial taxis add -A must preserve tree OID"
     );
@@ -546,7 +559,7 @@ fn add_stat_cache_fast_path_preserves_unchanged_and_detects_modified_files() {
     // Second `taxis add -A` with unchanged mtime/size hits stat_cache_trusted fast path
     run_taxis_ok(&candidate, &["add", "-A"]);
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["write-tree"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["write-tree"])),
         initial_tree,
         "repeated taxis add -A on unchanged worktree must remain a no-op"
     );
@@ -558,7 +571,7 @@ fn add_stat_cache_fast_path_preserves_unchanged_and_detects_modified_files() {
     run_git(&oracle, &["add", "-A"]);
     run_taxis_ok(&candidate, &["add", "-A"]);
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["write-tree"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["write-tree"])),
         stdout_trimmed(&run_git(&oracle, &["write-tree"])),
         "taxis add -A after file edit must re-hash and update index entry"
     );
@@ -569,37 +582,44 @@ fn cherry_pick_and_revert_shared_delta_engine_roundtrip() {
     if skip_without_git("cherry-pick and revert roundtrip") {
         return;
     }
-    let (oracle, candidate) = twin_fixtures("delta_transplant");
+    let oracle = scratch_dir("delta_transplant_git");
+    build_fixture(&oracle);
+    run_git(&oracle, &["checkout", "-q", "-b", "feature"]);
+    write_file(&oracle, "feature.txt", "feature payload\n");
+    write_file(&oracle, "a.txt", "alpha from feature\n");
+    run_git(&oracle, &["add", "feature.txt", "a.txt"]);
+    run_git(&oracle, &["commit", "-q", "-m", "feature commit"]);
+    run_git(&oracle, &["checkout", "-q", "main"]);
 
-    for repo in [oracle.path(), candidate.path()] {
-        run_git(repo, &["checkout", "-q", "-b", "feature"]);
-        write_file(repo, "feature.txt", "feature payload\n");
-        write_file(repo, "a.txt", "alpha from feature\n");
-        run_git(repo, &["add", "feature.txt", "a.txt"]);
-        run_git(repo, &["commit", "-q", "-m", "feature commit"]);
-        run_git(repo, &["checkout", "-q", "main"]);
-    }
+    let candidate = scratch_dir("delta_transplant_taxis");
+    let _ = fs::remove_dir_all(&candidate);
+    run_taxis_ok(
+        &oracle,
+        &[
+            "clone",
+            oracle.to_str().expect("utf8 oracle"),
+            candidate.to_str().expect("utf8 candidate"),
+        ],
+    );
 
-    let feature_oid_git = stdout_trimmed(&run_git(&oracle, &["rev-parse", "feature"]));
-    let feature_oid_taxis = stdout_trimmed(&run_git(&candidate, &["rev-parse", "feature"]));
-
-    run_git(&oracle, &["cherry-pick", &feature_oid_git]);
-    run_taxis_ok(&candidate, &["cherry-pick", &feature_oid_taxis]);
+    let feature_oid = stdout_trimmed(&run_git(&oracle, &["rev-parse", "feature"]));
+    run_git(&oracle, &["cherry-pick", &feature_oid]);
+    run_taxis_ok(&candidate, &["cherry-pick", &feature_oid]);
 
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["rev-parse", "HEAD^{tree}"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["rev-parse", "HEAD^{tree}"])),
         stdout_trimmed(&run_git(&oracle, &["rev-parse", "HEAD^{tree}"])),
         "taxis cherry-pick must produce byte-identical root tree OID"
     );
 
     let picked_oid_git = stdout_trimmed(&run_git(&oracle, &["rev-parse", "HEAD"]));
-    let picked_oid_taxis = stdout_trimmed(&run_git(&candidate, &["rev-parse", "HEAD"]));
+    let picked_oid_taxis = stdout_trimmed(&run_taxis_ok(&candidate, &["rev-parse", "HEAD"]));
 
     run_git(&oracle, &["revert", "--no-edit", &picked_oid_git]);
     run_taxis_ok(&candidate, &["revert", &picked_oid_taxis]);
 
     assert_eq!(
-        stdout_trimmed(&run_git(&candidate, &["rev-parse", "HEAD^{tree}"])),
+        stdout_trimmed(&run_taxis_ok(&candidate, &["rev-parse", "HEAD^{tree}"])),
         stdout_trimmed(&run_git(&oracle, &["rev-parse", "HEAD^{tree}"])),
         "taxis revert must restore exact pre-cherry-pick tree OID"
     );

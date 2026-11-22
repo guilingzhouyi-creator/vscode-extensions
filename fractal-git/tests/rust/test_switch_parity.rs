@@ -86,10 +86,18 @@ fn test_switch_options_differential_parity_with_system_git() {
     let git_repo = tmp.path().join("git_oracle");
     let taxis_repo = tmp.path().join("taxis_cand");
     fs::create_dir_all(&git_repo).expect("mkdir git_repo");
-    fs::create_dir_all(&taxis_repo).expect("mkdir taxis_repo");
 
     let (c1_g, c2_g) = seed_git_twin(&git_repo);
-    let (c1_t, c2_t) = seed_git_twin(&taxis_repo);
+    run_taxis_ok(
+        tmp.path(),
+        &[
+            "clone",
+            git_repo.to_str().expect("utf8 git_repo"),
+            taxis_repo.to_str().expect("utf8 taxis_repo"),
+        ],
+    );
+    let c1_t = run_taxis_ok(&taxis_repo, &["rev-parse", "HEAD~1"]);
+    let c2_t = run_taxis_ok(&taxis_repo, &["rev-parse", "HEAD"]);
     assert_eq!(c1_g, c1_t);
     assert_eq!(c2_g, c2_t);
 
