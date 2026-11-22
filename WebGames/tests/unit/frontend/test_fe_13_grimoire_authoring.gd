@@ -16,23 +16,23 @@ const FeMountHelper = preload("res://tests/unit/frontend/fe_mount_test_helper.gd
 ## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
-	var domain_name = "FE Vol 13: 魔典与著书系统（书库/AST编辑器/著书/版税）"
+	var domain_name: String = "FE Vol 13: 魔典与著书系统（书库/AST编辑器/著书/版税）"
 
 	results.append(_test_authored_books_loading())
 	results.append(_test_ast_editor_node_drag_connect())
 	results.append(_test_royalty_settlement_view())
 	results.append(_test_mounted_real_grimoire_authoring())
 
-	var passed_cnt = 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count: int = 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
@@ -41,7 +41,7 @@ static func _test_authored_books_loading() -> Dictionary:
 	view.apply_snapshot({"authored_books": [
 		{"book_id": "B1", "title": "九天御雷真诀", "price": 200, "sales": 15}
 	]})
-	var passed = (view.authored_books.size() == 1)
+	var passed: Variant = (view.authored_books.size() == 1)
 	view.free()
 	return {
 		"test": "TC-FE13-01: 著述魔典书库列表与销售统计数据装载",
@@ -50,11 +50,11 @@ static func _test_authored_books_loading() -> Dictionary:
 
 static func _test_ast_editor_node_drag_connect() -> Dictionary:
 	var view = GrimoireAuthoringView.new()
-	var r1 = view.add_editor_node("N1", "SLASH", Vector2(100, 100))
-	var r2 = view.add_editor_node("N2", "LIGHTNING", Vector2(200, 100))
-	var rc = view.connect_nodes("N1", "N2")
+	var first_outcome = view.add_editor_node("N1", "SLASH", Vector2(100, 100))
+	var second_outcome = view.add_editor_node("N2", "LIGHTNING", Vector2(200, 100))
+	var local_entry = view.connect_nodes("N1", "N2")
 
-	var passed = r1.success and r2.success and rc.success and (view.ast_editor_connections.size() == 1)
+	var passed: Variant = first_outcome.success and second_outcome.success and local_entry.success and (view.ast_editor_connections.size() == 1)
 	view.free()
 	return {
 		"test": "TC-FE13-02: 自创招式三维点阵AST节点拖拽与拉线连接",
@@ -67,8 +67,8 @@ static func _test_royalty_settlement_view() -> Dictionary:
 		{"price": 100, "royalty_rate": 0.2, "sales": 50} # 100 * 0.2 * 50 = 1000 gold
 	]})
 	var book = view.authored_books[0]
-	var est_income = float(book.price) * book.royalty_rate * float(book.sales)
-	var passed = is_equal_approx(est_income, 1000.0)
+	var est_income: Variant = float(book.price) * book.royalty_rate * float(book.sales)
+	var passed: Variant = is_equal_approx(est_income, 1000.0)
 	view.free()
 	return {
 		"test": "TC-FE13-03: 藏经阁典籍借阅与版税预估收益看板",
