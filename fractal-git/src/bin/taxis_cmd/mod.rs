@@ -29,6 +29,9 @@ pub mod branch_migrate;
 pub mod branch_ops;
 pub mod bundle;
 pub mod checkout;
+pub mod checkout_refs;
+#[cfg(test)]
+mod checkout_tests;
 pub mod cherry_pick;
 pub mod cherry_pick_state;
 pub mod clone;
