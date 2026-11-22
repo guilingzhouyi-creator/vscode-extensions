@@ -17,9 +17,9 @@ static func _test_idempotent_accept() -> Dictionary:
 	comm.security_deposit_required = 50
 	var wallet := CharacterWalletEntity.new()
 	wallet.gold = 100
-	var r1 = CommissionFSM.accept_commission(comm, "ACC_MASTER", CommissionAggregate.CommissionTier.GOLD, wallet, 1000, 86400, "TX_ACCEPT_01")
-	var r2 = CommissionFSM.accept_commission(comm, "ACC_MASTER", CommissionAggregate.CommissionTier.GOLD, wallet, 1000, 86400, "TX_ACCEPT_01")
-	var passed = r1.success and r2.success and wallet.gold == 50 \
+	var first_outcome = CommissionFSM.accept_commission(comm, "ACC_MASTER", CommissionAggregate.CommissionTier.GOLD, wallet, 1000, 86400, "TX_ACCEPT_01")
+	var second_outcome = CommissionFSM.accept_commission(comm, "ACC_MASTER", CommissionAggregate.CommissionTier.GOLD, wallet, 1000, 86400, "TX_ACCEPT_01")
+	var passed: Variant = first_outcome.success and second_outcome.success and wallet.gold == 50 \
 		and comm.status == CommissionAggregate.CommissionStatus.ACCEPTED_IN_PROGRESS
 	return {"test": "TC-GAP-S3-01/TC-FINAL-COMM-01: 接取重复提交同 tx 保证金只扣一次", "passed": passed}
 
@@ -32,9 +32,9 @@ static func _test_idempotent_settle() -> Dictionary:
 	comm.security_deposit_required = 20
 	comm.status = CommissionAggregate.CommissionStatus.ACCEPTED_IN_PROGRESS
 	var wallet := CharacterWalletEntity.new()
-	var r1 = CommissionFSM.settle_successful_commission(comm, wallet, guild, "TX_SETTLE_01")
-	var r2 = CommissionFSM.settle_successful_commission(comm, wallet, guild, "TX_SETTLE_01")
-	var passed = r1.success and r2.success and wallet.gold == 200 and wallet.mana_monocrystals == 9 \
+	var first_outcome = CommissionFSM.settle_successful_commission(comm, wallet, guild, "TX_SETTLE_01")
+	var second_outcome = CommissionFSM.settle_successful_commission(comm, wallet, guild, "TX_SETTLE_01")
+	var passed: Variant = first_outcome.success and second_outcome.success and wallet.gold == 200 and wallet.mana_monocrystals == 9 \
 		and guild.treasury_gold_coins == 20 and guild.treasury_mana_crystals == 1 \
 		and comm.status == CommissionAggregate.CommissionStatus.SETTLED_SUCCESS
 	return {"test": "TC-GAP-S3-02/TC-FINAL-COMM-02: 结算重复提交同 tx 奖励/税费只入账一次", "passed": passed}
@@ -45,16 +45,16 @@ static func _test_idempotent_breach() -> Dictionary:
 	var comm := CommissionAggregate.new("COMM_IDEM_B", "幂等违约委托", CommissionAggregate.CommissionTier.WOOD, 100)
 	comm.security_deposit_required = 30
 	comm.status = CommissionAggregate.CommissionStatus.ACCEPTED_IN_PROGRESS
-	var r1 = CommissionFSM.handle_commission_breach(comm, guild, "TX_BREACH_01")
-	var r2 = CommissionFSM.handle_commission_breach(comm, guild, "TX_BREACH_01")
-	var passed = r1.success and r2.success and guild.treasury_gold_coins == 30 \
+	var first_outcome = CommissionFSM.handle_commission_breach(comm, guild, "TX_BREACH_01")
+	var second_outcome = CommissionFSM.handle_commission_breach(comm, guild, "TX_BREACH_01")
+	var passed: Variant = first_outcome.success and second_outcome.success and guild.treasury_gold_coins == 30 \
 		and comm.status == CommissionAggregate.CommissionStatus.FAILED_DEFAULTED
 	return {"test": "TC-GAP-S3-03/TC-FINAL-COMM-03: 违约重复提交同 tx 保证金只没收一次", "passed": passed}
 
 ## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
-	var domain_name = "Domain 28: 组织委托悬赏与佣金结算系统"
+	var domain_name: String = "Domain 28: 组织委托悬赏与佣金结算系统"
 
 	results.append(_test_tier_qualification_and_acceptance())
 	results.append(_test_commission_payout_and_guild_tax())
@@ -63,16 +63,16 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_idempotent_settle())
 	results.append(_test_idempotent_breach())
 
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
@@ -89,7 +89,7 @@ static func _test_tier_qualification_and_acceptance() -> Dictionary:
 	# 金牌大师接取 -> 成功并扣除 50 保证金
 	var res2 = CommissionFSM.accept_commission(comm, "ACC_MASTER", CommissionAggregate.CommissionTier.GOLD, wallet, 1000)
 
-	var passed = (not res1.success) and (res1.error_code == "TIER_TOO_LOW") and res2.success and (wallet.gold == 50) and (comm.status == CommissionAggregate.CommissionStatus.ACCEPTED_IN_PROGRESS)
+	var passed: Variant = (not res1.success) and (res1.error_code == "TIER_TOO_LOW") and res2.success and (wallet.gold == 50) and (comm.status == CommissionAggregate.CommissionStatus.ACCEPTED_IN_PROGRESS)
 	return {
 		"test": "TC-COMM-01: 冒险者阶位资质门槛与保证金质押接取",
 		"passed": passed
@@ -107,11 +107,11 @@ static func _test_commission_payout_and_guild_tax() -> Dictionary:
 	wallet.gold = 0
 	wallet.mana_monocrystals = 0
 
-	var res = CommissionFSM.settle_successful_commission(comm, wallet, guild)
+	var call_outcome = CommissionFSM.settle_successful_commission(comm, wallet, guild)
 
 	# 200 金币 * 90% = 180 + 20 保证金 = 200 金币；10 魔单晶 * 90% = 9
 	# 公会金库获得 20 金币 + 1 魔单晶
-	var passed = res.success and (wallet.gold == 200) and (wallet.mana_monocrystals == 9) and (guild.treasury_gold_coins == 20) and (guild.treasury_mana_crystals == 1) and (comm.status == CommissionAggregate.CommissionStatus.SETTLED_SUCCESS)
+	var passed: Variant = call_outcome.success and (wallet.gold == 200) and (wallet.mana_monocrystals == 9) and (guild.treasury_gold_coins == 20) and (guild.treasury_mana_crystals == 1) and (comm.status == CommissionAggregate.CommissionStatus.SETTLED_SUCCESS)
 	return {
 		"test": "TC-COMM-02: 委托赏金验收结算与公会 10% 税费自动划扣",
 		"passed": passed
@@ -123,8 +123,8 @@ static func _test_breach_and_deposit_forfeiture() -> Dictionary:
 	comm.security_deposit_required = 30
 	comm.status = CommissionAggregate.CommissionStatus.ACCEPTED_IN_PROGRESS
 
-	var res = CommissionFSM.handle_commission_breach(comm, guild)
-	var passed = res.success and (guild.treasury_gold_coins == 30) and (comm.status == CommissionAggregate.CommissionStatus.FAILED_DEFAULTED)
+	var call_outcome = CommissionFSM.handle_commission_breach(comm, guild)
+	var passed: Variant = call_outcome.success and (guild.treasury_gold_coins == 30) and (comm.status == CommissionAggregate.CommissionStatus.FAILED_DEFAULTED)
 	return {
 		"test": "TC-COMM-03: 违约失信没收履约保证金并转入公会金库",
 		"passed": passed

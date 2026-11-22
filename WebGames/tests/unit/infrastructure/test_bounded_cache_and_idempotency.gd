@@ -25,8 +25,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(test_idempotency_history_limit())
 
 	var all_passed: bool = true
-	for r in results:
-		if not bool(r.get("passed", false)):
+	for case_outcome in results:
+		if not bool(case_outcome.get("passed", false)):
 			all_passed = false
 			break
 	return {
@@ -39,14 +39,14 @@ static func run_all_tests() -> Dictionary:
 static func test_basic_cache_ops() -> Dictionary:
 	var cache := BoundedResourceCache.new()
 	cache.put("k1", "v1")
-	var cached_val: Variant = cache.get_val("k1")
-	var v_missing: Variant = cache.get_val("missing_key", "default_val")
+	var cached_value: Variant = cache.get_val("k1")
+	var entry_missing: Variant = cache.get_val("missing_key", "default_val")
 	
-	var passed: bool = (str(cached_val) == "v1") and (str(v_missing) == "default_val") and cache.has("k1") and (not cache.has("missing_key"))
+	var passed: bool = (str(cached_value) == "v1") and (str(entry_missing) == "default_val") and cache.has("k1") and (not cache.has("missing_key"))
 	return {
 		"test": "TC-RM-11: 缓存基础读写与缺失键安全回退",
 		"passed": passed,
-		"detail": "cached_val=%s, v_missing=%s" % [cached_val, v_missing]
+		"detail": "cached_val=%s, v_missing=%s" % [cached_value, entry_missing]
 	}
 
 ## TC-RM-12: LRU 容量上限硬约束淘汰
@@ -90,15 +90,15 @@ static func test_ttl_expiration() -> Dictionary:
 	var cache := BoundedResourceCache.new(spec)
 	cache.put("exp_key", "active")
 	
-	var v_before: Variant = cache.get_val("exp_key")
+	var entry_before: Variant = cache.get_val("exp_key")
 	OS.delay_msec(70) # 等待 70ms，超出 50ms TTL
-	var v_after: Variant = cache.get_val("exp_key", "expired")
+	var entry_after: Variant = cache.get_val("exp_key", "expired")
 	
-	var passed: bool = (str(v_before) == "active") and (str(v_after) == "expired") and (not cache.has("exp_key"))
+	var passed: bool = (str(entry_before) == "active") and (str(entry_after) == "expired") and (not cache.has("exp_key"))
 	return {
 		"test": "TC-RM-14: TTL 生存时间过期检测与自动安全剔除",
 		"passed": passed,
-		"detail": "v_before=%s, v_after=%s" % [v_before, v_after]
+		"detail": "v_before=%s, v_after=%s" % [entry_before, entry_after]
 	}
 
 ## TC-RM-15: 热重载清理通道生效验证
@@ -133,13 +133,13 @@ static func test_hot_reload_clear_disabled() -> Dictionary:
 ## TC-RM-17: 幂等控制器首次执行记录
 static func test_idempotency_first_run() -> Dictionary:
 	var controller := IdempotencyController.new()
-	var res: Dictionary = controller.check_and_record("SAVE_OP_001", {"status": "saved", "bytes": 1024})
+	var call_outcome: Dictionary = controller.check_and_record("SAVE_OP_001", {"status": "saved", "bytes": 1024})
 	
-	var passed: bool = (not bool(res.get("already_executed", true))) and controller.has_token("SAVE_OP_001")
+	var passed: bool = (not bool(call_outcome.get("already_executed", true))) and controller.has_token("SAVE_OP_001")
 	return {
 		"test": "TC-RM-17: 幂等控制器首次执行正常放行与记录",
 		"passed": passed,
-		"detail": "already_executed=%s" % res.get("already_executed", null)
+		"detail": "already_executed=%s" % call_outcome.get("already_executed", null)
 	}
 
 ## TC-RM-18: 幂等控制器二次重复拦截
@@ -160,26 +160,26 @@ static func test_idempotency_duplicate_intercept() -> Dictionary:
 ## TC-RM-19: 幂等控制器空 Token 安全防护
 static func test_idempotency_empty_token() -> Dictionary:
 	var controller := IdempotencyController.new()
-	var res: Dictionary = controller.check_and_record("")
+	var call_outcome: Dictionary = controller.check_and_record("")
 	
-	var passed: bool = (not bool(res.get("already_executed", true))) and (controller.history_size() == 0)
+	var passed: bool = (not bool(call_outcome.get("already_executed", true))) and (controller.history_size() == 0)
 	return {
 		"test": "TC-RM-19: 幂等控制器空 Token 安全防护与零记录",
 		"passed": passed,
-		"detail": "already_executed=%s, history=%d" % [res.get("already_executed", null), controller.history_size()]
+		"detail": "already_executed=%s, history=%d" % [call_outcome.get("already_executed", null), controller.history_size()]
 	}
 
 ## TC-RM-20: 幂等控制器历史记录容量上限
 static func test_idempotency_history_limit() -> Dictionary:
 	var controller := IdempotencyController.new(15) # 上限 15 条
-	for i in range(25):
-		controller.check_and_record("TX_TOKEN_%d" % i, i)
+	for slot_index in range(25):
+		controller.check_and_record("TX_TOKEN_%d" % slot_index, slot_index)
 	
-	var size_ok: bool = (controller.history_size() <= 15)
+	var size_passed: bool = (controller.history_size() <= 15)
 	var old_token_evicted: bool = (not controller.has_token("TX_TOKEN_0"))
 	var new_token_kept: bool = controller.has_token("TX_TOKEN_24")
 	
-	var passed: bool = size_ok and old_token_evicted and new_token_kept
+	var passed: bool = size_passed and old_token_evicted and new_token_kept
 	return {
 		"test": "TC-RM-20: 幂等控制器历史记录容量有界约束与旧令牌滚动淘汰",
 		"passed": passed,

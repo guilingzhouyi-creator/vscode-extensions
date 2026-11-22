@@ -16,7 +16,7 @@ const FeMountHelper = preload("res://tests/unit/frontend/fe_mount_test_helper.gd
 ## 执行本测试套件全量用例并返回聚合结果字典
 static func run_all_tests() -> Dictionary:
 	var results: Array[Dictionary] = []
-	var domain_name = "FE Vol 02: 主界面 HUD（顶栏状态/小地图/操作栏/聊天/战报）"
+	var domain_name: String = "FE Vol 02: 主界面 HUD（顶栏状态/小地图/操作栏/聊天/战报）"
 
 	results.append(_test_top_status_bar_snapshot())
 	results.append(_test_action_bar_trigger_and_cd())
@@ -24,16 +24,16 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_chat_input_completion())
 	results.append(_test_mounted_real_main_hud())
 
-	var passed_cnt = 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count: int = 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
@@ -41,7 +41,7 @@ static func _test_top_status_bar_snapshot() -> Dictionary:
 	var hud = MainHUDView.new()
 	hud.update_status_snapshot(85.0, 100.0, 30.0, 50.0, 8.5, 10.0, 250, 15)
 
-	var passed = is_equal_approx(hud.stat_hp_current, 85.0) and \
+	var passed: Variant = is_equal_approx(hud.stat_hp_current, 85.0) and \
 				 is_equal_approx(hud.stat_mp_current, 30.0) and \
 				 (hud.wallet_gold == 250) and (hud.wallet_mana_crystals == 15)
 	hud.free()
@@ -52,12 +52,12 @@ static func _test_top_status_bar_snapshot() -> Dictionary:
 
 static func _test_action_bar_trigger_and_cd() -> Dictionary:
 	var hud = MainHUDView.new()
-	var r_ready = hud.trigger_action_slot(1)
-	var r_cd = hud.trigger_action_slot(2)
-	var r_empty = hud.trigger_action_slot(5)
+	var case_ready = hud.trigger_action_slot(1)
+	var case_cd = hud.trigger_action_slot(2)
+	var case_empty = hud.trigger_action_slot(5)
 
-	var passed = r_ready.success and (not r_cd.success) and (r_cd.reason == "COOLDOWN_ACTIVE") and \
-				 (not r_empty.success) and (r_empty.reason == "EMPTY_SLOT")
+	var passed: Variant = case_ready.success and (not case_cd.success) and (case_cd.reason == "COOLDOWN_ACTIVE") and \
+				 (not case_empty.success) and (case_empty.reason == "EMPTY_SLOT")
 	hud.free()
 	return {
 		"test": "TC-FE02-02: 快捷操作栏冷却限制与槽位按键触发拦截",
@@ -70,7 +70,7 @@ static func _test_chat_channel_and_terminal_buffer() -> Dictionary:
 	hud.append_terminal_log("COMBAT", "造成 128 点暴击伤害")
 	hud.append_terminal_log("SYSTEM", "获得 50 经验值")
 
-	var passed = (hud.current_channel == MainHUDView.ChatChannel.COMBAT) and \
+	var passed: Variant = (hud.current_channel == MainHUDView.ChatChannel.COMBAT) and \
 				 (hud.message_terminal_buffer.size() == 2)
 	hud.free()
 	return {
@@ -85,24 +85,24 @@ static func _test_chat_input_completion() -> Dictionary:
 	hud.set_chat_input("/give mithril_longsword")
 
 	# 第一次 Tab：单击（面板未打开，无副作用）
-	var r1 = hud.feed_chat_key_press("Key_Tab", 1000)
+	var first_outcome = hud.feed_chat_key_press("Key_Tab", 1000)
 	# 窗口期内第二次 Tab：双击 -> 打开补全面板（最近 20 条，无最近回退默认目录）
-	var r2 = hud.feed_chat_key_press("Key_Tab", 1150)
-	var panel_ok = r1.is_single_tap and r2.is_double_tap and hud.completion_visible \
+	var second_outcome = hud.feed_chat_key_press("Key_Tab", 1150)
+	var panel_passed = first_outcome.is_single_tap and second_outcome.is_double_tap and hud.completion_visible \
 		and hud.completion_total_pages >= 1 and hud.completion_entries.size() >= 1
 
 	# 补全面板不污染滚动区消息流
-	var scroll_ok = hud.message_terminal_buffer.size() == 1 and hud.chat_input_text == "/give mithril_longsword"
+	var scroll_passed = hud.message_terminal_buffer.size() == 1 and hud.chat_input_text == "/give mithril_longsword"
 
 	# 面板可见时再次 Tab：最近适配补全写入输入框命令词
-	var r3 = hud.feed_chat_key_press("Key_Tab", 2000)
-	var apply_ok = r3.success and hud.chat_input_text == "/give"
+	var third_outcome = hud.feed_chat_key_press("Key_Tab", 2000)
+	var apply_passed = third_outcome.success and hud.chat_input_text == "/give"
 
 	# 输入框失焦：收起补全面板并重置连按状态
 	hud.blur_chat_input()
-	var blur_ok = (not hud.completion_visible) and (not hud.chat_input_focused)
+	var blur_passed: Variant = (not hud.completion_visible) and (not hud.chat_input_focused)
 
-	var passed = panel_ok and scroll_ok and apply_ok and blur_ok
+	var passed: Variant = panel_passed and scroll_passed and apply_passed and blur_passed
 	hud.free()
 	return {
 		"test": "TC-FE02-04: 聊天输入框与滚动区隔离 + Tab 双击补全/单击最近适配",
