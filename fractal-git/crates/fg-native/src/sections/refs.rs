@@ -106,6 +106,14 @@ impl RefsSection {
             .map(|position| &self.records[position])
     }
 
+    /// Removes a reference by exact name, returning the removed record if present.
+    pub fn remove(&mut self, name: &str) -> Option<RefRecord> {
+        self.records
+            .binary_search_by(|existing| existing.name.as_str().cmp(name))
+            .ok()
+            .map(|position| self.records.remove(position))
+    }
+
     /// Serializes the section payload.
     ///
     /// Layout: `u32` record count, then one variable-length record per reference.

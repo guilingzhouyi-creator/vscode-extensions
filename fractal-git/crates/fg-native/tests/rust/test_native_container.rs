@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fg_core::models::{FileMode, IndexStage, Oid};
 use fg_native::{
-    ContainerBuilder, ContainerView, HeadState, IndexEntry, IndxSection, LayoutMode, MetaSection,
-    OpLogEntry, OpLogParts, OpLogSection, PromSection, PromotionRecord, PromotionStatus, RefRecord,
-    RefsSection, SectionTag, StatCache, WktrSection, WorktreeMode, WorktreeRecord, WorktreeTier,
-    CHALLENGE_NONCE_LEN,
+    ConfSection, ContainerBuilder, ContainerView, HeadState, IndexEntry, IndxSection, LayoutMode,
+    MetaSection, OpLogEntry, OpLogParts, OpLogSection, PromSection, PromotionRecord,
+    PromotionStatus, RefRecord, RefsSection, SectionTag, StatCache, WktrSection, WorktreeMode,
+    WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN,
 };
 
 /// Monotonic counter keeping scratch file names unique across parallel test threads.
@@ -44,12 +44,13 @@ fn oid_from(seed: u8) -> Oid {
     Oid::from_bytes(raw)
 }
 
-/// The seven mandatory sections, each fully populated.
+/// The eight mandatory sections, each fully populated.
 struct Fixture {
     meta: MetaSection,
     head: HeadState,
     refs: RefsSection,
     indx: IndxSection,
+    conf: ConfSection,
     oplog: OpLogSection,
     prom: PromSection,
     wktr: WktrSection,
@@ -57,7 +58,7 @@ struct Fixture {
 
 /// Adds every section the container format mandates.
 fn add_all_mandatory_sections(builder: &mut ContainerBuilder, fixture: &Fixture) {
-    let sections: [(SectionTag, Vec<u8>); 7] = [
+    let sections: [(SectionTag, Vec<u8>); 8] = [
         (
             SectionTag::Meta,
             fixture.meta.encode().expect("encode meta"),
@@ -73,6 +74,10 @@ fn add_all_mandatory_sections(builder: &mut ContainerBuilder, fixture: &Fixture)
         (
             SectionTag::Indx,
             fixture.indx.encode().expect("encode indx"),
+        ),
+        (
+            SectionTag::Conf,
+            fixture.conf.encode().expect("encode conf"),
         ),
         (
             SectionTag::OpLog,
@@ -222,11 +227,18 @@ fn assemble() -> (Fixture, Vec<u8>) {
     })
     .expect("upsert virtual agent");
 
+    let mut conf = ConfSection::new();
+    conf.set("conflict", None, "mode", "agent-algebraic")
+        .expect("set conflict mode");
+    conf.set("user", None, "name", "Taxis Architect")
+        .expect("set user name");
+
     let fixture = Fixture {
         meta,
         head,
         refs,
         indx,
+        conf,
         oplog,
         prom,
         wktr,
@@ -370,11 +382,12 @@ fn tampering_with_an_operation_record_is_caught_by_identity_recomputation() {
     assert_ne!(tampered, original_payload, "tamper must change the bytes");
 
     let mut builder = ContainerBuilder::new();
-    let sections: [(SectionTag, Vec<u8>); 7] = [
+    let sections: [(SectionTag, Vec<u8>); 8] = [
         (SectionTag::Meta, fixture.meta.encode().expect("meta")),
         (SectionTag::Head, fixture.head.encode().expect("head")),
         (SectionTag::Refs, fixture.refs.encode().expect("refs")),
         (SectionTag::Indx, fixture.indx.encode().expect("indx")),
+        (SectionTag::Conf, fixture.conf.encode().expect("conf")),
         (SectionTag::OpLog, tampered),
         (SectionTag::Prom, fixture.prom.encode().expect("prom")),
         (SectionTag::Wktr, fixture.wktr.encode().expect("wktr")),

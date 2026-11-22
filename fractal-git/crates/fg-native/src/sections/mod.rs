@@ -11,6 +11,8 @@
 //! in-memory index writes the same bytes through the same types, so a second definition would let
 //! one layer accept a value the other rejects.
 
+pub mod conf;
+mod conf_codec;
 pub mod head;
 pub mod indx;
 pub mod meta;
@@ -19,6 +21,7 @@ pub mod prom;
 pub mod refs;
 pub mod worktree_registry;
 
+pub use conf::{parse_dotted_key, ConfEntry, ConfSection};
 pub use head::HeadState;
 pub use indx::{IndexEntry, IndxSection, StatCache};
 pub use meta::{LayoutMode, MetaSection, ObjectFormat, REPO_ID_LEN};

@@ -600,8 +600,21 @@ impl ContainerBuilder {
         }
 
         let lock_path = path.with_extension("txc.lock");
-        let _lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        self.write_atomic_with_lock(path, &lock_guard)
+    }
 
+    /// Serializes and writes the container atomically to `path` while the caller already holds
+    /// the corresponding [`ContainerFileLock`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`NativeError::Io`] from the staging write or atomic rename.
+    pub fn write_atomic_with_lock(
+        &self,
+        path: &Path,
+        _lock: &ContainerFileLock,
+    ) -> NativeResult<()> {
         let bytes = self.build();
         fg_core::write_file_atomic(path, &bytes, true)?;
         Ok(())
@@ -951,12 +964,13 @@ mod tests {
     #[test]
     fn rejects_unsupported_version() {
         let mut bytes = sample_builder().build();
-        bytes[4] = 2;
-        let error = ContainerView::parse(&bytes).expect_err("version 2 must fail");
+        let bad_version = crate::constants::TAXC_FORMAT_VERSION + 1;
+        bytes[4..6].copy_from_slice(&bad_version.to_le_bytes());
+        let error = ContainerView::parse(&bytes).expect_err("unsupported version must fail");
         match error {
             NativeError::UnsupportedFormatVersion { found, supported } => {
-                assert_eq!(found, 2);
-                assert_eq!(supported, 1);
+                assert_eq!(found, bad_version);
+                assert_eq!(supported, crate::constants::TAXC_FORMAT_VERSION);
             }
             other => panic!("unexpected error: {other}"),
         }
@@ -982,8 +996,7 @@ mod tests {
     #[test]
     fn detects_table_crc_tampering() {
         let mut bytes = sample_builder().build();
-        bytes[4] = 1;
-        bytes[5] = 0;
+        bytes[4..6].copy_from_slice(&crate::constants::TAXC_FORMAT_VERSION.to_le_bytes());
         bytes[6] ^= 0xFF;
         let error = ContainerView::parse(&bytes).expect_err("flag tamper must fail");
         assert!(matches!(error, NativeError::TableCrcMismatch { .. }));

@@ -25,6 +25,8 @@ pub enum SectionTag {
     Refs,
     /// Staging index: ordered path to (mode, object id, stage) records.
     Indx,
+    /// Repository configuration: ordered `(section, subsection, name) -> value` table.
+    Conf,
     /// Operation log DAG: immutable operation records with parent links.
     OpLog,
     /// Promotion ledger: staged promotion requests and their verdicts.
@@ -37,7 +39,8 @@ pub enum SectionTag {
 
 impl SectionTag {
     /// Every tag this build understands, in ascending on-disk byte order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Conf,
         Self::Head,
         Self::Idmp,
         Self::Indx,
@@ -55,6 +58,7 @@ impl SectionTag {
             Self::Head => *b"HEAD",
             Self::Refs => *b"REFS",
             Self::Indx => *b"INDX",
+            Self::Conf => *b"CONF",
             Self::OpLog => *b"OPLG",
             Self::Prom => *b"PROM",
             Self::Wktr => *b"WKTR",
@@ -69,6 +73,7 @@ impl SectionTag {
             Self::Head => "HEAD",
             Self::Refs => "REFS",
             Self::Indx => "INDX",
+            Self::Conf => "CONF",
             Self::OpLog => "OPLG",
             Self::Prom => "PROM",
             Self::Wktr => "WKTR",
@@ -88,6 +93,7 @@ impl SectionTag {
             b"HEAD" => Ok(Self::Head),
             b"REFS" => Ok(Self::Refs),
             b"INDX" => Ok(Self::Indx),
+            b"CONF" => Ok(Self::Conf),
             b"OPLG" => Ok(Self::OpLog),
             b"PROM" => Ok(Self::Prom),
             b"WKTR" => Ok(Self::Wktr),

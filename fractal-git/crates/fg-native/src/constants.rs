@@ -21,8 +21,8 @@ pub const TAXC_MAGIC: [u8; 4] = *b"TAXC";
 /// every container this writer produces.
 pub const TAXC_MAGIC_WORD: u32 = u32::from_le_bytes(TAXC_MAGIC);
 
-/// Format version understood by this build.
-pub const TAXC_FORMAT_VERSION: u16 = 1;
+/// Format version understood by this build (TAXC v2 includes mandatory `CONF` section).
+pub const TAXC_FORMAT_VERSION: u16 = 2;
 
 /// Byte length of the container header.
 pub const HEADER_LEN: usize = 24;
@@ -75,14 +75,4 @@ pub const CONTAINER_FILE_NAME: &str = "repo.txc";
 pub const OBJECTS_DIR_NAME: &str = "objects";
 
 /// Name of the directory, inside a repository directory, that holds the write-ahead journal.
-pub const JOURNAL_DIR_NAME: &str = "log";
-
-/// Name of the guard file written inside a repository directory.
-///
-/// The file is named `.git` on purpose: Git treats a directory containing `.git` as a repository
-/// root and stops descending into it, which is what keeps `git add -A` from swallowing the native
-/// store's contents into the host repository's index.
-pub const GUARD_FILE_NAME: &str = ".git";
-
-/// Contents of the guard file: a self-referential gitdir pointer.
-pub const GUARD_FILE_CONTENT: &str = "gitdir: .\n";
+pub const JOURNAL_DIR_NAME: &str = "journal";
