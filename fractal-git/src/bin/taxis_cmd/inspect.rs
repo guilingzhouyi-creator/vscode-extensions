@@ -1,10 +1,10 @@
 //! Module: taxis_cmd::inspect — Repository Inspection Commands
 //! File Path: src/bin/taxis_cmd/inspect.rs
 //! Architecture Role: Read-only queries that answer "what is in this repository and what does the
-//!   tool think about it": `grep`, `shortlog`, `describe`, `count-objects`, `check-attr` and `var`.
+//!   tool think about it": `grep`, `shortlog`, `describe`, and `count-objects`.
 //! Dependencies & Triggers: Dispatched by the corresponding names in the command table.
 //! Responsibilities: Search tracked content, summarise authorship, name a commit relative to tags,
-//!   report object counts and sizes, resolve attribute lookups, and echo configuration values.
+//!   and report object counts and sizes.
 //! Exit Semantics & Design Rationale:
 //!   - `grep` exits 1 when nothing matched and 0 when something did, matching Git. That distinction
 //!     is the whole value of the command in a script; reporting 0 for "no match" would make
@@ -37,16 +37,6 @@ pub fn print_count_objects_help() {
          Count unpacked objects and report their disk usage.\n\n\
          Options:\n\
            -v, --verbose       Include byte totals and pack information"
-    );
-}
-
-/// Prints usage for `taxis var`.
-pub fn print_var_help() {
-    println!(
-        "Usage: taxis var [-l] <name>\n\n\
-         Report a configuration value.\n\n\
-         Options:\n\
-           -l, --list          List every configured variable and its value"
     );
 }
 
@@ -320,73 +310,14 @@ pub fn handle_count_objects(ctx: &CliContext) {
     }
 }
 
-/// Resolves standard Git logical variables (GIT_AUTHOR_IDENT, GIT_EDITOR, etc.).
-fn resolve_git_var(var_name: &str, entries: &[fg_index::config::ConfigEntry]) -> Option<String> {
-    match var_name {
-        "GIT_AUTHOR_IDENT" | "GIT_COMMITTER_IDENT" => {
-            let name = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "user.name")
-                .and_then(|e| e.value())
-                .map(String::from)
-                .or_else(|| std::env::var("GIT_AUTHOR_NAME").ok())
-                .unwrap_or_else(|| "Tester".to_string());
-            let email = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "user.email")
-                .and_then(|e| e.value())
-                .map(String::from)
-                .or_else(|| std::env::var("GIT_AUTHOR_EMAIL").ok())
-                .unwrap_or_else(|| "test@example.com".to_string());
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some(format!("{name} <{email}> {now} +0000"))
-        }
-        "GIT_EDITOR" => {
-            let editor = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "core.editor")
-                .and_then(|e| e.value().map(String::from))
-                .or_else(|| std::env::var("GIT_EDITOR").ok())
-                .or_else(|| std::env::var("VISUAL").ok())
-                .or_else(|| std::env::var("EDITOR").ok())
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "notepad".into()
-                    } else {
-                        "vi".into()
-                    }
-                });
-            Some(editor)
-        }
-        "GIT_PAGER" => {
-            let pager = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "core.pager")
-                .and_then(|e| e.value().map(String::from))
-                .or_else(|| std::env::var("GIT_PAGER").ok())
-                .or_else(|| std::env::var("PAGER").ok())
-                .unwrap_or_else(|| {
-                    if cfg!(windows) {
-                        "cat".into()
-                    } else {
-                        "less".into()
-                    }
-                });
-            Some(pager)
-        }
-        "GIT_DEFAULT_BRANCH" => {
-            let branch = entries
-                .iter()
-                .find(|e| e.key().to_dotted() == "init.defaultbranch")
-                .and_then(|e| e.value().map(String::from))
-                .unwrap_or_else(|| "main".into());
-            Some(branch)
-        }
-        _ => None,
-    }
+/// Prints usage for `taxis var`.
+pub fn print_var_help() {
+    println!(
+        "Usage: taxis var [-l] <name>\n\n\
+         Report a configuration value.\n\n\
+         Options:\n\
+           -l, --list          List every configured variable and its value"
+    );
 }
 
 /// Dispatches `taxis var`.
@@ -415,42 +346,20 @@ pub fn handle_var(ctx: &CliContext) {
     };
 
     if list_all || name.is_none() {
-        print_all_git_vars(&entries, ctx.json_mode);
+        for entry in &entries {
+            let key = entry.key().to_dotted();
+            emit_var_key_value(&key, entry.value().unwrap_or(""), ctx.json_mode);
+        }
         return;
     }
 
     let wanted = name.unwrap_or_default();
-    if let Some(val) = resolve_git_var(&wanted, &entries) {
-        emit_single_var_value(&wanted, &val, ctx.json_mode);
-        return;
-    }
-
     match entries
         .iter()
         .find(|entry| entry.key().to_dotted() == wanted)
     {
         Some(entry) => emit_single_var_value(&wanted, entry.value().unwrap_or(""), ctx.json_mode),
-        // An unset variable is not an error for `var`: echoing nothing is how a script detects an
-        // absent value, and exiting non-zero would make the check indistinguishable from a failure.
         None => std::process::exit(EXIT_NO_MATCH),
-    }
-}
-
-fn print_all_git_vars(entries: &[fg_index::config::ConfigEntry], json_mode: bool) {
-    for standard in &[
-        "GIT_AUTHOR_IDENT",
-        "GIT_COMMITTER_IDENT",
-        "GIT_EDITOR",
-        "GIT_PAGER",
-        "GIT_DEFAULT_BRANCH",
-    ] {
-        if let Some(val) = resolve_git_var(standard, entries) {
-            emit_var_key_value(standard, &val, json_mode);
-        }
-    }
-    for entry in entries {
-        let key = entry.key().to_dotted();
-        emit_var_key_value(&key, entry.value().unwrap_or(""), json_mode);
     }
 }
 
