@@ -105,6 +105,7 @@ pub mod rev_list;
 pub mod revert;
 pub mod scope_flag;
 pub mod stage;
+pub mod stage_restore;
 pub mod stash;
 pub mod stash_merge;
 pub mod stash_stack;
