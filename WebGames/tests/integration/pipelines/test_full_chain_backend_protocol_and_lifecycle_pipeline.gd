@@ -46,123 +46,123 @@ static func test_chain_01_full_eleven_link_backend_protocol_e2e() -> Dictionary:
 	_setup_env()
 
 	# 1. 注册并自动登录
-	var r_reg := _dispatch("account", "REGISTER_ACCOUNT", {
+	var case_registry := _dispatch("account", "REGISTER_ACCOUNT", {
 		"username": "chain_hero_e2e",
 		"password_plain": "SecretPass999",
 		"device_fingerprint": "FP_CHAIN_01",
 		"auto_login": true
 	})
-	var acc_id := String(r_reg.data.get("account_id", ""))
-	var token := String(r_reg.data.get("session_token", ""))
-	var ok_1: bool = r_reg.success and not acc_id.is_empty() and not token.is_empty()
+	var account_identifier := String(case_registry.data.get("account_id", ""))
+	var token := String(case_registry.data.get("session_token", ""))
+	var passed_n1: bool = case_registry.success and not account_identifier.is_empty() and not token.is_empty()
 
 	# 2. 进入网关并选择单机世界档案
-	var r_gw := _dispatch("world_gateway", "ENTER_GATEWAY", {}, token, acc_id)
-	var r_sel := _dispatch("world_gateway", "SELECT_OR_CREATE_WORLD", {
+	var case_gateway := _dispatch("world_gateway", "ENTER_GATEWAY", {}, token, account_identifier)
+	var case_selection := _dispatch("world_gateway", "SELECT_OR_CREATE_WORLD", {
 		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		"world_id": "WORLD_CHAIN_E2E",
 		"world_name": "Kalar_Chain_World",
 		"slot_id": "SLOT_99",
 		"create_if_missing": true
-	}, token, acc_id)
-	var ok_2: bool = r_gw.success and not (r_gw.data.get("probe_reports", {}) as Dictionary).is_empty() and r_sel.success
+	}, token, account_identifier)
+	var passed_n2: bool = case_gateway.success and not (case_gateway.data.get("probe_reports", {}) as Dictionary).is_empty() and case_selection.success
 
 	# 3. 权威创角（自动派生属性与开局事件流，启动序章）
-	var r_char := _dispatch("character_creation", "CREATE_AUTHORITATIVE_CHARACTER", {
+	var case_character := _dispatch("character_creation", "CREATE_AUTHORITATIVE_CHARACTER", {
 		"world_id": "WORLD_CHAIN_E2E",
 		"slot_id": "SLOT_99",
 		"slot_index": 99,
 		"character_name": "ValenChain",
 		"request_seed": 778899
-	}, token, acc_id)
-	var char_id := String(r_char.data.get("character_id", ""))
-	var ok_3: bool = r_char.success and not char_id.is_empty() and bool(r_char.data.get("prologue_started", false))
+	}, token, account_identifier)
+	var character_identifier := String(case_character.data.get("character_id", ""))
+	var passed_n3: bool = case_character.success and not character_identifier.is_empty() and bool(case_character.data.get("prologue_started", false))
 
 	# 4. 序章推进 + 无头 CG 触发与完结交接至探索态
-	var r_adv := _dispatch("prologue", "ADVANCE_PROLOGUE", {"choice_id": "NEXT"}, token, acc_id, char_id)
-	var r_done := _dispatch("prologue", "COMPLETE_PROLOGUE", {"cutscene_id": "cs_prologue_awakening"}, token, acc_id, char_id)
-	var init_snap: Dictionary = r_done.data.get("initial_hud_snapshot", {})
+	var case_adv := _dispatch("prologue", "ADVANCE_PROLOGUE", {"choice_id": "NEXT"}, token, account_identifier, character_identifier)
+	var case_done := _dispatch("prologue", "COMPLETE_PROLOGUE", {"cutscene_id": "cs_prologue_awakening"}, token, account_identifier, character_identifier)
+	var init_snapshot: Dictionary = case_done.data.get("initial_hud_snapshot", {})
 	var receipt := PrologueCutscenePort.get_last_receipt()
-	var ok_4: bool = r_adv.success and r_done.success and bool(r_done.data.get("completed", false)) \
-		and String(init_snap.get("character_id", "")) == char_id \
+	var passed_n4: bool = case_adv.success and case_done.success and bool(case_done.data.get("completed", false)) \
+		and String(init_snapshot.get("character_id", "")) == character_identifier \
 		and bool(receipt.get("executed", false)) and String(receipt.get("cutscene_id", "")) == "cs_prologue_awakening"
 
 	# 5. 主页 HUD 常驻拉取 + 世界时钟推进同步
-	var r_hud := _dispatch("world_state", "PULL_HUD_SNAPSHOT", {}, token, acc_id, char_id)
-	var r_tick := _dispatch("world_state", "TICK_WORLD_CLOCK", {"clock_hours_delta": 6, "wallet_gold_delta": 120}, token, acc_id, char_id)
-	var pulled_snap: Dictionary = r_hud.data.get("hud_snapshot", {})
-	var ticked_snap: Dictionary = r_tick.data.get("hud_snapshot", {})
-	var ok_5: bool = r_hud.success and bool(r_hud.data.get("world_active", false)) \
-		and String(pulled_snap.get("character_id", "")) == char_id \
-		and int(ticked_snap.get("wallet_gold", 0)) == int(pulled_snap.get("wallet_gold", 0)) + 120
+	var case_hud := _dispatch("world_state", "PULL_HUD_SNAPSHOT", {}, token, account_identifier, character_identifier)
+	var case_tick := _dispatch("world_state", "TICK_WORLD_CLOCK", {"clock_hours_delta": 6, "wallet_gold_delta": 120}, token, account_identifier, character_identifier)
+	var pulled_snapshot: Dictionary = case_hud.data.get("hud_snapshot", {})
+	var ticked_snapshot: Dictionary = case_tick.data.get("hud_snapshot", {})
+	var passed_n5: bool = case_hud.success and bool(case_hud.data.get("world_active", false)) \
+		and String(pulled_snapshot.get("character_id", "")) == character_identifier \
+		and int(ticked_snapshot.get("wallet_gold", 0)) == int(pulled_snapshot.get("wallet_gold", 0)) + 120
 
 	# 6 & 7. ESC 菜单状态 + 安全存档 + 退出世界返回网关
-	var r_esc_state := _dispatch("world_state", "ESC_GET_MENU_STATE", {}, token, acc_id, char_id)
-	var r_esc_save := _dispatch("world_state", "ESC_SAVE_GAME", {"slot_id": "SLOT_99"}, token, acc_id, char_id)
-	var r_exit_world := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_99", "auto_save": true}, token, acc_id, char_id)
-	var ok_6_7: bool = r_esc_state.success and bool(r_esc_state.data.get("can_save", false)) \
-		and r_esc_save.success and r_exit_world.success and not WorldSessionRuntimeService.has_active_world()
+	var case_esc_state := _dispatch("world_state", "ESC_GET_MENU_STATE", {}, token, account_identifier, character_identifier)
+	var case_esc_save := _dispatch("world_state", "ESC_SAVE_GAME", {"slot_id": "SLOT_99"}, token, account_identifier, character_identifier)
+	var case_exit_world := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_99", "auto_save": true}, token, account_identifier, character_identifier)
+	var passed_n6_n7: bool = case_esc_state.success and bool(case_esc_state.data.get("can_save", false)) \
+		and case_esc_save.success and case_exit_world.success and not WorldSessionRuntimeService.has_active_world()
 
 	# 8. 退出世界后合规切换运行网关模式
-	var r_switch := _dispatch("world_gateway", "SWITCH_GATEWAY_MODE", {
+	var case_switch := _dispatch("world_gateway", "SWITCH_GATEWAY_MODE", {
 		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		"world_id": "WORLD_CHAIN_E2E",
 		"slot_id": "SLOT_99"
-	}, token, acc_id)
-	var ok_8: bool = r_switch.success
+	}, token, account_identifier)
+	var passed_n8: bool = case_switch.success
 
 	# 9 & 10. 退出账号并获取账号首页脱敏模型
-	var r_logout := _dispatch("account", "LOGOUT_ACCOUNT", {}, token, acc_id)
-	var r_home := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, "", "")
-	var ok_9_10: bool = r_logout.success and r_home.success and not bool(r_home.data.get("session_active", true)) \
-		and int(r_home.data.get("known_account_count", 0)) >= 1
+	var case_logout := _dispatch("account", "LOGOUT_ACCOUNT", {}, token, account_identifier)
+	var case_home := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, "", "")
+	var passed_n9_10: bool = case_logout.success and case_home.success and not bool(case_home.data.get("session_active", true)) \
+		and int(case_home.data.get("known_account_count", 0)) >= 1
 
 	# 11. 退出游戏与生命周期停机（未在世界中，skip save_before_quit 验证纯停机）
-	var r_quit := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
-	var ok_11: bool = r_quit.success and not GameBootstrap.is_assembled()
+	var case_quit := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
+	var passed_11: bool = case_quit.success and not GameBootstrap.is_assembled()
 
 	_teardown_env()
-	var passed: bool = ok_1 and ok_2 and ok_3 and ok_4 and ok_5 and ok_6_7 and ok_8 and ok_9_10 and ok_11
+	var passed: bool = passed_n1 and passed_n2 and passed_n3 and passed_n4 and passed_n5 and passed_n6_n7 and passed_n8 and passed_n9_10 and passed_11
 	return TestCase.make_result("TC-CHAIN-01: 全 11 环纯协议端到端流转", passed, {
-		"ok_1": ok_1, "ok_2": ok_2, "ok_3": ok_3, "ok_4": ok_4,
-		"ok_5": ok_5, "ok_6_7": ok_6_7, "ok_8": ok_8, "ok_9_10": ok_9_10, "ok_11": ok_11
+		"ok_1": passed_n1, "ok_2": passed_n2, "ok_3": passed_n3, "ok_4": passed_n4,
+		"ok_5": passed_n5, "ok_6_7": passed_n6_n7, "ok_8": passed_n8, "ok_9_10": passed_n9_10, "ok_11": passed_11
 	})
 
 ## TC-CHAIN-02: EventPacket 双载荷兼容 + 专用信道分流隔离 + 零残留注销
 static func test_chain_02_event_packet_dual_payload_and_channel_isolation() -> Dictionary:
 	_setup_env()
 
-	var snap_hits: Array[Dictionary] = []
+	var snapshot_hits: Array[Dictionary] = []
 	var wallet_hits: Array[Dictionary] = []
 	var stat_hits: Array[Dictionary] = []
 	var clock_hits: Array[Dictionary] = []
 	var prologue_hits: Array[int] = [0]
 	var world_hits: Array[int] = [0]
 
-	var on_snap := func(pkt: EventPacket) -> void:
-		snap_hits.append(EventPacket.extract_payload_dict(pkt))
-		if pkt.payload_dto != null and pkt.payload_data == null:
-			snap_hits.append({"dto_only_ok": true})
-	var on_wallet := func(pkt: EventPacket) -> void:
-		var wallet_data: Dictionary = EventPacket.extract_payload_dict(pkt)
+	var on_snapshot := func(event_packet: EventPacket) -> void:
+		snapshot_hits.append(EventPacket.extract_payload_dict(event_packet))
+		if event_packet.payload_dto != null and event_packet.payload_data == null:
+			snapshot_hits.append({"dto_only_ok": true})
+	var on_wallet := func(next_event_packet: EventPacket) -> void:
+		var wallet_data: Dictionary = EventPacket.extract_payload_dict(next_event_packet)
 		wallet_hits.append(wallet_data)
-	var on_prologue := func(_pkt: Variant) -> void:
+	var on_prologue := func(_event_packet: Variant) -> void:
 		prologue_hits[0] += 1
-	var on_world := func(_pkt: Variant) -> void:
+	var on_world := func(_next_event_packet: Variant) -> void:
 		world_hits[0] += 1
-	var on_stat := func(pkt: EventPacket) -> void:
-		stat_hits.append(EventPacket.extract_payload_dict(pkt))
-	var on_clock := func(pkt: EventPacket) -> void:
-		clock_hits.append(EventPacket.extract_payload_dict(pkt))
+	var on_stat := func(alt_event_packet: EventPacket) -> void:
+		stat_hits.append(EventPacket.extract_payload_dict(alt_event_packet))
+	var on_clock := func(extra_event_packet: EventPacket) -> void:
+		clock_hits.append(EventPacket.extract_payload_dict(extra_event_packet))
 
 	var tokens := AuthoritativeHudSyncService.subscribe_hud_channels(
-		on_snap, on_wallet, on_prologue, on_world, on_stat, on_clock
+		on_snapshot, on_wallet, on_prologue, on_world, on_stat, on_clock
 	)
 
-	var snap := AuthoritativeHudSyncService.get_authoritative_snapshot({
+	var snapshot_bundle := AuthoritativeHudSyncService.get_authoritative_snapshot({
 		"account_id": "ACC_SIG", "character_id": "CHAR_SIG", "character_name": "SigHero"
 	})
-	AuthoritativeHudSyncService.publish_hud_snapshot(snap)
+	AuthoritativeHudSyncService.publish_hud_snapshot(snapshot_bundle)
 	AuthoritativeHudSyncService.publish_stat_mutation("CHAR_SIG", "STR", 10.0, 12.0, "TRAIN")
 	AuthoritativeHudSyncService.publish_wallet_mutation("ACC_SIG", "gold", 100, 350, "QUEST")
 	AuthoritativeHudSyncService.publish_clock_tick(WorldCalendarEnvironmentResolver.resolve_environment(1, 2, 3, 8, 1))
@@ -176,15 +176,15 @@ static func test_chain_02_event_packet_dual_payload_and_channel_isolation() -> D
 	# 注销后不再接收后续推送
 	AuthoritativeHudSyncService.publish_wallet_mutation("ACC_SIG", "gold", 350, 500, "AFTER_UNSUB")
 
-	var dto_ok: bool = snap_hits.size() == 2 and bool(snap_hits[1].get("dto_only_ok", false))
-	var wallet_ok: bool = wallet_hits.size() == 1 \
+	var envelope_passed: bool = snapshot_hits.size() == 2 and bool(snapshot_hits[1].get("dto_only_ok", false))
+	var wallet_passed: bool = wallet_hits.size() == 1 \
 		and str(wallet_hits[0].get("currency_type", "")) == "gold" \
 		and int(wallet_hits[0].get("new_amount", 0)) == 350 \
 		and not wallet_hits[0].has("current_gold")
-	var split_ok: bool = stat_hits.size() == 1 and clock_hits.size() == 1 and prologue_hits[0] == 1 and world_hits[0] == 1
+	var split_passed: bool = stat_hits.size() == 1 and clock_hits.size() == 1 and prologue_hits[0] == 1 and world_hits[0] == 1
 
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-02: EventPacket强类型单源DTO与四信道精准分流隔离", dto_ok and wallet_ok and split_ok)
+	return TestCase.make_result("TC-CHAIN-02: EventPacket强类型单源DTO与四信道精准分流隔离", envelope_passed and wallet_passed and split_passed)
 
 ## TC-CHAIN-03: 序章交接 L3 属性与出生点无损透传至探索态 HUD
 static func test_chain_03_prologue_handoff_l3_attrs_and_location_continuity() -> Dictionary:
@@ -204,25 +204,25 @@ static func test_chain_03_prologue_handoff_l3_attrs_and_location_continuity() ->
 	handoff.assigned_start_location_id = "SILVER_CITADEL"
 	handoff.allocated_attributes = {"STR": 18.5, "INT": 24.0}
 
-	var res := gateway.handoff_prologue_to_world_exploration(handoff)
-	var snap: AuthoritativeHudSnapshotDTO = res.get("snapshot", null)
+	var call_outcome := gateway.handoff_prologue_to_world_exploration(handoff)
+	var snapshot_bundle: AuthoritativeHudSnapshotDTO = call_outcome.get("snapshot", null)
 	var pulled := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
 
-	var attrs_ok: bool = snap != null and is_equal_approx(float(snap.attribute_values.get("INT", 0.0)), 24.0)
-	var loc_ok: bool = snap != null and snap.current_location_id == "SILVER_CITADEL" and pulled.current_location_id == "SILVER_CITADEL"
-	var gold_ok: bool = snap != null and snap.wallet_gold == 320 and pulled.wallet_gold == 320
+	var attributes_passed: bool = snapshot_bundle != null and is_equal_approx(float(snapshot_bundle.attribute_values.get("INT", 0.0)), 24.0)
+	var location_passed: bool = snapshot_bundle != null and snapshot_bundle.current_location_id == "SILVER_CITADEL" and pulled.current_location_id == "SILVER_CITADEL"
+	var gold_passed: bool = snapshot_bundle != null and snapshot_bundle.wallet_gold == 320 and pulled.wallet_gold == 320
 
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-03: 序章交接L3属性与出生点无损透传至探索态HUD", attrs_ok and loc_ok and gold_ok)
+	return TestCase.make_result("TC-CHAIN-03: 序章交接L3属性与出生点无损透传至探索态HUD", attributes_passed and location_passed and gold_passed)
 
 ## TC-CHAIN-04: 主页 HUD 常驻后端服务真实溯源与脏标节流推送
 static func test_chain_04_resident_hud_dirty_throttling_and_source_parity() -> Dictionary:
 	_setup_env()
 
 	var captured_snaps: Array[int] = [0]
-	var on_snap := func(_pkt: Variant) -> void:
+	var on_snapshot := func(_event_packet: Variant) -> void:
 		captured_snaps[0] += 1
-	var tok := EventBusCore.get_instance().on_channel(EventChannelDefinition.HUD_STATUS_SNAPSHOT, on_snap)
+	var session_token := EventBusCore.get_instance().on_channel(EventChannelDefinition.HUD_STATUS_SNAPSHOT, on_snapshot)
 
 	WorldSessionRuntimeService.activate_world_session({
 		"account_id": "ACC_HUD_LIVE",
@@ -237,8 +237,8 @@ static func test_chain_04_resident_hud_dirty_throttling_and_source_parity() -> D
 
 	# 在同一节流窗口内连续触发多次突变（间隔 < 50ms 配置窗口）：全量快照应被节流合并
 	var snaps_after_init := captured_snaps[0]
-	for i in range(5):
-		WorldSessionRuntimeService.apply_mutation_and_sync({"wallet_gold_delta": 10}, 1000 + i * 5, false)
+	for slot_index in range(5):
+		WorldSessionRuntimeService.apply_mutation_and_sync({"wallet_gold_delta": 10}, 1000 + slot_index * 5, false)
 	var snaps_during_throttle := captured_snaps[0] - snaps_after_init
 
 	# 超过 50ms 节流窗口后刷新
@@ -247,12 +247,12 @@ static func test_chain_04_resident_hud_dirty_throttling_and_source_parity() -> D
 
 	var pulled := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
 	# 验证无硬编码假值（5 / 1），严格与真实会话一致
-	var parity_ok: bool = pulled.unallocated_potential_points == 2 and pulled.unread_mail_count == 0 and pulled.wallet_gold == 150
-	var throttle_ok: bool = snaps_after_init == 1 and snaps_during_throttle == 0 and snaps_after_window == 1
+	var parity_passed: bool = pulled.unallocated_potential_points == 2 and pulled.unread_mail_count == 0 and pulled.wallet_gold == 150
+	var throttle_passed: bool = snaps_after_init == 1 and snaps_during_throttle == 0 and snaps_after_window == 1
 
-	tok.unbind()
+	session_token.unbind()
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-04: 主页HUD常驻服务真实溯源与脏标节流", parity_ok and throttle_ok)
+	return TestCase.make_result("TC-CHAIN-04: 主页HUD常驻服务真实溯源与脏标节流", parity_passed and throttle_passed)
 
 ## TC-CHAIN-05: ESC 退回网关严禁以 3 字段空壳覆盖既有真实存档
 static func test_chain_05_esc_exit_blocks_three_field_stub_overwrite() -> Dictionary:
@@ -265,7 +265,7 @@ static func test_chain_05_esc_exit_blocks_three_field_stub_overwrite() -> Dictio
 		"inventory": {"items": ["EXCALIBUR"]}
 	}
 	var init_save := SaveDataAccessLayer.save_game(slot_id, real_save_data)
-	var init_ok: bool = bool(init_save.get("success", false))
+	var init_passed: bool = bool(init_save.get("success", false))
 
 	var gateway := WorldGatewayFSM.new("ACC_GUARD_05")
 	gateway.enter_gateway()
@@ -275,129 +275,129 @@ static func test_chain_05_esc_exit_blocks_three_field_stub_overwrite() -> Dictio
 	WorldSessionRuntimeService.deactivate_world_session()
 	SaveDataAccessLayer.reset_for_tests()
 
-	var bad_req := UnifiedProtocolFactory.create_human_request(
+	var bad_request := UnifiedProtocolFactory.create_human_request(
 		"world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": slot_id, "auto_save": true}, "", "ACC_GUARD_05", "CHAR_G5"
 	)
-	var bad_resp := EscMenuBackendService.handle_esc_action(bad_req, gateway)
-	var stub_blocked: bool = (not bad_resp.success) and bad_resp.error_code == "ERR_INCOMPLETE_SAVE_BLOCKED"
+	var bad_response := EscMenuBackendService.handle_esc_action(bad_request, gateway)
+	var stub_blocked: bool = (not bad_response.success) and bad_response.error_code == "ERR_INCOMPLETE_SAVE_BLOCKED"
 
 	# 验证磁盘原完整档案毫发无损（绝不被 {slot_id, account_id, saved_at} 覆写）
 	var reload := SaveDataAccessLayer.load_game(slot_id)
 	var reloaded_data: Dictionary = reload.get("data", {})
-	var intact_ok: bool = bool(reload.get("success", false)) and reloaded_data.has("inventory") and reloaded_data.has("account")
+	var intact_passed: bool = bool(reload.get("success", false)) and reloaded_data.has("inventory") and reloaded_data.has("account")
 
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-05: ESC退回网关严禁3字段空壳覆盖真实存档", init_ok and stub_blocked and intact_ok)
+	return TestCase.make_result("TC-CHAIN-05: ESC退回网关严禁3字段空壳覆盖真实存档", init_passed and stub_blocked and intact_passed)
 
 ## TC-CHAIN-06: 活跃世界严禁热切换网关模式，退出世界后同步模式闸门并刷新探针
 static func test_chain_06_active_world_blocks_hot_swap_and_exit_refreshes_probe() -> Dictionary:
 	_setup_env()
 
-	var r_reg := _dispatch("account", "REGISTER_ACCOUNT", {
+	var case_registry := _dispatch("account", "REGISTER_ACCOUNT", {
 		"username": "chain_switch_user",
 		"password_plain": "SwitchPass123",
 		"device_fingerprint": "FP_SW",
 		"auto_login": true
 	})
-	var acc_id := String(r_reg.data.get("account_id", ""))
-	var token := String(r_reg.data.get("session_token", ""))
-	_dispatch("world_gateway", "ENTER_GATEWAY", {}, token, acc_id)
+	var account_identifier := String(case_registry.data.get("account_id", ""))
+	var token := String(case_registry.data.get("session_token", ""))
+	_dispatch("world_gateway", "ENTER_GATEWAY", {}, token, account_identifier)
 	_dispatch("world_gateway", "SELECT_OR_CREATE_WORLD", {
 		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		"world_id": "WORLD_CHAIN_SW",
 		"slot_id": "SLOT_SW_01"
-	}, token, acc_id)
+	}, token, account_identifier)
 
 	var gateway := WorldSessionRuntimeService.get_gateway() as WorldGatewayFSM
 	gateway.attach_ready_character("CHAR_SW_01")
 	gateway.enter_world()
 
 	# 活跃世界内强行热切换模式 -> 必须拦截
-	var hot_resp := _dispatch("world_gateway", "SWITCH_GATEWAY_MODE", {
+	var hot_response := _dispatch("world_gateway", "SWITCH_GATEWAY_MODE", {
 		"target_mode": WorldGatewayModel.GameMode.MULTIPLAYER
-	}, token, acc_id)
-	var hot_blocked: bool = (not hot_resp.success) and hot_resp.error_code == "ERR_HOT_SWAP_BLOCKED_IN_ACTIVE_WORLD"
+	}, token, account_identifier)
+	var hot_blocked: bool = (not hot_response.success) and hot_response.error_code == "ERR_HOT_SWAP_BLOCKED_IN_ACTIVE_WORLD"
 
 	# 退出世界返回网关 -> RuntimeModeGate 恢复 SINGLE_PLAYER 且探针报告已刷新
 	RuntimeModeGate.set_mode(RuntimeModeGate.Mode.ONLINE)
-	var exit_resp := _dispatch("world_gateway", "EXIT_WORLD_TO_GATEWAY", {"auto_save": false}, token, acc_id)
-	var probe_refreshed: bool = not (exit_resp.data.get("probe_reports", {}) as Dictionary).is_empty()
+	var exit_response := _dispatch("world_gateway", "EXIT_WORLD_TO_GATEWAY", {"auto_save": false}, token, account_identifier)
+	var probe_refreshed: bool = not (exit_response.data.get("probe_reports", {}) as Dictionary).is_empty()
 	var gate_reset: bool = RuntimeModeGate.is_single_player()
 
 	# 退出后合规重选单机网关模式
-	var sw_resp := _dispatch("world_gateway", "SWITCH_GATEWAY_MODE", {
+	var sw_response := _dispatch("world_gateway", "SWITCH_GATEWAY_MODE", {
 		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		"world_id": "WORLD_CHAIN_SW",
 		"slot_id": "SLOT_SW_01"
-	}, token, acc_id)
+	}, token, account_identifier)
 
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-06: 活跃态禁切网关与退世界模式闸门及探针刷新", hot_blocked and exit_resp.success and probe_refreshed and gate_reset and sw_resp.success)
+	return TestCase.make_result("TC-CHAIN-06: 活跃态禁切网关与退世界模式闸门及探针刷新", hot_blocked and exit_response.success and probe_refreshed and gate_reset and sw_response.success)
 
 ## TC-CHAIN-07: 会话令牌内存掩码托管、LOGOUT_ACCOUNT 吊销拦截与首页脱敏模型
 static func test_chain_07_session_token_vault_masking_and_logout_revocation() -> Dictionary:
 	_setup_env()
 
-	var r_reg := _dispatch("account", "REGISTER_ACCOUNT", {
+	var case_registry := _dispatch("account", "REGISTER_ACCOUNT", {
 		"username": "chain_vault_user",
 		"password_plain": "VaultPass123",
 		"device_fingerprint": "FP_VAULT",
 		"auto_login": true
 	})
-	var acc_id := String(r_reg.data.get("account_id", ""))
-	var token := String(r_reg.data.get("session_token", ""))
+	var account_identifier := String(case_registry.data.get("account_id", ""))
+	var token := String(case_registry.data.get("session_token", ""))
 	var meta := AuthService.get_session_masked_metadata(token)
-	var masked_ok: bool = bool(meta.get("has_masked_token", false)) and not bool(meta.get("revoked", true))
+	var masked_passed: bool = bool(meta.get("has_masked_token", false)) and not bool(meta.get("revoked", true))
 
-	var r_logout := _dispatch("account", "LOGOUT_ACCOUNT", {}, token, acc_id)
+	var case_logout := _dispatch("account", "LOGOUT_ACCOUNT", {}, token, account_identifier)
 	var after_meta := AuthService.get_session_masked_metadata(token)
-	var wiped_ok: bool = bool(after_meta.get("revoked", false)) and not bool(after_meta.get("has_masked_token", true))
+	var wiped_passed: bool = bool(after_meta.get("revoked", false)) and not bool(after_meta.get("has_masked_token", true))
 
 	# 注销后复用旧令牌发起网关操作 -> 必须被鉴权门禁拦截 ERR_UNAUTHORIZED
-	var stale_resp := _dispatch("world_gateway", "ENTER_GATEWAY", {}, token, acc_id)
-	var blocked_ok: bool = (not stale_resp.success) and stale_resp.error_code == "ERR_UNAUTHORIZED"
+	var stale_response := _dispatch("world_gateway", "ENTER_GATEWAY", {}, token, account_identifier)
+	var blocked_passed: bool = (not stale_response.success) and stale_response.error_code == "ERR_UNAUTHORIZED"
 
 	# 账号首页查询不泄密
-	var home_resp := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, "", "")
-	var known: Array = home_resp.data.get("known_accounts", [])
+	var home_response := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, "", "")
+	var known: Array = home_response.data.get("known_accounts", [])
 	var leak_free: bool = not known.is_empty() and not (known[0] as Dictionary).has("password_hash_sha256") and not (known[0] as Dictionary).has("token_masked")
 
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-07: 令牌内存脱敏与注销拦截防复发", masked_ok and r_logout.success and wiped_ok and blocked_ok and leak_free)
+	return TestCase.make_result("TC-CHAIN-07: 令牌内存脱敏与注销拦截防复发", masked_passed and case_logout.success and wiped_passed and blocked_passed and leak_free)
 
 ## TC-CHAIN-08: 生命周期诚实停机失败（require_save_success=true）vs force_quit 降级
 static func test_chain_08_honest_shutdown_failure_vs_force_quit_degradation() -> Dictionary:
 	_setup_env()
 
 	# 1. 要求存档必成且非强退，在无提供者的无效空档下请求停机 -> 必须失败并进入 STOP_FAILED
-	var strict_req := GameShutdownDTO.Request.new()
-	strict_req.target_save_slot = "SLOT_EMPTY_STRICT"
-	strict_req.save_before_quit = true
-	strict_req.require_save_success = true
-	strict_req.force_quit = false
-	var strict_resp := GameLifecycleService.execute_graceful_shutdown(strict_req)
-	var strict_failed_honestly: bool = (not strict_resp.success) \
-		and (not strict_resp.is_save_completed) \
-		and strict_resp.failed_stage == "flush_saves" \
-		and strict_resp.current_phase == GameLifecycleModel.LifecyclePhase.STOP_FAILED \
+	var strict_request := GameShutdownDTO.Request.new()
+	strict_request.target_save_slot = "SLOT_EMPTY_STRICT"
+	strict_request.save_before_quit = true
+	strict_request.require_save_success = true
+	strict_request.force_quit = false
+	var strict_response := GameLifecycleService.execute_graceful_shutdown(strict_request)
+	var strict_failed_honestly: bool = (not strict_response.success) \
+		and (not strict_response.is_save_completed) \
+		and strict_response.failed_stage == "flush_saves" \
+		and strict_response.current_phase == GameLifecycleModel.LifecyclePhase.STOP_FAILED \
 		and GameBootstrap.is_assembled()
 
 	# 2. 复位生命周期后改用 force_quit = true -> 记入 degraded_resources 并允许完成清理
 	GameLifecycleManager.reset_for_test()
-	var force_req := GameShutdownDTO.Request.new()
-	force_req.target_save_slot = "SLOT_EMPTY_FORCE"
-	force_req.save_before_quit = true
-	force_req.require_save_success = true
-	force_req.force_quit = true
-	var force_resp := GameLifecycleService.execute_graceful_shutdown(force_req)
-	var force_degraded_ok: bool = force_resp.success \
-		and (not force_resp.is_save_completed) \
-		and force_resp.degraded_resources.has("flush_saves") \
-		and force_resp.current_phase == GameLifecycleModel.LifecyclePhase.STOPPED \
+	var force_request := GameShutdownDTO.Request.new()
+	force_request.target_save_slot = "SLOT_EMPTY_FORCE"
+	force_request.save_before_quit = true
+	force_request.require_save_success = true
+	force_request.force_quit = true
+	var force_response := GameLifecycleService.execute_graceful_shutdown(force_request)
+	var force_degraded_passed: bool = force_response.success \
+		and (not force_response.is_save_completed) \
+		and force_response.degraded_resources.has("flush_saves") \
+		and force_response.current_phase == GameLifecycleModel.LifecyclePhase.STOPPED \
 		and (not GameBootstrap.is_assembled())
 
 	_teardown_env()
-	return TestCase.make_result("TC-CHAIN-08: 生命周期诚实停机失败与强退降级契约", strict_failed_honestly and force_degraded_ok)
+	return TestCase.make_result("TC-CHAIN-08: 生命周期诚实停机失败与强退降级契约", strict_failed_honestly and force_degraded_passed)
 
 ## TC-CHAIN-09: 双轮启动-会话-解体全系统对称零污染校验
 static func test_chain_09_double_cycle_bootstrap_teardown_symmetry() -> Dictionary:
@@ -409,8 +409,8 @@ static func test_chain_09_double_cycle_bootstrap_teardown_symmetry() -> Dictiona
 		"character_id": "CHAR_C1", "character_name": "CycleOne", "wallet_gold": 999
 	}, false)
 	HumanControlLeaseManager.renew_human_lease("ACC_CYCLE_1", 7)
-	var td_res := GameBootstrap.teardown()
-	var teared_list: Array = td_res.get("teared_down_subsystems", [])
+	var td_outcome := GameBootstrap.teardown()
+	var teared_list: Array = td_outcome.get("teared_down_subsystems", [])
 
 	# 第二轮重装前校验全系统纯净初态
 	var clean_after_td: bool = not GameBootstrap.is_assembled() \
@@ -435,18 +435,18 @@ static func test_chain_10_protocol_pool_and_deterministic_high_freq_conservation
 	_setup_env()
 
 	var rng := DeterministicRNG.new(20261110)
-	for i in range(1000):
-		var req := UnifiedProtocolFactory.borrow_request_envelope()
-		req.request_id = "REQ_POOL_%d" % i
-		req.domain = "world_state"
-		req.action_type = "PULL_HUD_SNAPSHOT"
-		req.lease_nonce = rng.randi_range(1, 10000)
-		var resp := UnifiedProtocolFactory.borrow_response_envelope()
-		resp.request_id = req.request_id
-		resp.success = true
-		resp.data["seq"] = i
-		UnifiedProtocolFactory.recycle_response_envelope(resp)
-		UnifiedProtocolFactory.recycle_request_envelope(req)
+	for slot_index in range(1000):
+		var request_envelope := UnifiedProtocolFactory.borrow_request_envelope()
+		request_envelope.request_id = "REQ_POOL_%d" % slot_index
+		request_envelope.domain = "world_state"
+		request_envelope.action_type = "PULL_HUD_SNAPSHOT"
+		request_envelope.lease_nonce = rng.randi_range(1, 10000)
+		var response_envelope := UnifiedProtocolFactory.borrow_response_envelope()
+		response_envelope.request_id = request_envelope.request_id
+		response_envelope.success = true
+		response_envelope.data["seq"] = slot_index
+		UnifiedProtocolFactory.recycle_response_envelope(response_envelope)
+		UnifiedProtocolFactory.recycle_request_envelope(request_envelope)
 
 	var stats := UnifiedProtocolFactory.get_pool_stats()
 	var conserved: bool = int(stats.get("req_borrowed", -1)) == 0 \
@@ -460,14 +460,14 @@ static func test_chain_10_protocol_pool_and_deterministic_high_freq_conservation
 ## TC-CHAIN-11: 同步桥接信封池平衡与单次哈希鉴权等价校验
 static func test_chain_11_bridge_pool_and_auth_parity() -> Dictionary:
 	_setup_env()
-	var reg := _dispatch("account", "REGISTER_ACCOUNT", {
+	var registry_instance := _dispatch("account", "REGISTER_ACCOUNT", {
 		"username": "chain_hero_auth_11",
 		"password_plain": "SecretPass999",
 		"device_fingerprint": "FP_CHAIN_11",
 		"auto_login": true
 	})
-	var account_id := String(reg.data.get("account_id", ""))
-	var session_token := String(reg.data.get("session_token", ""))
+	var account_id := String(registry_instance.data.get("account_id", ""))
+	var session_token := String(registry_instance.data.get("session_token", ""))
 	var flat_reply := RealProtocolBridge.dispatch_flat("world_state", "PULL_HUD_SNAPSHOT", {})
 	var pool_stats := UnifiedProtocolFactory.get_pool_stats()
 	var single_valid := AuthService.validate_session_request(session_token, account_id, true)
@@ -484,73 +484,73 @@ static func test_chain_11_bridge_pool_and_auth_parity() -> Dictionary:
 static func test_chain_12_backend_esc_pause_guard_logout_isolation_and_shutdown_cleanup() -> Dictionary:
 	_setup_env()
 
-	var r_reg := _dispatch("account", "REGISTER_ACCOUNT", {
+	var case_registry := _dispatch("account", "REGISTER_ACCOUNT", {
 		"username": "chain_hardening_12",
 		"password_plain": "HardPass123",
 		"device_fingerprint": "FP_CHAIN_12",
 		"auto_login": true
 	})
-	var acc_id := String(r_reg.data.get("account_id", ""))
-	var token := String(r_reg.data.get("session_token", ""))
-	_dispatch("world_gateway", "ENTER_GATEWAY", {}, token, acc_id)
+	var account_identifier := String(case_registry.data.get("account_id", ""))
+	var token := String(case_registry.data.get("session_token", ""))
+	_dispatch("world_gateway", "ENTER_GATEWAY", {}, token, account_identifier)
 	_dispatch("world_gateway", "SELECT_OR_CREATE_WORLD", {
 		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
 		"world_id": "WORLD_CHAIN_12",
 		"slot_id": "SLOT_12",
 		"create_if_missing": true
-	}, token, acc_id)
-	var r_char := _dispatch("character_creation", "CREATE_AUTHORITATIVE_CHARACTER", {
+	}, token, account_identifier)
+	var case_character := _dispatch("character_creation", "CREATE_AUTHORITATIVE_CHARACTER", {
 		"world_id": "WORLD_CHAIN_12",
 		"slot_id": "SLOT_12",
 		"slot_index": 12,
 		"character_name": "HardenedHero",
 		"request_seed": 202612
-	}, token, acc_id)
-	var char_id := String(r_char.data.get("character_id", ""))
-	_dispatch("prologue", "COMPLETE_PROLOGUE", {}, token, acc_id, char_id)
+	}, token, account_identifier)
+	var character_identifier := String(case_character.data.get("character_id", ""))
+	_dispatch("prologue", "COMPLETE_PROLOGUE", {}, token, account_identifier, character_identifier)
 
 	# 1. ESC_GET_MENU_STATE 包含暂停/恢复契约动作、can_exit 与 hud_summary
-	var menu_resp := _dispatch("world_state", "ESC_GET_MENU_STATE", {}, token, acc_id, char_id)
-	var allowed: Array = menu_resp.data.get("allowed_actions", [])
-	var hud_summary: Dictionary = menu_resp.data.get("hud_summary", {})
-	var ok_menu: bool = menu_resp.success and allowed.has("ESC_PAUSE_GAME") and allowed.has("ESC_RESUME_GAME") \
-		and bool(menu_resp.data.get("can_exit", false)) \
-		and String(hud_summary.get("character_id", "")) == char_id
+	var menu_response := _dispatch("world_state", "ESC_GET_MENU_STATE", {}, token, account_identifier, character_identifier)
+	var allowed: Array = menu_response.data.get("allowed_actions", [])
+	var hud_summary: Dictionary = menu_response.data.get("hud_summary", {})
+	var passed_menu: bool = menu_response.success and allowed.has("ESC_PAUSE_GAME") and allowed.has("ESC_RESUME_GAME") \
+		and bool(menu_response.data.get("can_exit", false)) \
+		and String(hud_summary.get("character_id", "")) == character_identifier
 
 	# 2. ESC_PAUSE_GAME -> 战时(in_combat=true)拦截 ESC_EXIT_TO_GATEWAY -> 解锁战斗后退网关同步恢复 RUNNING
-	var pause_resp := _dispatch("world_state", "ESC_PAUSE_GAME", {}, token, acc_id, char_id)
-	var ok_paused: bool = pause_resp.success and int(GameLifecycleManager.get_instance().get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED
+	var pause_response := _dispatch("world_state", "ESC_PAUSE_GAME", {}, token, account_identifier, character_identifier)
+	var passed_paused: bool = pause_response.success and int(GameLifecycleManager.get_instance().get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED
 	WorldSessionRuntimeService.set_guard_flags(true, false, false)
-	var combat_exit_resp := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_12", "auto_save": true}, token, acc_id, char_id)
-	var ok_combat_blocked: bool = (not combat_exit_resp.success) and combat_exit_resp.error_code == SaveReadinessGuard.ERR_CANNOT_SAVE_IN_COMBAT \
+	var combat_exit_response := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_12", "auto_save": true}, token, account_identifier, character_identifier)
+	var passed_combat_blocked: bool = (not combat_exit_response.success) and combat_exit_response.error_code == SaveReadinessGuard.ERR_CANNOT_SAVE_IN_COMBAT \
 		and WorldSessionRuntimeService.has_active_world()
 
 	WorldSessionRuntimeService.set_guard_flags(false, false, false)
-	var exit_resp := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_12", "auto_save": true}, token, acc_id, char_id)
-	var ok_exit_resumed: bool = exit_resp.success and not WorldSessionRuntimeService.has_active_world() \
+	var exit_response := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {"slot_id": "SLOT_12", "auto_save": true}, token, account_identifier, character_identifier)
+	var passed_exit_resumed: bool = exit_response.success and not WorldSessionRuntimeService.has_active_world() \
 		and int(GameLifecycleManager.get_instance().get_current_phase()) == GameLifecycleModel.LifecyclePhase.RUNNING
 
 	# 3. 越权失败 LOGOUT_ACCOUNT 不得破坏有效会话与网关
-	var bad_logout_req := UnifiedProtocolFactory.create_human_request("account", "LOGOUT_ACCOUNT", {}, token, "ACC_WRONG_OWNER")
-	var bad_logout_resp := AccountProtocolHandler.dispatch(bad_logout_req, WorldSessionRuntimeService.get_gateway())
-	var ok_logout_isolated: bool = (not bad_logout_resp.success) and WorldSessionRuntimeService.has_authenticated_session() \
-		and WorldSessionRuntimeService.get_gateway() != null and bool(AuthService.validate_token(token, acc_id).get("success", false))
+	var bad_logout_request := UnifiedProtocolFactory.create_human_request("account", "LOGOUT_ACCOUNT", {}, token, "ACC_WRONG_OWNER")
+	var bad_logout_response := AccountProtocolHandler.dispatch(bad_logout_request, WorldSessionRuntimeService.get_gateway())
+	var passed_logout_isolated: bool = (not bad_logout_response.success) and WorldSessionRuntimeService.has_authenticated_session() \
+		and WorldSessionRuntimeService.get_gateway() != null and bool(AuthService.validate_token(token, account_identifier).get("success", false))
 
 	# 4. 匿名 REQUEST_GRACEFUL_SHUTDOWN（未传 token 且即使 GameBootstrap 未装配）也必须吊销活跃凭据与会话上下文
-	var shut_resp := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
-	var ok_shutdown_wipe: bool = shut_resp.success \
+	var shut_response := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
+	var passed_shutdown_wipe: bool = shut_response.success \
 		and (not WorldSessionRuntimeService.has_authenticated_session()) \
 		and WorldSessionRuntimeService.get_gateway() == null \
 		and (not HumanControlLeaseManager.is_lease_active()) \
 		and (not bool(AuthService.validate_token(token).get("success", true)))
 
 	_teardown_env()
-	var passed: bool = ok_menu and ok_paused and ok_combat_blocked and ok_exit_resumed and ok_logout_isolated and ok_shutdown_wipe
+	var passed: bool = passed_menu and passed_paused and passed_combat_blocked and passed_exit_resumed and passed_logout_isolated and passed_shutdown_wipe
 	return TestCase.make_result("TC-CHAIN-12: 后端ESC完备性、战时禁退与暂停复位、登出隔离及停机清场", passed, {
-		"ok_menu": ok_menu,
-		"ok_paused": ok_paused,
-		"ok_combat_blocked": ok_combat_blocked,
-		"ok_exit_resumed": ok_exit_resumed,
-		"ok_logout_isolated": ok_logout_isolated,
-		"ok_shutdown_wipe": ok_shutdown_wipe
+		"ok_menu": passed_menu,
+		"ok_paused": passed_paused,
+		"ok_combat_blocked": passed_combat_blocked,
+		"ok_exit_resumed": passed_exit_resumed,
+		"ok_logout_isolated": passed_logout_isolated,
+		"ok_shutdown_wipe": passed_shutdown_wipe
 	})

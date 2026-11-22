@@ -4,7 +4,8 @@
 # 架构定位: Test Suite Registry & Execution Coordinator
 # 依赖与触发: 触发方: test_runner, test_fe_runner | 上游: tests/**/*.gd | 下游: 测试执行报告
 # 职责说明: 统一注册后端业务领域、横切护栏与前端系统全量测试套件
-# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 卡拉尔世界引擎 (Kalar World Engine) - 全域测试注册表 (Test Registry)
+# 退出语义与设计依据: 退出码: 返回 all_passed 与断言列表字典 | 设计依据: 卡拉尔世界引擎 (Kalar World Engine) - 全域测试注册表 (Test
+# Registry)
 # ==============================================================================
 
 ## TestRegistry：统一注册后端业务领域、横切护栏与前端系统全量测试套件
@@ -223,8 +224,12 @@ const TestFrontendBoundaryDomain = preload("res://tests/unit/frontend/test_front
 const SuiteFrontendRobustness = preload("res://tests/unit/frontend/test_frontend_robustness.gd")
 const SuiteFrontendErrorDomain = preload("res://tests/unit/frontend/test_frontend_error_domain.gd")
 const SuiteFEModWorkbenchStudio = preload("res://tests/unit/frontend/test_fe_mod_workbench_studio.gd")
+const SuiteKComponentsAndInfra = preload("res://tests/unit/frontend/test_k_components_and_infra.gd")
+const SuiteFullFrontendLifecycleClosure = preload("res://tests/integration/pipelines/test_full_frontend_lifecycle_closure.gd")
+const SuiteFullChainExtendedClosurePipeline = preload("res://tests/integration/pipelines/test_full_chain_extended_closure_pipeline.gd")
+const SuiteFrontendPresentationPurity = preload("res://tests/guards/test_frontend_presentation_purity.gd")
 
-## 后端 54 大业务测试套件（46 领域 + 品质 + 魔法 + 名称注册表 + 物品描述 + 事件概率 + 事件描述 + 统一文案 + 配置驱动收口）+ 横切护栏测试套件（架构/配置/前端边界护栏）
+## 后端与全端横切集成测试套件 + 护栏测试套件（随领域与流水线扩展同步递增）
 static func get_all_test_classes() -> Array:
 	return [
 		# Vol 01 ~ 13
@@ -262,7 +267,8 @@ static func get_all_test_classes() -> Array:
 		TestCombatTertiaryTimelinePipeline, TestItemAttributeAffixSystemPipeline,
 		TestCharacterCreationAndOpeningPipeline, TestPrologueCoreAndPlaceholderPipeline,
 		TestNarrativeDagOrchestrationPipeline, TestGameLoopFSMPipeline,
-		# 横切：配置层护栏 + 架构护栏 + 契约流水线 + 生命周期安全停机 + 性能扩展性加固 + 战斗双随机预排期 + 日志错误基础收敛 + 全域结构化日志升级 + 存档统一数据基础设施 + 新一代EventBus
+		# 横切：配置层护栏 + 架构护栏 + 契约流水线 + 生命周期安全停机 + 性能扩展性加固 + 战斗双随机预排期 + 日志错误基础收敛 + 全域结构化日志升级 + 存档统一数据基础设施
+		# + 新一代EventBus
 		TestConfigurationGuard, TestArchitectureGuardDomain, TestContractRegistryPipeline, TestGameLifecyclePipeline,
 		TestFrontendBoundaryGuard,
 		TestPerformanceAndScalabilityPipeline, TestCombatDualRandomAndTimelinePipeline, TestLogErrorBasePipeline,
@@ -299,6 +305,7 @@ static func get_all_test_classes() -> Array:
 		TestAssetPathResolver,
 		TestFullLifecycleChainAndEscFlowPipeline,
 		TestFullChainBackendProtocolAndLifecyclePipeline,
+		SuiteFullChainExtendedClosurePipeline,
 		TestAccountRegistrationAndRealReloadPipeline,
 		TestClientProtocolSpaceAndBoundaryPipeline,
 		TestTier3ContentOverridePipeline,
@@ -313,10 +320,12 @@ static func get_all_test_classes() -> Array:
 		TestKmodAudioMediaAndTier3Pipeline,
 		SuiteCompanionIpcAndHotReloadPipeline,
 		SuiteBackendContractsCatalog,
-		SuiteBackendI18nErrorPlaceholderClosure
+		SuiteBackendI18nErrorPlaceholderClosure,
+		SuiteFullFrontendLifecycleClosure,
+		SuiteFrontendPresentationPurity
 	]
 
-## 前端测试套件（17 大系统 + 6 前端基建与边界套件 = 23；全域 124 后端与横切 + 23 前端 = 147 套件）
+## 前端测试套件（17 大系统 + 7 前端基建、组件库与边界套件 = 24）
 static func get_frontend_test_classes() -> Array:
 	return [
 		TestFE01AccountEntry, TestFE02MainHUD, TestFE03CharacterProgression,
@@ -328,10 +337,11 @@ static func get_frontend_test_classes() -> Array:
 		TestFrontendArchitectureAndBootstrapDomain, TestFrontendUIStateAndMock,
 		TestFrontendInfrastructureDomain, TestFrontendBoundaryDomain,
 		TestFrontendRobustness, TestFrontendErrorDomain,
-		SuiteFEModWorkbenchStudio
+		SuiteFEModWorkbenchStudio,
+		SuiteKComponentsAndInfra
 	]
 
-## 全域测试套件（后端业务域 + 横切基础设施 + 前端 23 = 全域共 147 套件）
+## 全域测试套件（后端业务与横切套件 + 前端套件合集）
 static func get_all_engine_test_classes() -> Array:
 	var list := get_all_test_classes()
 	list.append_array(get_frontend_test_classes())
@@ -345,13 +355,13 @@ static func validate_registry_integrity() -> Dictionary:
 	var seen_classes: Dictionary = {}
 	var duplicates: Array = []
 	var null_entries: int = 0
-	for tc in total_classes:
-		if tc == null:
+	for suite_class in total_classes:
+		if suite_class == null:
 			null_entries += 1
 			continue
-		var script_id: int = tc.get_instance_id()
+		var script_id: int = suite_class.get_instance_id()
 		if seen_classes.has(script_id):
-			duplicates.append(tc)
+			duplicates.append(suite_class)
 		else:
 			seen_classes[script_id] = true
 	var is_valid: bool = (null_entries == 0) and (duplicates.is_empty())
@@ -369,7 +379,7 @@ static func is_test_class_registered(target_class) -> bool:
 	if target_class == null:
 		return false
 	var target_id: int = target_class.get_instance_id()
-	for tc in get_all_engine_test_classes():
-		if tc != null and tc.get_instance_id() == target_id:
+	for suite_class in get_all_engine_test_classes():
+		if suite_class != null and suite_class.get_instance_id() == target_id:
 			return true
 	return false
