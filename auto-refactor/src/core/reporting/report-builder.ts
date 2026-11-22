@@ -433,7 +433,11 @@ export function buildScanReport(params: BuildScanReportContext): ScanReport {
         cfg,
         params.issues,
     );
-    const staticVector = synthesizeStaticQualityVector(projectQualityScore.indices);
+    const staticVector = synthesizeStaticQualityVector(
+        projectQualityScore.indices,
+        {},
+        { notEvaluated: projectQualityScore.notEvaluated },
+    );
     const dynamicTelemetry = cfg.telemetryData;
     const dynamicVector =
         dynamicTelemetry && dynamicTelemetry.isObserved !== false

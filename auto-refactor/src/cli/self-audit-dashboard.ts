@@ -158,7 +158,7 @@ function printHeaderMetrics(report: SelfAuditBaselineReport, stdout: (line: stri
         const sqaleSummary = report.metrics.sqale;
         const remediationHours = sqaleSummary.remediationMinutes / MINUTES_PER_HOUR;
         stdout(
-            `SQALE TDR      : ${sqaleSummary.tdr.toFixed(1)}% [Grade: ${sqaleSummary.grade}] ` +
+            `SQALE TDR      : ${(sqaleSummary.tdr * PERCENT_MULTIPLIER).toFixed(1)}% [Grade: ${sqaleSummary.grade}] ` +
                 `(Remediation: ${remediationHours.toFixed(1)}h / ${sqaleSummary.remediationMinutes}min)`,
         );
     }

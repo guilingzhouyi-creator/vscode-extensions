@@ -83,7 +83,11 @@ async function refreshQualityProjections(
 ): Promise<void> {
     const { report, config, reportScanner, scope, logger } = params;
     const fileMetrics = report.fileMetrics ?? [];
-    const staticVector = synthesizeStaticQualityVector(projectQualityScore.indices);
+    const staticVector = synthesizeStaticQualityVector(
+        projectQualityScore.indices,
+        {},
+        { notEvaluated: projectQualityScore.notEvaluated },
+    );
     const dynamicTelemetry = config.telemetryData;
     const dynamicVector =
         dynamicTelemetry && dynamicTelemetry.isObserved !== false

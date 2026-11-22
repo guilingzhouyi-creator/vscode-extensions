@@ -250,7 +250,7 @@ function formatQualityScorecard(qualityScore: NonNullable<ScanReport['qualitySco
             const technicalDebt = qualityScore.technicalDebt;
             const hours = (technicalDebt.totalRemediationMinutes / 60).toFixed(1);
             section.push(
-                `- **SQALE 技术债务比率**: \`${technicalDebt.technicalDebtRatio.toFixed(1)}%\` (等级: \`${technicalDebt.sqaleGrade}\`, 预估修复工时: \`${hours}h\` / \`${technicalDebt.totalRemediationMinutes}min\`)`,
+                `- **SQALE 技术债务比率**: \`${(technicalDebt.technicalDebtRatio * 100).toFixed(1)}%\` (等级: \`${technicalDebt.sqaleGrade}\`, 预估修复工时: \`${hours}h\` / \`${technicalDebt.totalRemediationMinutes}min\`)`,
             );
         }
         if (qualityScore.densityTensorSummary) {

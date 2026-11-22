@@ -404,7 +404,7 @@ function evaluateFileQuality(opt: ScoreFileQualityOptions): FileQualityScore {
     // 2. Risk penalty and ceilings
     const riskResult = computeRiskWeightedPenalties(allIssues);
     const loc = Math.max(1, content ? content.split('\n').length : 1);
-    const scaleFactor = Math.max(1, loc / LOC_SCALE_DIVISOR);
+    const scaleFactor = loc / LOC_SCALE_DIVISOR;
     const securityCeiling = computeSecurityCeiling(null, scaleFactor);
 
     // 3. Base dimension indices
