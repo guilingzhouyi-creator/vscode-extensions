@@ -78,7 +78,7 @@ flowchart TD
 > [!IMPORTANT]
 > **真实性披露 (Provenance Disclosure)**：  
 > 在 [`src/core/intelligence/data-flow.ts`](../../src/core/intelligence/data-flow.ts) 中，必须客观区分已接入（Wired）与未接入（Unwired）组件：
-> 1. **Unwired 现状**：`DataFlowGraph` 类（及其 `traceLifecycle`、`findPipelines`、`stats` 方法）目前处于 **Unwired** 状态，仅有验证脚本 `scripts/validate-data-flow.js` 手工构造它，主遍历管线尚未将 AST 节点转换为完整的跨文件全量数据流拓扑；
+> 1. **Unwired 现状**：`DataFlowGraph` 类（及其 `traceLifecycle`、`findPipelines`、`stats` 方法）目前处于 **Unwired** 状态，仅有 `npm run validate-data-flow` 验证测试手工构造它，主遍历管线尚未将 AST 节点转换为完整的跨文件全量数据流拓扑；
 > 2. **Wired 真实算子**：`detectUnboundedGrowth`、`computeCoupling`、`computeEffectiveLoc`、`computeComplexityProxy`、`countDuplicateLines` 以及 `computeIncrementalMetrics` 是真实 **Wired** 的算子，被性能分析器与门禁严格调用。
 
 ### 3.1 生命周期模型与枚举定义

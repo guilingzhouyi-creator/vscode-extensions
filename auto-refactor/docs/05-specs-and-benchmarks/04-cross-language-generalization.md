@@ -1,7 +1,7 @@
 # 04. 跨语言泛化审查与项目中立性规范
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：`src/core/ast/adapters.ts`、`src/core/semantic/adapters/`、`src/core/profiler/project-profiler.ts`、`src/core/intelligence/file-role-inference.ts`、`scripts/validate-project-neutrality.js`
+> **对应代码真源**：`src/core/ast/adapters.ts`、`src/core/semantic/adapters/`、`src/core/profiler/project-profiler.ts`、`src/core/intelligence/file-role-inference.ts`、`tests/unit/quality/project-neutrality.test.ts`
 
 ---
 
@@ -10,7 +10,7 @@
 作为服务于多语言与跨技术栈（Node CLI、VS Code 插件、Godot 4 游戏引擎、Python AI 服务、Rust 系统级组件、Go 微服务）的通用静态审查重构引擎，`auto-refactor` 核心代码严格恪守**项目中立性公理**：
 
 1. **零业务仓库硬编码**：`src/` 下任何核心模块与通用分析器严禁硬编码特定消费方项目的私有绝对路径、业务实体命名或私有代号；
-2. **自动化中立性守卫 (`npm run validate-project-neutrality`)**：`scripts/validate-project-neutrality.js` 在预提交与 CI 门禁中静态扫描 `src/**`，一旦发现未经配置抽象注入的特定项目专有字符串，立即阻断构建；
+2. **自动化中立性守卫 (`npm run validate-project-neutrality`)**：`tests/unit/quality/project-neutrality.test.ts` 在预提交与 CI 门禁中静态扫描 `src/**`，一旦发现未经配置抽象注入的特定项目专有字符串，立即阻断构建；
 3. **工程原型自动探测 (`detectProjectArchetype`)**：针对游戏引擎（`gdscript-game`）或编辑器扩展（`vscode-extension`）等专用规则，统一通过工程原型探测器（`project-profiler.ts`）自动匹配特征标志（如 `project.godot`、声明 `engines.vscode` 的 `package.json`），按需动态装配专精分析器。
 
 ---

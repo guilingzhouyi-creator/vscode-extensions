@@ -41,7 +41,7 @@
 #### 1.3.2 权威三字母映射机制（CANONICAL_3LETTER_GLOSSARY）
 当前规则库处于现代化规范演进阶段，存量规则中尚存部分因历史演进保留的非 3 字母主题码（例如 `ARGS`、`FLAT`、`DISP`、`RECURSION`、`DATETIME`、`ONREADY` 等）。为保障分类学平滑收敛，引擎建立了以下刚性机制：
 1. **单一真源映射词典**：`src/core/rules/topic-catalog.ts` 声明并冻结包含 104+ 项（注册 107 项）的 `CANONICAL_3LETTER_GLOSSARY`，为全部存量非标主题码预先分配确切的 3 字母权威映射（如 `FLAT -> FLT`、`DISP -> DSP`、`RECURSION -> REC`、`DATETIME -> DTT`、`ONREADY -> RDY`、`CONNECT -> CNT`、`WRAP -> WRP`、`CAST -> CST`、`ELSE -> ELS`、`FIND -> FND`、`LOCK -> LCK` 等）；
-2. **门禁覆盖率断言**：门禁脚本 `scripts/validate-rules-registry.js` 新增 `validateTopicGlossaryCoverage()` 校验环节，通过纯函数 `auditNonStandardTopicCoverage(RULE_REGISTRY)` 强制断言：所有已注册的 canonical 规则中长度 != 3 的主题码，必须在 `CANONICAL_3LETTER_GLOSSARY` 中保持完备映射（`missingGlossaryEntries === []`），杜绝任何未经收敛规划的非标主题逃逸入库；
+2. **门禁覆盖率断言**：门禁套件 [`tests/unit/quality/validate-rules-registry.test.ts`](../../tests/unit/quality/validate-rules-registry.test.ts) 新增 `validateTopicGlossaryCoverage()` 校验环节，通过纯函数 `auditNonStandardTopicCoverage(RULE_REGISTRY)` 强制断言：所有已注册的 canonical 规则中长度 != 3 的主题码，必须在 `CANONICAL_3LETTER_GLOSSARY` 中保持完备映射（`missingGlossaryEntries === []`），杜绝任何未经收敛规划的非标主题逃逸入库；
 3. **单源投影工具**：提供 `toCanonicalRuleId()` 与 `normalizeTopicCode()` 纯函数，确保多源输入与历史 ID 能够单向确定性投影为规范三字母形态。
 
 #### 1.3.3 三阶双轨别名等价网络（areAliasForms）
@@ -54,7 +54,7 @@
 
 #### 1.3.4 编号序列连续性公理（Sequence Continuity Invariant）
 1. **默认单调自增起点**：除受控豁免外，所有规则族的主题序列必须严格以 `001` 作为首条规则，且同一 `FAMILY-TOPIC` 内部必须连续递增，严禁存在序列空洞（如出现 `001`、`003` 跳跃）；
-2. **历史特例单源锁定（Historical Sequence Anomalies）**：全库目前锁定唯 5 处由于跨域配对或主题码演进由 `002` 起跳的历史特例，已全量记录于 `HISTORICAL_SEQUENCE_ANOMALIES` 中，并由门禁脚本 `validate-rules-registry.js` 常态化严格校验：
+2. **历史特例单源锁定（Historical Sequence Anomalies）**：全库目前锁定唯 5 处由于跨域配对或主题码演进由 `002` 起跳的历史特例，已全量记录于 `HISTORICAL_SEQUENCE_ANOMALIES` 中，并由门禁套件 `npm run validate-rules-registry` 常态化严格校验：
    - `ARCH-DEC-002`：解耦规则跨域配对（与命名解耦 `NAM-DEC-001` 配对，区分 AST 解析器解耦与符号命名解耦）；
    - `ARCH-DSP-002`：分发器演进配对（与 4 字母前身主题码 `ARCH-DISP-001` 单行透传跳板规则配对，专指分发器控制流复杂度）；
    - `GOV-RTC-002`：基线路径重命名追踪诊断规则，与引擎单调棘轮门禁协同保障；

@@ -38,7 +38,7 @@
 | pretty → 紧凑序列化 | −33.1% | 仅影响缩进，不影响信息 |
 | **合计（默认紧凑输出）** | **142 KB / 302 KB** | 端到端 −53% |
 
-因此文档与门禁**不得**用单一「≥70%」数字自证：70% 只在使用宽字段 mock 报告时才成立。`validate-aas-reporter.js` 的棘轮已改为对默认紧凑输出计量，并额外断言「默认必须紧凑」。
+因此文档与门禁**不得**用单一「≥70%」数字自证：70% 只在使用宽字段 mock 报告时才成立。`npm run validate-aas-reporter`（`tests/unit/reporting/aas-reporter-*.test.ts`）的棘轮已改为对默认紧凑输出计量，并额外断言「默认必须紧凑」。
 
 ### 1.2 修复配方的占位符禁令
 
@@ -145,7 +145,7 @@
     "L2_INFRA": ["src/core/algorithms/hash.ts"],
     "L3_CONFIG": ["src/core/config/config-tuning.ts"],
     "L4_BUSINESS": ["src/analyzers/naming.ts"],
-    "L5_GOVERNANCE": ["scripts/validate-self-audit.js"]
+    "L5_GOVERNANCE": ["scripts/validate-self-audit.ts"]
   },
   "files": {
     "src/core/cfg/types.ts": [
@@ -212,7 +212,7 @@ AAS v1.0 将所有文件按其架构依赖拓扑严格分级，并在 `files` �
 在本次架构升级中，历史遗留的旧格式与兼容层已退役收拢：
 1. **CAS v3.0 (`cas-v3`) 废弃**：
    - 仓内历史 `.cas.json` 侧车文件已清理，统一由 `*.aas.json` 承接。
-   - `validate-sidecar-coverage.js` 门禁已切换为严格校验 AAS v1.0，检测到任何 `.cas.json` 即刻阻断。
+   - `tests/unit/reporting/validate-sidecar-coverage.test.ts` 门禁已切换为严格校验 AAS v1.0，检测到任何 `.cas.json` 即刻阻断。
 2. **导出通道收拢**：
    - CLI 选项 `--format compact` 内部直接重定向至 `toAasJson`，双轨统一输出 `schema: "aas-v1"`。
 3. **消除向后兼容包袱**：
@@ -225,16 +225,16 @@ AAS v1.0 将所有文件按其架构依赖拓扑严格分级，并在 `files` �
 
 ```bash
 # 验证 AAS 序列化与协议断言
-node auto-refactor/scripts/validate-aas-reporter.js
+npm --prefix auto-refactor run validate-aas-reporter
 
 # 验证全仓报告工件 100% 覆盖 AAS 侧车（禁止任何遗留 CAS）
-node auto-refactor/scripts/validate-sidecar-coverage.js
+npx --prefix auto-refactor vitest run tests/unit/reporting/validate-sidecar-coverage.test.ts
 
 # 验证系统自审基线与 AAS 报告生成
-node auto-refactor/scripts/validate-self-audit.js
+npm --prefix auto-refactor run validate-self-audit
 
 # 验证重复路径读取预算（每文件读取 ≤ 3.00×），带钩子实跑一次生产扫描
-node auto-refactor/scripts/validate-redundant-reads.js
+npm --prefix auto-refactor run validate-redundant-reads
 ```
 
 ---
@@ -339,7 +339,7 @@ node auto-refactor/scripts/validate-redundant-reads.js
 
 ### 6.5 门禁
 
-`scripts/validate-redundant-reads.js` 固定执行一次带读取钩子的生产扫描，断言每文件读取次数不超过 **3.00×**。该门禁已注册进 `npm test` 的自审顺序通道。
+`scripts/validate-redundant-reads.ts` 固定执行一次带读取钩子的生产扫描，断言每文件读取次数不超过 **3.00×**。该门禁已注册进 `npm test` 的自审顺序通道。
 
 门禁自身经过证伪：把预算临时调为 2.50× 时正确报错 `3.00x per file exceeds the 2.50x budget`。
 

@@ -6,7 +6,7 @@
 > - 懒投影器与缓存：[`src/core/ast/oxc-projector.ts`](../../src/core/ast/oxc-projector.ts)  
 > - 遍历与快轨门控：[`src/core/ast/traverse.ts`](../../src/core/ast/traverse.ts)  
 > - 谓词与等价补偿：[`src/core/ast/oxc-predicates.ts`](../../src/core/ast/oxc-predicates.ts)  
-> - 关键点验证门禁：[`scripts/validate-oxc-keypoints.js`](../../scripts/validate-oxc-keypoints.js)
+> - 关键点验证门禁：[`tests/unit/scanner/oxc-keypoints-parity.test.ts`](../../tests/unit/scanner/oxc-keypoints-parity.test.ts)
 
 ---
 
@@ -132,15 +132,15 @@ export function oxcPosOf(off: number, ctx: Ctx): Position {
 
 ---
 
-## 5. 门禁锁死验证 (`validate-oxc-keypoints.js`)
+## 5. 门禁锁死验证 (`oxc-keypoints-parity.test.ts`)
 
-在提交与 CI 构建过程中，[`scripts/validate-oxc-keypoints.js`](../../scripts/validate-oxc-keypoints.js) 自动化执行严格的双模比对校验：
+在提交与 CI 构建过程中，[`tests/unit/scanner/oxc-keypoints-parity.test.ts`](../../tests/unit/scanner/oxc-keypoints-parity.test.ts) 自动化执行严格的双模比对校验：
 
 1. 生成动态临时测试固件，涵盖字符串字面量联合类型别名、类属性装饰器入参、`as const` 对象字面量、模块重新导出（`export *` / `export { x }`）以及包含内部函数定义的 `static {}` 静态代码块；
 2. 分别使用 `AR_FASTPATH=0`（物化基准）与 `AR_FASTPATH=1`（流式快轨）对同一组源码进行两次扫描；
 3. 将产出的规范化 JSON 诊断报告逐字节对比：
    ```bash
-   node scripts/validate-oxc-keypoints.js
+   npx --prefix auto-refactor vitest run tests/unit/scanner/oxc-keypoints-parity.test.ts
    ```
    只要发生 1 字节偏差，CI 门禁立即熔断失败，保证性能加速绝不以牺牲结果一致性为代价。
 

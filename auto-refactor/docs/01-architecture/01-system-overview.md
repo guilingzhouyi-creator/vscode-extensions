@@ -87,7 +87,7 @@ flowchart TD
 Managed in [`src/core/rules/registry.ts`](../../src/core/rules/registry.ts):
 - <!-- METRICS:BEGIN rule-auto-refactor -->**377 条规则**<!-- METRICS:END rule-auto-refactor -->: <!-- METRICS:BEGIN rule-auto-refactor-canonical -->**360 条**<!-- METRICS:END rule-auto-refactor-canonical --> canonical rules (`FAMILY-TOPIC-NNN`) + <!-- METRICS:BEGIN rule-auto-refactor-legacy -->**17 条**<!-- METRICS:END rule-auto-refactor-legacy --> backward-compatible aliases (`import-cycle`, `clean-layer-violation`, etc.).
 - <!-- METRICS:BEGIN topic-count -->**33 个**<!-- METRICS:END topic-count --> canonical rule families mapped via `CANONICAL_TOPIC_CATALOG`.
-- Enforced by `node scripts/validate-rules-registry.js` for 100% registry $\leftrightarrow$ emitter $\leftrightarrow$ documentation closure.
+- Enforced by `npm run validate-rules-registry` ([`validate-rules-registry.test.ts`](../../tests/unit/quality/validate-rules-registry.test.ts)) for 100% registry $\leftrightarrow$ emitter $\leftrightarrow$ documentation closure.
 
 ---
 

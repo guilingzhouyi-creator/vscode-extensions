@@ -1,7 +1,7 @@
 # 05. 外部工程与工作区子系统审查接入指南 (Consumer Integration & Audit Docking Guide)
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：[`reportFinalizer.ts`](../../src/core/reporting/reportFinalizer.ts)、[`scanner.ts`](../../src/core/scanner.ts)、[`aas-reporter.ts`](../../src/core/reporting/aas-reporter.ts)、[`elastic-debt-budget.ts`](../../src/core/intelligence/elastic-debt-budget.ts)、[`validate-baseline-ratchet.js`](../../scripts/validate-baseline-ratchet.js)、[`templates/consumer/run.mjs`](../../templates/consumer/run.mjs)
+> **对应代码真源**：[`reportFinalizer.ts`](../../src/core/reporting/reportFinalizer.ts)、[`scanner.ts`](../../src/core/scanner.ts)、[`aas-reporter.ts`](../../src/core/reporting/aas-reporter.ts)、[`elastic-debt-budget.ts`](../../src/core/intelligence/elastic-debt-budget.ts)、[`baseline-ratchet.test.ts`](../../tests/unit/scanner/baseline-ratchet.test.ts)、[`templates/consumer/run.mts`](../../templates/consumer/run.mts)
 
 ---
 

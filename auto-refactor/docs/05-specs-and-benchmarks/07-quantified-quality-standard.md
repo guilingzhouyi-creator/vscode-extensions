@@ -176,7 +176,7 @@ $$\text{CAI} = \sum_{k=1}^6 w_k R_k \in [0.0, 100.0]$$
 
 ## 6. Finding 级置信校准与三级可裁决分层 (Jev-style Adjudication)
 
-> **代码真源**：[`confidence-calibration.ts`](../../src/core/scoring/confidence-calibration.ts)、[`finding-confidence-arbiter.ts`](../../src/core/scoring/finding-confidence-arbiter.ts)、[`validate-confidence-calibration.js`](../../scripts/validate-confidence-calibration.js)
+> **代码真源**：[`confidence-calibration.ts`](../../src/core/scoring/confidence-calibration.ts)、[`finding-confidence-arbiter.ts`](../../src/core/scoring/finding-confidence-arbiter.ts)、[`confidence-calibration-ratchet.test.ts`](../../tests/unit/scoring/confidence-calibration-ratchet.test.ts)
 
 ### 6.1 问题：自评分不是置信度
 
@@ -212,7 +212,7 @@ $$\mu = \frac{\alpha}{\alpha + \beta}, \qquad r = \frac{N}{N + N_0}, \qquad \tex
 
 ### 6.4 可靠性度量与单调棘轮
 
-`validate-confidence-calibration.js` 以冻结标注语料同时度量**两个方向相反**的指标：
+`confidence-calibration-ratchet.test.ts` 以冻结标注语料同时度量**两个方向相反**的指标：
 
 $$\text{ECE} = \sum_{b=1}^{B} \frac{|S_b|}{|S|} \left| \text{acc}(S_b) - \text{conf}(S_b) \right|, \qquad \text{Brier} = \frac{1}{|S|} \sum_{i=1}^{|S|} (\hat{p}_i - y_i)^2$$
 
