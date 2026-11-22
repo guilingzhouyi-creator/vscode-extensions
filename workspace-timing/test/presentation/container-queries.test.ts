@@ -1,6 +1,6 @@
 /**
  * Module: Unit Test — Container Queries & Anti-Extrusion CSS Contract
- * File Path: test/presentation/container-queries.test.js
+ * File Path: test/presentation/container-queries.test.ts
  * Architecture Role: Verifies the 4-stage container query CSS tokens and CJK guards
  * Dependencies & Triggers: Node.js assert, mocha test runner; consumes out/presentation/container-queries.js
  * Responsibilities:
@@ -10,13 +10,12 @@
  *   4. Assert CJK anti-extrusion and single-enclosure border CSS properties.
  * Exit Semantics & Design Rationale: Deterministic pure string assertions; zero mock overhead.
  */
-'use strict';
-
-const assert = require('assert');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
 const {
     TIMING_VIEWPORT_CONTAINER_CLASS,
     TIMING_VIEWPORT_STYLES,
-} = require('../../out/presentation/container-queries.js');
+} = loadCompiled('presentation/container-queries.js');
 
 describe('ContainerQueries（容器查询与防挤压排版契约）', () => {
     it('容器类名常量保持与 CSS 契约一致', () => {

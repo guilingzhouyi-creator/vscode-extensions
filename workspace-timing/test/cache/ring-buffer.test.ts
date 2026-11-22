@@ -5,10 +5,9 @@
  * 满缓冲 flush 零丢失、clear 清空。
  * 依赖 out/ 编译产物，先 npm run compile。
  */
-'use strict';
-
-const assert = require('assert');
-const { RingBuffer } = require('../../out/cache/ring-buffer.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { RingBuffer } = loadCompiled('cache/ring-buffer.js');
 
 describe('RingBuffer（泛型环形缓冲区）', () => {
     it('构造参数校验：容量小于 1 时抛错，默认容量为 1024', () => {

@@ -2,9 +2,8 @@
  * Module: Logger.test — 跨层无依赖统一日志与双轨事件汇流引擎单测
  * Architecture Role: Integration layer unit test suite verifying log level filtering, sink dispatch, lazy evaluation, and error cause unrolling
  */
-'use strict';
-
-const assert = require('assert');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
 const {
   LogLevel,
   setLogLevel,
@@ -16,13 +15,10 @@ const {
   removeLogSink,
   clearLogSinks,
   getLogSinksCount,
-  takeLoggerSnapshot,
-  restoreLoggerSnapshot,
-  resetLoggerState,
   withScopedLogger,
   log,
   logger,
-} = require('../../out/integration/logger');
+} = loadCompiled('integration/logger');
 
 describe('Logger（统一日志与双轨事件汇流引擎）', () => {
   const originalLevel = getLogLevel();

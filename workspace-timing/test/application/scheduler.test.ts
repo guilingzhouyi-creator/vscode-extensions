@@ -7,10 +7,9 @@
  * journalEnabled=false 旁路、
  * 休眠恢复检测（时钟跳变 >15s）与跨午夜轮转检测，以及 stop 后定时器全清理。
  */
-'use strict';
-
-const assert = require('assert');
-const { Scheduler } = require('../../out/application/scheduler.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { Scheduler } = loadCompiled('application/scheduler.js');
 
 function makeJournalFake() {
     const calls = { pushed: [], tryFlush: 0, updateFlushInterval: [] };
@@ -91,7 +90,7 @@ describe('Scheduler（周期调度）', function () {
         const sched = new Scheduler(journal, sessions, shortOptions());
 
         const fullSaved = [];
-        sched.onStatusBarUpdate(() => {});
+        sched.onStatusBarUpdate(() => undefined);
         sched.onFullSaved(() => { fullSaved.push(1); });
         sched.start();
         await wait(150);
@@ -141,7 +140,7 @@ describe('Scheduler（周期调度）', function () {
         const sessions = makeSessionFake();
         const sched = new Scheduler(journal, sessions, shortOptions());
 
-        sched.onStatusBarUpdate(() => {});
+        sched.onStatusBarUpdate(() => undefined);
         sched.start();
         await wait(40);
         // 模拟系统休眠：把上次心跳时间拨回 20 秒前（超过 15s 断点阈值）
@@ -159,7 +158,7 @@ describe('Scheduler（周期调度）', function () {
         const sessions = makeSessionFake();
         const sched = new Scheduler(journal, sessions, shortOptions());
 
-        sched.onStatusBarUpdate(() => {});
+        sched.onStatusBarUpdate(() => undefined);
         sched.start();
         await wait(40);
         // 模拟自然日更替：把当前日期串拨回 2000-01-01
@@ -175,7 +174,7 @@ describe('Scheduler（周期调度）', function () {
         const sessions = makeSessionFake();
         const sched = new Scheduler(journal, sessions, shortOptions());
 
-        sched.onStatusBarUpdate(() => {});
+        sched.onStatusBarUpdate(() => undefined);
         sched.start();
         await wait(80);
         sched.stop();

@@ -5,28 +5,27 @@
  * 2) 面板词条完整性：dashboardTemplate 中引用的每个 labels key，
  *    必须在 zh-CN 与 en 两套字典中同时存在（防漏译渲染成 undefined）
  */
-'use strict';
-
-const assert = require('assert');
-const path = require('path');
+import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadCompiled } from '../fixtures/fakes';
 
 // TS export default 经 commonjs 编译后位于 .default；做兼容解包
 function loadDict(name) {
-  const mod = require('../../out/i18n/' + name);
+  const mod = loadCompiled('i18n/' + name);
   return mod.default ?? mod;
 }
 
 const zhCN = loadDict('zh-cn.js');
 const en = loadDict('en.js');
-const i18n = require('../../out/i18n/index.js');
+const i18n = loadCompiled('i18n/index.js');
 const { init, setLocale, currentLocale, resolveLocale, labelsWithPrefix, t } = i18n;
 
 // 从编译后的模板中提取全部 labels 引用：labels['key'] 与 L['key']
 function extractTemplateLabelKeys() {
-  const fs = require('fs');
   const file = path.join(__dirname, '../../out/presentation/dashboard-template.js');
   const src = fs.readFileSync(file, 'utf8');
-  const keys = new Set();
+  const keys = new Set<string>();
   for (const m of src.matchAll(/(?:labels|L)\[(?:'|")([^'"]+)(?:'|")\]/g)) {
     keys.add(m[1]);
   }
@@ -93,7 +92,7 @@ describe('i18n（面板词条完整性）', () => {
   });
 
   it('视觉契约：面板模板自定义 CSS 变量在 :root 中 100% 定义（防 SVG fill 回退黑字）', () => {
-    const { buildDashboardHtml } = require('../../out/presentation/dashboard-template.js');
+    const { buildDashboardHtml } = loadCompiled('presentation/dashboard-template.js');
     init('zh-CN');
     const html = buildDashboardHtml({
       nonce: 'nonce-123456',
@@ -115,7 +114,7 @@ describe('i18n（面板词条完整性）', () => {
   });
 
   it('视觉契约：活跃曲线文字锁定鲜亮纯白 (#ffffff) 且支持全宽自适应', () => {
-    const { buildDashboardHtml } = require('../../out/presentation/dashboard-template.js');
+    const { buildDashboardHtml } = loadCompiled('presentation/dashboard-template.js');
     init('zh-CN');
     const html = buildDashboardHtml({
       nonce: 'nonce-123456',
@@ -142,7 +141,7 @@ describe('i18n（面板词条完整性）', () => {
   });
 
   it('脚本契约：renderTodayDetail 声明包含 isDualTrack 形参且 updateUI 具有防御容灾保护', () => {
-    const { buildDashboardScript } = require('../../out/presentation/dashboard-script.js');
+    const { buildDashboardScript } = loadCompiled('presentation/dashboard-script.js');
     const script = buildDashboardScript({});
     assert.ok(script.includes('function renderTodayDetail(detail, isDualTrack)'), 'renderTodayDetail 必须声明 isDualTrack 参数以防 ReferenceError');
     assert.ok(script.includes('renderHeatmap failed'), 'updateUI 应包含 renderHeatmap 容灾防御');

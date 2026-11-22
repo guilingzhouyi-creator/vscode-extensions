@@ -4,21 +4,19 @@
  * 直接对编译产物 out/application/SessionManager.js 断言，零 VS Code 运行时依赖。
  * 验证：会话启动/停止、跨午夜自然日切分、系统休眠恢复、今日时长准确性。
  */
-'use strict';
-
-const assert = require('assert');
-const { SessionManager } = require('../../out/application/session-manager.js');
-const { RecoveryService } = require('../../out/application/recovery-service.js');
-const { TimerEngine } = require('../../out/domain/timer-engine.js');
-const { TimeAggregator, parseLocalDate, localDateStr } = require('../../out/domain/time-aggregator.js');
-
-const {
+import assert from 'node:assert';
+import {
     FakeStorageCoordinator,
     FakeJournalWriter,
     FakeRecoveryService,
     FakeJournalStore,
     withFixedNow,
-} = require('../fixtures/fakes.js');
+    loadCompiled,
+} from '../fixtures/fakes';
+const { SessionManager } = loadCompiled('application/session-manager.js');
+const { RecoveryService } = loadCompiled('application/recovery-service.js');
+const { TimerEngine } = loadCompiled('domain/timer-engine.js');
+const { TimeAggregator, parseLocalDate, localDateStr } = loadCompiled('domain/time-aggregator.js');
 
 describe('SessionManager（跨午夜与休眠管理）', () => {
     let timer;
@@ -46,7 +44,7 @@ describe('SessionManager（跨午夜与休眠管理）', () => {
         assert.strictEqual(sessionManager.isSessionActive, true);
         assert.strictEqual(timer.isRunning, true);
 
-        const res = await sessionManager.endSession();
+        await sessionManager.endSession();
         assert.strictEqual(sessionManager.isSessionActive, false);
         assert.strictEqual(timer.isRunning, false);
         assert.ok(storage.saved.length > 0, '会话结束时触发了存盘');
@@ -142,9 +140,10 @@ describe('SessionManager（跨午夜与休眠管理）', () => {
 
         // 验证：内存中仅保留最新的 2 条，最旧的 3 条折叠进 dailyTotals
         assert.strictEqual(timer.data.sessions.length, 2);
-        const foldedCount = Object.values(timer.data.dailyTotals).reduce((sum, b) => sum + b.sessionCount, 0);
+        const buckets = Object.values(timer.data.dailyTotals) as Array<{ sessionCount: number; totalMs: number }>;
+        const foldedCount = buckets.reduce((sum, b) => sum + b.sessionCount, 0);
         assert.strictEqual(foldedCount, 3);
-        const foldedMs = Object.values(timer.data.dailyTotals).reduce((sum, b) => sum + b.totalMs, 0);
+        const foldedMs = buckets.reduce((sum, b) => sum + b.totalMs, 0);
         assert.strictEqual(foldedMs, 30000);
 
         // 验证 endSession 返回的总会话数为 6（3+1 条折叠 + 2 条内存，包含 startSession 开启并结束的会话）

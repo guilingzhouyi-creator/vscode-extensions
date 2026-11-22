@@ -6,10 +6,9 @@
  * 验证：级联写降频、load 兜底优先级、restore 截断 journal、
  *       破坏性安全快照、以及"协调器不改写入参"的无副作用边界。
  */
-'use strict';
-
-const assert = require('assert');
-const { StorageCoordinator } = require('../../out/persistence/storage-coordinator.js');
+import assert from 'node:assert';
+import { loadCompiled } from '../fixtures/fakes';
+const { StorageCoordinator } = loadCompiled('persistence/storage-coordinator.js');
 
 function makeData(totalMs) {
     return {
