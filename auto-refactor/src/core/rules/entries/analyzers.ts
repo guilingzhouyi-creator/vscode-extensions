@@ -105,7 +105,8 @@ function pythonRule(
  * The modernization and architecture families live in ./analyzers-modern and are spread here,
  * so this list stays the single ordered entry point the registry consumes.
  * Domain invariant: every entry carries `canonical: true`, an explicit `docsAnchor` fragment,
- * and unique IDs verified bidirectionally by `scripts/validate-rules-registry.js`.
+ * and unique IDs verified bidirectionally by `npm run validate-rules-registry`
+ * (`tests/unit/quality/validate-rules-registry.test.ts`).
  */
 export const ANALYZER_RULES: readonly RuleDefinition[] = [
     // ── Comment Quality & Header Contracts (CMT-*) ──

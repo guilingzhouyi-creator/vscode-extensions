@@ -6,7 +6,7 @@
  *     will be emitted under
  * Dependencies & Triggers: ./registry for the definition set, ./types for RULE_ID_PATTERN;
  *     consumed by the suppression matcher, by consumers migrating a baseline, and by
- *     scripts/validate-rule-aliases.js in `npm test`
+ *     `npm run validate-rule-aliases` (`tests/unit/quality/validate-rule-aliases.test.ts`).
  * Responsibilities: Publish `LEGACY_RULE_ALIASES` (legacy id -> canonical id) plus
  *     `canonicalRuleId()` / `toCanonicalRuleId()` / `areAliasForms()` /
  *     `isCanonical3LetterForm()`; keep the mapping complete (every `canonical: false`

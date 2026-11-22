@@ -4,8 +4,8 @@
  * Architecture Role: Index over the per-domain rule entry modules. Nothing reads the registry
  *   for behaviour yet — it exists so naming conventions, the emitted-id set and the
  *   documentation table are validated against ONE source instead of drifting apart.
- * Dependencies & Triggers: ./types plus ./entries/*; consumed by scripts/validate-rules-registry.js
- *   (npm test) and, in later batches, by docs/SARIF generators.
+ * Dependencies & Triggers: ./types plus ./entries/*; consumed by `npm run validate-rules-registry`
+ *   (tests/unit/quality/validate-rules-registry.test.ts) and by docs/SARIF generators.
  * Responsibilities: Concatenate the domain entry lists into RULE_REGISTRY and expose getRule(),
  *   rulesForAnalyzer() and canonicalRuleIds(); re-export the shared types for consumers.
  * Exit Semantics & Design Rationale: Pure data plus pure lookups. Ids that predate the canonical

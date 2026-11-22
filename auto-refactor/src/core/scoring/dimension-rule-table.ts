@@ -61,6 +61,7 @@ import {
     RULE_CPX_NEST_001,
     RULE_CPX_NEST_002,
     RULE_CPX_STM_001,
+    RULE_CPX_TRV_001,
     RULE_DAT_QRY_001,
     RULE_DAT_NPL_001,
     RULE_DAT_SER_001,
@@ -182,7 +183,12 @@ const MODERNITY_ANALYZERS = [
 
 const DIMENSION_PERFORMANCE_EFFICIENCY = 'performanceEfficiency';
 
-const RULES_CPX_TIME_SPACE = [RULE_CPX_TIME_001, RULE_CPX_SPACE_001, RULE_CPX_AMP_001];
+const RULES_CPX_TIME_SPACE = [
+    RULE_CPX_TIME_001,
+    RULE_CPX_SPACE_001,
+    RULE_CPX_AMP_001,
+    RULE_CPX_TRV_001,
+];
 const RULES_DAT_PERF = [RULE_DAT_QRY_001, RULE_DAT_NPL_001, RULE_DAT_SER_001];
 const RULES_DAT_ARCH = [RULE_DAT_LAY_001, RULE_DAT_DEF_001];
 const RULES_DEP_ARCH = [RULE_DEP_LAZ_001, RULE_DEP_RES_001, RULE_DEP_INV_001];
@@ -310,7 +316,7 @@ export const DIMENSION_RULES: DimensionRule[] = [
     // Performance efficiency — data architecture queries/n+1 and semantic complexity
     {
         analyzer: ANALYZER_COMPLEXITY,
-        covers: ruleMatches(RULES_CPX_TIME_SPACE, ['CPX']),
+        covers: ruleMatches(RULES_CPX_TIME_SPACE, ['CPX-TIME', 'CPX-SPACE', 'CPX-AMP', 'CPX-TRV']),
         dimension: DIMENSION_PERFORMANCE_EFFICIENCY,
         points: DEDUCTION_POLYNOMIAL_TIME,
         rationale: ScoringRationales.CROSS_FUNCTION_COMPLEXITY,

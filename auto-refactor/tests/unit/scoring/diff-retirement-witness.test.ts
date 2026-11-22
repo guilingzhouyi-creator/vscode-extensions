@@ -10,14 +10,13 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
+import { createRequire } from 'node:module';
 
+const loadCommonJs = createRequire(__filename);
 const LIB_DIR = path.resolve(__dirname, '../../../../scripts/common/lib');
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const retirementWitness = require(path.join(LIB_DIR, 'diff-retirement-witness.js'));
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const envelopeJudge = require(path.join(LIB_DIR, 'diff-envelope-judge.js'));
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const batchJudge = require(path.join(LIB_DIR, 'diff-batch-judge.js'));
+const retirementWitness = loadCommonJs(path.join(LIB_DIR, 'diff-retirement-witness.js'));
+const envelopeJudge = loadCommonJs(path.join(LIB_DIR, 'diff-envelope-judge.js'));
+const batchJudge = loadCommonJs(path.join(LIB_DIR, 'diff-batch-judge.js'));
 
 describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
     it.each([
@@ -289,8 +288,8 @@ describe('STAGED-DIFF-14 Zero-Reference Whole-File Retirement Witness', () => {
     });
 
     it('admits genuine pure doc-comment backfill while still rejecting plain comment chatter and trampoline mixing', () => {
-        const policy = require(path.join(LIB_DIR, 'diff-bounds-policy.js'));
-        const parser = require(path.join(LIB_DIR, 'differential-diff-parser.js'));
+        const policy = loadCommonJs(path.join(LIB_DIR, 'diff-bounds-policy.js'));
+        const parser = loadCommonJs(path.join(LIB_DIR, 'differential-diff-parser.js'));
 
         const gdBefore = Array.from(
             { length: 12 },

@@ -380,7 +380,7 @@ const DIFF_TEST_FILE_PATTERNS: readonly RegExp[] = [
     /\.(test|spec)\.[cm]?[jt]sx?$/,
     /(^|\/)test_[^/]+\.(rs|gd|py)$/,
     /^scripts\/common\/test-[^/]+\.js$/,
-    /^auto-refactor\/scripts\/validate-[^/]+\.js$/,
+    /^auto-refactor\/scripts\/validate-[^/]+\.[jt]s$/,
 ];
 
 /**
