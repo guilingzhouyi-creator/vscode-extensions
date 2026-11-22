@@ -13,10 +13,18 @@ extends BaseScreen
 const KBadgeClass = preload("res://frontend/components/k_badge.gd")
 const KCurrencyBarClass = preload("res://frontend/components/k_currency_bar.gd")
 const KStatusBarClass = preload("res://frontend/components/k_status_bar.gd")
+const KEscMenuModalClass = preload("res://frontend/presentation/modals/k_esc_menu_modal.gd")
+const QuickInventoryDrawerClass = preload("res://frontend/views/main_hud/quick_inventory_drawer.gd")
 
 var currency_bar: KCurrencyBar = null
 var health_status_bar: KStatusBar = null
 var _view: MainHUDView = null
+var _quick_inventory_drawer: QuickInventoryDrawer = null
+
+func _exit_tree() -> void:
+	if _quick_inventory_drawer != null and is_instance_valid(_quick_inventory_drawer) and not _quick_inventory_drawer.is_inside_tree():
+		_quick_inventory_drawer.queue_free()
+	_quick_inventory_drawer = null
 
 ## 绑定宿主主界面 HUD 视图实例。
 func setup(host_view: MainHUDView) -> void:
@@ -234,7 +242,7 @@ func set_quest_entry(quest_entry: VBoxContainer, title_key: String, description_
 # 主菜单（ESC 呼出与导航）
 # ==============================================================================
 
-## 切换 ESC 主菜单面板可见性并记录战报日志。
+## 切换 ESC 主菜单面板可见性并同步打开权威 ESC 暂停模态框（兼容旧面板可见性属性）。
 func toggle_main_menu() -> void:
 	if _view == null:
 		return
@@ -242,8 +250,194 @@ func toggle_main_menu() -> void:
 	_view._main_menu_panel.visible = _view.main_menu_visible
 	if _view.main_menu_visible:
 		append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.menu_opened"))
+		if ModalManager.get_instance().has_bound_layer():
+			open_esc_menu_modal()
 	else:
 		append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.menu_closed"))
+
+## 打开后端驱动的 KEscMenuModal 暂停弹窗，并同步拉取菜单就绪态与当前状态
+func open_esc_menu_modal() -> KEscMenuModal:
+	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
+	var lifecycle_service: ILifecycleService = ServiceLocator.get_instance().lifecycle()
+	var context_map: Dictionary = _resolve_session_context()
+	var modal := KEscMenuModalClass.new()
+	if esc_service != null:
+		esc_service.query_readiness_async(func(_readiness_reply: Dictionary) -> void:
+			pass
+		)
+		esc_service.get_menu_state_async(func(state_reply: Dictionary) -> void:
+			if is_instance_valid(modal):
+				var payload: Dictionary = state_reply.get("data", state_reply) as Dictionary
+				modal.apply_snapshot(payload)
+		)
+		esc_service.pause_game_async(func(_pause_reply: Dictionary) -> void:
+			pass
+		)
+	if lifecycle_service != null:
+		lifecycle_service.pause_game_async(
+			str(context_map.get("account_id", "")),
+			str(context_map.get("token", "")),
+			"ESC_MENU"
+		)
+	modal.esc_action_requested.connect(_on_esc_modal_action_requested.bind(modal))
+	if ModalManager.get_instance().has_bound_layer():
+		ModalManager.get_instance().open_modal(modal, false)
+	return modal
+
+func _on_esc_modal_action_requested(action_name: String, modal: KEscMenuModal) -> void:
+	if action_name == "save":
+		_handle_esc_save_action()
+		return
+	if ModalManager.get_instance().has_bound_layer():
+		ModalManager.get_instance().close_modal(modal)
+	if action_name == "resume":
+		_handle_esc_resume_action()
+		return
+	var route_callables: Dictionary = {
+		"settings": Callable(self, "on_menu_settings_pressed"),
+		"exit_gateway": Callable(self, "on_menu_exit_to_gateway_pressed"),
+		"logout_account": Callable(self, "on_menu_logout_to_account_home_pressed"),
+		"quit_game": Callable(self, "on_menu_quit_game_pressed")
+	}
+	if route_callables.has(action_name):
+		(route_callables[action_name] as Callable).call()
+
+func _handle_esc_save_action() -> void:
+	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
+	if esc_service == null:
+		return
+	var context_map: Dictionary = _resolve_session_context()
+	var target_slot: String = str(context_map.get("slot_id", "SLOT_01"))
+	esc_service.request_save_async(target_slot, true, func(save_reply: Dictionary) -> void:
+		var toast_key := "ui.fe02.battle_log.save_ok" if bool(save_reply.get("success", false)) else "ERR_SAVE_FAILED"
+		NavManager.get_instance().show_toast(toast_key, NavTypes.ToastLevel.INFO)
+	)
+
+func _handle_esc_resume_action() -> void:
+	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
+	var lifecycle_service: ILifecycleService = ServiceLocator.get_instance().lifecycle()
+	var context_map: Dictionary = _resolve_session_context()
+	if esc_service != null:
+		esc_service.resume_game_async(func(_reply: Dictionary) -> void:
+			pass
+		)
+	if lifecycle_service != null:
+		lifecycle_service.resume_game_async(str(context_map.get("account_id", "")), str(context_map.get("token", "")))
+	if _view != null:
+		_view.main_menu_visible = false
+		if _view._main_menu_panel != null:
+			_view._main_menu_panel.visible = false
+
+## 同步拉取常驻 HUD 权威快照至主界面显示
+func sync_resident_hud_state() -> void:
+	var hud_sync_service: IHudSyncService = ServiceLocator.get_instance().hud_sync()
+	if hud_sync_service == null:
+		return
+	var context_map: Dictionary = _resolve_session_context()
+	hud_sync_service.pull_authoritative_snapshot_async(
+		str(context_map.get("account_id", "")),
+		str(context_map.get("token", "")),
+		str(context_map.get("character_id", "")),
+		func(sync_reply: Dictionary) -> void:
+			if _view != null and is_instance_valid(_view) and bool(sync_reply.get("success", false)):
+				var data_map: Dictionary = sync_reply.get("data", sync_reply) as Dictionary
+				var hud_snapshot: Dictionary = data_map.get("hud_snapshot", data_map) as Dictionary
+				_view.apply_snapshot(hud_snapshot)
+	)
+
+## 向后端推进世界历法时钟并接收权威回包刷新视图
+func advance_world_clock_tick(clock_hours_delta: int = 1) -> void:
+	var hud_sync_service: IHudSyncService = ServiceLocator.get_instance().hud_sync()
+	if hud_sync_service == null:
+		return
+	var context_map: Dictionary = _resolve_session_context()
+	hud_sync_service.tick_world_clock_async(
+		str(context_map.get("account_id", "")),
+		str(context_map.get("token", "")),
+		str(context_map.get("character_id", "")),
+		{"clock_hours_delta": clock_hours_delta},
+		func(tick_reply: Dictionary) -> void:
+			if _view != null and is_instance_valid(_view) and bool(tick_reply.get("success", false)):
+				var data_map: Dictionary = tick_reply.get("data", tick_reply) as Dictionary
+				if data_map.has("hud_snapshot"):
+					_view.apply_snapshot(data_map.get("hud_snapshot", {}) as Dictionary)
+	)
+
+## 经 ESC 服务提交快捷画质/性能设置补丁
+func apply_esc_quick_settings(settings_patch: Dictionary) -> void:
+	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
+	if esc_service == null:
+		return
+	esc_service.apply_settings_async(settings_patch, func(_reply: Dictionary) -> void:
+		pass
+	)
+
+## 经 ILifecycleService 安全登出当前账号并返回账号首页
+func on_menu_logout_to_account_home_pressed() -> void:
+	var context_map: Dictionary = _resolve_session_context()
+	var lifecycle_service: ILifecycleService = ServiceLocator.get_instance().lifecycle()
+	if lifecycle_service == null:
+		NavManager.get_instance().pop_to_root("account_home")
+		return
+	lifecycle_service.logout_to_menu_async(
+		str(context_map.get("account_id", "")),
+		str(context_map.get("token", "")),
+		str(context_map.get("slot_id", "SLOT_01")),
+		true,
+		func(_reply: Dictionary) -> void:
+			HudEventBridge.get_instance().detach_hud()
+			AppLifecycleFSM.get_instance().transition_to(AppLifecycleFSM.AppState.MAIN_MENU)
+			NavManager.get_instance().pop_to_root("account_home")
+	)
+
+## 在右侧抽屉打开快捷装备与背包面板
+func open_quick_inventory_drawer() -> QuickInventoryDrawer:
+	if _quick_inventory_drawer == null or not is_instance_valid(_quick_inventory_drawer):
+		_quick_inventory_drawer = QuickInventoryDrawerClass.new()
+	DrawerManager.get_instance().open_drawer(_quick_inventory_drawer, DrawerManager.EdgeSide.RIGHT)
+	_quick_inventory_drawer.refresh_from_backend()
+	return _quick_inventory_drawer
+
+## 打开配置驱动的新手操作指引覆层并写入战报日志
+func open_tutorial_overlay() -> void:
+	append_battle_log("SYSTEM", UIIntermediary.text("ui.tutorial.title"))
+	NavManager.get_instance().start_tutorial()
+
+## 统一功能页导航分发器，补全全站各功能屏幕从主界面直达入口
+func open_feature_screen(target_screen_id: String, additional_parameters: Dictionary = {}) -> Control:
+	var combined_parameters := _resolve_session_context()
+	combined_parameters.merge(additional_parameters, true)
+	return NavManager.get_instance().push_screen(target_screen_id, combined_parameters)
+
+## 快捷打开战斗页
+func open_combat_view() -> Control: return open_feature_screen("combat_view")
+## 快捷打开祈愿抽卡页
+func open_gacha_wish() -> Control: return open_feature_screen("gacha_wish")
+## 快捷打开公会社交页
+func open_guild_social() -> Control: return open_feature_screen("guild_social")
+## 快捷打开经济交易行页
+func open_economy_trade() -> Control: return open_feature_screen("economy_trade")
+## 快捷打开怪物生态图鉴页
+func open_monster_ecology() -> Control: return open_feature_screen("monster_ecology")
+## 快捷打开公告通知页
+func open_notification_bulletin() -> Control: return open_feature_screen("notification_bulletin")
+## 快捷打开系统存档回放页
+func open_system_save() -> Control: return open_feature_screen("system_save")
+## 快捷打开工具与改名页
+func open_misc_edge() -> Control: return open_feature_screen("misc_edge")
+## 快捷打开百科全书图鉴页
+func open_codex_encyclopedia() -> Control: return open_feature_screen("codex_encyclopedia")
+## 快捷打开联机大厅页
+func open_multiplayer_lobby() -> Control: return open_feature_screen("multiplayer_lobby")
+
+func _resolve_session_context() -> Dictionary:
+	var nav_context := NavManager.get_instance().get_active_session_context()
+	if _view != null:
+		if not _view.current_account_id.is_empty():
+			nav_context["account_id"] = _view.current_account_id
+		if not _view.current_session_token.is_empty():
+			nav_context["token"] = _view.current_session_token
+	return nav_context
 
 ## 向邮件菜单按钮右上角挂载层级红点徽章。
 func attach_mail_red_dot_badge() -> void:
