@@ -11,10 +11,10 @@
 class_name ModWorkbenchView
 extends Control
 
-const STUDIO_MIN_HEIGHT: float = 300.0
 const DagPanelClass = preload("res://frontend/systems/mod_workbench/mod_workbench_dag_panel.gd")
 const CompanionPanelClass = preload("res://frontend/systems/mod_workbench/mod_workbench_companion_panel.gd")
 const ManifestPanelClass = preload("res://frontend/systems/mod_workbench/mod_workbench_manifest_panel.gd")
+const STUDIO_MIN_HEIGHT: float = 300.0
 
 var _bound_session: RefCounted = null
 var _tab_container: TabContainer = null

@@ -81,6 +81,7 @@ func open_drawer(drawer: Control, side: EdgeSide = EdgeSide.RIGHT) -> bool:
 		if drawer.get_parent() == _drawer_container:
 			_drawer_container.move_child(_backdrop, max(0, drawer.get_index() - 1))
 
+	FocusInputManager.get_instance().push_focus_trap(drawer)
 	drawer_opened.emit(drawer, side)
 	return true
 
@@ -97,6 +98,7 @@ func close_drawer(drawer: Control = null) -> void:
 	if _backdrop != null:
 		_backdrop.visible = false
 
+	FocusInputManager.get_instance().pop_focus_trap()
 	drawer_closed.emit(target_drawer)
 
 ## 获取当前处于打开状态的抽屉控件

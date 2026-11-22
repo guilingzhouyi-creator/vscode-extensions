@@ -101,10 +101,12 @@ func _format_clock_display(calendar_payload: Dictionary) -> String:
 	return clock_text
 
 func _build_hud_snapshot_dict(event_payload: Dictionary) -> Dictionary:
+	var bridge_policy: Dictionary = GameConfig.get_dict("frontend.views.hud_event_bridge", "fallback_policy", {}) if GameConfig.is_loaded() else {}
+	var zero_fallback := str(bridge_policy.get("missing_field_fallback", "RETAIN_LAST_SNAPSHOT")) == "ZERO_FALLBACK"
 	var snapshot_payload := {
 		"account_id": event_payload.get("account_id", ""),
 		"character_name": event_payload.get("character_name", ""),
-		"hp_current": float(event_payload.get("hp_current", 100.0)),
+		"hp_current": float(event_payload.get("hp_current", 0.0 if zero_fallback else 100.0)),
 		"hp_max": float(event_payload.get("hp_max", 100.0)),
 		"mp_current": float(event_payload.get("mp_current", 50.0)),
 		"mp_max": float(event_payload.get("mp_max", 50.0)),
