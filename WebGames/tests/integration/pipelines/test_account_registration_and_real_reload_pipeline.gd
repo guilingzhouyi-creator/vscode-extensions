@@ -42,24 +42,24 @@ static func _teardown_env() -> void:
 	AccountRepository.reset_for_tests()
 	_remove_test_dir_recursive(TEST_ACCOUNTS_DIR)
 
-static func _remove_test_dir_recursive(dir_path: String) -> void:
-	if not DirAccess.dir_exists_absolute(dir_path):
+static func _remove_test_dir_recursive(directory_path: String) -> void:
+	if not DirAccess.dir_exists_absolute(directory_path):
 		return
-	var d := DirAccess.open(dir_path)
-	if d == null:
+	var entry_map := DirAccess.open(directory_path)
+	if entry_map == null:
 		return
-	d.list_dir_begin()
-	var fn := d.get_next()
-	while not fn.is_empty():
-		if fn != "." and fn != "..":
-			var sub := dir_path.path_join(fn)
-			if d.current_is_dir():
+	entry_map.list_dir_begin()
+	var handler_callable := entry_map.get_next()
+	while not handler_callable.is_empty():
+		if handler_callable != "." and handler_callable != "..":
+			var sub := directory_path.path_join(handler_callable)
+			if entry_map.current_is_dir():
 				_remove_test_dir_recursive(sub)
 			else:
 				DirAccess.remove_absolute(sub)
-		fn = d.get_next()
-	d.list_dir_end()
-	DirAccess.remove_absolute(dir_path)
+		handler_callable = entry_map.get_next()
+	entry_map.list_dir_end()
+	DirAccess.remove_absolute(directory_path)
 
 ## TC-ARR-01: 注册表单边界与校验拦截
 static func test_arr_01_registration_form_boundary_validation() -> Dictionary:
@@ -68,39 +68,39 @@ static func test_arr_01_registration_form_boundary_validation() -> Dictionary:
 	view.switch_state(AccountEntryView.EntryState.REGISTER)
 
 	# 1. 空用户名拦截
-	var res_empty: Dictionary = view.submit_register("", "valid_pass_123")
-	var ok_empty: bool = not bool(res_empty.get("success", false)) and str(res_empty.get("error_code", "")) == "ERR_USERNAME_TOO_SHORT"
+	var outcome_empty: Dictionary = view.submit_register("", "valid_pass_123")
+	var passed_empty: bool = not bool(outcome_empty.get("success", false)) and str(outcome_empty.get("error_code", "")) == "ERR_USERNAME_TOO_SHORT"
 
 	# 2. 纯空格用户名拦截
-	var res_space: Dictionary = view.submit_register("   ", "valid_pass_123")
-	var ok_space: bool = not bool(res_space.get("success", false)) and str(res_space.get("error_code", "")) == "ERR_USERNAME_TOO_SHORT"
+	var outcome_space: Dictionary = view.submit_register("   ", "valid_pass_123")
+	var passed_space: bool = not bool(outcome_space.get("success", false)) and str(outcome_space.get("error_code", "")) == "ERR_USERNAME_TOO_SHORT"
 
 	# 3. 长度小于3字符拦截
-	var res_short: Dictionary = view.submit_register("ab", "valid_pass_123")
-	var err_data: Dictionary = res_short.get("error_data", {})
-	var ok_short: bool = not bool(res_short.get("success", false)) and str(res_short.get("error_code", "")) == "ERR_USERNAME_TOO_SHORT" and int(err_data.get("min", 0)) == 3
+	var outcome_short: Dictionary = view.submit_register("ab", "valid_pass_123")
+	var error_data: Dictionary = outcome_short.get("error_data", {})
+	var passed_short: bool = not bool(outcome_short.get("success", false)) and str(outcome_short.get("error_code", "")) == "ERR_USERNAME_TOO_SHORT" and int(error_data.get("min", 0)) == 3
 
 	# 4. 长度超过24字符拦截 (AuthService 后端拦截)
 	var long_name := "A".repeat(25)
-	var res_long: Dictionary = view.submit_register(long_name, "valid_pass_123")
-	var ok_long: bool = not bool(res_long.get("success", false)) and str(res_long.get("error_code", "")) == "ERR_INVALID_USERNAME_LENGTH"
+	var outcome_long: Dictionary = view.submit_register(long_name, "valid_pass_123")
+	var passed_long: bool = not bool(outcome_long.get("success", false)) and str(outcome_long.get("error_code", "")) == "ERR_INVALID_USERNAME_LENGTH"
 
 	# 5. 合法用户名放行并跃迁至创角
-	var res_valid: Dictionary = view.submit_register("ValidUser01", "valid_pass_123")
-	var ok_valid: bool = bool(res_valid.get("success", false)) \
+	var outcome_valid: Dictionary = view.submit_register("ValidUser01", "valid_pass_123")
+	var passed_valid: bool = bool(outcome_valid.get("success", false)) \
 		and view.current_state == AccountEntryView.EntryState.CHARACTER_CREATE \
 		and not view.current_account_id.is_empty()
 
 	view.free()
 	_teardown_env()
 
-	var passed: bool = ok_empty and ok_space and ok_short and ok_long and ok_valid
+	var passed: bool = passed_empty and passed_space and passed_short and passed_long and passed_valid
 	return TestCase.make_result("TC-ARR-01: 注册表单边界与长度校验拦截", passed, {
-		"ok_empty": ok_empty,
-		"ok_space": ok_space,
-		"ok_short": ok_short,
-		"ok_long": ok_long,
-		"ok_valid": ok_valid
+		"ok_empty": passed_empty,
+		"ok_space": passed_space,
+		"ok_short": passed_short,
+		"ok_long": passed_long,
+		"ok_valid": passed_valid
 	})
 
 ## TC-ARR-02: 注册原子性与物理持久化落地
@@ -111,23 +111,23 @@ static func test_arr_02_registration_physical_persistence_on_disk() -> Dictionar
 
 	var uname := "PersistMaster"
 	var pwd := "SecurePass999"
-	var res: Dictionary = view.submit_register(uname, pwd)
-	var acc_id := str(res.get("account_id", ""))
+	var call_outcome: Dictionary = view.submit_register(uname, pwd)
+	var account_identifier := str(call_outcome.get("account_id", ""))
 
-	var reg_path := TEST_ACCOUNTS_PATH
-	var shard_path := TEST_ACCOUNTS_DIR.path_join("%s.json" % acc_id)
+	var registry_path := TEST_ACCOUNTS_PATH
+	var shard_path := TEST_ACCOUNTS_DIR.path_join("%s.json" % account_identifier)
 
-	var reg_exists: bool = FileAccess.file_exists(reg_path)
+	var registry_exists: bool = FileAccess.file_exists(registry_path)
 	var shard_exists: bool = FileAccess.file_exists(shard_path)
 
 	var json_valid: bool = false
 	var no_plain_pass: bool = false
 	var hash_correct: bool = false
 	if shard_exists:
-		var f := FileAccess.open(shard_path, FileAccess.READ)
-		if f != null:
-			var txt := f.get_as_text()
-			f.close()
+		var file_entry := FileAccess.open(shard_path, FileAccess.READ)
+		if file_entry != null:
+			var txt := file_entry.get_as_text()
+			file_entry.close()
 			var parsed = JSON.parse_string(txt)
 			if parsed is Dictionary:
 				json_valid = str(parsed.get("username", "")) == uname
@@ -138,9 +138,9 @@ static func test_arr_02_registration_physical_persistence_on_disk() -> Dictionar
 	view.free()
 	_teardown_env()
 
-	var passed: bool = bool(res.get("success", false)) and reg_exists and shard_exists and json_valid and no_plain_pass and hash_correct
+	var passed: bool = bool(call_outcome.get("success", false)) and registry_exists and shard_exists and json_valid and no_plain_pass and hash_correct
 	return TestCase.make_result("TC-ARR-02: 注册原子性与物理文件持久化落地", passed, {
-		"reg_exists": reg_exists,
+		"reg_exists": registry_exists,
 		"shard_exists": shard_exists,
 		"json_valid": json_valid,
 		"no_plain_pass": no_plain_pass,
@@ -158,25 +158,25 @@ static func test_arr_03_case_insensitive_duplicate_rejection() -> Dictionary:
 	var ok1: bool = bool(res1.get("success", false))
 
 	# 尝试相同小写全名注册
-	var res_lower: Dictionary = view.submit_register("caseknight", "pass_second_456")
-	var ok_lower: bool = not bool(res_lower.get("success", false)) \
-		and str(res_lower.get("error_code", "")) == "ERR_ACCOUNT_ALREADY_EXISTS" \
-		and str(res_lower.get("message", "")) == "ui.fe01.register.error_already_exists"
+	var outcome_lower: Dictionary = view.submit_register("caseknight", "pass_second_456")
+	var passed_lower: bool = not bool(outcome_lower.get("success", false)) \
+		and str(outcome_lower.get("error_code", "")) == "ERR_ACCOUNT_ALREADY_EXISTS" \
+		and str(outcome_lower.get("message", "")) == "ui.fe01.register.error_already_exists"
 
 	# 尝试相同大写全名注册
-	var res_upper: Dictionary = view.submit_register("CASEKNIGHT", "pass_third_789")
-	var ok_upper: bool = not bool(res_upper.get("success", false)) \
-		and str(res_upper.get("error_code", "")) == "ERR_ACCOUNT_ALREADY_EXISTS" \
-		and str(res_upper.get("message", "")) == "ui.fe01.register.error_already_exists"
+	var outcome_upper: Dictionary = view.submit_register("CASEKNIGHT", "pass_third_789")
+	var passed_upper: bool = not bool(outcome_upper.get("success", false)) \
+		and str(outcome_upper.get("error_code", "")) == "ERR_ACCOUNT_ALREADY_EXISTS" \
+		and str(outcome_upper.get("message", "")) == "ui.fe01.register.error_already_exists"
 
 	view.free()
 	_teardown_env()
 
-	var passed: bool = ok1 and ok_lower and ok_upper
+	var passed: bool = ok1 and passed_lower and passed_upper
 	return TestCase.make_result("TC-ARR-03: 大小写不敏感重名拦截与国际化映射", passed, {
 		"ok1": ok1,
-		"ok_lower": ok_lower,
-		"ok_upper": ok_upper
+		"ok_lower": passed_lower,
+		"ok_upper": passed_upper
 	})
 
 ## TC-ARR-04: 二次重载与角色槽位快照恢复
@@ -186,57 +186,57 @@ static func test_arr_04_secondary_reload_and_slot_snapshot_reinjection() -> Dict
 	view.switch_state(AccountEntryView.EntryState.REGISTER)
 
 	# 1. 注册新账号
-	var res_reg: Dictionary = view.submit_register("ReloadHero", "secret123")
-	var ok_reg: bool = bool(res_reg.get("success", false))
+	var outcome_registry: Dictionary = view.submit_register("ReloadHero", "secret123")
+	var passed_registry: bool = bool(outcome_registry.get("success", false))
 
 	# 2. 真实创角落盘
-	var create_res: Dictionary = view.create_character("HeroSlayer", "ELF")
-	var ok_create: bool = bool(create_res.get("success", false)) \
+	var create_outcome: Dictionary = view.create_character("HeroSlayer", "ELF")
+	var passed_create: bool = bool(create_outcome.get("success", false)) \
 		and view.character_slots.size() >= 3 \
 		and str(view.character_slots[0].get("name", "")) == "HeroSlayer"
 
 	# 3. 注销账号登录态
-	var logout_res: Dictionary = view.logout_account()
-	var ok_logout: bool = bool(logout_res.get("success", false)) \
+	var logout_outcome: Dictionary = view.logout_account()
+	var passed_logout: bool = bool(logout_outcome.get("success", false)) \
 		and view.current_session_token.is_empty() \
 		and view.current_account_id.is_empty() \
 		and view.character_slots.is_empty() \
 		and view.current_state == AccountEntryView.EntryState.LOGIN
 
 	# 4. 二次登录（验证二次重载槽位恢复）
-	var login_res: Dictionary = view.submit_login("ReloadHero", "secret123")
-	var ok_login: bool = bool(login_res.get("success", false)) \
+	var login_outcome: Dictionary = view.submit_login("ReloadHero", "secret123")
+	var passed_login: bool = bool(login_outcome.get("success", false)) \
 		and view.current_state == AccountEntryView.EntryState.CHARACTER_SELECT
 
 	# 5. 断言恢复的槽位快照
 	var slots := view.character_slots
-	var ok_slots: bool = slots.size() >= 3
-	var ok_slot_0: bool = false
-	var ok_slot_1_empty: bool = false
-	var ok_slot_2_empty: bool = false
+	var passed_slots: bool = slots.size() >= 3
+	var passed_slot_n0: bool = false
+	var passed_slot_n1_empty: bool = false
+	var passed_slot_n2_empty: bool = false
 
-	if ok_slots:
-		var s0: Dictionary = slots[0]
-		ok_slot_0 = str(s0.get("name", "")) == "HeroSlayer" \
-			and str(s0.get("race", "")) == "ELF" \
-			and not bool(s0.get("empty", true))
-		var s1: Dictionary = slots[1]
-		ok_slot_1_empty = bool(s1.get("empty", false))
-		var s2: Dictionary = slots[2]
-		ok_slot_2_empty = bool(s2.get("empty", false))
+	if passed_slots:
+		var initial_state: Dictionary = slots[0]
+		passed_slot_n0 = str(initial_state.get("name", "")) == "HeroSlayer" \
+			and str(initial_state.get("race", "")) == "ELF" \
+			and not bool(initial_state.get("empty", true))
+		var first_state: Dictionary = slots[1]
+		passed_slot_n1_empty = bool(first_state.get("empty", false))
+		var second_state: Dictionary = slots[2]
+		passed_slot_n2_empty = bool(second_state.get("empty", false))
 
 	view.free()
 	_teardown_env()
 
-	var passed: bool = ok_reg and ok_create and ok_logout and ok_login and ok_slots and ok_slot_0 and ok_slot_1_empty and ok_slot_2_empty
+	var passed: bool = passed_registry and passed_create and passed_logout and passed_login and passed_slots and passed_slot_n0 and passed_slot_n1_empty and passed_slot_n2_empty
 	return TestCase.make_result("TC-ARR-04: 二次重载与角色槽位快照自动恢复", passed, {
-		"ok_reg": ok_reg,
-		"ok_create": ok_create,
-		"ok_logout": ok_logout,
-		"ok_login": ok_login,
-		"ok_slot_0": ok_slot_0,
-		"ok_slot_1_empty": ok_slot_1_empty,
-		"ok_slot_2_empty": ok_slot_2_empty
+		"ok_reg": passed_registry,
+		"ok_create": passed_create,
+		"ok_logout": passed_logout,
+		"ok_login": passed_login,
+		"ok_slot_0": passed_slot_n0,
+		"ok_slot_1_empty": passed_slot_n1_empty,
+		"ok_slot_2_empty": passed_slot_n2_empty
 	})
 
 ## TC-ARR-05: 物理冷启动重载数据自洽性
@@ -255,67 +255,67 @@ static func test_arr_05_cold_boot_physical_restoration_from_disk() -> Dictionary
 	AccountRepository.reset_for_tests()
 
 	# 重新实例化仓储并从物理磁盘加载
-	var repo := AccountRepository.get_instance()
-	repo.set_custom_registry_path(TEST_ACCOUNTS_PATH)
-	var load_res: Dictionary = repo.load_all()
-	var load_count: int = int(load_res.get("count", 0))
+	var repository_instance := AccountRepository.get_instance()
+	repository_instance.set_custom_registry_path(TEST_ACCOUNTS_PATH)
+	var load_outcome: Dictionary = repository_instance.load_all()
+	var load_count: int = int(load_outcome.get("count", 0))
 
-	var acc := repo.find_by_username("ColdHero")
-	var ok_acc: bool = (acc != null) and (acc.username == "ColdHero")
-	var ok_slots: bool = false
-	if ok_acc:
-		var frontend_slots: Array = AccountSlotBindingSolver.to_frontend_character_slots(acc)
+	var account_profile := repository_instance.find_by_username("ColdHero")
+	var passed_account: bool = (account_profile != null) and (account_profile.username == "ColdHero")
+	var passed_slots: bool = false
+	if passed_account:
+		var frontend_slots: Array = AccountSlotBindingSolver.to_frontend_character_slots(account_profile)
 		if frontend_slots.size() >= 3:
-			var s0: Dictionary = frontend_slots[0]
-			ok_slots = str(s0.get("name", "")) == "FrostMage" and not bool(s0.get("empty", true))
+			var initial_state: Dictionary = frontend_slots[0]
+			passed_slots = str(initial_state.get("name", "")) == "FrostMage" and not bool(initial_state.get("empty", true))
 
 	_teardown_env()
 
-	var passed: bool = (load_count >= 1) and ok_acc and ok_slots
+	var passed: bool = (load_count >= 1) and passed_account and passed_slots
 	return TestCase.make_result("TC-ARR-05: 物理冷启动重载数据100%还原自洽性", passed, {
 		"load_count": load_count,
-		"ok_acc": ok_acc,
-		"ok_slots": ok_slots
+		"ok_acc": passed_account,
+		"ok_slots": passed_slots
 	})
 
 ## TC-ARR-06: RealAuthService 创角返回字典与槽位导出单源一致 + 六维预览资质边界断言
 static func test_arr_06_creation_response_matches_slot_export() -> Dictionary:
 	_setup_env()
-	var auth_svc: Variant = ServiceLocator.get_instance().auth()
-	var reg_res: Dictionary = {}
-	auth_svc.register_async("SchemaParityHero", "ParityPass123", func(r: Dictionary) -> void: reg_res.merge(r, true), true)
-	var acc_id: String = str(reg_res.get("account_id", ""))
+	var auth_service: Variant = ServiceLocator.get_instance().auth()
+	var registry_outcome: Dictionary = {}
+	auth_service.register_async("SchemaParityHero", "ParityPass123", func(case_outcome: Dictionary) -> void: registry_outcome.merge(case_outcome, true), true)
+	var account_identifier: String = str(registry_outcome.get("account_id", ""))
 
-	var create_res: Dictionary = {}
-	auth_svc.create_character_async(acc_id, {"name": "ValenParity", "race": "ELF"}, func(r: Dictionary) -> void: create_res.merge(r, true))
-	var created_char: Dictionary = create_res.get("character", {})
+	var create_outcome: Dictionary = {}
+	auth_service.create_character_async(account_identifier, {"name": "ValenParity", "race": "ELF"}, func(next_case_outcome: Dictionary) -> void: create_outcome.merge(next_case_outcome, true))
+	var created_character: Dictionary = create_outcome.get("character", {})
 
-	var chars_res: Dictionary = {}
-	auth_svc.get_characters_async(acc_id, func(r: Dictionary) -> void: chars_res.merge(r, true))
-	var slots: Array = chars_res.get("characters", [])
+	var chars_outcome: Dictionary = {}
+	auth_service.get_characters_async(account_identifier, func(alt_case_outcome: Dictionary) -> void: chars_outcome.merge(alt_case_outcome, true))
+	var slots: Array = chars_outcome.get("characters", [])
 	var exported_slot: Dictionary = slots[0] if not slots.is_empty() else {}
 
-	var ok_parity: bool = bool(create_res.get("success", false)) \
-		and not created_char.is_empty() \
-		and str(created_char.get("slot_id", "")) == str(exported_slot.get("slot_id", "")) \
-		and str(created_char.get("name", "")) == str(exported_slot.get("name", "")) \
-		and str(created_char.get("race", "")) == str(exported_slot.get("race", "")) \
-		and str(created_char.get("class", "")) == str(exported_slot.get("class", "")) \
-		and int(created_char.get("level", -1)) == int(exported_slot.get("level", -2)) \
-		and str(created_char.get("town", "")) == str(exported_slot.get("town", "")) \
-		and bool(created_char.get("empty", true)) == false
+	var passed_parity: bool = bool(create_outcome.get("success", false)) \
+		and not created_character.is_empty() \
+		and str(created_character.get("slot_id", "")) == str(exported_slot.get("slot_id", "")) \
+		and str(created_character.get("name", "")) == str(exported_slot.get("name", "")) \
+		and str(created_character.get("race", "")) == str(exported_slot.get("race", "")) \
+		and str(created_character.get("class", "")) == str(exported_slot.get("class", "")) \
+		and int(created_character.get("level", -1)) == int(exported_slot.get("level", -2)) \
+		and str(created_character.get("town", "")) == str(exported_slot.get("town", "")) \
+		and bool(created_character.get("empty", true)) == false
 
-	var roll_res: Dictionary = auth_svc.roll_attribute_spread()
-	var attrs: Dictionary = roll_res.get("attrs", {})
-	var ok_attrs: bool = bool(roll_res.get("success", false)) and attrs.size() == 6
-	for attr_key in ["STR", "AGI", "CON", "INT", "WIS", "CHA"]:
-		var val: int = int(attrs.get(attr_key, 0))
-		if val < 8 or val > 18:
-			ok_attrs = false
+	var roll_outcome: Dictionary = auth_service.roll_attribute_spread()
+	var attrs: Dictionary = roll_outcome.get("attrs", {})
+	var passed_attributes: bool = bool(roll_outcome.get("success", false)) and attrs.size() == 6
+	for attribute_key in ["STR", "AGI", "CON", "INT", "WIS", "CHA"]:
+		var parsed_value: int = int(attrs.get(attribute_key, 0))
+		if parsed_value < 8 or parsed_value > 18:
+			passed_attributes = false
 
 	_teardown_env()
-	var passed: bool = ok_parity and ok_attrs
+	var passed: bool = passed_parity and passed_attributes
 	return TestCase.make_result("TC-ARR-06: 创角返回值与槽位导出单源一致及六维预览资质断言", passed, {
-		"ok_parity": ok_parity,
-		"ok_attrs": ok_attrs
+		"ok_parity": passed_parity,
+		"ok_attrs": passed_attributes
 	})
