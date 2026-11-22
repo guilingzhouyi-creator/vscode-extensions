@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/mod_adaptation_manifest_merger.gd
 # 架构定位: Domain Logic Component / Mod Manifest Merger
-# 依赖与触发: 上游: ModPrecheckAndAdaptationSolver | 下游: DestinyModManifestDTO, GameConfig | 配置: config/domains/character_creation/core.json, config/domains/starter_loadout/core.json | 信号: 无
+# 依赖与触发: 上游: ModPrecheckAndAdaptationSolver | 下游: DestinyModManifestDTO, GameConfig | 配置:
+# config/domains/character_creation/core.json, config/domains/starter_loadout/core.json | 信号: 无
 # 职责说明: 执行基础创角资源池与多组已校验合规命途 MOD 清单的无损合并适配。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================

@@ -2,8 +2,11 @@
 # 模块归属: 业务领域层 (Domains · 角色创建领域)
 # 文件路径: res://backend/domains/character_creation/world_character_creation_orchestrator.gd
 # 架构定位: Domain Orchestrator / Service Facade
-# 依赖与触发: 上游: WorldGatewayFSM, UI/API | 下游: WorldArchiveRepository, SaveDataAccessLayer, AccountRepository, EventBusCore | 配置: config/domains/character_creation.json | 信号: character_creation.authoritative_completed
-# 职责说明: 世界内角色权威创建与时空装配事务门面。执行零信任输入权威校验、后端权威命途解算、角色实体装配、初始装备实体入包装配、世界时钟因果锚定与历史片段只增追加、存储物理落盘与账号封面同步、网关状态自动回挂跃迁以及全景只读呈现信封组装。
+# 依赖与触发: 上游: WorldGatewayFSM, UI/API | 下游: WorldArchiveRepository, SaveDataAccessLayer,
+# AccountRepository, EventBusCore | 配置: config/domains/character_creation.json | 信号:
+# character_creation.authoritative_completed
+# 职责说明: 世界内角色权威创建与时空装配事务门面。执行零信任输入权威校验、后端权威命途解算、角色实体装配、初始装备实体入包装配、世界时钟因果锚定与历史片段只增追加、
+# 存储物理落盘与账号封面同步、网关状态自动回挂跃迁以及全景只读呈现信封组装。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
@@ -199,9 +202,13 @@ static func _validate_request(creation_request: AuthoritativeCharacterCreationRe
     if character_name.length() < 2 or character_name.length() > 16:
         return {"valid": false, "error_code": "INVALID_NAME_LENGTH", "message": GameConfig.resolve_i18n_text("protocol.character_creation.invalid_name_length")}
 
+    var has_forbidden_character := false
     for character_index in FORBIDDEN_CHARS.size():
         if character_name.contains(FORBIDDEN_CHARS[character_index]):
-            return {"valid": false, "error_code": "FORBIDDEN_CHARACTERS", "message": GameConfig.resolve_i18n_text("protocol.character_creation.forbidden_chars")}
+            has_forbidden_character = true
+            break
+    if has_forbidden_character:
+        return {"valid": false, "error_code": "FORBIDDEN_CHARACTERS", "message": GameConfig.resolve_i18n_text("protocol.character_creation.forbidden_chars")}
 
     if creation_request.account_id.strip_edges().is_empty():
         return {"valid": false, "error_code": "EMPTY_ACCOUNT_ID", "message": GameConfig.resolve_i18n_text("protocol.character_creation.empty_account_id")}

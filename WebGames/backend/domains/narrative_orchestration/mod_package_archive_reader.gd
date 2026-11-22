@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/mod_package_archive_reader.gd
 # 架构定位: Domain Component / Binary .kmod Archive Loader & Hasher
-# 依赖与触发: 上游: ModPackageDiscoverySolver, Tier3ContentRecordParser, WorldModArchiveOpsHelper | 下游: BinaryConfigReader, ErrorReporter, TemplateFormatter
+# 依赖与触发: 上游: ModPackageDiscoverySolver, Tier3ContentRecordParser, WorldModArchiveOpsHelper | 下游:
+# BinaryConfigReader, ErrorReporter, TemplateFormatter
 # 职责说明: 读取并解析 .kmod 二进制归档包（manifest.kdat + mod_data.kdat + 流式媒体），拒绝明文 .json 注入；
 #           提供目录源数据归一化、确定性 SHA-256 摘要计算与递归 i18n 键展平工具。
 # 退出语义与设计依据: 业务领域第一性原理与纯二进制 .kmod/.kdat 沙盒隔离读取契约

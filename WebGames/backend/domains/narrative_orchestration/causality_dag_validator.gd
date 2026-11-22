@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/causality_dag_validator.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
 # 职责说明: 采用 Kahn 算法进行拓扑排序，检测并拦截死锁循环依赖环、悬挂边与非法依赖
 # 退出语义与设计依据: 业务域第一性原理 / 剧情编排因果拓扑规范
 # ==============================================================================
@@ -114,16 +115,20 @@ static func _drain_kahn_neighbors(current: String, adjacency_list: Dictionary, i
 ## 校验非可选节点的入口可达闭包
 static func _verify_reachability(graph: NarrativeDAGGraphDTO, adjacency_list: Dictionary = {}) -> Dictionary:
 	var reachable := _collect_reachable_nodes(graph, adjacency_list)
+	var unreachable_node_id := ""
 	for node_id in graph.nodes.keys():
 		if reachable.has(node_id):
 			continue
 		var node: NarrativeDAGNode = graph.nodes[node_id]
 		if not node.is_optional:
-			return {
-				"is_valid": false,
-				"error_code": "UNREACHABLE_NODE",
-				"message": GameConfig.resolve_i18n_text("protocol.dag.unreachable_node", {"node_id": node_id, "entry_id": graph.entry_node_id})
-			}
+			unreachable_node_id = str(node_id)
+			break
+	if not unreachable_node_id.is_empty():
+		return {
+			"is_valid": false,
+			"error_code": "UNREACHABLE_NODE",
+			"message": GameConfig.resolve_i18n_text("protocol.dag.unreachable_node", {"node_id": unreachable_node_id, "entry_id": graph.entry_node_id})
+		}
 	return {"is_valid": true}
 
 ## 对传入的剧情 DAG 图元进行静态拓扑校验 (Kahn 算法)

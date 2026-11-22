@@ -38,6 +38,7 @@ const DEFAULT_ATTRIBUTE_COEFFICIENT: float = 1.0
 const DEFAULT_ZERO_FLOAT: float = 0.0
 const UNSET_RACE_COEFFICIENT: float = -1.0
 
+## AttributeConfigCache：属性转换公式与种族成长系数只读缓存结构
 class AttributeConfigCache extends RefCounted:
 	var min_level: int = DEFAULT_MIN_LEVEL
 	var max_level: int = DEFAULT_MAX_LEVEL

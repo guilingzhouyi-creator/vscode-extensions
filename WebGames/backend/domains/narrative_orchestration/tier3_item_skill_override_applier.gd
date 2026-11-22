@@ -3,7 +3,8 @@
 # 文件路径: res://backend/domains/narrative_orchestration/tier3_item_skill_override_applier.gd
 # 架构定位: Domain Component / Tier 3 Items & Skills Override Applier
 # 依赖与触发: 上游: Tier3ContentOverrideLoader | 下游: Tier3ContentRecordParser
-# 职责说明: 执行 Tier 3 content/items/ 与 content/skills/ 差分载荷向运行时工作配置表（items.mod_overrides 与 domains.combat.mechanics）的 MERGE / REPLACE_ENTRY / TOTAL_PURGE 写入。
+# 职责说明: 执行 Tier 3 content/items/ 与 content/skills/ 差分载荷向运行时工作配置表（items.mod_overrides 与
+# domains.combat.mechanics）的 MERGE / REPLACE_ENTRY / TOTAL_PURGE 写入。
 # 退出语义与设计依据: 业务领域第一性原理与非破坏性运行时覆盖契约
 # ==============================================================================
 

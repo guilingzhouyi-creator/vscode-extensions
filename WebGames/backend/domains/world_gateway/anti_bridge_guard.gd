@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/anti_bridge_guard.gd
 # 架构定位: Domain Security Guard / Anti-Privilege Escalation
-# 依赖与触发: 上游: WorldGatewayFSM, GameModeRoutingSolver | 下游: EventBus | 配置: config/domains/world_gateway/core.json
+# 依赖与触发: 上游: WorldGatewayFSM, GameModeRoutingSolver | 下游: EventBus | 配置:
+# config/domains/world_gateway/core.json
 # 职责说明: 拦截跨模式热切换、单机槽位跨界渗透联机与单机网络广播越权
 # 退出语义与设计依据: 业务领域第一性原理与气密级防越权安全规范
 # ==============================================================================

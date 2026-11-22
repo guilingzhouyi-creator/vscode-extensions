@@ -2,7 +2,10 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/tier3_content_override_loader.gd
 # 架构定位: Domain Service / Tier 3 Differential Content Override Engine
-# 依赖与触发: 上游: WorldGatewayFSM, GameBootstrap | 下游: Tier3ContentRecordParser, Tier3ItemSkillOverrideApplier, Tier3RulesWorldOverrideApplier, GameConfig, ItemLoaderPipeline | 配置: config/domains/narrative_orchestration/core.json | 信号: config.mod_overlay_applied, config.mod_overlay_cleared
+# 依赖与触发: 上游: WorldGatewayFSM, GameBootstrap | 下游: Tier3ContentRecordParser,
+# Tier3ItemSkillOverrideApplier, Tier3RulesWorldOverrideApplier, GameConfig, ItemLoaderPipeline
+# | 配置: config/domains/narrative_orchestration/core.json | 信号: config.mod_overlay_applied,
+# config.mod_overlay_cleared
 # 职责说明: 编排已启用模组包中的 Tier 3 content/ 差分数据加载与生命周期恢复，将解析与四域覆写委派给专用解析器和领域应用器，并在退回或切换至联机时恢复基础配置与物品注册表。
 # 退出语义与设计依据: 业务领域第一性原理与非破坏性运行时覆盖契约
 # ==============================================================================

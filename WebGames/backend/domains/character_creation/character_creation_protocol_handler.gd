@@ -13,13 +13,26 @@
 class_name CharacterCreationProtocolHandler
 extends RefCounted
 
+## 解析创角目标槽位数字索引（优先 slot_index，其次提取 slot_id 或网关上下文 selected_slot_id 尾号）
+static func _resolve_creation_slot_index(payload_map: Dictionary, gateway: Variant) -> int:
+	if payload_map.has("slot_index"):
+		return maxi(1, int(payload_map.get("slot_index", 1)))
+	var raw_slot_id := str(payload_map.get("slot_id", "")).strip_edges()
+	if raw_slot_id.is_empty() and gateway != null and gateway.context != null:
+		raw_slot_id = str(gateway.context.selected_slot_id).strip_edges()
+	if not raw_slot_id.is_empty():
+		var digits := raw_slot_id.trim_prefix("SLOT_").trim_prefix("SLOT_SP_")
+		if digits.is_valid_int() and int(digits) >= 1:
+			return int(digits)
+	return 1
+
 ## 分发角色创建阶段客户端协议动作（UI 快照读取、命途预览摇骰、权威创角）
 static func dispatch_creation(request: ClientRequestEnvelopeDTO, gateway: Variant) -> UnifiedResponseEnvelopeDTO:
 	# 1. 从协议载荷构建权威创角请求 DTO
 	var payload_map: Dictionary = request.payload if request.payload is Dictionary else {}
 	var creation_request := AuthoritativeCharacterCreationRequestDTO.new()
 	creation_request.account_id = request.account_id
-	creation_request.slot_id = maxi(1, int(payload_map.get("slot_index", 1)))
+	creation_request.slot_id = _resolve_creation_slot_index(payload_map, gateway)
 	var raw_world_id := str(payload_map.get("world_id", "")).strip_edges()
 	if raw_world_id.is_empty() and gateway != null and gateway.context != null:
 		raw_world_id = str(gateway.context.selected_world_id).strip_edges()

@@ -91,13 +91,14 @@ static func _validate_custom_origins(
 		var origin_identifier: String = str(origin_entry.get("origin_id", "")).strip_edges()
 		if not origin_identifier.is_empty():
 			if seen_origin_identifiers.has(origin_identifier):
-				ModManifestRuleHelper.append_diagnostic(
+				ModManifestRuleHelper.append_i18n_diagnostic(
 					diagnostic_entries,
 					BackendErrorCodes.ERR_DESTINY_DUPLICATE_ORIGIN_ID,
-					GameConfig.resolve_i18n_text("mod_validation.duplicate_origin_id", {"origin_id": origin_identifier}),
+					"mod_validation.duplicate_origin_id",
+					{"origin_id": origin_identifier},
 					"destinies.custom_origins[" + str(origin_index) + "].origin_id",
 					origin_identifier,
-					GameConfig.resolve_i18n_text("mod_validation.duplicate_origin_id.fix")
+					"mod_validation.duplicate_origin_id.fix"
 				)
 			else:
 				seen_origin_identifiers[origin_identifier] = true
@@ -122,13 +123,14 @@ static func _validate_single_origin_entry(
 		for attribute_key_variant in bonus_map.keys():
 			var attribute_key: String = str(attribute_key_variant).strip_edges()
 			if not VALID_ATTRIBUTE_KEYS.has(attribute_key):
-				ModManifestRuleHelper.append_diagnostic(
+				ModManifestRuleHelper.append_i18n_diagnostic(
 					diagnostic_entries,
 					BackendErrorCodes.ERR_DESTINY_UNKNOWN_ATTRIBUTE_KEY,
-					GameConfig.resolve_i18n_text("mod_validation.unknown_attribute_key", {"stat_key": attribute_key, "origin_id": origin_identifier}),
+					"mod_validation.unknown_attribute_key",
+					{"stat_key": attribute_key, "origin_id": origin_identifier},
 					"destinies.custom_origins[" + str(origin_index) + "].attribute_bonus." + attribute_key,
 					origin_identifier,
-					GameConfig.resolve_i18n_text("mod_validation.unknown_attribute_key.fix")
+					"mod_validation.unknown_attribute_key.fix"
 				)
 				continue
 			var bonus_value: int = int(bonus_map[attribute_key_variant])
@@ -138,24 +140,26 @@ static func _validate_single_origin_entry(
 
 	# 2. 校验属性净加成总和与初始金币上限
 	if enforce_addon_caps and (is_stat_exceeded or net_sum < ATTR_NET_SUM_MIN or net_sum > ATTR_NET_SUM_MAX):
-		ModManifestRuleHelper.append_diagnostic(
+		ModManifestRuleHelper.append_i18n_diagnostic(
 			diagnostic_entries,
 			BackendErrorCodes.ERR_DESTINY_STAT_BUDGET_EXCEEDED,
-			GameConfig.resolve_i18n_text("mod_validation.stat_budget_exceeded", {"origin_id": origin_identifier}),
+			"mod_validation.stat_budget_exceeded",
+			{"origin_id": origin_identifier},
 			"destinies.custom_origins[" + str(origin_index) + "].attribute_bonus",
 			origin_identifier,
-			GameConfig.resolve_i18n_text("mod_validation.stat_budget_exceeded.fix")
+			"mod_validation.stat_budget_exceeded.fix"
 		)
 
 	var gold: int = int(origin_entry.get("initial_gold", 0))
 	if gold < INITIAL_GOLD_MIN or (enforce_addon_caps and gold > INITIAL_GOLD_MAX):
-		ModManifestRuleHelper.append_diagnostic(
+		ModManifestRuleHelper.append_i18n_diagnostic(
 			diagnostic_entries,
 			BackendErrorCodes.ERR_DESTINY_GOLD_CAP_EXCEEDED,
-			GameConfig.resolve_i18n_text("mod_validation.gold_cap_exceeded", {"origin_id": origin_identifier}),
+			"mod_validation.gold_cap_exceeded",
+			{"origin_id": origin_identifier},
 			"destinies.custom_origins[" + str(origin_index) + "].initial_gold",
 			origin_identifier,
-			GameConfig.resolve_i18n_text("mod_validation.gold_cap_exceeded.fix")
+			"mod_validation.gold_cap_exceeded.fix"
 		)
 
 ## 校验自定义特质字典结构及正负面极性与因果点数一致性
@@ -165,13 +169,14 @@ static func _validate_custom_traits(custom_traits: Dictionary, diagnostic_entrie
 		var raw_trait: Variant = custom_traits[trait_key_variant]
 		# 1. 校验特质键与字典结构有效性
 		if trait_identifier.is_empty() or not (raw_trait is Dictionary):
-			ModManifestRuleHelper.append_diagnostic(
+			ModManifestRuleHelper.append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_CAUSALITY_IMBALANCE,
-				GameConfig.resolve_i18n_text("mod_validation.invalid_trait_struct", {"trait_id": trait_identifier}),
+				"mod_validation.invalid_trait_struct",
+				{"trait_id": trait_identifier},
 				"destinies.custom_traits." + trait_identifier,
 				trait_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.invalid_trait_struct.fix")
+				"mod_validation.invalid_trait_struct.fix"
 			)
 			continue
 		# 2. 校验正负面特质类型与因果点数符号一致
@@ -183,13 +188,14 @@ static func _validate_custom_traits(custom_traits: Dictionary, diagnostic_entrie
 			and ((raw_type == "POSITIVE" and trait_cost > 0) or (raw_type == "NEGATIVE" and trait_cost < 0))
 		)
 		if not is_polarity_valid:
-			ModManifestRuleHelper.append_diagnostic(
+			ModManifestRuleHelper.append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_CAUSALITY_IMBALANCE,
-				GameConfig.resolve_i18n_text("mod_validation.trait_polarity_mismatch", {"trait_id": trait_identifier}),
+				"mod_validation.trait_polarity_mismatch",
+				{"trait_id": trait_identifier},
 				"destinies.custom_traits." + trait_identifier,
 				trait_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.trait_polarity_mismatch.fix")
+				"mod_validation.trait_polarity_mismatch.fix"
 			)
 
 ## 联合基础与当前特质表校验全部配对预设条目
@@ -227,23 +233,25 @@ static func _validate_single_preset_pair(
 	var preset_field_path: String = "destinies.paired_presets[" + str(preset_index) + "]"
 	var paired_entity_identifier: String = positive_identifier + "/" + negative_identifier
 	if positive_identifier.is_empty() or negative_identifier.is_empty():
-		ModManifestRuleHelper.append_diagnostic(
+		ModManifestRuleHelper.append_i18n_diagnostic(
 			diagnostic_entries,
 			BackendErrorCodes.ERR_DESTINY_CAUSALITY_IMBALANCE,
-			GameConfig.resolve_i18n_text("mod_validation.paired_preset_empty_id"),
+			"mod_validation.paired_preset_empty_id",
+			{},
 			preset_field_path,
 			"",
-			GameConfig.resolve_i18n_text("mod_validation.paired_preset_empty_id.fix")
+			"mod_validation.paired_preset_empty_id.fix"
 		)
 		return
 	if not combined_traits.has(positive_identifier) or not combined_traits.has(negative_identifier):
-		ModManifestRuleHelper.append_diagnostic(
+		ModManifestRuleHelper.append_i18n_diagnostic(
 			diagnostic_entries,
 			BackendErrorCodes.ERR_DESTINY_CAUSALITY_IMBALANCE,
-			GameConfig.resolve_i18n_text("mod_validation.paired_preset_undefined_trait"),
+			"mod_validation.paired_preset_undefined_trait",
+			{},
 			preset_field_path,
 			paired_entity_identifier,
-			GameConfig.resolve_i18n_text("mod_validation.paired_preset_undefined_trait.fix")
+			"mod_validation.paired_preset_undefined_trait.fix"
 		)
 		return
 
@@ -258,14 +266,12 @@ static func _validate_single_preset_pair(
 	var is_type_valid: bool = (positive_type == "POSITIVE" and positive_cost > 0 and negative_type == "NEGATIVE" and negative_cost < 0)
 	var is_balance_valid: bool = absi(positive_cost + negative_cost) <= CAUSALITY_NET_TOLERANCE
 	if not is_type_valid or not is_balance_valid:
-		ModManifestRuleHelper.append_diagnostic(
+		ModManifestRuleHelper.append_i18n_diagnostic(
 			diagnostic_entries,
 			BackendErrorCodes.ERR_DESTINY_CAUSALITY_IMBALANCE,
-			GameConfig.resolve_i18n_text("mod_validation.paired_preset_imbalance", {
-				"positive_id": positive_identifier,
-				"negative_id": negative_identifier
-			}),
+			"mod_validation.paired_preset_imbalance",
+			{"positive_id": positive_identifier, "negative_id": negative_identifier},
 			preset_field_path,
 			paired_entity_identifier,
-			GameConfig.resolve_i18n_text("mod_validation.paired_preset_imbalance.fix")
+			"mod_validation.paired_preset_imbalance.fix"
 		)

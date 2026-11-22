@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/save_load_routing_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account, persistence_protocol, character_creation, world_state, lifecycle | 配置: config/domains/world_gateway.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account, persistence_protocol,
+# character_creation, world_state, lifecycle | 配置: config/domains/world_gateway.json | 信号:
+# EventBus 领域广播
 # 职责说明: 求解二次载入双通道流向（边界 A 序章重放重初始化 vs 边界 B 成熟存档直载），提供占位符世界槽位校验与 ESC 停机串联。
 # 退出语义与设计依据: 业务域第一性原理 / 二次载入与双通道路由契约规范
 # ==============================================================================
@@ -153,19 +155,23 @@ static func _restore_world_mod_context(world_id: String, context: Dictionary) ->
 
 ## 逐包校验已启用 MOD 的内容 SHA-256 完整性，命中失配即返回错误
 static func _find_enabled_package_integrity_failure(enabled_packages: Array) -> Dictionary:
+	var failed_outcome: Dictionary = {}
 	for package_entry in enabled_packages:
 		var integrity_outcome := ModPackageDiscoverySolver.verify_package_content_integrity(package_entry)
 		if not bool(integrity_outcome.get("valid", true)):
-			return {
-				"success": false,
-				"error_code": BackendErrorCodes.MOD_ERR_REALM_DIGEST_MISMATCH,
-				"digest_drifts": [{
-					"pack_id": String(integrity_outcome.get("pack_id", "")),
-					"locked": String(integrity_outcome.get("declared_content_sha256", "")),
-					"installed": String(integrity_outcome.get("computed_content_sha256", ""))
-				}],
-				"message": GameConfig.resolve_i18n_text("protocol.gateway.realm_digest_mismatch")
-			}
+			failed_outcome = integrity_outcome
+			break
+	if not failed_outcome.is_empty():
+		return {
+			"success": false,
+			"error_code": BackendErrorCodes.MOD_ERR_REALM_DIGEST_MISMATCH,
+			"digest_drifts": [{
+				"pack_id": String(failed_outcome.get("pack_id", "")),
+				"locked": String(failed_outcome.get("declared_content_sha256", "")),
+				"installed": String(failed_outcome.get("computed_content_sha256", ""))
+			}],
+			"message": GameConfig.resolve_i18n_text("protocol.gateway.realm_digest_mismatch")
+		}
 	return {}
 
 

@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/dto/destiny_mod_manifest_dto.gd
 # 架构定位: Data Transfer Object (DTO)
-# 依赖与触发: 上游: WorldGateway / ModPrecheckAndAdaptationSolver | 下游: AuthoritativeReincarnationSolver, StarterLoadoutDispatcher | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: WorldGateway / ModPrecheckAndAdaptationSolver | 下游:
+# AuthoritativeReincarnationSolver, StarterLoadoutDispatcher | 配置:
+# config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 单机命途显性 MOD 声明清单数据传输对象；承载单包元数据、前端 UI 策略能力声明、自定义身世池、因果天赋、配对预设、初始套件与专属序章路由规则。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================

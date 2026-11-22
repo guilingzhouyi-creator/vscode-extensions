@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/tier3_content_record_parser.gd
 # 架构定位: Domain Component / Tier 3 Content Record Scanner & Dict Merge Helper
-# 依赖与触发: 上游: Tier3ContentOverrideLoader, Tier3ItemSkillOverrideApplier, Tier3RulesWorldOverrideApplier | 下游: ModPackageDiscoverySolver
+# 依赖与触发: 上游: Tier3ContentOverrideLoader, Tier3ItemSkillOverrideApplier,
+# Tier3RulesWorldOverrideApplier | 下游: ModPackageDiscoverySolver
 # 职责说明: 负责解析模组根目录或 .kmod 压缩包内 Tier 3 content/ 与顶层 JSON 差分记录，归一化覆盖策略并提供字典深度合并辅助能力。
 # 退出语义与设计依据: 业务领域第一性原理与非破坏性运行时覆盖契约
 # ==============================================================================

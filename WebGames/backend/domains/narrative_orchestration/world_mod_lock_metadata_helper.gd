@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/world_mod_lock_metadata_helper.gd
 # 架构定位: Domain Helper / World MOD Lock Metadata Resolver
-# 依赖与触发: 上游: WorldCharacterCreationOrchestrator, WorldModAffinityManager | 下游: ModPackageDiscoverySolver | 配置: config/domains/narrative_orchestration/core.json | 信号: 无直接广播
+# 依赖与触发: 上游: WorldCharacterCreationOrchestrator, WorldModAffinityManager | 下游:
+# ModPackageDiscoverySolver | 配置: config/domains/narrative_orchestration/core.json | 信号: 无直接广播
 # 职责说明: 为单机世界 MOD 锁条目补全权威版本号、内容 SHA-256 摘要、优先级与官方归属元数据
 # 退出语义与设计依据: 单一事实源解析锁条目，杜绝空摘要落盘并保持离线锁契约可审计
 # ==============================================================================

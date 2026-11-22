@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/tier3_identity_destiny_applier.gd
 # 架构定位: Domain Component / Tier 3 Races, Destinies, Kits & Prologue Routing Override Applier
-# 依赖与触发: 上游: Tier3ContentOverrideLoader | 下游: Tier3ContentRecordParser, Tier3DomainContentOverrideApplier | 配置: config/domains/character_creation/core.json | 信号: 无
+# 依赖与触发: 上游: Tier3ContentOverrideLoader | 下游: Tier3ContentRecordParser,
+# Tier3DomainContentOverrideApplier | 配置: config/domains/character_creation/core.json | 信号: 无
 # 职责说明: 执行 Tier 3 种族目录、命途套件（origins/traits/starter_kits）与基础内容包创角规则向工作配置表层的投射与覆写。
 # 退出语义与设计依据: 业务领域第一性原理与非破坏性运行时覆盖契约
 # ==============================================================================

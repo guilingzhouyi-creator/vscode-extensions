@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/companion_observer_bus.gd
 # 架构定位: Domain Event Bus / Observer Infrastructure
-# 依赖与触发: 上游: AgentPlaythroughSession, AuthoritativeHudSyncService | 下游: CompanionBlackboxRecorder, ModWorkbenchView | 配置: 无 | 信号: 无
+# 依赖与触发: 上游: AgentPlaythroughSession, AuthoritativeHudSyncService | 下游:
+# CompanionBlackboxRecorder, ModWorkbenchView | 配置: 无 | 信号: 无
 # 职责说明: 非侵入式伴侣观察事件总线；维护真定长环形回溯队列（MAX_CAPACITY = 32）与观察者清单，
 #           实现推演步进、回滚、完结事件的 O(1) 取模滚动覆盖、非阻塞只读分发与尾部事件保序溯源，
 #           避免 pop_front() 数组移位开销。

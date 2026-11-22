@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/narrative_dag_execution_engine.gd
 # 架构定位: Domain Logic Component
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置: config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: GameConfig, EventBusCore | 配置:
+# config/domains/narrative_orchestration.json | 信号: EventBus 领域广播
 # 职责说明: 运行时编排 DAG 节点流转，管理条件分支选择、并行激活与汇聚等待 优化: 预编译出边邻接表索引与前置依赖哈希集合，消除全图全边线性遍历；支持会话 DTO 存盘恢复
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -85,14 +86,18 @@ func _verify_node_executable(node_id: String) -> Dictionary:
 		return { "success": false, "error_code": "NODE_NOT_FOUND" }
 
 	var current_node: NarrativeDAGNode = graph.nodes[node_id]
+	var missing_prerequisite_id := ""
 	for prerequisite_id in current_node.required_prerequisites:
 		if not _completed_set.has(prerequisite_id):
-			return {
-				"success": false,
-				"error_code": "PREREQUISITES_NOT_MET",
-				"missing_pre": prerequisite_id,
-				"message": GameConfig.resolve_i18n_text("protocol.dag.prerequisites_not_met", {"prerequisite_id": prerequisite_id})
-			}
+			missing_prerequisite_id = str(prerequisite_id)
+			break
+	if not missing_prerequisite_id.is_empty():
+		return {
+			"success": false,
+			"error_code": "PREREQUISITES_NOT_MET",
+			"missing_pre": missing_prerequisite_id,
+			"message": GameConfig.resolve_i18n_text("protocol.dag.prerequisites_not_met", {"prerequisite_id": missing_prerequisite_id})
+		}
 	return { "success": true }
 
 ## 提交节点动作完成态、合并载荷并广播完成事件

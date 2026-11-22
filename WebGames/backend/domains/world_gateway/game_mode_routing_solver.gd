@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/game_mode_routing_solver.gd
 # 架构定位: Headless Discrete Solver / Numerical Calculator
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account, feature_toggle_canary | 配置: config/domains/world_gateway.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account, feature_toggle_canary | 配置:
+# config/domains/world_gateway.json | 信号: EventBus 领域广播
 # 职责说明: 根据用户选择的运行模式、档位现状与灰度特性解析可用世界与档位
 # 退出语义与设计依据: 业务域第一性原理 / 架构设计规范
 # ==============================================================================

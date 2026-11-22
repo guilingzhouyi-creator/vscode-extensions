@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_fsm.gd
 # 架构定位: Domain FSM / Lifecycle Session Engine
-# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account, feature_toggle_canary | 配置: config/domains/world_gateway.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: GameBootstrap, WorldGateway, 业务调度器 | 下游: account, feature_toggle_canary | 配置:
+# config/domains/world_gateway.json | 信号: EventBus 领域广播
 # 职责说明: 编排世界栏生命周期跃迁、单机/联机模式路由、拦截直接跳界与全域事件发布
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -10,6 +11,8 @@
 ## WorldGatewayFSM：Domain FSM / Lifecycle Session Engine
 class_name WorldGatewayFSM
 extends RefCounted
+
+const CATEGORY_SYSTEM: String = "system"
 
 var context: WorldGatewayContextDTO = null
 var _last_probe_reports: Dictionary = {}
@@ -76,7 +79,7 @@ func precheck_and_configure_single_player_mods(candidate_packs: Array, enabled_p
 
     var enriched_result := WorldGatewayModHelper.apply_precheck_adaptation_result(self, candidate_packs, precheck_result)
     _notify_event("world_gateway.mods_prechecked", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "enabled_pack_ids": active_mods,
         "precheck_checklist": precheck_result.get("precheck_checklist", []),
@@ -187,7 +190,7 @@ func purge_and_fallback_to_vanilla() -> void:
 
     WorldGatewayRealmLockHelper.purge_unofficial_mods_and_remount(self)
     _notify_event("world_gateway.mods_purged", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "retained_mods": active_mods
     })
@@ -212,7 +215,7 @@ func enter_gateway() -> Dictionary:
     ])
     var gateway_hooks: Dictionary = GameConfig.get_dict("domains.world_gateway", "gateway_hooks", {})
     _notify_event("world_gateway.entered", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "available_modes": available_modes,
         "configured_hooks": gateway_hooks.get("on_gateway_entered", []),
@@ -303,7 +306,7 @@ func select_mode(
     var character_status := "CHARACTER_PENDING" if context.is_first_time_creation else "SLOT_WORLD_RESOLVED"
     var gateway_hooks_map: Dictionary = GameConfig.get_dict("domains.world_gateway", "gateway_hooks", {})
     _notify_event("world_gateway.mode_selected", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "mode": mode,
         "world_id": context.selected_world_id,
@@ -361,7 +364,7 @@ func attach_ready_character(character_id: String) -> Dictionary:
     context.current_phase = WorldGatewayModel.GatewayPhase.WORLD_ENTRY_PERMITTED
 
     _notify_event("world_gateway.ready_for_entry", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "character_id": character_id,
         "world_id": context.selected_world_id,
@@ -414,14 +417,29 @@ func enter_world(target_world_id: String = "", should_allow_safe_degrade: bool =
     }
     _populate_existing_character_context(hud_context)
     WorldSessionRuntimeService.activate_world_session(hud_context, false)
+    if not context.is_first_time_creation \
+        and (context.selected_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER or context.selected_mode == WorldGatewayModel.GameMode.UNSELECTED) \
+        and not context.selected_slot_id.is_empty():
+        _restore_persisted_slot_on_reentry(context.selected_slot_id)
     _notify_event("world_gateway.world_entered", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "world_id": context.selected_world_id,
         "slot_id": context.selected_slot_id,
         "character_id": context.active_character_id
     })
     return {"success": true, "phase": context.current_phase, "context": context.to_dto()}
+
+## 重入已有单机档位时从持久化槽位恢复多域运行态快照（缺省物理档时安全保留档案初始上下文）
+func _restore_persisted_slot_on_reentry(slot_id: String) -> void:
+    var load_outcome := SaveDataAccessLayer.load_game(slot_id)
+    if not bool(load_outcome.get("success", false)):
+        return
+    var raw_domains: Variant = load_outcome.get("data", null)
+    if not (raw_domains is Dictionary):
+        return
+    SaveDataAccessLayer.apply_save_data(raw_domains as Dictionary)
+    WorldSessionRuntimeService.clear_world_dirty()
 
 ## 向 HUD 上下文填充已挂载的角色档案、序章、世界实例与账号槽位
 func _populate_existing_character_context(hud_context: Dictionary) -> void:
@@ -435,7 +453,7 @@ func _populate_existing_character_context(hud_context: Dictionary) -> void:
     _populate_account_slot_context(hud_context)
 
 
-## 按选中世界 ID 从世界仓储加载 WorldInstance 注入上下文
+## 按选中世界 ID 从世界仓储加载 WorldInstance 注入上下文并同步世界历法
 func _populate_world_instance_context(hud_context: Dictionary, should_ensure_loaded: bool) -> void:
     if context.selected_world_id.is_empty():
         return
@@ -447,6 +465,12 @@ func _populate_world_instance_context(hud_context: Dictionary, should_ensure_loa
     var world_instance := world_repository.load_world(context.selected_world_id)
     if world_instance != null:
         hud_context["world_instance"] = world_instance
+        if world_instance.world_time is Dictionary:
+            var world_time_payload: Dictionary = world_instance.world_time as Dictionary
+            hud_context["calendar_years"] = maxi(1, int(world_time_payload.get("year", 1)))
+            hud_context["calendar_months"] = clampi(int(world_time_payload.get("month", 1)), 1, 12)
+            hud_context["calendar_days"] = clampi(int(world_time_payload.get("day", 1)), 1, 30)
+            hud_context["travel_hours"] = clampi(int(world_time_payload.get("tick", 0)) % 24, 0, 23)
 
 
 ## 解析当前选中账号及对应存档槽位摘要对象
@@ -490,13 +514,21 @@ func _apply_slot_summary_to_hud_context(hud_context: Dictionary, slot_summary: S
         _apply_character_profile_to_hud_context(hud_context, slot_summary.character_profile)
 
 
-## 从角色档案提取属性、金币、等级与种族写入 HUD 上下文
+## 从角色档案提取属性、金币、魔单晶、等级与种族写入 HUD 上下文
 func _apply_character_profile_to_hud_context(hud_context: Dictionary, character_profile: Variant) -> void:
     hud_context["character_profile"] = character_profile
     if character_profile.attributes is Dictionary:
-        hud_context["attribute_levels"] = (character_profile.attributes as Dictionary).duplicate()
+        var copied_attributes: Dictionary = (character_profile.attributes as Dictionary).duplicate()
+        hud_context["attribute_levels"] = copied_attributes
+        hud_context["attribute_values"] = copied_attributes.duplicate()
     if character_profile.personal_resources is Dictionary:
-        hud_context["wallet_gold"] = int(character_profile.personal_resources.get("gold", 0))
+        var resources: Dictionary = character_profile.personal_resources as Dictionary
+        hud_context["wallet_gold"] = int(resources.get("gold", 0))
+        var wallet_map: Variant = resources.get("wallet", null)
+        if wallet_map is Dictionary:
+            hud_context["wallet_mana_monocrystals"] = int((wallet_map as Dictionary).get("mana_monocrystals", 0))
+        else:
+            hud_context["wallet_mana_monocrystals"] = int(resources.get("mana_monocrystals", 0))
     if character_profile.growth_state is Dictionary:
         hud_context["level"] = maxi(1, int(character_profile.growth_state.get("level", 1)))
         hud_context["race_id"] = str(character_profile.growth_state.get("race_id", ""))
@@ -572,7 +604,7 @@ func handoff_prologue_to_world_exploration(handoff: PrologueHandoffDTO) -> Dicti
     var snapshot: AuthoritativeHudSnapshotDTO = AuthoritativeHudSyncService.trigger_initial_sync(hud_context)
 
     _notify_event("world_gateway.prologue_handed_off", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "character_id": handoff.character_id,
         "location_id": handoff.assigned_start_location_id,
@@ -625,7 +657,7 @@ func exit_to_gateway() -> Dictionary:
         _last_probe_reports.clear()
 
     _notify_event("world_gateway.memory_scrubbed", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
         "phase": context.current_phase,
         "probe_refreshed": not _last_probe_reports.is_empty()
@@ -662,7 +694,7 @@ func logout() -> Dictionary:
     WorldSessionRuntimeService.set_active_mod_context([], {})
     _last_probe_reports.clear()
     _notify_event("world_gateway.account_logged_out", {
-        "category_key": "system",
+        "category_key": CATEGORY_SYSTEM,
         "account_id": exited_account_id,
         "phase": context.current_phase
     })
@@ -690,7 +722,7 @@ func switch_gateway_mode(target_mode: int, canary_flags: Dictionary = {}, accoun
         )
 
     if target_mode == WorldGatewayModel.GameMode.MULTIPLAYER:
-        if not custom_mods.is_empty() and _has_unofficial_custom_mod(custom_mods):
+        if not custom_mods.is_empty() and WorldGatewayWorldCatalogHelper.has_unofficial_custom_mod(custom_mods):
             return _fail(
                 AntiBridgeGuard.SECURITY_ERR_MULTIPLAYER_MOD_POISONING,
                 "Multiplayer mode strictly forbids non-official custom mods during gateway mode switch."
@@ -705,14 +737,19 @@ func switch_gateway_mode(target_mode: int, canary_flags: Dictionary = {}, accoun
         _realm_manifest.clear()
         WorldGatewayModHelper.clear_fsm_mod_overlays(self)
 
-    _reset_gateway_selection_before_switch()
+    WorldGatewayWorldCatalogHelper.reset_gateway_selection_before_switch(context)
     _last_probe_reports = ModeReadinessProbe.probe_all_modes(context.account_id)
     var selection_result := select_mode(target_mode, canary_flags, account_slots, target_world_id, target_slot_id, custom_mods)
     if not bool(selection_result.get("success", false)) and target_mode == WorldGatewayModel.GameMode.MULTIPLAYER and target_world_id.is_empty():
-        selection_result = _finalize_multiplayer_lobby_switch(target_mode, selection_result)
+        selection_result = WorldGatewayWorldCatalogHelper.finalize_multiplayer_lobby_switch(
+            context, target_mode, selection_result
+        )
+        if bool(selection_result.get("awaiting_realm_verification", false)):
+            selection_result["probe_reports"] = _last_probe_reports
+            selection_result["active_mods"] = get_active_mods()
     if bool(selection_result.get("success", false)):
         _notify_event("world_gateway.mode_switched", {
-            "category_key": "system",
+            "category_key": CATEGORY_SYSTEM,
             "account_id": context.account_id,
             "mode": target_mode,
             "world_id": context.selected_world_id,
@@ -721,72 +758,11 @@ func switch_gateway_mode(target_mode: int, canary_flags: Dictionary = {}, accoun
     return selection_result
 
 
-## 当联机世界待决时将状态机推进至已选模式并等待界域清单校验
-func _finalize_multiplayer_lobby_switch(target_mode: int, selection_result: Dictionary) -> Dictionary:
-    if str(selection_result.get("error_code", "")) != "GATEWAY_ERR_MULTIPLAYER_PENDING":
-        return selection_result
-    context.selected_mode = target_mode
-    context.current_phase = WorldGatewayModel.GatewayPhase.MODE_SELECTED
-    context.selected_world_id = ""
-    context.selected_slot_id = ""
-    return {
-        "success": true,
-        "context": context.to_dto(),
-        "mode": target_mode,
-        "probe_reports": _last_probe_reports,
-        "active_mods": get_active_mods(),
-        "awaiting_realm_verification": true
-    }
-
-
-## 检查自定义模组列表是否包含非官方核心内容包
-func _has_unofficial_custom_mod(custom_mods: Array) -> bool:
-    for mod_entry in custom_mods:
-        if not AntiBridgeGuard.is_vanilla_pack(mod_entry):
-            return true
-    return false
-
-
-## 模式切换前复位世界会话、模式闸门与网关选档上下文
-func _reset_gateway_selection_before_switch() -> void:
-    WorldSessionRuntimeService.deactivate_world_session()
-    RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)
-    context.selected_mode = WorldGatewayModel.GameMode.UNSELECTED
-    context.selected_slot_id = ""
-    context.selected_world_id = ""
-    context.active_character_id = ""
-    context.is_first_time_creation = false
-    context.current_phase = WorldGatewayModel.GatewayPhase.GATEWAY_ENTERED
-
 ## 7. 查询当前可用的世界档案与目录摘要列表
 func list_world_archives() -> Array[Dictionary]:
     var worlds_catalog := WorldGatewayWorldCatalogHelper.load_worlds_catalog()
-    var archive_entries: Array[Dictionary] = []
-    var registered_world_ids: Dictionary = {}
     var archive_repository := WorldArchiveRepository.get_instance()
-    if archive_repository != null:
-        if not archive_repository.is_loaded():
-            archive_repository.load_all()
-        var empty_summary: Dictionary = {}
-        for archive_summary in archive_repository.list_worlds():
-            var archive_summary_payload: Dictionary = archive_summary.to_dto() if (archive_summary != null and archive_summary.has_method("to_dto")) else empty_summary
-            var archive_world_id := String(archive_summary_payload.get("world_id", ""))
-            if archive_world_id.is_empty():
-                continue
-            registered_world_ids[archive_world_id] = true
-            archive_entries.append(archive_summary_payload)
-    for world_id in worlds_catalog.keys():
-        if registered_world_ids.has(world_id):
-            continue
-        var world_entry: Variant = worlds_catalog[world_id]
-        archive_entries.append(_format_catalog_archive_entry(world_id, world_entry))
-    return archive_entries
-
-## 将静态世界目录项格式化为档案列表摘要字典
-func _format_catalog_archive_entry(world_id: Variant, world_instance: Variant) -> Dictionary:
-    if world_instance != null and world_instance.has_method("to_dto"):
-        return world_instance.to_dto()
-    return {"world_id": world_id}
+    return WorldGatewayWorldCatalogHelper.collect_world_archive_entries(worlds_catalog, archive_repository)
 
 ## 通过全局事件总线广播世界网关领域事件
 func _notify_event(channel: String, payload: Dictionary) -> void:

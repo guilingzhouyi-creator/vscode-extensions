@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 世界网关集群 (World Gateway Domain))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_session_action_helper.gd
 # 架构定位: Domain Protocol Action Helper / Session & Archive Actions
-# 依赖与触发: 上游: WorldGatewayProtocolHandler | 下游: WorldGatewayFSM, AccountRepository, WorldArchiveRepository, EscMenuBackendService | 配置: config/infrastructure/contracts.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayProtocolHandler | 下游: WorldGatewayFSM, AccountRepository,
+# WorldArchiveRepository, EscMenuBackendService | 配置: config/infrastructure/contracts.json | 信号:
+# 无
 # 职责说明: 承接世界网关协议中的网关入站、选档/建档、入界（含序章分流标记）、删档、离界与模式切换动作。
 # 退出语义与设计依据: 卡拉尔领域第一性原理 (Inv-GATEWAY-AUTH-2)
 # ==============================================================================

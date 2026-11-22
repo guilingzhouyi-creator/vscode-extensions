@@ -2,7 +2,9 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_mod_helper.gd
 # 架构定位: Domain Support Helper / Gateway MOD Stack Orchestration & Lock Sync
-# 依赖与触发: 上游: WorldGatewayFSM | 下游: ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver, Tier3ContentOverrideLoader, WorldModAffinityManager, AntiBridgeGuard | 配置: config/domains/world_gateway.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayFSM | 下游: ModPackageDiscoverySolver, ModPrecheckAndAdaptationSolver,
+# Tier3ContentOverrideLoader, WorldModAffinityManager, AntiBridgeGuard | 配置:
+# config/domains/world_gateway.json | 信号: 无
 # 职责说明: 为 WorldGatewayFSM 提供已安装模组摘要组装、单机 precheck/Tier3 叠层注入、联机权威清单挂载清洗及单机世界档案 MOD 锁同步验证能力。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================

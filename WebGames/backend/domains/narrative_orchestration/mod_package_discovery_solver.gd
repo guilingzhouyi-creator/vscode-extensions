@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 剧情、任务与社交集群 (Narrative & Social))
 # 文件路径: res://backend/domains/narrative_orchestration/mod_package_discovery_solver.gd
 # 架构定位: Domain Service / Topological Discovery Solver
-# 依赖与触发: 上游: WorldModAffinityManager, NarrativeCausalityOrchestrator | 下游: GameConfig | 配置: config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
+# 依赖与触发: 上游: WorldModAffinityManager, NarrativeCausalityOrchestrator | 下游: GameConfig | 配置:
+# config/domains/narrative_orchestration/core.json | 信号: EventBus 领域广播
 # 职责说明: 提供三级级联路径发现、多包清单元数据扫描与基于 Kahn 算法的 DAG 依赖拓扑排序解析
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -293,6 +294,13 @@ static func _process_kahn_tier(
                 next_tier.append(pack_map[successor_id])
     return next_tier
 
+## 检查单个 MOD 的互斥列表是否命中同一批启用的 MOD
+static func _find_incompatible_pack_in_map(manifest_entry: NarrativePackManifestDTO, pack_map: Dictionary) -> String:
+    for incompatible_id in manifest_entry.incompatible_packs:
+        if pack_map.has(incompatible_id):
+            return str(incompatible_id)
+    return ""
+
 ## 校验包集合的引擎 API 主版本号与互不兼容冲突
 static func _validate_manifest_compatibility(pack_map: Dictionary) -> Dictionary:
     for pack_id in pack_map.keys():
@@ -306,14 +314,14 @@ static func _validate_manifest_compatibility(pack_map: Dictionary) -> Dictionary
                     "pack_id": pack_id,
                     "engine_api_version": manifest_entry.engine_api_version
                 }
-        for incompatible_id in manifest_entry.incompatible_packs:
-            if pack_map.has(incompatible_id):
-                return {
-                    "success": false,
-                    "error_code": "ERR_MOD_INCOMPATIBLE_CONFLICT",
-                    "pack_id": pack_id,
-                    "conflict_with": incompatible_id
-                }
+        var incompatible_id: String = _find_incompatible_pack_in_map(manifest_entry, pack_map)
+        if not incompatible_id.is_empty():
+            return {
+                "success": false,
+                "error_code": "ERR_MOD_INCOMPATIBLE_CONFLICT",
+                "pack_id": pack_id,
+                "conflict_with": incompatible_id
+            }
     return {"success": true}
 
 ## 执行基于 Kahn 算法的 DAG 依赖拓扑排序（含 Semver 版本与互斥冲突前置门禁）

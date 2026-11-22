@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/mod_precheck_and_adaptation_solver.gd
 # 架构定位: Domain Logic Component / Precheck & List Adaptation Solver
-# 依赖与触发: 上游: WorldGateway / Orchestrator / UI | 下游: DestinyModManifestDTO, GameConfig | 配置: config/domains/character_creation/core.json, config/domains/starter_loadout/core.json | 信号: 无
+# 依赖与触发: 上游: WorldGateway / Orchestrator / UI | 下游: DestinyModManifestDTO, GameConfig | 配置:
+# config/domains/character_creation/core.json, config/domains/starter_loadout/core.json | 信号: 无
 # 职责说明: 单机显性命途 MOD 合规预检与多包列表冲突适配引擎；执行单包数值预算与因果天平静态预检、多包互斥/同名ID/UI策略冲突裁决，以及基础池与多包清单式动态合并适配。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
@@ -243,43 +244,68 @@ static func _check_pack_incompatibilities(
     # 1. 检查互斥声明列表中是否命中当前已启用 MOD
     for incompatible_id in manifest_dto.incompatible_packs:
         if active_lookup.has(incompatible_id):
-            _append_conflict(
+            _append_i18n_conflict(
                 conflicts,
-                BackendErrorCodes.ERR_MOD_INCOMPATIBLE_CONFLICT,
                 manifest_dto.pack_id,
                 incompatible_id,
-                GameConfig.resolve_i18n_text("mod_validation.pack_incompatible", {
-                    "pack_id": manifest_dto.pack_id,
-                    "incompatible_id": incompatible_id
-                })
+                "mod_validation.pack_incompatible",
+                {"pack_id": manifest_dto.pack_id, "incompatible_id": incompatible_id}
             )
     # 2. 检查前置依赖包是否均已启用
     for dependency_id in manifest_dto.dependencies:
         if not active_lookup.has(dependency_id):
-            _append_conflict(
+            _append_i18n_conflict(
                 conflicts,
-                BackendErrorCodes.ERR_MOD_INCOMPATIBLE_CONFLICT,
                 manifest_dto.pack_id,
                 dependency_id,
-                GameConfig.resolve_i18n_text("mod_validation.pack_missing_dep", {
-                    "pack_id": manifest_dto.pack_id,
-                    "dependency_id": dependency_id
-                })
+                "mod_validation.pack_missing_dep",
+                {"pack_id": manifest_dto.pack_id, "dependency_id": dependency_id}
             )
 
+## 按 i18n 键登记模组兼容性或依赖缺失冲突条目
+static func _append_i18n_conflict(
+    conflicts: Array[Dictionary],
+    pack_id: String,
+    related_pack_id: String,
+    message_key: String,
+    message_parameters: Dictionary
+) -> void:
+    _append_conflict(
+        conflicts,
+        BackendErrorCodes.ERR_MOD_INCOMPATIBLE_CONFLICT,
+        pack_id,
+        related_pack_id,
+        GameConfig.resolve_i18n_text(message_key, message_parameters)
+    )
+
 ## 向邻接表和入度表登记当前 MOD 对同批次前置包的依赖边
+static func _ensure_adjacency_bucket(adjacency_map: Dictionary, dependency_id: String) -> Array:
+    if not adjacency_map.has(dependency_id):
+        var fresh_bucket: Array = []
+        adjacency_map[dependency_id] = fresh_bucket
+    return adjacency_map[dependency_id] as Array
+
+## 将单条前置依赖关系写入邻接表与入度计数映射
 static func _record_dependencies(manifest_dto: DestinyModManifestDTO, manifest_by_pack_id: Dictionary, adjacency_map: Dictionary, in_degree: Dictionary) -> void:
     for dependency_id in manifest_dto.dependencies:
         if manifest_by_pack_id.has(dependency_id):
-            adjacency_map[dependency_id].append(manifest_dto.pack_id)
+            _ensure_adjacency_bucket(adjacency_map, dependency_id).append(manifest_dto.pack_id)
             in_degree[manifest_dto.pack_id] = in_degree[manifest_dto.pack_id] + 1
 
-## 扣减下游 MOD 的依赖入度并在归零时压入就绪队列
-static func _decrement_dependents(dependents: Array, in_degree: Dictionary, queue: Array[String]) -> void:
+## 扣减下游 MOD 的依赖入度并在归零时直接压入就绪队列
+static func _decrement_dependents(
+    dependents: Array,
+    in_degree: Dictionary,
+    manifest_by_pack_id: Dictionary,
+    queue: Array[DestinyModManifestDTO]
+) -> bool:
+    var has_unlocked: bool = false
     for dependent_pack_id in dependents:
         in_degree[dependent_pack_id] = in_degree[dependent_pack_id] - 1
         if in_degree[dependent_pack_id] == 0:
-            queue.append(dependent_pack_id)
+            queue.append(manifest_by_pack_id[dependent_pack_id])
+            has_unlocked = true
+    return has_unlocked
 
 ## 当存在显式勾选列表时按其声明顺序重排候选包，并将未登记包追加至尾部
 static func _order_candidate_packs(
@@ -289,7 +315,7 @@ static func _order_candidate_packs(
 ) -> Array:
     if is_all_enabled or enabled_pack_ids.is_empty():
         return candidate_packs
-    # 1. 按 pack_id 索引候选包并暂存无法提取 ID 的条目
+    # 1. 按 pack_id 索引候选包并归集无法提取 ID 的条目
     var packs_by_id: Dictionary = {}
     var remaining_packs: Array = []
     for raw_pack in candidate_packs:
@@ -335,7 +361,6 @@ static func _topological_sort_manifests(
         manifest_by_pack_id[manifest_dto.pack_id] = manifest_dto
         input_order_map[manifest_dto.pack_id] = manifest_index
         in_degree[manifest_dto.pack_id] = 0
-        adjacency_map[manifest_dto.pack_id] = []
 
     for manifest_dto in manifests:
         _record_dependencies(manifest_dto, manifest_by_pack_id, adjacency_map, in_degree)
@@ -351,16 +376,11 @@ static func _topological_sort_manifests(
     # 3. 逐层弹出就绪节点并释放下游依赖入度
     var sorted_manifests_list: Array[DestinyModManifestDTO] = []
     var empty_dependents: Array = []
-    var newly_unlocked: Array[String] = []
     while not queue.is_empty():
         var source_manifest: DestinyModManifestDTO = queue.pop_front()
         sorted_manifests_list.append(source_manifest)
         var dependents: Array = adjacency_map.get(source_manifest.pack_id, empty_dependents)
-        newly_unlocked.clear()
-        _decrement_dependents(dependents, in_degree, newly_unlocked)
-        if not newly_unlocked.is_empty():
-            for unlocked_id in newly_unlocked:
-                queue.append(manifest_by_pack_id[unlocked_id])
+        if _decrement_dependents(dependents, in_degree, manifest_by_pack_id, queue):
             queue.sort_custom(comparator)
 
     # 4. 已输出数量不足总包数说明存在循环依赖

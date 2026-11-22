@@ -33,6 +33,22 @@ static func append_diagnostic(
 		"fix_suggestion": fix_suggestion
 	})
 
+
+## 按 i18n 键装配结构化诊断条目并追加至列表（避免循环体内散落多路 Config 查询）
+static func append_i18n_diagnostic(
+	diagnostic_entries: Array[Dictionary],
+	code: String,
+	message_key: String,
+	message_parameters: Dictionary,
+	field_path: String,
+	entity_identifier: String,
+	fix_key: String,
+	fix_parameters: Dictionary = {}
+) -> void:
+	var resolved_message: String = GameConfig.resolve_i18n_text(message_key, message_parameters)
+	var resolved_fix: String = GameConfig.resolve_i18n_text(fix_key, fix_parameters)
+	append_diagnostic(diagnostic_entries, code, resolved_message, field_path, entity_identifier, resolved_fix)
+
 ## 校验界面身世与特质选择模式声明
 static func validate_ui_capabilities(ui_capabilities: Dictionary, diagnostic_entries: Array[Dictionary]) -> void:
 	if ui_capabilities.has("origin_selection_mode"):
@@ -107,13 +123,14 @@ static func _validate_single_starter_kit(
 	for item_entry in items_array:
 		var step_count: int = _validate_and_count_kit_item(item_entry)
 		if step_count <= 0:
-			append_diagnostic(
+			append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_KIT_INVALID,
-				GameConfig.resolve_i18n_text("mod_validation.kit_item_invalid", {"kit_id": kit_identifier}),
+				"mod_validation.kit_item_invalid",
+				{"kit_id": kit_identifier},
 				kit_field_path + ".initial_items",
 				kit_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.kit_item_invalid.fix")
+				"mod_validation.kit_item_invalid.fix"
 			)
 			return
 		total_count += step_count
@@ -168,24 +185,26 @@ static func validate_origin_references(
 		var origin_identifier: String = str(origin_entry.get("origin_id", "")).strip_edges()
 		var kit_identifier: String = str(origin_entry.get("starter_kit_id", "")).strip_edges()
 		if not kit_identifier.is_empty() and not manifest_model.custom_starter_kits.has(kit_identifier) and not combined_kits.has(kit_identifier):
-			append_diagnostic(
+			append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_UNKNOWN_KIT_REF,
-				GameConfig.resolve_i18n_text("mod_validation.unknown_kit_ref", {"kit_id": kit_identifier}),
+				"mod_validation.unknown_kit_ref",
+				{"kit_id": kit_identifier},
 				"destinies.custom_origins[" + str(origin_index) + "].starter_kit_id",
 				origin_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.unknown_kit_ref.fix")
+				"mod_validation.unknown_kit_ref.fix"
 			)
 		var dag_identifier: String = str(origin_entry.get("prologue_dag_id", "")).strip_edges()
 		var has_declared_dags: bool = not manifest_model.dag_graphs.is_empty() or not combined_dags.is_empty()
 		if has_declared_dags and not dag_identifier.is_empty() and not manifest_model.dag_graphs.has(dag_identifier) and not combined_dags.has(dag_identifier):
-			append_diagnostic(
+			append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_UNKNOWN_DAG_REF,
-				GameConfig.resolve_i18n_text("mod_validation.unknown_dag_ref", {"dag_id": dag_identifier}),
+				"mod_validation.unknown_dag_ref",
+				{"dag_id": dag_identifier},
 				"destinies.custom_origins[" + str(origin_index) + "].prologue_dag_id",
 				origin_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.unknown_dag_ref.fix")
+				"mod_validation.unknown_dag_ref.fix"
 			)
 		origin_index += 1
 
@@ -196,24 +215,26 @@ static func validate_dag_graphs(dag_graphs: Dictionary, diagnostic_entries: Arra
 		var raw_graph: Variant = dag_graphs[graph_identifier_variant]
 		# 1. 校验单个 DAG 图元原始字典结构
 		if not (raw_graph is Dictionary):
-			append_diagnostic(
+			append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_INVALID_DAG_GRAPH,
-				GameConfig.resolve_i18n_text("mod_validation.invalid_dag_struct", {"graph_id": graph_identifier}),
+				"mod_validation.invalid_dag_struct",
+				{"graph_id": graph_identifier},
 				"dag_graphs." + graph_identifier,
 				graph_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.invalid_dag_struct.fix")
+				"mod_validation.invalid_dag_struct.fix"
 			)
 			continue
 		# 2. 装配图元模型并校验因果拓扑合法性
 		var graph_model := PrologueDagRegistry.assemble_graph_from_raw(graph_identifier, raw_graph as Dictionary)
 		var validation_result := CausalityDagValidator.validate_graph(graph_model)
 		if not bool(validation_result.get("is_valid", false)):
-			append_diagnostic(
+			append_i18n_diagnostic(
 				diagnostic_entries,
 				BackendErrorCodes.ERR_DESTINY_INVALID_DAG_GRAPH,
-				GameConfig.resolve_i18n_text("mod_validation.dag_validation_failed", {"graph_id": graph_identifier}),
+				"mod_validation.dag_validation_failed",
+				{"graph_id": graph_identifier},
 				"dag_graphs." + graph_identifier,
 				graph_identifier,
-				GameConfig.resolve_i18n_text("mod_validation.dag_validation_failed.fix")
+				"mod_validation.dag_validation_failed.fix"
 			)

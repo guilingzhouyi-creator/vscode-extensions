@@ -2,14 +2,24 @@
 # 模块归属: 业务领域层 (Domains · 角色创建集群 (Character Creation))
 # 文件路径: res://backend/domains/character_creation/authoritative_reincarnation_solver.gd
 # 架构定位: Domain Logic Component / Authoritative Solver
-# 依赖与触发: 上游: Gateway / WorldGateway / Orchestrator | 下游: DeterministicRNG, GameConfig | 配置: config/domains/character_creation/core.json | 信号: 无
-# 职责说明: 纯后端角色身世权威解算器；零信任清洗客户端伪造入参，依托伪随机种子、单源配置及已通过预检适配的单机命途 MOD 清单，加权或受控自选解算身世轮盘、种族、因果天赋对与 [1,6] 严格六维属性。
+# 依赖与触发: 上游: Gateway / WorldGateway / Orchestrator | 下游: DeterministicRNG, GameConfig | 配置:
+# config/domains/character_creation/core.json | 信号: 无
+# 职责说明: 纯后端角色身世权威解算器；零信任清洗客户端伪造入参，依托伪随机种子、单源配置及已通过预检适配的单机命途 MOD 清单，加权或受控自选解算身世轮盘、种族、因果天赋对与 [1,6]
+# 严格六维属性。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
 
 ## AuthoritativeReincarnationSolver：Domain Logic Component / Authoritative Solver
 class_name AuthoritativeReincarnationSolver
 extends RefCounted
+
+const FALLBACK_DETERMINISTIC_SEED: int = 1337
+const HP_PER_CON: int = 20
+const MANA_PER_INT: int = 15
+const STAMINA_PER_VIT: int = 10
+const BASE_CARRY_CAPACITY_KG: float = 50.0
+const CARRY_KG_PER_STR: float = 5.0
+const DEFAULT_STAT_SCORE: int = 3
 
 # ==============================================================================
 # 一、权威解算主入口 (Zero-Trust & Controlled MOD Resolution)
@@ -121,14 +131,14 @@ static func _compute_effective_seed(
     if effective_seed == 0:
         effective_seed = int((creation_request.account_id + character_name + str(creation_request.slot_id)).hash())
     if effective_seed == 0:
-        effective_seed = 1337
+        effective_seed = FALLBACK_DETERMINISTIC_SEED
 
     if bool(ui_controls.get("allow_attribute_reroll", false)):
         var reroll_nonce: int = int(creation_request.extra_custom_fields.get("reroll_nonce", 0))
         if reroll_nonce != 0:
             effective_seed = int((str(effective_seed) + "_REROLL_" + str(reroll_nonce)).hash())
             if effective_seed == 0:
-                effective_seed = 1337 + absi(reroll_nonce)
+                effective_seed = FALLBACK_DETERMINISTIC_SEED + absi(reroll_nonce)
 
     return effective_seed
 
@@ -408,17 +418,17 @@ static func _build_traits_result(
 
 ## 根据六维属性推导角色初始生命、法力、体力与负重上限
 static func _derive_physiology(attributes: Dictionary) -> Dictionary:
-    var constitution_stat: int = int(attributes.get("CON", 3))
-    var intelligence_stat: int = int(attributes.get("INT", 3))
-    var vitality_stat: int = int(attributes.get("VIT", 3))
-    var strength_stat: int = int(attributes.get("STR", 3))
+    var constitution_stat: int = int(attributes.get("CON", DEFAULT_STAT_SCORE))
+    var intelligence_stat: int = int(attributes.get("INT", DEFAULT_STAT_SCORE))
+    var vitality_stat: int = int(attributes.get("VIT", DEFAULT_STAT_SCORE))
+    var strength_stat: int = int(attributes.get("STR", DEFAULT_STAT_SCORE))
 
     return {
-        "max_hp": constitution_stat * 20,
-        "current_hp": constitution_stat * 20,
-        "max_mana": intelligence_stat * 15,
-        "current_mana": intelligence_stat * 15,
-        "max_stamina": vitality_stat * 10,
-        "current_stamina": vitality_stat * 10,
-        "carry_capacity_kg": 50.0 + (strength_stat * 5.0)
+        "max_hp": constitution_stat * HP_PER_CON,
+        "current_hp": constitution_stat * HP_PER_CON,
+        "max_mana": intelligence_stat * MANA_PER_INT,
+        "current_mana": intelligence_stat * MANA_PER_INT,
+        "max_stamina": vitality_stat * STAMINA_PER_VIT,
+        "current_stamina": vitality_stat * STAMINA_PER_VIT,
+        "carry_capacity_kg": BASE_CARRY_CAPACITY_KG + (strength_stat * CARRY_KG_PER_STR)
     }

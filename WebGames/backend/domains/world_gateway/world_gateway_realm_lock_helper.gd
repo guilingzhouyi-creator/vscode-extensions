@@ -2,7 +2,8 @@
 # 模块归属: 业务领域层 (Domains · 实体、物品与世界状态集群 (Entity & World State))
 # 文件路径: res://backend/domains/world_gateway/world_gateway_realm_lock_helper.gd
 # 架构定位: Domain Support Helper / Realm MOD Authority & World Lock Sync
-# 依赖与触发: 上游: WorldGatewayFSM | 下游: WorldGatewayModHelper, WorldModAffinityManager, Tier3ContentOverrideLoader, AntiBridgeGuard | 配置: config/domains/world_gateway.json | 信号: 无
+# 依赖与触发: 上游: WorldGatewayFSM | 下游: WorldGatewayModHelper, WorldModAffinityManager,
+# Tier3ContentOverrideLoader, AntiBridgeGuard | 配置: config/domains/world_gateway.json | 信号: 无
 # 职责说明: 负责联机界域授权清单挂载、非官方第三方模组清洗卸载以及单机世界存档 MOD 锁的一致性核验。
 # 退出语义与设计依据: 业务领域第一性原理与卡拉尔架构解耦契约
 # ==============================================================================
