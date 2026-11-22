@@ -17,7 +17,7 @@ static func run_all_tests() -> Dictionary:
 	if not had_overlay:
 		TestCase.mount_official_kalar_for_test()
 	var results: Array[Dictionary] = []
-	var domain_name = "Domain 36: 全域物品统一命名空间与注册表系统"
+	var domain_name: String = "Domain 36: 全域物品统一命名空间与注册表系统"
 
 	results.append(_test_canonical_id_namespace_validation())
 	results.append(_test_id_collision_prevention())
@@ -36,27 +36,27 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_server_grant_idempotent())
 	results.append(_test_factory_build_with_uid())
 
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 	return {
 		"domain": domain_name,
-		"passed_count": passed_cnt,
+		"passed_count": passed_count,
 		"total_count": results.size(),
-		"all_passed": (passed_cnt == results.size()),
+		"all_passed": (passed_count == results.size()),
 		"results": results
 	}
 
 static func _test_canonical_id_namespace_validation() -> Dictionary:
-	var valid_kalar_id = "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
-	var valid_custom_namespace_id = "OTHER:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
-	var invalid_id_short = "MITHRIL_LONGSWORD"
-	var invalid_id_lowercase_namespace = "other:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
-	var invalid_id_empty_segment = "KALAR:EQUIP::MITHRIL_LONGSWORD"
+	var valid_kalar_id: String = "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
+	var valid_custom_namespace_id: String = "OTHER:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
+	var invalid_id_short: String = "MITHRIL_LONGSWORD"
+	var invalid_id_lowercase_namespace: String = "other:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD"
+	var invalid_id_empty_segment: String = "KALAR:EQUIP::MITHRIL_LONGSWORD"
 
 	var ok1 = ItemRegistrySolver.validate_canonical_id_format(valid_kalar_id)
 	var ok2 = ItemRegistrySolver.validate_canonical_id_format(valid_custom_namespace_id)
@@ -64,7 +64,7 @@ static func _test_canonical_id_namespace_validation() -> Dictionary:
 	var ok4 = ItemRegistrySolver.validate_canonical_id_format(invalid_id_lowercase_namespace)
 	var ok5 = ItemRegistrySolver.validate_canonical_id_format(invalid_id_empty_segment)
 
-	var passed = ok1 and ok2 and (not ok3) and (not ok4) and (not ok5)
+	var passed: Variant = ok1 and ok2 and (not ok3) and (not ok4) and (not ok5)
 	return {
 		"test": "TC-ITEM-REG-01: 物品 Canonical ID 多命名空间分级格式校验（含空段与小写前缀拦截）",
 		"passed": passed
@@ -82,7 +82,7 @@ static func _test_id_collision_prevention() -> Dictionary:
 	var res1 = ItemRegistrySolver.register_prototype(catalog, proto1)
 	var res2 = ItemRegistrySolver.register_prototype(catalog, proto2)
 
-	var passed = res1.success and (not res2.success) and (res2.error_code == "ERR_ID_COLLISION")
+	var passed: Variant = res1.success and (not res2.success) and (res2.error_code == "ERR_ID_COLLISION")
 	return {
 		"test": "TC-ITEM-REG-02: 物品 ID 防撞库冲突与重复注册拦截",
 		"passed": passed
@@ -90,19 +90,19 @@ static func _test_id_collision_prevention() -> Dictionary:
 
 static func _test_numeric_id_auto_increment() -> Dictionary:
 	var catalog := ItemRegistryCatalog.new()
-	var proto_a = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_A", 0, "item.sword_a.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_a")
-	var proto_b = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_B", 0, "item.sword_b.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_b")
-	var proto_c = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_C", 50, "item.sword_c.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_c")
-	var proto_d = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_D", 0, "item.sword_d.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_d")
+	var proto_first = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_A", 0, "item.sword_a.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_a")
+	var proto_second = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_B", 0, "item.sword_b.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_b")
+	var proto_candidate = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_C", 50, "item.sword_c.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_c")
+	var proto_entry = ItemRegistryCatalog.ItemPrototypeTemplate.new("KALAR:EQUIP:WEAPON_BLADE:SWORD_D", 0, "item.sword_d.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_d")
 
-	var ok1 = ItemRegistrySolver.register_prototype(catalog, proto_a).success
-	var ok2 = ItemRegistrySolver.register_prototype(catalog, proto_b).success
-	var ok3 = ItemRegistrySolver.register_prototype(catalog, proto_c).success
-	var ok4 = ItemRegistrySolver.register_prototype(catalog, proto_d).success
+	var ok1 = ItemRegistrySolver.register_prototype(catalog, proto_first).success
+	var ok2 = ItemRegistrySolver.register_prototype(catalog, proto_second).success
+	var ok3 = ItemRegistrySolver.register_prototype(catalog, proto_candidate).success
+	var ok4 = ItemRegistrySolver.register_prototype(catalog, proto_entry).success
 
-	var passed = ok1 and ok2 and ok3 and ok4 \
-		and proto_a.numeric_id == 1 and proto_b.numeric_id == 2 \
-		and proto_c.numeric_id == 50 and proto_d.numeric_id == 51
+	var passed: Variant = ok1 and ok2 and ok3 and ok4 \
+		and proto_first.numeric_id == 1 and proto_second.numeric_id == 2 \
+		and proto_candidate.numeric_id == 50 and proto_entry.numeric_id == 51
 	return {
 		"test": "TC-ITEM-REG-04: 数字 ID 自动递增分配（未填按序分配，显式 ID 抬高水位）",
 		"passed": passed
@@ -120,7 +120,7 @@ static func _test_numeric_id_collision_prevention() -> Dictionary:
 	var res1 = ItemRegistrySolver.register_prototype(catalog, proto1)
 	var res2 = ItemRegistrySolver.register_prototype(catalog, proto2)
 
-	var passed = res1.success and (not res2.success) and (res2.error_code == "ERR_NUMERIC_COLLISION")
+	var passed: Variant = res1.success and (not res2.success) and (res2.error_code == "ERR_NUMERIC_COLLISION")
 	return {
 		"test": "TC-ITEM-REG-05: 数字 ID 冲突拦截（显式重复不再静默覆盖）",
 		"passed": passed
@@ -138,7 +138,7 @@ static func _test_name_key_uniqueness() -> Dictionary:
 	var res1 = ItemRegistrySolver.register_prototype(catalog, proto1)
 	var res2 = ItemRegistrySolver.register_prototype(catalog, proto2)
 
-	var passed = res1.success and (not res2.success) and (res2.error_code == "ERR_NAME_KEY_COLLISION")
+	var passed: Variant = res1.success and (not res2.success) and (res2.error_code == "ERR_NAME_KEY_COLLISION")
 	return {
 		"test": "TC-ITEM-REG-06: 展示名键唯一性校验（同名键拒绝注册）",
 		"passed": passed
@@ -151,10 +151,10 @@ static func _test_alias_dedup() -> Dictionary:
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, ["铁剑", "铁剑", ""], "iron_sword"
 	)
 
-	var res = ItemRegistrySolver.register_prototype(catalog, proto)
+	var call_outcome = ItemRegistrySolver.register_prototype(catalog, proto)
 	var hits = catalog.search_by_alias("铁剑")
 
-	var passed = res.success and hits.size() == 1 \
+	var passed: Variant = call_outcome.success and hits.size() == 1 \
 		and hits[0] == proto.canonical_id \
 		and catalog.search_by_alias("").is_empty()
 	return {
@@ -183,7 +183,7 @@ static func _test_alias_inverted_index_search() -> Dictionary:
 	var matches_en = ItemRegistrySolver.resolve_search_term(catalog, "MITHRIL_BLADE")
 	var matches_none = ItemRegistrySolver.resolve_search_term(catalog, "屠龙宝刀")
 
-	var passed = (matches_zh.size() == 1 and matches_zh[0] == proto.canonical_id) and \
+	var passed: Variant = (matches_zh.size() == 1 and matches_zh[0] == proto.canonical_id) and \
 				 (matches_en.size() == 1 and matches_en[0] == proto.canonical_id) and \
 				 (matches_none.is_empty())
 
@@ -221,9 +221,9 @@ static func _test_unregister_recycles() -> Dictionary:
 
 	# 二次注销返回 NOT_FOUND
 	var res2 = ItemRegistrySolver.unregister_prototype(catalog, proto1.canonical_id)
-	var not_found = (not res2.success) and res2.error_code == "ERR_NOT_FOUND"
+	var not_found: Variant = (not res2.success) and res2.error_code == "ERR_NOT_FOUND"
 
-	var passed = removed and alias_cleaned and name_cleaned and id_recycled and name_reused and not_found
+	var passed: Variant = removed and alias_cleaned and name_cleaned and id_recycled and name_reused and not_found
 	return {
 		"test": "TC-ITEM-REG-08: 注销回收（数字 ID 与名称键回空闲池并复用）",
 		"passed": passed
@@ -235,7 +235,7 @@ static func _test_config_assembly_and_reload() -> Dictionary:
 
 	# 装配：config/items/core.json 全量物品登记，数字 ID 自动递增且确定
 	var sword = catalog.get_prototype("KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD")
-	var assembly_ok = base_count >= 6 and sword != null and sword.numeric_id >= 1
+	var assembly_passed: Variant = base_count >= 6 and sword != null and sword.numeric_id >= 1
 
 	# 注册一件配置外的物品
 	var extra = ItemRegistryCatalog.ItemPrototypeTemplate.new(
@@ -245,8 +245,8 @@ static func _test_config_assembly_and_reload() -> Dictionary:
 	var extra_id: int = extra.numeric_id
 
 	# 热重载：配置外物品被自动注销（数字 ID 与名称键回收）
-	var reload_res = ItemLoaderPipeline.reload_from_config(catalog)
-	var unregistered_ok = reload_res.get("unregistered", []).has(extra.canonical_id) \
+	var reload_outcome = ItemLoaderPipeline.reload_from_config(catalog)
+	var unregistered_passed = reload_outcome.get("unregistered", []).has(extra.canonical_id) \
 		and catalog._canonical_registry.size() == base_count \
 		and catalog.get_canonical_id_by_loc_key("item.extra_sword.name").is_empty()
 
@@ -257,7 +257,7 @@ static func _test_config_assembly_and_reload() -> Dictionary:
 	ItemRegistrySolver.register_prototype(catalog, next)
 	var id_reused = next.numeric_id == extra_id
 
-	var passed = assembly_ok and unregistered_ok and id_reused
+	var passed: Variant = assembly_passed and unregistered_passed and id_reused
 	return {
 		"test": "TC-ITEM-REG-09: 装配入口与配置热重载差异回收（删除自动注销、ID/名称键回收复用）",
 		"passed": passed
@@ -269,34 +269,34 @@ static func _test_english_name_strict_resolution() -> Dictionary:
 	# 统一英文名（大小写不敏感）命中注册表
 	var hit = ItemRegistrySolver.resolve_by_english_name(catalog, "mithril_longsword")
 	var hit_upper = ItemRegistrySolver.resolve_by_english_name(catalog, "MITHRIL_LONGSWORD")
-	var en_ok = hit.success \
+	var en_passed = hit.success \
 		and hit.canonical_id == "KALAR:EQUIP:WEAPON_BLADE:MITHRIL_LONGSWORD" \
 		and hit_upper.success and hit_upper.canonical_id == hit.canonical_id
 
 	# 中文别名与数字 ID 一律拒绝（GM /give 仅接受统一英文名）
-	var zh_rejected = not ItemRegistrySolver.resolve_by_english_name(catalog, "秘银剑").success
-	var num_rejected = not ItemRegistrySolver.resolve_by_english_name(catalog, "1001").success
+	var zh_rejected: Variant = not ItemRegistrySolver.resolve_by_english_name(catalog, "秘银剑").success
+	var number_rejected: Variant = not ItemRegistrySolver.resolve_by_english_name(catalog, "1001").success
 
 	# 英文名必填：缺失 english_name 注册即拒（无缺省推导）
 	var missing_proto = ItemRegistryCatalog.ItemPrototypeTemplate.new(
 		"KALAR:EQUIP:WEAPON_BLADE:TEST_BLADE", 0, "item.test_blade.name"
 	)
 	var missing_catalog := ItemRegistryCatalog.new()
-	var res_missing = ItemRegistrySolver.register_prototype(missing_catalog, missing_proto)
-	var missing_ok = (not res_missing.success) and res_missing.error_code == "ERR_ENGLISH_NAME_MISSING"
+	var outcome_missing = ItemRegistrySolver.register_prototype(missing_catalog, missing_proto)
+	var missing_passed: Variant = (not outcome_missing.success) and outcome_missing.error_code == "ERR_ENGLISH_NAME_MISSING"
 
 	# 英文名唯一性：同英文名拒绝注册
 	var catalog2 := ItemRegistryCatalog.new()
-	var a = ItemRegistryCatalog.ItemPrototypeTemplate.new(
+	var first_operand = ItemRegistryCatalog.ItemPrototypeTemplate.new(
 		"KALAR:EQUIP:WEAPON_BLADE:SWORD_AA", 0, "item.sword_aa.name", "EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_aa"
 	)
-	var b = ItemRegistryCatalog.ItemPrototypeTemplate.new(
+	var second_operand = ItemRegistryCatalog.ItemPrototypeTemplate.new(
 		"KALAR:EQUIP:WEAPON_BLADE:SWORD_BB", 0, "item.sword_bb.name",
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_aa"
 	)
-	ItemRegistrySolver.register_prototype(catalog2, a)
-	var res_b = ItemRegistrySolver.register_prototype(catalog2, b)
-	var collision_ok = (not res_b.success) and res_b.error_code == "ERR_ENGLISH_NAME_COLLISION"
+	ItemRegistrySolver.register_prototype(catalog2, first_operand)
+	var outcome_second = ItemRegistrySolver.register_prototype(catalog2, second_operand)
+	var collision_passed: Variant = (not outcome_second.success) and outcome_second.error_code == "ERR_ENGLISH_NAME_COLLISION"
 
 	# 大小写归一：混合大小写注册后统一为小写，大小写变体解析同一物品（原大小写漏检回归用例）
 	var catalog3 := ItemRegistryCatalog.new()
@@ -305,15 +305,15 @@ static func _test_english_name_strict_resolution() -> Dictionary:
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "Sword_Mixed"
 	)
 	ItemRegistrySolver.register_prototype(catalog3, mixed)
-	var normalized_ok = mixed.english_name == "sword_mixed" \
+	var normalized_passed = mixed.english_name == "sword_mixed" \
 		and ItemRegistrySolver.resolve_by_english_name(catalog3, "SWORD_MIXED").success \
 		and ItemRegistrySolver.resolve_by_english_name(catalog3, "sword_mixed").success
 	var mixed2 = ItemRegistryCatalog.ItemPrototypeTemplate.new(
 		"KALAR:EQUIP:WEAPON_BLADE:SWORD_MIXED2", 0, "item.sword_mixed2.name",
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "sword_mixed"
 	)
-	var res_mixed2 = ItemRegistrySolver.register_prototype(catalog3, mixed2)
-	var normalized_collision_ok = (not res_mixed2.success) and res_mixed2.error_code == "ERR_ENGLISH_NAME_COLLISION"
+	var outcome_mixed2 = ItemRegistrySolver.register_prototype(catalog3, mixed2)
+	var normalized_collision_passed: Variant = (not outcome_mixed2.success) and outcome_mixed2.error_code == "ERR_ENGLISH_NAME_COLLISION"
 
 	# 非法格式拒绝（含空格/大写）
 	var bad_catalog := ItemRegistryCatalog.new()
@@ -321,11 +321,11 @@ static func _test_english_name_strict_resolution() -> Dictionary:
 		"KALAR:EQUIP:WEAPON_BLADE:SWORD_BAD", 0, "item.sword_bad.name",
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "Bad Sword"
 	)
-	var res_bad = ItemRegistrySolver.register_prototype(bad_catalog, bad)
-	var invalid_ok = (not res_bad.success) and res_bad.error_code == "ERR_ENGLISH_NAME_INVALID"
+	var outcome_bad = ItemRegistrySolver.register_prototype(bad_catalog, bad)
+	var invalid_passed: Variant = (not outcome_bad.success) and outcome_bad.error_code == "ERR_ENGLISH_NAME_INVALID"
 
-	var passed = en_ok and zh_rejected and num_rejected and missing_ok and collision_ok \
-		and normalized_ok and normalized_collision_ok and invalid_ok
+	var passed: Variant = en_passed and zh_rejected and number_rejected and missing_passed and collision_passed \
+		and normalized_passed and normalized_collision_passed and invalid_passed
 	return {
 		"test": "TC-ITEM-REG-10: 统一英文名严格解析（拒绝中文/数字 ID/必填/大小写归一/格式断言/唯一性）",
 		"passed": passed
@@ -337,7 +337,7 @@ static func _test_uid_uniqueness_across_prefixes() -> Dictionary:
 	var collision := false
 	var prefixes: Array = ["GM_", "CDK_", "GAC_", "MAIL_", "SRV_"]
 	for pfx in prefixes:
-		for i in range(2000):
+		for slot_index in range(2000):
 			var uid := ItemUIDGenerator.generate_uid(String(pfx))
 			if uid.is_empty() or seen.has(uid):
 				collision = true
@@ -389,7 +389,7 @@ static func _test_factory_build_with_uid() -> Dictionary:
 		"EQUIPMENT", "WEAPON_BLADE", 1, 1.5, 2, 100, [], "mithril_longsword"
 	)
 	ItemRegistrySolver.register_prototype(catalog, proto)
-	var item := ItemInstanceFactory.build_instance(proto, "秘银剑", "GM_", "GM_ITEM_")
+	var entry_item := ItemInstanceFactory.build_instance(proto, "秘银剑", "GM_", "GM_ITEM_")
 	var mail_item := ItemInstanceFactory.build_instance(proto, "礼物", "MAIL_")
-	var passed: bool = ItemUIDGenerator.validate_uid(item.item_uid) and ItemUIDGenerator.prefix_of(item.item_uid) == "GM_" 		and ItemUIDGenerator.prefix_of(mail_item.item_uid) == "MAIL_" and mail_item.item_uid != item.item_uid
+	var passed: bool = ItemUIDGenerator.validate_uid(entry_item.item_uid) and ItemUIDGenerator.prefix_of(entry_item.item_uid) == "GM_" 		and ItemUIDGenerator.prefix_of(mail_item.item_uid) == "MAIL_" and mail_item.item_uid != entry_item.item_uid
 	return {"test": "TC-ITEM-UID-06: 统一工厂发放链路携带权威 UID（GM/MAIL 前缀隔离）", "passed": passed}

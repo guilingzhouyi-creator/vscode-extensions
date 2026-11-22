@@ -28,18 +28,18 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_gray_hash_bucket_uniform_distribution())
 	results.append(_test_runtime_mode_gate_online_offline_coexistence())
 
-	var passed_cnt := 0
-	for r in results:
-		if r.get("passed", false):
-			passed_cnt += 1
+	var passed_count := 0
+	for case_outcome in results:
+		if case_outcome.get("passed", false):
+			passed_count += 1
 	return {
 		"domain": "灰度发布版本编排与底层动态更新流水线测试套件",
-		"all_passed": passed_cnt == results.size(),
+		"all_passed": passed_count == results.size(),
 		"total": results.size(),
 		"total_count": results.size(),
-		"passed": passed_cnt,
-		"passed_count": passed_cnt,
-		"failed": results.size() - passed_cnt,
+		"passed": passed_count,
+		"passed_count": passed_count,
+		"failed": results.size() - passed_count,
 		"results": results,
 		"details": results
 	}
@@ -51,18 +51,18 @@ static func _test_single_player_unauthorized_startup_blocking() -> Dictionary:
 	var tname := "TC-VG-01: 单机未授权启动强阻断断言"
 
 	# 场景：本地磁盘即使存在 1.8.0，但无 Token 时尝试装配
-	var gate_res := VersionActivationGate.evaluate_startup_eligibility("1.8.0", null)
-	if gate_res.get("allowed", true):
+	var gate_outcome := VersionActivationGate.evaluate_startup_eligibility("1.8.0", null)
+	if gate_outcome.get("allowed", true):
 		return {"test": tname, "name": tname, "passed": false, "message": "缺少 Token 却未被门禁阻断！"}
-	if gate_res.get("error_code", "") != "ACTIVATION_TOKEN_MISSING":
+	if gate_outcome.get("error_code", "") != "ACTIVATION_TOKEN_MISSING":
 		return {"test": tname, "name": tname, "passed": false, "message": "阻断错误码不匹配"}
 
 	# 场景：Token 中的版本为 1.7.0，却尝试装配 1.8.0
 	var mismatch_token := ActivationTokenDTO.new()
 	mismatch_token.authorized_version = "1.7.0"
 	mismatch_token.authorized_version_code = 10700
-	var mismatch_res := VersionActivationGate.evaluate_startup_eligibility("1.8.0", mismatch_token)
-	if mismatch_res.get("allowed", true):
+	var mismatch_outcome := VersionActivationGate.evaluate_startup_eligibility("1.8.0", mismatch_token)
+	if mismatch_outcome.get("allowed", true):
 		return {"test": tname, "name": tname, "passed": false, "message": "版本不匹配的 Token 却被错误放行！"}
 
 	return {"test": tname, "name": tname, "passed": true, "message": "启动门禁成功阻断未授权装配，安全边界守卫生效"}
@@ -84,19 +84,19 @@ static func _test_multi_user_gray_targeting_isolation() -> Dictionary:
 	policy_v19.rollout_percentage = 100
 
 	# 验证 User A (普通用户) -> 均不命中，留在 v1.7.0
-	var u_a_v18 := GrayTargetingEngine.evaluate_eligibility("USER_A_NORMAL", "official", VersionManifestDTO.ReleaseRing.STABLE, "CN", policy_v18)
-	var u_a_v19 := GrayTargetingEngine.evaluate_eligibility("USER_A_NORMAL", "official", VersionManifestDTO.ReleaseRing.STABLE, "CN", policy_v19)
-	if u_a_v18 or u_a_v19:
+	var local_entry := GrayTargetingEngine.evaluate_eligibility("USER_A_NORMAL", "official", VersionManifestDTO.ReleaseRing.STABLE, "CN", policy_v18)
+	var user_alpha_v19 := GrayTargetingEngine.evaluate_eligibility("USER_A_NORMAL", "official", VersionManifestDTO.ReleaseRing.STABLE, "CN", policy_v19)
+	if local_entry or user_alpha_v19:
 		return {"test": tname, "name": tname, "passed": false, "message": "普通用户 A 错误命中了灰度策略"}
 
 	# 验证 User B (VIP 白名单) -> 命中 v1.8.0
-	var u_b_v18 := GrayTargetingEngine.evaluate_eligibility("USER_B_VIP", "official", VersionManifestDTO.ReleaseRing.STABLE, "CN", policy_v18)
-	if not u_b_v18:
+	var user_beta_v18 := GrayTargetingEngine.evaluate_eligibility("USER_B_VIP", "official", VersionManifestDTO.ReleaseRing.STABLE, "CN", policy_v18)
+	if not user_beta_v18:
 		return {"test": tname, "name": tname, "passed": false, "message": "白名单用户 B 未能命中 v1.8 策略"}
 
 	# 验证 User C (先锋体验环) -> 命中 v1.9.0-beta
-	var u_c_v19 := GrayTargetingEngine.evaluate_eligibility("USER_C_PIONEER", "official", VersionManifestDTO.ReleaseRing.ALPHA, "CN", policy_v19)
-	if not u_c_v19:
+	var user_gamma_v19 := GrayTargetingEngine.evaluate_eligibility("USER_C_PIONEER", "official", VersionManifestDTO.ReleaseRing.ALPHA, "CN", policy_v19)
+	if not user_gamma_v19:
 		return {"test": tname, "name": tname, "passed": false, "message": "先锋环用户 C 未能命中 v1.9 Beta 策略"}
 
 	return {"test": tname, "name": tname, "passed": true, "message": "多用户多版本分群判定完全隔离，符合预期"}
@@ -120,10 +120,10 @@ static func _test_pck_mount_overlay_and_override() -> Dictionary:
 static func _test_patch_sha256_tamper_rejection() -> Dictionary:
 	var tname := "TC-VG-04: 补丁包 SHA-256 篡改秒级拒绝断言"
 	var fake_hash := "0000000000000000000000000000000000000000000000000000000000000000"
-	var res := PatchIntegrityVerifier.verify_file_sha256("res://project.godot", fake_hash)
-	if res.get("success", true):
+	var call_outcome := PatchIntegrityVerifier.verify_file_sha256("res://project.godot", fake_hash)
+	if call_outcome.get("success", true):
 		return {"test": tname, "name": tname, "passed": false, "message": "篡改哈希竟然通过了校验！"}
-	if res.get("error_code", "") != "HASH_MISMATCH":
+	if call_outcome.get("error_code", "") != "HASH_MISMATCH":
 		return {"test": tname, "name": tname, "passed": false, "message": "哈希不匹配错误标识异常"}
 
 	return {"test": tname, "name": tname, "passed": true, "message": "流式 SHA-256 硬件加速校验防篡改生效"}
@@ -160,17 +160,17 @@ static func _test_activation_token_expiration_and_revocation() -> Dictionary:
 # ==============================================================================
 static func _test_version_state_machine_illegal_transition_rejection() -> Dictionary:
 	var tname := "TC-VG-06: 版本状态机非法跃迁拦截断言"
-	var sm := VersionStateMachine.new()
+	var local_entry := VersionStateMachine.new()
 
 	# 从 DISCOVERED 直接跳到 RUNNING (非法！)
-	var illegal_ok := sm.transition_to(VersionStateMachine.State.RUNNING)
-	if illegal_ok:
+	var illegal_passed := local_entry.transition_to(VersionStateMachine.State.RUNNING)
+	if illegal_passed:
 		return {"test": tname, "name": tname, "passed": false, "message": "状态机允许了跨越式非法跃迁！"}
 
 	# 合法跃迁链路: DISCOVERED -> ASSIGNED -> PUSHED
-	if not sm.transition_to(VersionStateMachine.State.ASSIGNED):
+	if not local_entry.transition_to(VersionStateMachine.State.ASSIGNED):
 		return {"test": tname, "name": tname, "passed": false, "message": "合法跃迁进入 ASSIGNED 失败"}
-	if not sm.transition_to(VersionStateMachine.State.PUSHED):
+	if not local_entry.transition_to(VersionStateMachine.State.PUSHED):
 		return {"test": tname, "name": tname, "passed": false, "message": "合法跃迁进入 PUSHED 失败"}
 
 	return {"test": tname, "name": tname, "passed": true, "message": "版本全生命周期状态机单向跃迁守卫生效"}
@@ -183,8 +183,8 @@ static func _test_config_hotfix_reload_without_restart() -> Dictionary:
 	var initial_version := GameConfig.config_reload_version()
 
 	# 触发热重载
-	var reload_res := GameConfig.reload_config()
-	if not reload_res.get("success", false):
+	var reload_outcome := GameConfig.reload_config()
+	if not reload_outcome.get("success", false):
 		return {"test": tname, "name": tname, "passed": false, "message": "配置全表热重载执行失败"}
 	if GameConfig.config_reload_version() <= initial_version:
 		return {"test": tname, "name": tname, "passed": false, "message": "配置重载版本单调递增失效"}
@@ -199,19 +199,19 @@ static func _test_eventbus_channel_0x0500_telemetry_and_dispatch() -> Dictionary
 	var bus := EventBusCore.get_instance()
 
 	var received := {"token": null}
-	var token_sub := bus.on(EventChannelDefinition.UPDATE_AUTHORIZED, func(p: EventPacket) -> void:
-		received["token"] = p.payload_dto as ActivationTokenDTO
+	var token_sub := bus.on(EventChannelDefinition.UPDATE_AUTHORIZED, func(path_entry: EventPacket) -> void:
+		received["token"] = path_entry.payload_dto as ActivationTokenDTO
 	)
 
 	var token_send := ActivationTokenDTO.new()
 	token_send.token_id = "TOK_TEST_001"
 	token_send.authorized_version = "1.8.0"
 
-	var pkt := bus.borrow_packet(EventChannelDefinition.UPDATE_AUTHORIZED, EventCategoryMask.CORE_STATE)
-	pkt.payload_dto = token_send
+	var event_packet := bus.borrow_packet(EventChannelDefinition.UPDATE_AUTHORIZED, EventCategoryMask.CORE_STATE)
+	event_packet.payload_dto = token_send
 
-	bus.dispatch_now(pkt)
-	bus.recycle_packet(pkt)
+	bus.dispatch_now(event_packet)
+	bus.recycle_packet(event_packet)
 
 	var received_token: ActivationTokenDTO = received["token"] as ActivationTokenDTO
 	if received_token == null or received_token.token_id != "TOK_TEST_001":
@@ -228,20 +228,20 @@ static func _test_eventbus_channel_0x0500_telemetry_and_dispatch() -> Dictionary
 static func _test_gray_hash_bucket_uniform_distribution() -> Dictionary:
 	var tname := "TC-VG-09: 纯数学哈希分群均匀散列方差断言"
 	var buckets: Array[int] = []
-	for i in range(10):
+	for slot_index in range(10):
 		buckets.append(0)
 
 	# 模拟 1,000 个顺序用户 ID
-	for i in range(1000):
-		var uid := "USER_%06d" % i
+	for next_slot_index in range(1000):
+		var uid := "USER_%06d" % next_slot_index
 		@warning_ignore("integer_division")
-		var b := GrayTargetingEngine.compute_user_hash_bucket(uid) / 10 # 映射到 10 个十分位区间
-		buckets[b] += 1
+		var second_operand := GrayTargetingEngine.compute_user_hash_bucket(uid) / 10 # 映射到 10 个十分位区间
+		buckets[second_operand] += 1
 
 	# 每个桶理论期望为 100，允许合理散列浮动 [50, 150]
-	for i in range(10):
-		if buckets[i] < 50 or buckets[i] > 150:
-			return {"test": tname, "name": tname, "passed": false, "message": "哈希散列严重倾斜，桶 %d 计数: %d" % [i, buckets[i]]}
+	for alt_slot_index in range(10):
+		if buckets[alt_slot_index] < 50 or buckets[alt_slot_index] > 150:
+			return {"test": tname, "name": tname, "passed": false, "message": "哈希散列严重倾斜，桶 %d 计数: %d" % [alt_slot_index, buckets[alt_slot_index]]}
 
 	return {"test": tname, "name": tname, "passed": true, "message": "灰度散列哈希分布均匀，杜绝放量严重倾斜"}
 
