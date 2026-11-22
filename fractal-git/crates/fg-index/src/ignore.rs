@@ -122,6 +122,64 @@ impl IgnoreMatcher {
         Ok(Self { rules })
     }
 
+    /// Loads only `<git_dir>/info/exclude` and the root `<work_root>/.gitignore` without walking
+    /// subdirectories. Callers walking the worktree can push nested `.gitignore` files lazily via
+    /// [`Self::add_file`] and restore scope via [`Self::truncate_rules`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::Io`] when an existing pattern file cannot be read.
+    pub fn load_root(git_dir: &Path, work_root: &Path) -> FractalResult<Self> {
+        let mut rules = Vec::new();
+        load_file(&git_dir.join("info").join("exclude"), "", &mut rules)?;
+        load_file(&work_root.join(".gitignore"), "", &mut rules)?;
+        Ok(Self { rules })
+    }
+
+    /// Loads `<git_dir>/info/exclude` plus every ancestor `.gitignore` along `paths` in
+    /// shallowest-to-deepest order without walking unrelated directories.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::Io`] when an existing pattern file cannot be read.
+    pub fn load_for_paths<'a>(
+        git_dir: &Path,
+        work_root: &Path,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> FractalResult<Self> {
+        let mut ancestors: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        ancestors.insert(String::new());
+        for rel in paths {
+            let trimmed = rel.trim_matches('/');
+            let mut cursor = trimmed;
+            while let Some((parent, _)) = cursor.rsplit_once('/') {
+                if !ancestors.insert(parent.to_string()) {
+                    break;
+                }
+                cursor = parent;
+            }
+        }
+        let mut ordered: Vec<String> = ancestors.into_iter().collect();
+        ordered.sort_by_key(|base| base.matches('/').count() + usize::from(!base.is_empty()));
+
+        let mut rules = Vec::new();
+        load_file(&git_dir.join("info").join("exclude"), "", &mut rules)?;
+        for base in ordered {
+            let ignore_path = if base.is_empty() {
+                work_root.join(".gitignore")
+            } else {
+                work_root.join(&base).join(".gitignore")
+            };
+            load_file(&ignore_path, &base, &mut rules)?;
+        }
+        Ok(Self { rules })
+    }
+
+    /// Truncates loaded rules back to `len`, popping scoped nested `.gitignore` rules on directory exit.
+    pub fn truncate_rules(&mut self, len: usize) {
+        self.rules.truncate(len);
+    }
+
     /// Adds a pattern file's rules under `base`.
     ///
     /// # Errors
@@ -785,6 +843,43 @@ mod tests {
         assert!(loaded.is_ignored("node_modules/nested/unreached.js", false));
         assert!(loaded.is_ignored("build/main.o", false));
         assert!(!loaded.is_ignored("build/main.c", false));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_root_and_load_for_paths_match_scoped_rules() {
+        let root = std::env::temp_dir().join(format!(
+            "fg_ignore_scoped_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let git_dir = root.join(".git");
+        let nested = root.join("pkg").join("sub");
+        std::fs::create_dir_all(git_dir.join("info")).expect("git info");
+        std::fs::create_dir_all(&nested).expect("nested");
+
+        std::fs::write(root.join(".gitignore"), "*.log\n").expect("root gitignore");
+        std::fs::write(root.join("pkg").join(".gitignore"), "*.tmp\n").expect("pkg gitignore");
+
+        let mut scoped = IgnoreMatcher::load_root(&git_dir, &root).expect("load root");
+        assert!(scoped.is_ignored("pkg/sub/a.log", false));
+        assert!(!scoped.is_ignored("pkg/sub/a.tmp", false));
+
+        let saved = scoped.rule_count();
+        scoped
+            .add_file(&root.join("pkg").join(".gitignore"), "pkg")
+            .expect("add nested");
+        assert!(scoped.is_ignored("pkg/sub/a.tmp", false));
+        scoped.truncate_rules(saved);
+        assert!(!scoped.is_ignored("pkg/sub/a.tmp", false));
+
+        let ancestor =
+            IgnoreMatcher::load_for_paths(&git_dir, &root, ["pkg/sub/a.tmp"]).expect("ancestors");
+        assert!(ancestor.is_ignored("pkg/sub/a.tmp", false));
+        assert!(ancestor.is_ignored("pkg/sub/a.log", false));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -134,6 +134,47 @@ impl AttributeSet {
         Ok(Self { rules })
     }
 
+    /// Loads only the `.gitattributes` files along the ancestor directories of `paths`, plus
+    /// `<git_dir>/info/attributes`, preserving exact Git shallowest-to-deepest precedence without
+    /// walking unrelated worktree directories.
+    ///
+    /// # Errors
+    ///
+    /// Propagates I/O failures when an existing attribute file cannot be read.
+    pub fn load_for_paths<'a>(
+        git_dir: &Path,
+        work_root: &Path,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> FractalResult<Self> {
+        let mut ancestors: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        ancestors.insert(String::new());
+        for rel in paths {
+            let trimmed = rel.trim_matches('/');
+            let mut cursor = trimmed;
+            while let Some((parent, _)) = cursor.rsplit_once('/') {
+                if !ancestors.insert(parent.to_string()) {
+                    break;
+                }
+                cursor = parent;
+            }
+        }
+
+        let mut ordered: Vec<String> = ancestors.into_iter().collect();
+        ordered.sort_by_key(|base| base.matches('/').count() + usize::from(!base.is_empty()));
+
+        let mut rules = Vec::new();
+        for base in ordered {
+            let attr_path = if base.is_empty() {
+                work_root.join(ATTRIBUTE_FILE)
+            } else {
+                work_root.join(&base).join(ATTRIBUTE_FILE)
+            };
+            load_file(&attr_path, &base, &mut rules)?;
+        }
+        load_file(&git_dir.join("info").join("attributes"), "", &mut rules)?;
+        Ok(Self { rules })
+    }
+
     /// Number of rules currently loaded.
     pub fn rule_count(&self) -> usize {
         self.rules.len()
@@ -579,5 +620,41 @@ mod tests {
             &rule.base,
             "a.gd"
         ));
+    }
+
+    #[test]
+    fn load_for_paths_matches_full_load_precedence() {
+        let root = std::env::temp_dir().join(format!(
+            "fg_attr_ancestors_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let git_dir = root.join(".git");
+        let sub_dir = root.join("mod_a").join("src");
+        let other_dir = root.join("mod_b");
+        std::fs::create_dir_all(git_dir.join("info")).expect("git info dir");
+        std::fs::create_dir_all(&sub_dir).expect("sub dir");
+        std::fs::create_dir_all(&other_dir).expect("other dir");
+
+        std::fs::write(root.join(".gitattributes"), "*.txt text\n").expect("root attr");
+        std::fs::write(root.join("mod_a").join(".gitattributes"), "*.txt -text\n")
+            .expect("nested attr");
+        std::fs::write(other_dir.join(".gitattributes"), "*.rs text\n").expect("other attr");
+
+        let full = super::AttributeSet::load(&git_dir, &root).expect("full load");
+        let scoped = super::AttributeSet::load_for_paths(&git_dir, &root, ["mod_a/src/a.txt"])
+            .expect("ancestor load");
+
+        assert_eq!(
+            scoped.crlf_action("mod_a/src/a.txt", AutoCrlf::False),
+            full.crlf_action("mod_a/src/a.txt", AutoCrlf::False)
+        );
+        assert_eq!(
+            scoped.crlf_action("mod_a/src/a.txt", AutoCrlf::False),
+            CrlfAction::Binary
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
