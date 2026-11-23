@@ -17,6 +17,7 @@ pub mod checksum;
 pub mod codec;
 pub mod constants;
 pub mod container;
+pub mod container_lock;
 pub mod document;
 pub mod document_patch;
 pub mod error;
@@ -25,6 +26,7 @@ pub mod policy_vault;
 pub mod repo_identity;
 pub mod repo_layout;
 pub mod section_tag;
+pub mod section_transaction;
 pub mod sections;
 
 #[cfg(test)]
@@ -34,15 +36,15 @@ pub use checksum::{crc32c, Crc32cHasher};
 pub use codec::{FieldReader, FieldWriter};
 pub use constants::{
     CONTAINER_FILE_NAME, DEFAULT_BRANCH_REF, FLAG_READ_ONLY, HEADER_LEN, JOURNAL_DIR_NAME,
-    MAX_FIELD_LEN, MAX_RECORD_COUNT, MAX_SECTION_COUNT, OBJECTS_DIR_NAME, SECTION_ALIGNMENT,
-    SECTION_ENTRY_LEN, SECTION_FLAG_ZLIB, TAXC_FORMAT_VERSION, TAXC_MAGIC, TAXC_MAGIC_WORD,
-    TRAILER_LEN,
+    MAX_FIELD_LEN, MAX_RECORD_COUNT, MAX_SECTION_COUNT, MAX_SECTION_PAYLOAD_LEN, OBJECTS_DIR_NAME,
+    SECTION_ALIGNMENT, SECTION_ENTRY_LEN, SECTION_FLAG_ZLIB, TAXC_FORMAT_VERSION, TAXC_MAGIC,
+    TAXC_MAGIC_WORD, TRAILER_LEN,
 };
 pub use container::{
     ContainerBuilder, ContainerFileLock, ContainerHeader, ContainerView, SectionEntry,
 };
 pub use document::RepoDocument;
-pub use document_patch::SectionPatch;
+pub use document_patch::{MutationOutcome, SectionPatch, SectionTxn};
 pub use error::{NativeError, NativeResult};
 pub use junction::create_junction;
 pub use policy_vault::{LoadedPolicyVault, PolicyVaultState, PolicyVaultStore};
@@ -58,8 +60,9 @@ pub use section_tag::SectionTag;
 pub use sections::{
     parse_dotted_key, ConfEntry, ConfSection, FileMode, HeadState, IndexEntry, IndexStage,
     IndxSection, LayoutMode, MetaSection, ObjectFormat, OpLogEntry, OpLogParts, OpLogSection,
-    PromSection, PromotionRecord, PromotionStatus, RefRecord, RefsSection, StatCache, WktrSection,
-    WorktreeMode, WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN, REPO_ID_LEN,
+    PromSection, PromotionRecord, PromotionStatus, RefRecord, RefsSection, StatCache, WkflSection,
+    WktrSection, WorktreeMode, WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN,
+    MAX_OPLOG_ENTRIES, MAX_PROM_HISTORY, REPO_ID_LEN,
 };
 
 /// Canonical facade contract version for the `fg-native` container layer.

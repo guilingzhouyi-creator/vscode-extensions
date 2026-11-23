@@ -21,7 +21,7 @@ use std::path::Path;
 
 use crate::constants::DEFAULT_BRANCH_REF;
 use crate::container::{ContainerBuilder, ContainerView};
-use crate::error::NativeResult;
+use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
 use crate::sections::conf::ConfSection;
 use crate::sections::head::HeadState;
@@ -30,6 +30,7 @@ use crate::sections::meta::{LayoutMode, MetaSection};
 use crate::sections::oplog::OpLogSection;
 use crate::sections::prom::PromSection;
 use crate::sections::refs::RefsSection;
+use crate::sections::workflow::WkflSection;
 use crate::sections::worktree_registry::WktrSection;
 
 /// Returns the current wall-clock time in milliseconds since the Unix epoch.
@@ -65,6 +66,8 @@ pub struct RepoDocument {
     pub prom: PromSection,
     /// Worktree registry.
     pub wktr: WktrSection,
+    /// Optional workflow in-progress state (`WKFL`).
+    pub wkfl: WkflSection,
     /// Change-id mapping section carried through verbatim; `None` when the container has none.
     pub idmp: Option<Vec<u8>>,
 }
@@ -81,6 +84,7 @@ impl RepoDocument {
             oplog: OpLogSection::new(),
             prom: PromSection::new(),
             wktr: WktrSection::new(),
+            wkfl: WkflSection::new(),
             idmp: None,
         }
     }
@@ -150,6 +154,7 @@ impl RepoDocument {
         let oplog = decode_or_default(view.payload(SectionTag::OpLog), OpLogSection::decode)?;
         let prom = decode_or_default(view.payload(SectionTag::Prom), PromSection::decode)?;
         let wktr = decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)?;
+        let wkfl = decode_or_default(view.payload(SectionTag::Wkfl), WkflSection::decode)?;
 
         let idmp = view.payload(SectionTag::Idmp).ok().map(<[u8]>::to_vec);
 
@@ -162,6 +167,7 @@ impl RepoDocument {
             oplog,
             prom,
             wktr,
+            wkfl,
             idmp,
         })
     }
@@ -172,7 +178,7 @@ impl RepoDocument {
     ///
     /// Propagates section-encoding failures and [`crate::error::NativeError::TooManySections`].
     pub fn to_bytes(&self) -> NativeResult<Vec<u8>> {
-        Ok(self.build_container()?.build())
+        self.build_container()?.try_build()
     }
 
     /// Publishes the document atomically to `path`.
@@ -204,6 +210,9 @@ impl RepoDocument {
         builder.add_section(SectionTag::OpLog, self.oplog.encode()?)?;
         builder.add_section(SectionTag::Prom, self.prom.encode()?)?;
         builder.add_section(SectionTag::Wktr, self.wktr.encode()?)?;
+        if !self.wkfl.is_empty() {
+            builder.add_section(SectionTag::Wkfl, self.wkfl.encode()?)?;
+        }
         if let Some(payload) = self.idmp.as_ref() {
             builder.add_section(SectionTag::Idmp, payload.clone())?;
         }
@@ -240,6 +249,11 @@ impl RepoDocument {
         if let Err(error) = self.wktr.encode() {
             findings.push(format!("WKTR: {error}"));
         }
+        if !self.wkfl.is_empty() {
+            if let Err(error) = self.wkfl.encode() {
+                findings.push(format!("WKFL: {error}"));
+            }
+        }
         findings
     }
 }
@@ -248,11 +262,12 @@ impl RepoDocument {
 ///
 /// Absence is legitimate: a repository that has never staged a file has no `INDX` records, and a
 /// build that predates a section will not have written it. A section that is *present* but
-/// unparseable is still an error, so the distinction between "absent" and "damaged" is preserved.
+/// unparseable or corrupted is still an error, so the distinction between "absent" and "damaged"
+/// is preserved.
 ///
 /// # Errors
 ///
-/// Propagates the decoder's failure for a present but unparseable payload.
+/// Propagates CRC mismatches and decoder failures for a present payload.
 pub(crate) fn decode_or_default<T, F>(payload: NativeResult<&[u8]>, decoder: F) -> NativeResult<T>
 where
     T: Default,
@@ -260,7 +275,8 @@ where
 {
     match payload {
         Ok(bytes) => decoder(bytes),
-        Err(_) => Ok(T::default()),
+        Err(NativeError::MissingSection { .. }) => Ok(T::default()),
+        Err(other) => Err(other),
     }
 }
 
@@ -566,5 +582,22 @@ mod tests {
             doc.indx
         );
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn wkfl_round_trips_and_omitted_wkfl_decodes_as_empty() {
+        let mut doc = fresh_document();
+        let v2_without_wkfl = doc.to_bytes().expect("encode without wkfl");
+        let view = crate::container::ContainerView::parse(&v2_without_wkfl).expect("parse");
+        assert!(!view.has_section(crate::section_tag::SectionTag::Wkfl));
+        let decoded_v2 = RepoDocument::from_bytes(&v2_without_wkfl).expect("decode v2");
+        assert!(decoded_v2.wkfl.is_empty());
+
+        doc.wkfl.merge_heads = vec![oid_from(0x51)];
+        doc.wkfl.merge_msg = Some("Merge topic".to_owned());
+        doc.wkfl.prev_head = Some("refs/heads/main".to_owned());
+        let with_wkfl = doc.to_bytes().expect("encode with wkfl");
+        let decoded = RepoDocument::from_bytes(&with_wkfl).expect("decode with wkfl");
+        assert_eq!(decoded.wkfl, doc.wkfl);
     }
 }
