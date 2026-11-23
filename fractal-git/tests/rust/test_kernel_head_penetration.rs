@@ -24,7 +24,11 @@ fn head_coordinate_penetration_binds_commit_and_blackboard_without_default_leak(
     cascade_checkout(repo, "k1", "cell/fractal-git/card/k1/main");
     cascade_checkout(repo, "worker-1", "cell/fractal-git/card/k1/sub/worker-1");
 
-    fs::write(repo.join("worker.rs"), "pub fn work() {}\n").expect("write worker.rs");
+    fs::write(
+        repo.join("worker.rs"),
+        "pub fn work() {}\npub fn work_a() -> u32 { 1 }\npub fn work_b() -> u32 { 2 }\npub fn work_c() -> u32 { 3 }\n",
+    )
+    .expect("write worker.rs");
     assert!(run_taxis(repo, &["add", "worker.rs"]).status.success());
     let commit_msg = compliant_kernel_msg("feat(worker): implement worker feature", "worker.rs");
     let worker_commit = run_taxis(repo, &["commit", "-m", &commit_msg]);

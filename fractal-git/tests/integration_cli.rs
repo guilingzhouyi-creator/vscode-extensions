@@ -86,6 +86,14 @@ mod test_patch_commands;
 #[path = "rust/test_pathspec_resolution.rs"]
 mod test_pathspec_resolution;
 
+#[path = "rust/test_agent_cli_json_envelope.rs"]
+mod test_agent_cli_json_envelope;
+#[path = "rust/test_agent_primitives.rs"]
+mod test_agent_primitives;
+#[path = "rust/test_build_changed_and_verify_exec.rs"]
+mod test_build_changed_and_verify_exec;
+#[path = "rust/test_cli_daemon_forwarding.rs"]
+mod test_cli_daemon_forwarding;
 #[path = "rust/test_cli_semantics_core.rs"]
 mod test_cli_semantics_core;
 #[path = "rust/test_cli_semantics_ops.rs"]
@@ -96,5 +104,7 @@ mod test_plumbing_tree_commands;
 mod test_ref_commands;
 #[path = "rust/test_switch_parity.rs"]
 mod test_switch_parity;
+#[path = "rust/test_topology_tree.rs"]
+mod test_topology_tree;
 #[path = "rust/test_worktree_checkout_parity.rs"]
 mod test_worktree_checkout_parity;
