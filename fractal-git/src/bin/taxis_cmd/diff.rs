@@ -32,6 +32,7 @@ use super::checkout::plan_worktree_path;
 use super::common::{fail_fatal, reject, CliContext};
 use super::diff_render::{report_json, report_text};
 use super::diff_tree::{collect_pruned_tree_diff, resolve_optional_tree_oid};
+use super::diff_worktree::{collect_worktree_comparisons, try_quiet_revision_diff};
 use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::tree_view::{
@@ -294,34 +295,39 @@ fn parse_request(args: &[String]) -> Result<DiffRequest, String> {
         pathspecs,
         ..DiffRequest::default()
     };
-
     let mut idx = 0;
     while idx < options.len() {
-        let argument = options[idx].as_str();
-        if argument == "--format" {
+        let arg = options[idx].as_str();
+        if arg == "--format" {
             let Some(val) = options.get(idx + 1) else {
                 return Err("diff option '--format' requires a value (e.g. ast-summary)".to_owned());
             };
-            apply_diff_format_value(&mut request, val)?;
+            if val != "ast-summary" {
+                return Err(format!("diff does not support '--format={val}'"));
+            }
+            request.ast_summary = true;
             idx += 2;
             continue;
         }
-        apply_diff_option_token(&mut request, argument)?;
+        apply_diff_option_token(&mut request, arg)?;
         idx += 1;
     }
-
-    finalize_diff_scope(&mut request)?;
-    Ok(request)
-}
-
-fn apply_diff_format_value(request: &mut DiffRequest, value: &str) -> Result<(), String> {
-    match value {
-        "ast-summary" => {
-            request.ast_summary = true;
-            Ok(())
-        }
-        other => Err(format!("diff does not support '--format={other}'")),
+    if request.revisions.len() > 2 {
+        return Err(format!(
+            "diff accepts at most two revisions, got {}",
+            request.revisions.len()
+        ));
     }
+    if request.revisions.len() == 2 {
+        request.scope = DiffScope::Revisions;
+    } else if request.revisions.len() == 1 {
+        request.scope = if request.scope == DiffScope::Staged {
+            DiffScope::CommitToIndex
+        } else {
+            DiffScope::CommitToWorktree
+        };
+    }
+    Ok(request)
 }
 
 /// Applies one option or revision token to [`DiffRequest`].
@@ -342,47 +348,16 @@ fn apply_diff_option_token(request: &mut DiffRequest, argument: &str) -> Result<
         "--prefix" => request.no_prefix = false,
         "--no-color" | "--color=never" => {}
         "-U" => request.context = DEFAULT_CONTEXT,
-        other => apply_diff_parameterized_or_rev(request, other)?,
-    }
-    Ok(())
-}
-
-/// Applies `-U<n>`, `--unified=<n>`, or records a positional revision argument.
-fn apply_diff_parameterized_or_rev(
-    request: &mut DiffRequest,
-    argument: &str,
-) -> Result<(), String> {
-    if let Some(rest) = argument.strip_prefix("-U") {
-        request.context = parse_context(rest)?;
-        return Ok(());
-    }
-    if let Some(rest) = argument.strip_prefix("--unified=") {
-        request.context = parse_context(rest)?;
-        return Ok(());
-    }
-
-    if argument.starts_with('-') && argument.len() > 1 {
-        return Err(format!("diff does not support the flag '{argument}'"));
-    }
-    request.revisions.push(argument.to_string());
-    Ok(())
-}
-
-/// Resolves the final [`DiffScope`] once all revisions have been collected.
-fn finalize_diff_scope(request: &mut DiffRequest) -> Result<(), String> {
-    if request.revisions.len() > 2 {
-        return Err(format!(
-            "diff accepts at most two revisions, got {}",
-            request.revisions.len()
-        ));
-    }
-    if request.revisions.len() == 2 {
-        request.scope = DiffScope::Revisions;
-    } else if request.revisions.len() == 1 {
-        request.scope = match request.scope {
-            DiffScope::Staged => DiffScope::CommitToIndex,
-            _ => DiffScope::CommitToWorktree,
-        };
+        _ if argument.starts_with("-U") => {
+            request.context = parse_context(&argument[2..])?;
+        }
+        _ if argument.starts_with("--unified=") => {
+            request.context = parse_context(&argument["--unified=".len()..])?;
+        }
+        _ if argument.starts_with('-') && argument.len() > 1 => {
+            return Err(format!("diff does not support the flag '{argument}'"));
+        }
+        _ => request.revisions.push(argument.to_string()),
     }
     Ok(())
 }
@@ -428,21 +403,20 @@ pub(crate) fn collect_comparisons(
     };
     let revision = request.revisions.first().map(String::as_str);
     let mut old = match request.scope {
-        DiffScope::Worktree => Snapshot::objects(view, index_object_map(&index)),
         DiffScope::Staged => head_snapshot(view)?,
         DiffScope::CommitToWorktree | DiffScope::CommitToIndex => {
             Snapshot::objects(view, resolve_tree_map(view, revision.unwrap_or("HEAD"))?)
         }
-        DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
+        DiffScope::Worktree | DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
     };
     let mut new = match request.scope {
-        DiffScope::Worktree | DiffScope::CommitToWorktree => {
+        DiffScope::CommitToWorktree => {
             worktree_snapshot(view, &index, &attributes, &request.pathspecs)?
         }
         DiffScope::Staged | DiffScope::CommitToIndex => {
             Snapshot::objects(view, index_object_map(&index))
         }
-        DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
+        DiffScope::Worktree | DiffScope::Revisions => Snapshot::objects(view, BTreeMap::new()),
     };
     if !request.pathspecs.is_empty() {
         old.entries
@@ -450,136 +424,6 @@ pub(crate) fn collect_comparisons(
         new.entries
             .retain(|path, _| super::path_filter::matches_any_pathspec(path, &request.pathspecs));
     }
-    let mut comparisons = compare_snapshots(&mut old, &mut new)?;
-    if let Some(slice) = request.slice.as_ref() {
-        comparisons.retain(|comparison| {
-            slice.admits(&comparison.new_path) || slice.admits(&comparison.old_path)
-        });
-    }
-    Ok(comparisons)
-}
-
-/// Fast worktree-vs-index diff using parallel `lstat` probing and lazy ancestor-only
-/// `.gitattributes` loading so clean repositories avoid full-tree scans and `BTreeMap` clones.
-fn collect_worktree_comparisons(
-    view: &RepoView,
-    request: &DiffRequest,
-) -> FractalResult<Vec<FileComparison>> {
-    use super::status_collect::{collect_stat_candidates, StatProbeOutcome};
-
-    let index = match view.index()? {
-        Some(loaded) => loaded,
-        None => return Ok(Vec::new()),
-    };
-    let stage_zero: Vec<&fg_index::IndexEntry> = index
-        .entries_at_stage(IndexStage::Normal)
-        .filter(|entry| {
-            entry.mode != FileMode::Gitlink
-                && (request.pathspecs.is_empty()
-                    || super::path_filter::matches_any_pathspec(&entry.path, &request.pathspecs))
-        })
-        .collect();
-    if stage_zero.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let candidates = collect_stat_candidates(view, &stage_zero);
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let dirty_paths: Vec<&str> = candidates
-        .iter()
-        .filter(|(_, outcome)| {
-            matches!(
-                outcome,
-                StatProbeOutcome::Modified | StatProbeOutcome::NeedsHash
-            )
-        })
-        .map(|(idx, _)| stage_zero[*idx].path.as_str())
-        .collect();
-    let attributes = if dirty_paths.is_empty() {
-        AttributeSet::default()
-    } else {
-        AttributeSet::load_for_paths(view.git_dir(), view.work_root(), dirty_paths)?
-    };
-
-    let trust_exec = view.config().trust_executable_bit();
-    let mut old_entries = BTreeMap::new();
-    let mut new_entries = BTreeMap::new();
-    let mut cached_payloads = BTreeMap::new();
-
-    for (idx, outcome) in candidates {
-        let staged = stage_zero[idx];
-        match outcome {
-            StatProbeOutcome::Clean => {}
-            StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
-            StatProbeOutcome::Missing => {
-                old_entries.insert(
-                    staged.path.clone(),
-                    TreeEntry {
-                        mode: staged.mode,
-                        oid: staged.oid,
-                    },
-                );
-            }
-            StatProbeOutcome::Modified | StatProbeOutcome::NeedsHash => {
-                let absolute = plan_worktree_path(view.work_root(), &staged.path)
-                    .map_err(FractalError::PolicyViolation)?;
-                let metadata = match fs::symlink_metadata(&absolute) {
-                    Ok(found) => found,
-                    Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
-                        old_entries.insert(
-                            staged.path.clone(),
-                            TreeEntry {
-                                mode: staged.mode,
-                                oid: staged.oid,
-                            },
-                        );
-                        continue;
-                    }
-                    Err(io_err) => return Err(FractalError::Io(io_err)),
-                };
-                let mode = super::tree_view::worktree_mode(&metadata, staged.mode, trust_exec);
-                let payload =
-                    view.worktree_payload(&staged.path, mode, Some(&staged.oid), &attributes)?;
-                let computed = compute_object_oid(ObjectKind::Blob, &payload);
-                if mode == staged.mode && computed == staged.oid {
-                    continue;
-                }
-                old_entries.insert(
-                    staged.path.clone(),
-                    TreeEntry {
-                        mode: staged.mode,
-                        oid: staged.oid,
-                    },
-                );
-                if computed != staged.oid {
-                    cached_payloads.insert(staged.path.clone(), payload);
-                }
-                new_entries.insert(
-                    staged.path.clone(),
-                    TreeEntry {
-                        mode,
-                        oid: computed,
-                    },
-                );
-            }
-        }
-    }
-
-    if old_entries.is_empty() && new_entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut old = Snapshot::objects(view, old_entries);
-    let mut new = Snapshot {
-        entries: new_entries,
-        cached_payloads,
-        source: PayloadSource::Worktree {
-            view,
-            attributes: &attributes,
-        },
-    };
     let mut comparisons = compare_snapshots(&mut old, &mut new)?;
     if let Some(slice) = request.slice.as_ref() {
         comparisons.retain(|comparison| {
@@ -607,6 +451,9 @@ fn collect_revisions_comparisons(
         .unwrap_or("HEAD");
     let left_tree = resolve_optional_tree_oid(view, left_rev)?;
     let right_tree = resolve_optional_tree_oid(view, right_rev)?;
+    if request.quiet && !request.ast_summary {
+        return try_quiet_revision_diff(view, request, left_tree, right_tree);
+    }
 
     let mut old_entries = BTreeMap::new();
     let mut new_entries = BTreeMap::new();
@@ -778,42 +625,56 @@ fn compare_snapshots(
     let mut comparisons: Vec<FileComparison> = Vec::new();
     let mut deleted: Vec<SideBlob> = Vec::new();
     let mut created: Vec<SideBlob> = Vec::new();
-    let mut paths: Vec<String> = old
-        .entries
-        .keys()
-        .chain(new.entries.keys())
-        .cloned()
-        .collect();
-    paths.sort();
-    paths.dedup();
+    let old_entries = std::mem::take(&mut old.entries);
+    let new_entries = std::mem::take(&mut new.entries);
+    let mut old_iter = old_entries.into_iter().peekable();
+    let mut new_iter = new_entries.into_iter().peekable();
 
-    for path in &paths {
-        let old_entry = old.entries.get(path).copied();
-        let new_entry = new.entries.get(path).copied();
-        if old_entry == new_entry {
-            continue;
-        }
-        match (old_entry, new_entry) {
-            (Some(entry), None) => deleted.push(SideBlob {
-                path: path.clone(),
-                entry,
-                payload: old.payload(path, &entry)?,
-            }),
-            (None, Some(entry)) => created.push(SideBlob {
-                path: path.clone(),
-                entry,
-                payload: new.payload(path, &entry)?,
-            }),
-            (Some(left), Some(right)) => comparisons.push(FileComparison {
-                old_path: path.clone(),
-                new_path: path.clone(),
-                old_text: Some(old.payload(path, &left)?),
-                new_text: Some(new.payload(path, &right)?),
-                old_mode: Some(left.mode),
-                new_mode: Some(right.mode),
-                score: None,
-            }),
-            (None, None) => {}
+    while old_iter.peek().is_some() || new_iter.peek().is_some() {
+        let ord = match (old_iter.peek(), new_iter.peek()) {
+            (Some((op, _)), Some((np, _))) => op.cmp(np),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => break,
+        };
+        match ord {
+            std::cmp::Ordering::Less => {
+                if let Some((path, entry)) = old_iter.next() {
+                    let payload = old.payload(&path, &entry)?;
+                    deleted.push(SideBlob {
+                        path,
+                        entry,
+                        payload,
+                    });
+                }
+            }
+            std::cmp::Ordering::Greater => {
+                if let Some((path, entry)) = new_iter.next() {
+                    let payload = new.payload(&path, &entry)?;
+                    created.push(SideBlob {
+                        path,
+                        entry,
+                        payload,
+                    });
+                }
+            }
+            std::cmp::Ordering::Equal => {
+                if let (Some((path, left)), Some((_, right))) = (old_iter.next(), new_iter.next()) {
+                    if left != right {
+                        let old_text = Some(old.payload(&path, &left)?);
+                        let new_text = Some(new.payload(&path, &right)?);
+                        comparisons.push(FileComparison {
+                            old_path: path.clone(),
+                            new_path: path,
+                            old_text,
+                            new_text,
+                            old_mode: Some(left.mode),
+                            new_mode: Some(right.mode),
+                            score: None,
+                        });
+                    }
+                }
+            }
         }
     }
 

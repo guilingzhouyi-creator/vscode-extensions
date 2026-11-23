@@ -453,9 +453,10 @@ pub(crate) fn materialize_from_git_index(
         .filter(|entry| entry.stage == IndexStage::Normal)
         .map(|entry| (entry.path.clone(), entry.mode, entry.oid))
         .collect();
+    let entries_empty = entries.is_empty();
     let allow_empty = ctx.args.iter().any(|arg| arg == "--allow-empty");
     let request = IndexCommitRequest {
-        entries: entries.clone(),
+        entries,
         message: params.message.to_string(),
         author: params.author.clone(),
         committer: params.committer.clone(),
@@ -472,7 +473,7 @@ pub(crate) fn materialize_from_git_index(
     };
     if !allow_empty
         && params.merge_heads.is_empty()
-        && is_unchanged_commit(ctx, params.repo_view, &written, entries.is_empty())
+        && is_unchanged_commit(ctx, params.repo_view, &written, entries_empty)
     {
         reject(CliTag::ERROR, "nothing to commit, working tree clean");
     }
@@ -563,7 +564,9 @@ pub(crate) fn try_commit_via_daemon_fast_path(
     else {
         return false;
     };
-    advance_head_after_commit(&ctx.git_dir, fast.target_ref, &commit_oid);
+    if !fg_native::container_path(&ctx.git_dir).is_file() {
+        advance_head_after_commit(&ctx.git_dir, fast.target_ref, &commit_oid);
+    }
     record_commit_in_operation_graph(ctx, &commit_oid, fast.target_ref, fast.actor, fast.witness);
     touch_affected_project_ids(&ctx.git_dir, fast.affected_projects);
     if let Some(turnover) = fast.audited_turnover {

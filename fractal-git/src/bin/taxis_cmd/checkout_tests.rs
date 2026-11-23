@@ -8,7 +8,13 @@
 
 use std::path::Path;
 
-use super::checkout::{parse_checkout_options, plan_worktree_path, preflight_worktree_paths};
+use super::checkout::{
+    check_switch_conflicts, parse_checkout_options, plan_worktree_path, preflight_worktree_paths,
+};
+use super::repo_view::RepoView;
+use super::tree_view::TreeEntry;
+use fg_core::models::{FileMode, Oid};
+use std::collections::BTreeMap;
 
 #[test]
 fn parses_plain_branch_target() {
@@ -144,4 +150,33 @@ fn rejected_paths_never_touch_the_filesystem() {
         "rejected paths created files in the worktree"
     );
     assert!(!canary.exists(), "rejected path escaped the worktree");
+}
+
+#[test]
+fn force_checkout_clears_carried_set_so_dirty_files_are_reset() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let git_dir = tmp.path().join(".git");
+    fs_setup_empty_repo(&git_dir);
+    let ctx = super::common::CliContext {
+        git_dir: tmp.path().to_path_buf(),
+        json_mode: false,
+        args: Vec::new(),
+    };
+    let view = RepoView::open(&ctx).expect("open view");
+    let mut tree = BTreeMap::new();
+    tree.insert(
+        "shared.txt".to_owned(),
+        TreeEntry {
+            mode: FileMode::RegularFile,
+            oid: Oid::from_bytes([1u8; 20]),
+        },
+    );
+    assert_eq!(check_switch_conflicts(&view, &tree, &tree, false).len(), 1);
+    assert!(check_switch_conflicts(&view, &tree, &tree, true).is_empty());
+}
+
+fn fs_setup_empty_repo(git_dir: &Path) {
+    let _ = std::fs::create_dir_all(git_dir.join("objects"));
+    let _ = std::fs::create_dir_all(git_dir.join("refs/heads"));
+    let _ = std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n");
 }

@@ -390,39 +390,42 @@ pub(crate) fn check_switch_conflicts(
     new_files: &BTreeMap<String, TreeEntry>,
     force: bool,
 ) -> BTreeSet<String> {
-    if !force {
-        let changed: BTreeSet<String> = current_files
-            .iter()
-            .filter_map(|(path, head)| match new_files.get(path) {
-                Some(target) if same_tree_entry(head, target) => None,
-                _ => Some(path.clone()),
-            })
-            .chain(
-                new_files
-                    .keys()
-                    .filter(|path| !current_files.contains_key(*path))
-                    .cloned(),
-            )
-            .collect();
-        let status = collect_status(view).unwrap_or_default();
-        let mut collisions = Vec::new();
-        for entry in &status {
-            if entry.is_untracked() && new_files.contains_key(&entry.path) {
-                collisions.push(DirtyCollision::new(
-                    entry.path.as_str(),
-                    DirtyCollisionKind::UntrackedOverwritten,
-                ));
-            } else if !entry.is_untracked() && changed.contains(&entry.path) {
-                collisions.push(DirtyCollision::new(
-                    entry.path.as_str(),
-                    DirtyCollisionKind::UnstagedModified,
-                ));
-            }
+    if force {
+        // `--force` discards all local worktree and staged index modifications, so no entry
+        // may be carried over across the target tree materialization.
+        return BTreeSet::new();
+    }
+    let changed: BTreeSet<String> = current_files
+        .iter()
+        .filter_map(|(path, head)| match new_files.get(path) {
+            Some(target) if same_tree_entry(head, target) => None,
+            _ => Some(path.clone()),
+        })
+        .chain(
+            new_files
+                .keys()
+                .filter(|path| !current_files.contains_key(*path))
+                .cloned(),
+        )
+        .collect();
+    let status = collect_status(view).unwrap_or_default();
+    let mut collisions = Vec::new();
+    for entry in &status {
+        if entry.is_untracked() && new_files.contains_key(&entry.path) {
+            collisions.push(DirtyCollision::new(
+                entry.path.as_str(),
+                DirtyCollisionKind::UntrackedOverwritten,
+            ));
+        } else if !entry.is_untracked() && changed.contains(&entry.path) {
+            collisions.push(DirtyCollision::new(
+                entry.path.as_str(),
+                DirtyCollisionKind::UnstagedModified,
+            ));
         }
-        if !collisions.is_empty() {
-            let msg = DirtyWorktreeGuard::format_rejection(&collisions, "checkout");
-            reject(CliTag::ERROR, msg);
-        }
+    }
+    if !collisions.is_empty() {
+        let msg = DirtyWorktreeGuard::format_rejection(&collisions, "checkout");
+        reject(CliTag::ERROR, msg);
     }
     new_files
         .keys()
@@ -624,8 +627,20 @@ pub(crate) fn materialize_files_preserving(
         }
         if let Some(parent) = full_path.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
-                fail_io(format!("create directory '{}'", parent.display()), err);
+                remove_blocking_parent_files(view.work_root(), parent);
+                if let Err(retry_err) = fs::create_dir_all(parent) {
+                    fail_io(
+                        format!("create directory '{}'", parent.display()),
+                        retry_err,
+                    );
+                }
+                let _ = err;
             }
+        }
+        if full_path.is_symlink() {
+            let _ = fs::remove_file(&full_path);
+        } else if full_path.is_dir() {
+            let _ = fs::remove_dir_all(&full_path);
         }
 
         let payload = match view.blob_payload(&tree_entry.oid) {
@@ -665,6 +680,20 @@ pub(crate) fn materialize_files_preserving(
     }
 
     index_entries
+}
+
+/// Removes blocking non-directory entries along ancestor paths strictly inside `work_root`.
+fn remove_blocking_parent_files(work_root: &Path, parent: &Path) {
+    let mut cursor = Some(parent);
+    while let Some(dir) = cursor {
+        if dir == work_root || !dir.starts_with(work_root) {
+            break;
+        }
+        if dir.is_file() || dir.is_symlink() {
+            let _ = fs::remove_file(dir);
+        }
+        cursor = dir.parent();
+    }
 }
 
 /// Records the stat cache of a carried file whose index entry was never written.

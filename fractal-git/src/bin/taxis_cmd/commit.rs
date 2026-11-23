@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-use fg_core::models::{current_unix_seconds, BranchEnforcementTier, FileMode, Oid};
+use fg_core::models::{current_unix_seconds, BranchEnforcementTier, IndexStage};
 use fg_gate::authority::verify_human_authority;
 use fg_storage::commit_materializer::write_commit_objects_with_parents;
 use fractal_git::constants::cli::CliTag;
@@ -70,7 +70,7 @@ pub fn handle_commit(ctx: &CliContext) {
     let cached_index = staged_snapshot.staged_index;
     let active_head = staged_snapshot
         .active_head
-        .or_else(|| resolve_active_head_ref(&ctx.git_dir));
+        .or_else(|| resolve_active_head_ref(&ctx.git_dir, repo_view.as_ref()));
     let has_container = fg_native::container_path(&ctx.git_dir).is_file();
 
     let (git_native_default, target_ref, mut policy) = resolve_commit_target_and_policy(
@@ -583,37 +583,24 @@ fn collect_staged_snapshot(
     repo_view: Option<&super::repo_view::RepoView>,
 ) -> StagedSnapshot {
     let declared = find_all_arg_values(&ctx.args, &["--add"]);
-    let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
-    let mut files = std::collections::BTreeSet::new();
-    let mut index_entries: std::collections::BTreeMap<String, (Oid, FileMode)> =
-        std::collections::BTreeMap::new();
+    let loaded_index = match repo_view {
+        Some(view) => view.index().ok().flatten(),
+        None => super::native_index::StagingIndex::load(&ctx.git_dir)
+            .ok()
+            .flatten(),
+    };
+    let active_head = resolve_active_head_ref(&ctx.git_dir, repo_view);
+    let stage_zero: Vec<&fg_index::IndexEntry> = loaded_index
+        .as_ref()
+        .map(|idx| idx.entries_at_stage(IndexStage::Normal).collect())
+        .unwrap_or_default();
 
-    let loaded_index = super::native_index::StagingIndex::load(&ctx.git_dir)
-        .ok()
-        .flatten();
-    if let Some(ref staged_index) = loaded_index {
-        for e in staged_index.entries() {
-            if work_root.join(&e.path).exists() {
-                files.insert(e.path.clone());
-                index_entries.insert(e.path.clone(), (e.oid, e.mode));
-            }
-        }
-    }
-
-    let active_head = resolve_active_head_ref(&ctx.git_dir);
-
-    if !declared.is_empty() {
-        for path in declared {
-            files.insert(path.to_string());
-        }
-        return StagedSnapshot {
-            files: files.into_iter().collect(),
-            staged_index: loaded_index,
-            active_head,
-        };
-    }
-
-    if !index_entries.is_empty() {
+    let files = if !declared.is_empty() {
+        let mut merged: std::collections::BTreeSet<String> =
+            stage_zero.iter().map(|e| e.path.clone()).collect();
+        merged.extend(declared.into_iter().map(str::to_owned));
+        merged.into_iter().collect()
+    } else if !stage_zero.is_empty() {
         let owned_view;
         let view_ref = match repo_view {
             Some(v) => Some(v),
@@ -622,42 +609,48 @@ fn collect_staged_snapshot(
                 owned_view.as_ref()
             }
         };
-        if let Some(view) = view_ref {
-            if let Ok(Some((_, head_oid))) = view.effective_head_commit() {
-                if let Ok(head_tree) = super::tree_view::flatten_commit_tree(view, &head_oid) {
-                    let changed: Vec<String> = index_entries
-                        .iter()
-                        .filter_map(|(path, (oid, mode))| match head_tree.get(path) {
-                            Some(te) if te.oid == *oid && te.mode == *mode => None,
-                            _ => Some(path.clone()),
-                        })
-                        .collect();
-                    if !changed.is_empty() {
-                        return StagedSnapshot {
-                            files: changed,
-                            staged_index: loaded_index,
-                            active_head,
-                        };
-                    }
-                }
-            }
+        let delta = view_ref
+            .and_then(|v| v.effective_head_commit().ok().flatten())
+            .and_then(|(_, oid)| super::tree_view::flatten_commit_tree(view_ref?, &oid).ok())
+            .map(|head_tree| diff_index_entries_against_tree(&stage_zero, &head_tree))
+            .unwrap_or_default();
+        if delta.is_empty() {
+            stage_zero.iter().map(|e| e.path.clone()).collect()
+        } else {
+            delta
         }
-    }
-
-    let resolved_files = if !files.is_empty() {
-        files.into_iter().collect()
     } else {
         vec![DEFAULT_COMMIT_FILE.to_string()]
     };
+
     StagedSnapshot {
-        files: resolved_files,
+        files,
         staged_index: loaded_index,
         active_head,
     }
 }
 
+fn diff_index_entries_against_tree(
+    stage_zero: &[&fg_index::IndexEntry],
+    head_tree: &std::collections::BTreeMap<String, super::tree_view::TreeEntry>,
+) -> Vec<String> {
+    stage_zero
+        .iter()
+        .filter_map(|entry| match head_tree.get(&entry.path) {
+            Some(te) if te.oid == entry.oid && te.mode == entry.mode => None,
+            _ => Some(entry.path.clone()),
+        })
+        .collect()
+}
+
 /// Resolves the symbolic reference currently pointed to by HEAD.
-fn resolve_active_head_ref(git_dir: &Path) -> Option<String> {
+fn resolve_active_head_ref(
+    git_dir: &Path,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> Option<String> {
+    if let Some(view) = repo_view {
+        return view.head_symbolic_ref().ok().flatten();
+    }
     DiskRefStore::new(git_dir)
         .read_symbolic_ref("HEAD")
         .ok()
