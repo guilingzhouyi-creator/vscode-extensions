@@ -40,8 +40,9 @@ pub use diff_bounds::{
     CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, SingleFile5dBounds,
 };
 pub use hook::{
-    CommitGovernanceHook, DiffBoundsGovernanceHook, ElevationPromotionGateHook, FractalHook,
-    HookContext, HookPipeline, HookTier, HookVerdict, HygieneConflictHook,
+    CommitGovernanceHook, DiffBoundsGovernanceHook, DiffBoundsHookInput,
+    ElevationPromotionGateHook, FractalHook, HookContext, HookPipeline, HookTier, HookVerdict,
+    HygieneConflictHook,
 };
 pub use policy_floor::{preset_for_tier, PolicyFloor, PolicyVaultHealth};
 pub use pre_receive::{ActorIdentity, AgentPushContext, PreReceiveGuard};

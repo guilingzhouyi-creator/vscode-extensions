@@ -21,18 +21,21 @@ pub use batch_envelope::{
     TARGET_COMMIT_BATCH_ADD_5D_ELOC, TARGET_COMMIT_BATCH_DEL_5D_ELOC, TEST_BATCH_WEIGHT,
 };
 pub use micro_envelope::{
-    audit_single_file_envelope, audit_single_file_envelope_with_batch,
-    is_doc_comment_backfill_file, is_test_file_path, resolve_file_add_ceiling, DocBackfillMetrics,
+    audit_single_file_envelope, audit_single_file_envelope_with_batch, clamp_substantive_target,
+    clamp_tspr_target, is_doc_comment_backfill_file, is_test_file_path, resolve_file_add_ceiling,
+    resolve_file_add_ceiling_with_budget, resolve_file_del_ceiling_with_budget, DocBackfillMetrics,
     MicroEnvelopeViolation, SingleFile5dBounds, CROSS_FILE_REFACTOR_DEL_RATIO,
-    CROSS_FILE_REFACTOR_MIN_DEL_ELOC, MAX_EXISTING_FILE_ADD_5D_ELOC, MAX_FILE_DEL_5D_ELOC,
+    CROSS_FILE_REFACTOR_MIN_DEL_ELOC, DEFAULT_FILE_LOC_BUDGET, MAX_DELETION_FRACTION_EROSION,
+    MAX_EXISTING_FILE_ADD_5D_ELOC, MAX_EXPANSION_LOC_RATIO, MAX_FILE_DEL_5D_ELOC,
     MAX_NEW_FILE_5D_ELOC, MAX_REFACTOR_FILE_ADD_5D_ELOC, MAX_TEST_EXISTING_FILE_ADD_5D_ELOC,
     MAX_TEST_NEW_FILE_5D_ELOC, MAX_TEST_REFACTOR_FILE_ADD_5D_ELOC, MAX_WITNESSED_FILE_DEL_5D_ELOC,
-    MIN_PHYS_ADD_SAMPLE_WIDTH, MIN_SUBSTANTIVE_RATIO, MIN_TSPR, REFACTOR_WITNESS_MIN_DEL_ELOC,
-    SUBSTANTIVE_RATIO_FLOOR, TARGET_EXISTING_FILE_ADD_5D_ELOC, TARGET_FILE_DEL_5D_ELOC,
+    MIN_DELETION_ALLOWANCE_LOC, MIN_EXPANSION_ALLOWANCE_LOC, MIN_PHYS_ADD_SAMPLE_WIDTH,
+    MIN_SUBSTANTIVE_RATIO, MIN_TSPR, REFACTOR_WITNESS_MIN_DEL_ELOC, SUBSTANTIVE_RATIO_FLOOR,
+    SUBSTANTIVE_RATIO_HARD_CEILING, TARGET_EXISTING_FILE_ADD_5D_ELOC, TARGET_FILE_DEL_5D_ELOC,
     TARGET_NEW_FILE_5D_ELOC, TARGET_REFACTOR_FILE_ADD_5D_ELOC,
     TARGET_TEST_EXISTING_FILE_ADD_5D_ELOC, TARGET_TEST_NEW_FILE_5D_ELOC,
     TARGET_TEST_REFACTOR_FILE_ADD_5D_ELOC, TARGET_WITNESSED_FILE_DEL_5D_ELOC, TSPR_FLOOR,
-    TSPR_VOUCH_FOR_DENSITY, WITNESS_COVERAGE_RATIO,
+    TSPR_HARD_CEILING, TSPR_VOUCH_FOR_DENSITY, WITNESS_COVERAGE_RATIO,
 };
 
 /// Composite report emitted by the unified differential bounds governor.
@@ -97,6 +100,27 @@ impl DiffBoundsGovernor {
         batch_totals: &CommitBatchTotals,
         recent_samples: &[AdmissionSample],
     ) -> DiffBoundsVerdict {
+        Self::evaluate_with_complexity(
+            staged_files,
+            batch_totals,
+            recent_samples,
+            batch_totals.current_complexity,
+            batch_totals.current_eloc,
+        )
+    }
+
+    /// Evaluates staged files with explicit slice complexity and ELOC calibration for empirical admission.
+    pub fn evaluate_with_complexity(
+        staged_files: &[(&str, SingleFile5dBounds, bool)],
+        batch_totals: &CommitBatchTotals,
+        recent_samples: &[AdmissionSample],
+        current_complexity: Option<f64>,
+        current_eloc: Option<f64>,
+    ) -> DiffBoundsVerdict {
+        let complexity = current_complexity
+            .or(batch_totals.current_complexity)
+            .unwrap_or(0.0);
+        let eloc = current_eloc.or(batch_totals.current_eloc).unwrap_or(1.0);
         let has_batch_refactor = has_cross_file_refactor_witness(
             batch_totals.total_effective_lines_added,
             batch_totals.total_effective_lines_deleted,
@@ -145,14 +169,18 @@ impl DiffBoundsGovernor {
             if is_pure_doc_comment_backfill_batch(staged_files, &effective_totals) {
                 (
                     None,
-                    calculate_empirical_admission_threshold_samples(recent_samples, 0.0, 1.0),
+                    calculate_empirical_admission_threshold_samples(
+                        recent_samples,
+                        complexity,
+                        eloc,
+                    ),
                 )
             } else {
                 match verify_admission_turnover_samples(
                     batch_totals.total_net_turnover,
                     recent_samples,
-                    0.0,
-                    1.0,
+                    complexity,
+                    eloc,
                 ) {
                     Ok(threshold_value) => (None, threshold_value),
                     Err(violation) => (Some(violation.clone()), violation.required_threshold),
@@ -295,5 +323,31 @@ mod tests {
         let doc_verdict = DiffBoundsGovernor::evaluate_with_witnesses(&doc_files, &doc_totals, &[]);
         assert!(doc_verdict.is_admitted);
         assert!(doc_verdict.admission_violation.is_none());
+    }
+
+    #[test]
+    fn test_evaluate_with_complexity_applies_noise_damping_when_provided() {
+        let files = [(
+            "src/lib.rs",
+            SingleFile5dBounds::new(false, 20, 0, 18.0, 0.0, 0.90, 0.85),
+            false,
+        )];
+        let samples = [
+            AdmissionSample::new(30.0, true),
+            AdmissionSample::new(30.0, true),
+            AdmissionSample::new(30.0, true),
+            AdmissionSample::new(30.0, true),
+        ];
+        let base_totals = CommitBatchTotals::new(20, 0, 18.0, 0.0, 18.0);
+        let base_verdict =
+            DiffBoundsGovernor::evaluate_with_witnesses(&files, &base_totals, &samples);
+        assert!(base_verdict.admission_threshold > 18.0);
+        assert!(!base_verdict.is_admitted);
+
+        let noisy_totals = base_totals.with_complexity(200.0, 100.0);
+        let noisy_verdict =
+            DiffBoundsGovernor::evaluate_with_witnesses(&files, &noisy_totals, &samples);
+        assert!(noisy_verdict.admission_threshold < base_verdict.admission_threshold);
+        assert!(noisy_verdict.is_admitted);
     }
 }

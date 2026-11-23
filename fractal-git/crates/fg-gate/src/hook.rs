@@ -272,6 +272,20 @@ pub struct DiffBoundsHookInput {
     pub batch_totals: CommitBatchTotals,
     /// Historical Jeffreys Beta(0.5, 0.5) admission samples.
     pub recent_samples: Vec<AdmissionSample>,
+    /// Whether empirical turnover admission floor (`BLOCK_ADMISSION_TURNOVER_DEFICIT`) is enforced
+    /// under `EnforcementTier::Strict`.
+    pub enforce_admission_floor: bool,
+}
+
+impl Default for DiffBoundsHookInput {
+    fn default() -> Self {
+        Self {
+            staged_files: Vec::new(),
+            batch_totals: CommitBatchTotals::default(),
+            recent_samples: Vec::new(),
+            enforce_admission_floor: true,
+        }
+    }
 }
 
 /// Level 1 Hook: Enforces two-tier differential bounds and empirical turnover admission.
@@ -301,15 +315,40 @@ impl DiffBoundsGovernanceHook {
         batch_totals: &CommitBatchTotals,
         recent_samples: &[AdmissionSample],
     ) -> HookVerdict {
+        self.evaluate_bounds_for_tier(
+            staged_files,
+            batch_totals,
+            recent_samples,
+            EnforcementTier::Strict,
+            true,
+        )
+    }
+
+    /// Evaluates precomputed differential bounds under a resolved [`EnforcementTier`].
+    #[must_use]
+    pub fn evaluate_bounds_for_tier(
+        &self,
+        staged_files: &[(&str, SingleFile5dBounds, bool)],
+        batch_totals: &CommitBatchTotals,
+        recent_samples: &[AdmissionSample],
+        tier: EnforcementTier,
+        enforce_admission_floor: bool,
+    ) -> HookVerdict {
+        if tier == EnforcementTier::Native {
+            return HookVerdict::Pass;
+        }
         let verdict =
             DiffBoundsGovernor::evaluate_with_witnesses(staged_files, batch_totals, recent_samples);
-        verdict_to_hook_verdict(&verdict)
+        let include_admission = tier == EnforcementTier::Strict && enforce_admission_floor;
+        verdict_to_hook_verdict(&verdict, include_admission)
     }
 }
 
 /// Converts a [`DiffBoundsVerdict`] into a [`HookVerdict`].
-fn verdict_to_hook_verdict(verdict: &DiffBoundsVerdict) -> HookVerdict {
-    if verdict.is_admitted {
+fn verdict_to_hook_verdict(verdict: &DiffBoundsVerdict, include_admission: bool) -> HookVerdict {
+    let admission_blocked = include_admission && verdict.admission_violation.is_some();
+    if verdict.file_violations.is_empty() && verdict.batch_violation.is_none() && !admission_blocked
+    {
         return HookVerdict::Pass;
     }
     let mut reason = String::from("FGT-GAT-001: ");
@@ -332,11 +371,13 @@ fn verdict_to_hook_verdict(verdict: &DiffBoundsVerdict) -> HookVerdict {
         first = false;
         let _ = write!(reason, "[{}] {}", batch.rule_id, batch.message);
     }
-    if let Some(ref admission) = verdict.admission_violation {
-        if !first {
-            reason.push_str("; ");
+    if include_admission {
+        if let Some(ref admission) = verdict.admission_violation {
+            if !first {
+                reason.push_str("; ");
+            }
+            let _ = write!(reason, "[{}] {}", admission.rule_id, admission.message);
         }
-        let _ = write!(reason, "[{}] {}", admission.rule_id, admission.message);
     }
     HookVerdict::Block { reason }
 }
@@ -351,7 +392,8 @@ impl FractalHook for DiffBoundsGovernanceHook {
     }
 
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
-        if ctx.policy.enforcement_tier() == EnforcementTier::Native {
+        let tier = ctx.policy.enforcement_tier();
+        if tier == EnforcementTier::Native {
             return Ok(HookVerdict::Pass);
         }
         let Some(ref bounds_input) = self.input else {
@@ -367,10 +409,12 @@ impl FractalHook for DiffBoundsGovernanceHook {
             }
             borrowed.push((path.as_str(), *bounds, *has_witness));
         }
-        Ok(self.evaluate_bounds(
+        Ok(self.evaluate_bounds_for_tier(
             &borrowed,
             &bounds_input.batch_totals,
             &bounds_input.recent_samples,
+            tier,
+            bounds_input.enforce_admission_floor,
         ))
     }
 }
@@ -477,10 +521,20 @@ impl HookPipeline {
     /// (authority credential); the CardToCell tier stays reserved until a gate for it exists,
     /// so callers must not assume that every tier has a registered hook.
     pub fn with_defaults() -> Self {
+        Self::build_with_diff_bounds(DiffBoundsGovernanceHook::new())
+    }
+
+    /// Creates a pipeline populated with the default industrial gates and a precomputed
+    /// differential bounds snapshot.
+    pub fn with_diff_bounds(input: DiffBoundsHookInput) -> Self {
+        Self::build_with_diff_bounds(DiffBoundsGovernanceHook::with_bounds_input(input))
+    }
+
+    fn build_with_diff_bounds(diff_bounds_hook: DiffBoundsGovernanceHook) -> Self {
         let mut pipeline = Self::new();
         pipeline.register(Arc::new(HygieneConflictHook));
         pipeline.register(Arc::new(CommitGovernanceHook));
-        pipeline.register(Arc::new(DiffBoundsGovernanceHook::new()));
+        pipeline.register(Arc::new(diff_bounds_hook));
         pipeline.register(Arc::new(crate::auto_audit_hook::AutoAuditHook::new(
             HookTier::SubToCard,
         )));
@@ -676,6 +730,7 @@ mod tests {
             )],
             batch_totals: CommitBatchTotals::new(200, 0, 190.0, 0.0, 190.0),
             recent_samples: Vec::new(),
+            enforce_admission_floor: true,
         });
         let ctx = HookContext {
             tier: HookTier::SubToCard,
@@ -701,7 +756,85 @@ mod tests {
             )],
             batch_totals: CommitBatchTotals::new(25, 5, 22.0, 4.0, 25.2),
             recent_samples: Vec::new(),
+            enforce_admission_floor: true,
         });
         assert_eq!(clean_hook.evaluate(&ctx).unwrap(), HookVerdict::Pass);
+    }
+
+    #[test]
+    fn test_diff_bounds_hook_tier_matrix_and_pipeline_constructor() {
+        let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
+        let staged = vec!["src/small.rs".to_string()];
+
+        // Small 1.0 ELOC commit (< 3.0 admission floor)
+        let small_input = DiffBoundsHookInput {
+            staged_files: vec![(
+                "src/small.rs".to_string(),
+                SingleFile5dBounds::new(false, 1, 0, 1.0, 0.0, 1.0, 1.0),
+                false,
+            )],
+            batch_totals: CommitBatchTotals::new(1, 0, 1.0, 0.0, 1.0),
+            recent_samples: Vec::new(),
+            enforce_admission_floor: true,
+        };
+        let hook = DiffBoundsGovernanceHook::with_bounds_input(small_input.clone());
+
+        let native_policy = TaxisPolicy::git_native();
+        let conventional_policy = TaxisPolicy::conventional_semantic();
+        let strict_policy = TaxisPolicy::workspace_strict();
+
+        let base_ctx = HookContext {
+            tier: HookTier::SubToCard,
+            source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
+            target_ref: "refs/fractal/cell/c1/card/k1/main",
+            actor: &actor,
+            policy: &native_policy,
+            staged_files: &staged,
+            commit_message: None,
+        };
+        assert_eq!(hook.evaluate(&base_ctx).unwrap(), HookVerdict::Pass);
+
+        let conv_ctx = HookContext {
+            policy: &conventional_policy,
+            ..base_ctx
+        };
+        assert_eq!(hook.evaluate(&conv_ctx).unwrap(), HookVerdict::Pass);
+
+        let strict_ctx = HookContext {
+            policy: &strict_policy,
+            ..base_ctx
+        };
+        let strict_verdict = hook.evaluate(&strict_ctx).unwrap();
+        assert!(!strict_verdict.is_passing());
+        assert!(strict_verdict
+            .block_reason()
+            .unwrap()
+            .contains("BLOCK_ADMISSION_TURNOVER_DEFICIT"));
+
+        let relaxed_strict_hook =
+            DiffBoundsGovernanceHook::with_bounds_input(DiffBoundsHookInput {
+                enforce_admission_floor: false,
+                ..small_input
+            });
+        assert_eq!(
+            relaxed_strict_hook.evaluate(&strict_ctx).unwrap(),
+            HookVerdict::Pass
+        );
+
+        // Conventional still rejects file overflow via HookPipeline::with_diff_bounds.
+        let pipeline = HookPipeline::with_diff_bounds(DiffBoundsHookInput {
+            staged_files: vec![(
+                "src/small.rs".to_string(),
+                SingleFile5dBounds::new(false, 200, 0, 190.0, 0.0, 0.90, 0.90),
+                false,
+            )],
+            batch_totals: CommitBatchTotals::new(200, 0, 190.0, 0.0, 190.0),
+            recent_samples: Vec::new(),
+            enforce_admission_floor: false,
+        });
+        let err = pipeline
+            .assert_tier_approved(HookTier::SubToCard, &conv_ctx)
+            .unwrap_err();
+        assert!(format!("{err}").contains("BLOCK_FILE_ADD_OVERFLOW"));
     }
 }

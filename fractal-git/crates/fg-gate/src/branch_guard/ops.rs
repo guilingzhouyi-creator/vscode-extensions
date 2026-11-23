@@ -136,9 +136,7 @@ impl BranchGuard {
     ) -> FractalResult<()> {
         Self::assert_vault_healthy(floor)?;
         if is_delete {
-            if ref_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX)
-                || ref_name.starts_with("refs/fractal/audit/")
-            {
+            if is_append_only_evidence_ref(ref_name) {
                 return Err(FractalError::TopologyBreach {
                     source_ref: ref_name.to_owned(),
                     target_ref: "delete".to_owned(),
@@ -147,6 +145,18 @@ impl BranchGuard {
             }
             if let Some(target_ref) = FractalRef::parse(ref_name) {
                 return TopologyVerifier::assert_legal_delete(&target_ref, true, human_authorized);
+            }
+            return Ok(());
+        }
+        if is_append_only_evidence_ref(ref_name) {
+            if !human_authorized {
+                return Err(FractalError::TopologyBreach {
+                    source_ref: ref_name.to_owned(),
+                    target_ref: "append-only-evidence".to_owned(),
+                    reason: format!(
+                        "FGT-TOP-001: mutating append-only telemetry or audit reference '{ref_name}' requires verified human authority"
+                    ),
+                });
             }
             return Ok(());
         }
@@ -201,10 +211,14 @@ fn is_protected_trunk_ref(ref_name: &str) -> bool {
     )
 }
 
+fn is_append_only_evidence_ref(ref_name: &str) -> bool {
+    ref_name.starts_with(fg_core::constants::refs::REF_TELEMETRY_PREFIX)
+        || ref_name.starts_with(fg_core::constants::refs::REF_AUDIT_PREFIX)
+}
+
 fn is_exempt_auxiliary_ref(ref_name: &str) -> bool {
     ref_name.starts_with("refs/remotes/")
         || ref_name.starts_with("refs/tags/")
         || ref_name.starts_with("refs/replace/")
         || ref_name.starts_with("refs/fractal/quarantine/")
-        || ref_name.starts_with("refs/fractal/telemetry/")
 }

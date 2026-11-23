@@ -44,6 +44,10 @@ pub struct CommitBatchTotals {
     /// Verified zero-reference whole-file retired ELOC excluded from macro deletion caps.
     pub retired_eloc_deleted: f64,
     pub total_net_turnover: f64,
+    /// Optional aggregate cyclomatic complexity for empirical admission noise damping.
+    pub current_complexity: Option<f64>,
+    /// Optional aggregate effective LOC for empirical admission noise damping.
+    pub current_eloc: Option<f64>,
     /// Backward-compatible aliases:
     pub total_phys_add: usize,
     pub total_phys_del: usize,
@@ -69,6 +73,8 @@ impl CommitBatchTotals {
             total_effective_lines_deleted,
             retired_eloc_deleted: 0.0,
             total_net_turnover,
+            current_complexity: None,
+            current_eloc: None,
             total_phys_add: total_physical_lines_added,
             total_phys_del: total_physical_lines_deleted,
             total_eloc_5d_add: total_effective_lines_added,
@@ -87,6 +93,14 @@ impl CommitBatchTotals {
     #[must_use]
     pub const fn with_retired_eloc_deleted(mut self, retired_del: f64) -> Self {
         self.retired_eloc_deleted = retired_del;
+        self
+    }
+
+    /// Returns a copy carrying optional slice complexity and ELOC for noise-calibrated admission.
+    #[must_use]
+    pub const fn with_complexity(mut self, current_complexity: f64, current_eloc: f64) -> Self {
+        self.current_complexity = Some(current_complexity);
+        self.current_eloc = Some(current_eloc);
         self
     }
 }

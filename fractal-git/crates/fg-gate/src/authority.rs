@@ -13,6 +13,7 @@
 use std::path::Path;
 
 use fg_core::error::{FractalError, FractalResult};
+use fg_topology::{PolicyVaultState, PolicyVaultStore};
 
 pub use fg_core::models::authority::{
     current_unix_seconds, AuthorityClaims, AuthoritySecret, AUTHORITY_REMEDIATION,
@@ -25,6 +26,17 @@ pub const AUTHORITY_TOKEN_ENV: &str = "TAXIS_AUTHORITY_TOKEN";
 /// Reads `core.authoritysecret` from the native TAXC `CONF` section first, falling back to an
 /// INI config file when no container is present.
 pub fn read_core_authority_secret(repo_dir: &Path) -> Option<String> {
+    if let Some(secret) = read_core_authority_secret_in_dir(repo_dir) {
+        return Some(secret);
+    }
+    let common_dir = PolicyVaultStore::resolve_common_repo_dir(repo_dir);
+    if common_dir != repo_dir {
+        return read_core_authority_secret_in_dir(&common_dir);
+    }
+    None
+}
+
+fn read_core_authority_secret_in_dir(repo_dir: &Path) -> Option<String> {
     if let Some(value) =
         fg_topology::read_native_conf_value(repo_dir, "core", None, "authoritysecret")
     {
@@ -95,6 +107,12 @@ pub fn verify_human_authority(
     git_dir: &Path,
     token_arg: Option<&str>,
 ) -> FractalResult<AuthoritySecret> {
+    if is_locked_vault(git_dir) && read_core_authority_secret(git_dir).is_none() {
+        return Err(FractalError::AuthProofInvalid(format!(
+            "[AUTHORITY_BREACH] locked policy vault requires repository-pinned core.authoritysecret (unpinned {AUTHORITY_SECRET_ENV} self-authorization is forbidden); {AUTHORITY_REMEDIATION}"
+        )));
+    }
+
     let secret = resolve_authority_secret(git_dir)?;
 
     let presented_token = match token_arg {
@@ -135,6 +153,13 @@ pub fn verify_human_authority(
     Err(FractalError::AuthProofInvalid(format!(
         "[AUTHORITY_BREACH] human authority proof required (core.authoritysecret alone is not a credential): supply --token, {AUTHORITY_TOKEN_ENV}, or {AUTHORITY_SECRET_ENV}; {AUTHORITY_REMEDIATION}"
     )))
+}
+
+fn is_locked_vault(git_dir: &Path) -> bool {
+    matches!(
+        PolicyVaultStore::load_state(git_dir),
+        PolicyVaultState::Sealed(ref loaded) if loaded.payload.locked_by_authority
+    )
 }
 
 #[cfg(test)]
@@ -214,5 +239,52 @@ mod tests {
             .issue("Lead-Architect", 0, current_unix_seconds() - 10)
             .expect("issue expired");
         assert!(verify_human_authority(dir.path(), Some(&expired)).is_err());
+    }
+
+    #[test]
+    fn locked_strict_vault_rejects_unpinned_env_self_authorization() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = EnvRestore::capture();
+        std::env::remove_var(AUTHORITY_SECRET_ENV);
+        std::env::remove_var(AUTHORITY_TOKEN_ENV);
+
+        let dir = TempDir::new().expect("temp dir");
+        let git_dir = dir.path().join(".taxis");
+        std::fs::create_dir_all(&git_dir).expect("mkdir .taxis");
+        PolicyVaultStore::initialize_or_regenerate(
+            &git_dir,
+            fg_core::models::EnforcementTier::Strict,
+            fg_core::models::BranchEnforcementTier::Strict,
+            true,
+        )
+        .expect("seal locked strict vault");
+
+        let hex = "33".repeat(32);
+        std::env::set_var(AUTHORITY_SECRET_ENV, &hex);
+        let unpinned_err = verify_human_authority(&git_dir, None)
+            .expect_err("locked Strict vault must reject unpinned TAXIS_AUTHORITY_SECRET");
+        assert!(matches!(unpinned_err, FractalError::AuthProofInvalid(_)));
+
+        let forged_secret = AuthoritySecret::from_hex(&hex).expect("secret");
+        let forged_token = forged_secret
+            .issue("Attacker", 3600, current_unix_seconds())
+            .expect("issue forged");
+        let unpinned_token_err = verify_human_authority(&git_dir, Some(&forged_token))
+            .expect_err("locked Strict vault must reject token signed by unpinned env secret");
+        assert!(matches!(
+            unpinned_token_err,
+            FractalError::AuthProofInvalid(_)
+        ));
+
+        // Once core.authoritysecret is pinned, both matching env secret and valid signed token pass.
+        std::fs::write(
+            git_dir.join("config"),
+            format!("[core]\n\tauthoritysecret = {hex}\n"),
+        )
+        .expect("pin authoritysecret");
+        assert!(verify_human_authority(&git_dir, None).is_ok());
+
+        std::env::remove_var(AUTHORITY_SECRET_ENV);
+        assert!(verify_human_authority(&git_dir, Some(&forged_token)).is_ok());
     }
 }

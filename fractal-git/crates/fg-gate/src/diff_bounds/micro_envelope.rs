@@ -45,14 +45,28 @@ pub const CROSS_FILE_REFACTOR_DEL_RATIO: f64 = 0.6;
 pub const WITNESS_COVERAGE_RATIO: f64 = 0.70;
 /// Minimum added physical line sample width before density checks engage.
 pub const MIN_PHYS_ADD_SAMPLE_WIDTH: usize = 10;
+/// Default effective LOC budget per single source file (`expansionPolicy.defaultFileLocBudget`).
+pub const DEFAULT_FILE_LOC_BUDGET: usize = 900;
+/// Minimum LOC addition allowance for small existing modules (`expansionPolicy.minExpansionAllowanceLoc`).
+pub const MIN_EXPANSION_ALLOWANCE_LOC: usize = 60;
+/// Maximum expansion fraction of original LOC allowed without refactor witness (`expansionPolicy.maxExpansionLocRatio`).
+pub const MAX_EXPANSION_LOC_RATIO: f64 = 0.35;
+/// Minimum LOC deletion floor below which small deletions clear ratio erosion checks (`expansionPolicy.minDeletionAllowanceLoc`).
+pub const MIN_DELETION_ALLOWANCE_LOC: usize = 10;
+/// Maximum fraction of original LOC deletable without refactor witness (`expansionPolicy.maxDeletionFractionErosion`).
+pub const MAX_DELETION_FRACTION_EROSION: f64 = 0.40;
 /// Rigid floor on substantive line ratio (substantive / physical added).
 pub const SUBSTANTIVE_RATIO_FLOOR: f64 = 0.45;
 /// Minimum substantive line ratio target (substantive / (substantive + blank + comment)).
 pub const MIN_SUBSTANTIVE_RATIO: f64 = 0.60;
+/// Hard ceiling on required substantive ratio target (`densityBands.substantiveRatio.hardCeiling`).
+pub const SUBSTANTIVE_RATIO_HARD_CEILING: f64 = 0.85;
 /// Rigid floor on Technical Substance Preservation Ratio (TSPR).
 pub const TSPR_FLOOR: f64 = 0.30;
 /// Minimum Technical Substance Preservation Ratio (TSPR) target.
 pub const MIN_TSPR: f64 = 0.40;
+/// Hard ceiling on required TSPR target (`densityBands.tspr.hardCeiling`).
+pub const TSPR_HARD_CEILING: f64 = 0.75;
 /// TSPR threshold above which dense payload vouches for the substantive ratio down to floor.
 pub const TSPR_VOUCH_FOR_DENSITY: f64 = 0.85;
 
@@ -70,7 +84,7 @@ pub struct DocBackfillMetrics {
 }
 
 /// Metric snapshot of a single candidate file in the staging zone.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SingleFile5dBounds {
     pub is_new_file: bool,
     pub physical_lines_added: usize,
@@ -79,6 +93,10 @@ pub struct SingleFile5dBounds {
     pub effective_lines_deleted: f64,
     pub substantive_ratio_added: f64,
     pub preservation_ratio_added: f64,
+    /// Optional pre-change non-blank line count used to enforce `expansionPolicy` ratio and LOC budget.
+    pub original_line_count: Option<usize>,
+    /// Optional per-file LOC budget override (defaults to `DEFAULT_FILE_LOC_BUDGET`).
+    pub file_loc_budget: Option<usize>,
     /// True when this file is a staged whole-file deletion with zero live references.
     pub is_verified_whole_file_retirement: bool,
     /// Structured doc-comment lines added.
@@ -117,6 +135,8 @@ impl SingleFile5dBounds {
             effective_lines_deleted,
             substantive_ratio_added,
             preservation_ratio_added,
+            original_line_count: None,
+            file_loc_budget: None,
             is_verified_whole_file_retirement: false,
             doc_comment_lines_added: 0,
             blank_lines_added: 0,
@@ -145,6 +165,20 @@ impl SingleFile5dBounds {
         self.blank_lines_added = metrics.blank_added;
         self.non_comment_non_blank_added = metrics.non_comment_non_blank_added;
         self.executable_lines_deleted = metrics.executable_deleted;
+        self
+    }
+
+    /// Attaches the baseline pre-change line count for `expansionPolicy` ratio and budget checks.
+    #[must_use]
+    pub const fn with_original_line_count(mut self, original_line_count: usize) -> Self {
+        self.original_line_count = Some(original_line_count);
+        self
+    }
+
+    /// Attaches a custom per-file LOC budget overriding `DEFAULT_FILE_LOC_BUDGET`.
+    #[must_use]
+    pub const fn with_file_loc_budget(mut self, file_loc_budget: usize) -> Self {
+        self.file_loc_budget = Some(file_loc_budget);
         self
     }
 
@@ -305,6 +339,81 @@ pub fn resolve_file_add_ceiling(
     existing_ceiling
 }
 
+/// Clamps a substantive ratio target into `[SUBSTANTIVE_RATIO_FLOOR, SUBSTANTIVE_RATIO_HARD_CEILING]`.
+#[must_use]
+pub fn clamp_substantive_target(target: f64) -> f64 {
+    if !target.is_finite() {
+        return MIN_SUBSTANTIVE_RATIO;
+    }
+    target.clamp(SUBSTANTIVE_RATIO_FLOOR, SUBSTANTIVE_RATIO_HARD_CEILING)
+}
+
+/// Clamps a TSPR target into `[TSPR_FLOOR, TSPR_HARD_CEILING]`.
+#[must_use]
+pub fn clamp_tspr_target(target: f64) -> f64 {
+    if !target.is_finite() {
+        return MIN_TSPR;
+    }
+    target.clamp(TSPR_FLOOR, TSPR_HARD_CEILING)
+}
+
+/// Resolves the effective addition ceiling applying `expansionPolicy` budget and ratio limits when
+/// `original_line_count` or `file_loc_budget` is provided.
+#[must_use]
+pub fn resolve_file_add_ceiling_with_budget(
+    file_path: &str,
+    file_envelope: &SingleFile5dBounds,
+    has_refactor_witness: bool,
+    has_batch_refactor_witness: bool,
+) -> f64 {
+    let base_ceiling = resolve_file_add_ceiling(
+        file_path,
+        file_envelope.is_new_file,
+        file_envelope.effective_lines_deleted,
+        has_refactor_witness,
+        has_batch_refactor_witness,
+    );
+    let budget = file_envelope
+        .file_loc_budget
+        .unwrap_or(DEFAULT_FILE_LOC_BUDGET);
+    if file_envelope.is_new_file {
+        return base_ceiling.min(budget as f64);
+    }
+    let Some(orig_loc) = file_envelope.original_line_count else {
+        return base_ceiling;
+    };
+    let remaining_budget = budget.saturating_sub(orig_loc) as f64;
+    let has_refactor = has_refactor_witness
+        || has_batch_refactor_witness
+        || file_envelope.effective_lines_deleted > REFACTOR_WITNESS_MIN_DEL_ELOC;
+    if has_refactor {
+        return base_ceiling.min(remaining_budget);
+    }
+    let max_expansion_by_ratio = (MIN_EXPANSION_ALLOWANCE_LOC as f64)
+        .max((orig_loc as f64 * MAX_EXPANSION_LOC_RATIO).floor());
+    base_ceiling
+        .min(remaining_budget)
+        .min(max_expansion_by_ratio)
+}
+
+/// Resolves the effective deletion ceiling applying `expansionPolicy` erosion ratio limits when
+/// `original_line_count` is provided without a refactor witness.
+#[must_use]
+pub fn resolve_file_del_ceiling_with_budget(
+    file_envelope: &SingleFile5dBounds,
+    has_refactor_witness: bool,
+) -> f64 {
+    if has_refactor_witness {
+        return MAX_WITNESSED_FILE_DEL_5D_ELOC;
+    }
+    let Some(orig_loc) = file_envelope.original_line_count else {
+        return MAX_FILE_DEL_5D_ELOC;
+    };
+    let max_del_by_ratio = (MIN_DELETION_ALLOWANCE_LOC as f64)
+        .max((orig_loc as f64 * MAX_DELETION_FRACTION_EROSION).floor());
+    MAX_FILE_DEL_5D_ELOC.min(max_del_by_ratio)
+}
+
 /// Audits a single file against the micro envelope constraints with optional batch refactor witness.
 pub fn audit_single_file_envelope_with_batch(
     file_path: &str,
@@ -312,10 +421,9 @@ pub fn audit_single_file_envelope_with_batch(
     has_refactor_witness: bool,
     has_batch_refactor_witness: bool,
 ) -> Result<(), MicroEnvelopeViolation> {
-    let addition_ceiling = resolve_file_add_ceiling(
+    let addition_ceiling = resolve_file_add_ceiling_with_budget(
         file_path,
-        file_envelope.is_new_file,
-        file_envelope.effective_lines_deleted,
+        file_envelope,
         has_refactor_witness,
         has_batch_refactor_witness,
     );
@@ -331,11 +439,8 @@ pub fn audit_single_file_envelope_with_batch(
         });
     }
 
-    let deletion_ceiling = if has_refactor_witness {
-        MAX_WITNESSED_FILE_DEL_5D_ELOC
-    } else {
-        MAX_FILE_DEL_5D_ELOC
-    };
+    let deletion_ceiling =
+        resolve_file_del_ceiling_with_budget(file_envelope, has_refactor_witness);
     if file_envelope.effective_lines_deleted > deletion_ceiling
         && !file_envelope.is_exempt_whole_file_retirement()
     {
@@ -358,12 +463,13 @@ pub fn audit_single_file_envelope_with_batch(
     if file_envelope.physical_lines_added >= MIN_PHYS_ADD_SAMPLE_WIDTH
         && !is_doc_comment_backfill_file(file_envelope)
     {
-        let substantive_target = if file_envelope.preservation_ratio_added >= TSPR_VOUCH_FOR_DENSITY
-        {
-            SUBSTANTIVE_RATIO_FLOOR
-        } else {
-            MIN_SUBSTANTIVE_RATIO
-        };
+        let raw_substantive_target =
+            if file_envelope.preservation_ratio_added >= TSPR_VOUCH_FOR_DENSITY {
+                SUBSTANTIVE_RATIO_FLOOR
+            } else {
+                MIN_SUBSTANTIVE_RATIO
+            };
+        let substantive_target = clamp_substantive_target(raw_substantive_target);
         if file_envelope.substantive_ratio_added < substantive_target {
             return Err(MicroEnvelopeViolation {
                 rule_id: "BLOCK_SUBSTANTIVE_DEFICIT",
@@ -386,13 +492,14 @@ pub fn audit_single_file_envelope_with_batch(
             });
         }
 
-        if file_envelope.preservation_ratio_added < MIN_TSPR {
+        let tspr_target = clamp_tspr_target(MIN_TSPR);
+        if file_envelope.preservation_ratio_added < tspr_target {
             return Err(MicroEnvelopeViolation {
                 rule_id: "BLOCK_CODE_DILUTION",
                 file_path: file_path.to_string(),
                 message: format!(
                     "Technical Substance Payload Ratio TSPR ({:.2}) is below target ({:.2})",
-                    file_envelope.preservation_ratio_added, MIN_TSPR
+                    file_envelope.preservation_ratio_added, tspr_target
                 ),
             });
         }
@@ -569,6 +676,26 @@ mod tests {
             Some(MAX_WITNESSED_FILE_DEL_5D_ELOC)
         );
         assert_eq!(
+            parsed["expansionPolicy"]["defaultFileLocBudget"].as_u64(),
+            Some(DEFAULT_FILE_LOC_BUDGET as u64)
+        );
+        assert_eq!(
+            parsed["expansionPolicy"]["minExpansionAllowanceLoc"].as_u64(),
+            Some(MIN_EXPANSION_ALLOWANCE_LOC as u64)
+        );
+        assert_eq!(
+            parsed["expansionPolicy"]["maxExpansionLocRatio"].as_f64(),
+            Some(MAX_EXPANSION_LOC_RATIO)
+        );
+        assert_eq!(
+            parsed["expansionPolicy"]["minDeletionAllowanceLoc"].as_u64(),
+            Some(MIN_DELETION_ALLOWANCE_LOC as u64)
+        );
+        assert_eq!(
+            parsed["expansionPolicy"]["maxDeletionFractionErosion"].as_f64(),
+            Some(MAX_DELETION_FRACTION_EROSION)
+        );
+        assert_eq!(
             parsed["expansionPolicy"]["refactorWitnessMinDelEloc"].as_f64(),
             Some(REFACTOR_WITNESS_MIN_DEL_ELOC)
         );
@@ -597,12 +724,20 @@ mod tests {
             Some(MIN_SUBSTANTIVE_RATIO)
         );
         assert_eq!(
+            parsed["densityBands"]["substantiveRatio"]["hardCeiling"].as_f64(),
+            Some(SUBSTANTIVE_RATIO_HARD_CEILING)
+        );
+        assert_eq!(
             parsed["densityBands"]["tspr"]["floor"].as_f64(),
             Some(TSPR_FLOOR)
         );
         assert_eq!(
             parsed["densityBands"]["tspr"]["target"].as_f64(),
             Some(MIN_TSPR)
+        );
+        assert_eq!(
+            parsed["densityBands"]["tspr"]["hardCeiling"].as_f64(),
+            Some(TSPR_HARD_CEILING)
         );
         assert_eq!(
             parsed["densityBands"]["tsprVouchForDensity"].as_f64(),
@@ -667,5 +802,42 @@ mod tests {
             });
         assert!(is_doc_comment_backfill_file(&backfill));
         assert!(audit_single_file_envelope("src/documented.rs", &backfill, false).is_ok());
+    }
+
+    #[test]
+    fn test_expansion_policy_loc_budget_ratio_and_density_hard_ceilings() {
+        // Density target clamps preserve hardCeiling caps (0.85 substantive, 0.75 TSPR).
+        assert_eq!(
+            clamp_substantive_target(0.95),
+            SUBSTANTIVE_RATIO_HARD_CEILING
+        );
+        assert_eq!(clamp_tspr_target(0.95), TSPR_HARD_CEILING);
+
+        // Existing 100-line file: max expansion without refactor = max(60, floor(100*0.35)) = 60.
+        let over_ratio = SingleFile5dBounds::new(false, 75, 0, 70.0, 0.0, 0.90, 0.85)
+            .with_original_line_count(100);
+        let err_ratio = audit_single_file_envelope("src/mod.rs", &over_ratio, false).unwrap_err();
+        assert_eq!(err_ratio.rule_id, "BLOCK_FILE_ADD_OVERFLOW");
+
+        let within_min_allowance = SingleFile5dBounds::new(false, 55, 0, 55.0, 0.0, 0.90, 0.85)
+            .with_original_line_count(100);
+        assert!(audit_single_file_envelope("src/mod.rs", &within_min_allowance, false).is_ok());
+
+        // Existing 880-line file: remaining budget = 900 - 880 = 20.
+        let over_budget = SingleFile5dBounds::new(false, 35, 0, 30.0, 0.0, 0.90, 0.85)
+            .with_original_line_count(880);
+        let err_budget = audit_single_file_envelope("src/big.rs", &over_budget, false).unwrap_err();
+        assert_eq!(err_budget.rule_id, "BLOCK_FILE_ADD_OVERFLOW");
+
+        // Deletion erosion: 100-line file allows floor(100 * 0.4) = 40 without witness; 50 blocks.
+        let over_del = SingleFile5dBounds::new(false, 0, 50, 0.0, 50.0, 1.0, 1.0)
+            .with_original_line_count(100);
+        let err_del = audit_single_file_envelope("src/mod.rs", &over_del, false).unwrap_err();
+        assert_eq!(err_del.rule_id, "BLOCK_CAPABILITY_EROSION");
+
+        // Small 15-line file retains minDeletionAllowanceLoc = 10.
+        let small_del =
+            SingleFile5dBounds::new(false, 0, 10, 0.0, 10.0, 1.0, 1.0).with_original_line_count(15);
+        assert!(audit_single_file_envelope("src/tiny.rs", &small_del, false).is_ok());
     }
 }
