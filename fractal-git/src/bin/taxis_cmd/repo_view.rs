@@ -22,19 +22,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{FileMode, ObjectKind, Oid};
-use fg_core::traits::RefStore;
+use fg_core::models::{parse_loose_header, FileMode, ObjectKind, Oid};
+use fg_core::traits::{OdbStore, RefStore};
 use fg_index::{AttributeSet, IgnoreMatcher};
 use fg_object::GitTreeRef;
-use fg_storage::{OdbRouter, PackedObject};
+use fg_storage::{LooseOdb, OdbRouter, PackedObject};
 use fg_topology::{DiskRefStore, HeadState};
 
 use super::common::CliContext;
 use super::config::RepoConfig;
 use super::native_index::StagingIndex;
-
-/// Name of the directory a git-compatible repository keeps its metadata in.
-const GIT_DIR_NAME: &str = ".git";
+use super::repo_view_cache::CachedTaxcState;
+pub use super::repo_view_locate::{locate_git_dir, resolve_work_root};
 
 /// Name of the directory a Taxis-native repository keeps its metadata in.
 const TAXIS_DIR_NAME: &str = ".taxis";
@@ -51,6 +50,7 @@ pub struct RepoView {
     work_root: PathBuf,
     odb: OdbRouter,
     refs: DiskRefStore,
+    taxc: CachedTaxcState,
     config: RepoConfig,
 }
 
@@ -66,12 +66,14 @@ impl RepoView {
         let work_root = resolve_work_root(&git_dir);
         let odb = OdbRouter::open(git_dir.join("objects"))?;
         let refs = DiskRefStore::new(&git_dir);
-        let config = super::config::load_repo_config(&git_dir);
+        let taxc = CachedTaxcState::new(&git_dir);
+        let config = taxc.load_config(&git_dir);
         Ok(Self {
             git_dir,
             work_root,
             odb,
             refs,
+            taxc,
             config,
         })
     }
@@ -119,7 +121,23 @@ impl RepoView {
     ///
     /// Returns [`FractalError::ObjectCodec`] when the id is absent.
     pub fn object(&self, oid: &Oid) -> FractalResult<PackedObject> {
-        self.odb.read_required(oid)
+        match self.odb.read_required(oid) {
+            Ok(object) => Ok(object),
+            Err(FractalError::ObjectCodec(missing_err)) => {
+                // `OdbRouter` snapshots loose fanout shards at open time; mutating commands
+                // (`stash`, `rebase`) that write new loose objects into fresh shards after
+                // `RepoView::open` must still read them back cleanly.
+                if let Ok(raw) = LooseOdb::new(&self.git_dir).read_object(oid) {
+                    let (kind, body) = parse_loose_header(&raw)?;
+                    return Ok(PackedObject {
+                        kind,
+                        payload: body.to_vec(),
+                    });
+                }
+                Err(FractalError::ObjectCodec(missing_err))
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Reads the payload of a blob, requiring the object to actually be a blob.
@@ -158,36 +176,51 @@ impl RepoView {
         self.blob_payload(oid)
     }
 
+    fn cached_head_state(&self) -> FractalResult<HeadState> {
+        if let Some(head) = self.taxc.head_state()? {
+            return Ok(head);
+        }
+        self.refs.head()
+    }
+
+    fn cached_list_all_refs(&self) -> FractalResult<Vec<(String, Oid)>> {
+        if let Some(list) = self.taxc.list_all_refs()? {
+            return Ok(list);
+        }
+        self.refs.list_all()
+    }
+
+    /// Returns the symbolic reference target currently pointed to by `HEAD`, if any.
+    pub(crate) fn head_symbolic_ref(&self) -> FractalResult<Option<String>> {
+        if self.taxc.has_container() {
+            return self.taxc.head_symbolic_ref();
+        }
+        self.refs.read_symbolic_ref("HEAD")
+    }
+
     /// Resolves `HEAD` to the commit it points at, if the branch has commits.
     ///
     /// # Errors
     ///
     /// Propagates reference-store failures. An unborn branch returns `Ok(None)`.
     pub fn head_commit(&self) -> FractalResult<Option<Oid>> {
-        match self.refs.head()? {
-            HeadState::Absent => {
-                let container_path = fg_native::container_path(&self.git_dir);
-                if container_path.is_file() {
-                    if let Ok(doc) = fg_native::RepoDocument::load(&container_path) {
-                        return match doc.head {
-                            fg_native::HeadState::Symbolic { ref target } => {
-                                self.lookup_reference(target)
-                            }
-                            fg_native::HeadState::Detached { oid } => Ok(Some(oid)),
-                        };
-                    }
-                }
-                Ok(None)
-            }
+        match self.cached_head_state()? {
+            HeadState::Absent => Ok(None),
             HeadState::Detached(oid) => Ok(Some(oid)),
-            HeadState::Symbolic { target, .. } => Ok(target),
+            HeadState::Symbolic { name, target } => {
+                if target.is_some() {
+                    Ok(target)
+                } else {
+                    self.lookup_reference(&name)
+                }
+            }
         }
     }
 
     /// Resolves the effective HEAD reference name and commit OID, falling back to the active
     /// cell sandbox branch (`refs/fractal/cell/<cell>/main`) when `HEAD` itself is unborn.
     pub fn effective_head_commit(&self) -> FractalResult<Option<(String, Oid)>> {
-        match self.refs.head()? {
+        match self.cached_head_state()? {
             HeadState::Detached(oid) => return Ok(Some(("HEAD".to_string(), oid))),
             HeadState::Symbolic {
                 name,
@@ -198,19 +231,19 @@ impl RepoView {
                 }
                 return Ok(Some((name, oid)));
             }
-            HeadState::Absent => {
-                if let Some(container_head) = self.resolve_container_head()? {
-                    return Ok(Some(container_head));
+            HeadState::Symbolic { name, target: None } => {
+                if let Some(oid) = self.lookup_reference(&name)? {
+                    return Ok(Some((name, oid)));
                 }
             }
-            HeadState::Symbolic { target: None, .. } => {}
+            HeadState::Absent => {}
         }
 
         self.resolve_fallback_cell_head()
     }
 
     fn active_cell_main_ref(&self) -> String {
-        if let Ok(fg_topology::HeadState::Symbolic { name, .. }) = self.refs.head() {
+        if let Ok(HeadState::Symbolic { name, .. }) = self.cached_head_state() {
             if let Some(
                 fg_topology::FractalRef::CellMain { cell_id }
                 | fg_topology::FractalRef::CardWorktree { cell_id, .. }
@@ -227,9 +260,7 @@ impl RepoView {
     }
 
     fn resolve_advanced_cell_head(&self, name: &str, oid: Oid) -> Option<(String, Oid)> {
-        if !fg_native::container_path(&self.git_dir).is_file()
-            || (name != "refs/heads/main" && name != "refs/heads/trunk")
-        {
+        if !self.taxc.has_container() || (name != "refs/heads/main" && name != "refs/heads/trunk") {
             return None;
         }
         let default_cell_ref = self.active_cell_main_ref();
@@ -244,27 +275,6 @@ impl RepoView {
         None
     }
 
-    fn resolve_container_head(&self) -> FractalResult<Option<(String, Oid)>> {
-        let container_path = fg_native::container_path(&self.git_dir);
-        if !container_path.is_file() {
-            return Ok(None);
-        }
-        let Ok(doc) = fg_native::RepoDocument::load(&container_path) else {
-            return Ok(None);
-        };
-        match doc.head {
-            fg_native::HeadState::Symbolic { ref target } => {
-                if let Some(oid) = self.lookup_reference(target)? {
-                    return Ok(Some((target.clone(), oid)));
-                }
-            }
-            fg_native::HeadState::Detached { oid } => {
-                return Ok(Some(("HEAD".to_string(), oid)));
-            }
-        }
-        Ok(None)
-    }
-
     fn resolve_fallback_cell_head(&self) -> FractalResult<Option<(String, Oid)>> {
         let default_cell_ref = self.active_cell_main_ref();
         if let Some(oid) = self.lookup_reference(&default_cell_ref)? {
@@ -272,8 +282,7 @@ impl RepoView {
         }
 
         let mut cell_refs: Vec<(String, Oid)> = self
-            .refs
-            .list_all()?
+            .cached_list_all_refs()?
             .into_iter()
             .filter(|(name, _)| name.starts_with("refs/fractal/cell/"))
             .collect();
@@ -304,8 +313,8 @@ impl RepoView {
             "refs/fractal/cell/{}/",
             fg_core::constants::policy::DEFAULT_CELL_ID
         );
-        let has_native_container = fg_native::container_path(&self.git_dir).is_file();
-        let all_refs = self.refs.list_all()?;
+        let has_native_container = self.taxc.has_container();
+        let all_refs = self.cached_list_all_refs()?;
         let mut by_name: std::collections::BTreeMap<String, Oid> =
             std::collections::BTreeMap::new();
         if has_native_container {
@@ -344,7 +353,7 @@ impl RepoView {
     /// Propagates reference-store failures.
     pub fn head_branch(&self) -> FractalResult<Option<(String, Option<Oid>)>> {
         const PREFIX: &str = "refs/heads/";
-        match self.refs.head()? {
+        match self.cached_head_state()? {
             HeadState::Symbolic { name, target } => Ok(name
                 .strip_prefix(PREFIX)
                 .map(|short| (short.to_string(), target))),
@@ -355,8 +364,7 @@ impl RepoView {
     /// Short names of the branches checked out by linked worktrees recorded in `repo.txc` `WKTR`.
     pub fn linked_worktree_branches(&self) -> Vec<String> {
         const PREFIX: &str = "refs/heads/";
-        let container_path = fg_native::container_path(&self.git_dir);
-        let Ok(wktr) = fg_native::RepoDocument::load_wktr_section(&container_path) else {
+        let Ok(Some(wktr)) = self.taxc.wktr_section() else {
             return Vec::new();
         };
         wktr.records()
@@ -498,7 +506,7 @@ impl RepoView {
             )));
         }
         if let Ok(oid) = Oid::from_hex(revision) {
-            if self.odb.read(&oid)?.is_some() {
+            if self.odb.read(&oid)?.is_some() || LooseOdb::new(&self.git_dir).has_object(&oid) {
                 return Ok(oid);
             }
             return Err(FractalError::ObjectCodec(format!(
@@ -603,6 +611,9 @@ impl RepoView {
                 "symbolic reference '{name}' exceeds maximum depth ({MAX_SYMREF_DEPTH}) or forms a cycle"
             )));
         }
+        if let Some(resolved) = self.taxc.resolve_ref(name)? {
+            return Ok(resolved);
+        }
         if let Ok(Some(oid)) = self.refs.get_ref(name) {
             return Ok(Some(oid));
         }
@@ -658,26 +669,34 @@ impl RepoView {
         }
     }
 
-    /// Loads the staged index from `repo.txc` `INDX`, or `None` when absent.
+    /// Loads the staged index from `repo.txc` `INDX` (cached per session), or `None` when absent.
     ///
     /// # Errors
     ///
     /// Propagates decode failures; a corrupt container is reported, never treated as empty.
     pub fn index(&self) -> FractalResult<Option<StagingIndex>> {
-        StagingIndex::load(&self.git_dir)
+        self.taxc.load_index()
     }
 
     /// Returns the `repo.txc` modification time in whole seconds since the Unix epoch.
     ///
     /// Frames the racy window for stat-cache comparisons against worktree files.
     pub fn index_file_timestamp(&self) -> Option<u64> {
+        self.index_file_timestamp_nanos().map(|(secs, _)| secs)
+    }
+
+    /// Returns the `repo.txc` modification time as `(seconds, subsec_nanos)` since the Unix epoch.
+    pub fn index_file_timestamp_nanos(&self) -> Option<(u64, u32)> {
+        if let Some(ts) = self.taxc.timestamp_nanos() {
+            return Some(ts);
+        }
         let metadata = fs::metadata(fg_native::container_path(&self.git_dir)).ok()?;
         metadata
             .modified()
             .ok()?
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
-            .map(|elapsed| elapsed.as_secs())
+            .map(|elapsed| (elapsed.as_secs(), elapsed.subsec_nanos()))
     }
 
     /// Loads the ignore rules that apply to this worktree.
@@ -806,99 +825,6 @@ fn reference_candidates(revision: &str) -> Vec<String> {
             fg_core::constants::policy::DEFAULT_CELL_ID
         ),
     ]
-}
-
-/// Resolves the repository metadata directory from whatever path the caller supplied.
-///
-/// # Errors
-///
-/// Returns [`FractalError::CorruptStore`] when `candidate` names no repository and no ancestor does.
-pub fn locate_git_dir(candidate: &Path) -> FractalResult<PathBuf> {
-    let start = if candidate.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        candidate
-    };
-
-    if is_git_dir(start) {
-        return Ok(start.to_path_buf());
-    }
-    for name in [TAXIS_DIR_NAME, GIT_DIR_NAME] {
-        let nested = start.join(name);
-        if nested.is_file() {
-            return read_gitdir_pointer(&nested);
-        }
-        if is_git_dir(&nested) {
-            return Ok(nested);
-        }
-    }
-
-    let mut cursor = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
-    loop {
-        if is_git_dir(&cursor) {
-            return Ok(cursor);
-        }
-        for name in [TAXIS_DIR_NAME, GIT_DIR_NAME] {
-            let nested = cursor.join(name);
-            if nested.is_file() {
-                return read_gitdir_pointer(&nested);
-            }
-            if is_git_dir(&nested) {
-                return Ok(nested);
-            }
-        }
-        if !cursor.pop() {
-            break;
-        }
-    }
-
-    Err(FractalError::CorruptStore(format!(
-        "no repository found at or above '{}'; looked for '{}' and '{}'",
-        candidate.display(),
-        GIT_DIR_NAME,
-        TAXIS_DIR_NAME
-    )))
-}
-
-/// Reports whether `path` looks like a repository metadata directory.
-fn is_git_dir(path: &Path) -> bool {
-    (path.join("HEAD").is_file() && path.join("objects").is_dir())
-        || fg_native::container_path(path).is_file()
-}
-
-/// Follows a `.git` file that carries a `gitdir:` pointer, as a linked worktree does.
-fn read_gitdir_pointer(pointer: &Path) -> FractalResult<PathBuf> {
-    let body = std::fs::read_to_string(pointer)?;
-    let line = body.lines().next().unwrap_or("").trim();
-    let target = line.strip_prefix("gitdir:").ok_or_else(|| {
-        FractalError::CorruptStore(format!(
-            "'{}' exists as a file but carries no 'gitdir:' pointer",
-            pointer.display()
-        ))
-    })?;
-    let resolved = pointer
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(target.trim());
-    if !resolved.is_dir() {
-        return Err(FractalError::CorruptStore(format!(
-            "'{}' points at '{}', which is not a directory",
-            pointer.display(),
-            resolved.display()
-        )));
-    }
-    Ok(resolved)
-}
-
-/// Returns the worktree root that owns `git_dir`.
-///
-/// The git directory is normally `<root>/.git`; an empty or bare `git_dir` falls back to the current
-/// directory so that a caller never receives an invented absolute anchor.
-pub fn resolve_work_root(git_dir: &Path) -> PathBuf {
-    match git_dir.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    }
 }
 
 /// Reads the `object` header out of an annotated tag payload.

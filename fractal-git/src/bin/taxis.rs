@@ -171,7 +171,7 @@ Installation:
 Flags:
   --json             Output machine-readable JSON format
   --git-dir <path>   Override .git or .taxis directory location
-  --log-level <lvl>  trace | debug | info | warn | error | off (also TAXIS_LOG)
+  --log-level <lvl>  trace | debug | info | warn | error | off (TAXIS_LOG / TAXIS_LOG_LEVEL)
 "#
     );
 }
@@ -216,7 +216,24 @@ fn resolve_effective_repo_dir(explicit: Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Parses global CLI flags (--json, --compact, --git-dir) and separates subcommand arguments.
+/// Finds `--flag <value>` or `--flag=<value>` before `--`.
+fn find_flag_value_or_eq<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == flag {
+            return iter.next().map(String::as_str);
+        }
+        if let Some(rest) = arg.strip_prefix(flag).and_then(|s| s.strip_prefix('=')) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+/// Parses global CLI flags (--json, --compact, --git-dir, --log-level, --log-file) and separates subcommand arguments.
 fn parse_cli_args(raw_args: &[String]) -> (PathBuf, bool, bool, Vec<String>) {
     let mut explicit_git_dir: Option<PathBuf> = None;
     let mut json_mode = env::var("TAXIS_FORMAT")
@@ -232,24 +249,26 @@ fn parse_cli_args(raw_args: &[String]) -> (PathBuf, bool, bool, Vec<String>) {
 
     let mut arg_cursor = 0;
     while arg_cursor < raw_args.len() {
-        if raw_args[arg_cursor] == "--json" {
+        let arg = raw_args[arg_cursor].as_str();
+        if arg == "--" {
+            filtered_args.extend(raw_args[arg_cursor..].iter().cloned());
+            break;
+        } else if arg == "--json" {
             json_mode = true;
             arg_cursor += 1;
-        } else if raw_args[arg_cursor] == "--compact" {
+        } else if arg == "--compact" {
             compact_mode = true;
             arg_cursor += 1;
-        } else if raw_args[arg_cursor] == "--git-dir" && arg_cursor + 1 < raw_args.len() {
+        } else if arg == "--git-dir" && arg_cursor + 1 < raw_args.len() {
             explicit_git_dir = Some(PathBuf::from(&raw_args[arg_cursor + 1]));
             arg_cursor += 2;
-        } else if raw_args[arg_cursor] == "--log-level" && arg_cursor + 1 < raw_args.len() {
-            // Consumed by diagnostic configuration in `main`; it is a process-level switch, not a
-            // subcommand argument, so it must not reach subcommand dispatch.
+        } else if (arg == "--log-level" || arg == "--log-file") && arg_cursor + 1 < raw_args.len() {
+            // Consumed by diagnostic configuration in `main`; never reaches subcommand dispatch.
             arg_cursor += 2;
-        } else if raw_args[arg_cursor] == "--debug"
-            || raw_args[arg_cursor] == "--verbose"
-            || raw_args[arg_cursor] == "--diagnostic"
-        {
-            // Process-level diagnostic toggles; consumed before subcommand dispatch.
+        } else if arg.starts_with("--log-level=") || arg.starts_with("--log-file=") {
+            arg_cursor += 1;
+        } else if arg == "--debug" || arg == "--diagnostic" {
+            // Process-level diagnostic toggles; `--verbose` belongs to subcommands.
             arg_cursor += 1;
         } else {
             filtered_args.push(raw_args[arg_cursor].clone());
@@ -374,13 +393,20 @@ fn main() {
     }
 
     // Logging is configured before any command runs so a failure during start-up is itself
-    // diagnosable. `--log-level` wins over `TAXIS_LOG` so one invocation can raise detail without
-    // changing the environment.
-    let level_flag = find_arg_value(&raw_args, &["--log-level"]);
-    fg_core::diagnostics::configure(level_flag);
-    if raw_args
+    // diagnosable. `--log-level` wins over `TAXIS_LOG_LEVEL`/`TAXIS_LOG` so one invocation can
+    // override verbosity without modifying environment state.
+    let level_flag = find_flag_value_or_eq(&raw_args, "--log-level");
+    let env_log_level = env::var("TAXIS_LOG_LEVEL")
+        .ok()
+        .filter(|val| !val.trim().is_empty());
+    fg_core::diagnostics::configure(level_flag.or(env_log_level.as_deref()));
+    let has_diag_flag = raw_args
         .iter()
-        .any(|arg| arg == "--debug" || arg == "--verbose" || arg == "--diagnostic")
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--debug" || arg == "--diagnostic");
+    if level_flag.is_none()
+        && has_diag_flag
+        && fg_core::diagnostics::level() > fg_core::diagnostics::LogLevel::Debug
     {
         fg_core::diagnostics::set_level(fg_core::diagnostics::LogLevel::Debug);
     }
@@ -400,7 +426,7 @@ fn main() {
     let (effective_subcommand, sub_args) = extract_effective_subcommand(&filtered_args);
     fg_core::diagnostics::set_active_subcommand(effective_subcommand);
     if fg_core::diagnostics::level() != fg_core::diagnostics::LogLevel::Off {
-        let log_file_arg = find_arg_value(&raw_args, &["--log-file"]);
+        let log_file_arg = find_flag_value_or_eq(&raw_args, "--log-file");
         let log_path = log_file_arg
             .map(std::path::PathBuf::from)
             .or_else(|| {
@@ -415,9 +441,8 @@ fn main() {
                     None
                 }
             });
-        if let Some(path) = log_path {
-            let _ = fg_core::diagnostics::set_file_sink(path, None, None);
-        }
+        let sink_active = log_path
+            .is_some_and(|path| fg_core::diagnostics::set_file_sink(path, None, None).is_ok());
         fg_core::diag_debug!(
             "taxis",
             "dispatching '{}' with {} argument(s), json={}",
@@ -425,26 +450,28 @@ fn main() {
             sub_args.len(),
             json_mode
         );
-        let invocation_summary = if sub_args.is_empty() {
-            format!("Dispatching '{effective_subcommand}'")
-        } else {
-            format!(
-                "Dispatching '{effective_subcommand} {}'",
-                sub_args.join(" ")
-            )
-        };
-        fg_core::diagnostics::record_event(
-            fg_core::diagnostics::LogLevel::Info,
-            "taxis::cli",
-            "command_dispatch",
-            &invocation_summary,
-            None,
-            Some(serde_json::json!({
-                "subcommand": effective_subcommand,
-                "args_count": sub_args.len(),
-                "json_mode": json_mode
-            })),
-        );
+        if sink_active || fg_core::diagnostics::is_diagnostic_mode() {
+            let invocation_summary = if sub_args.is_empty() {
+                format!("Dispatching '{effective_subcommand}'")
+            } else {
+                format!(
+                    "Dispatching '{effective_subcommand} {}'",
+                    sub_args.join(" ")
+                )
+            };
+            fg_core::diagnostics::record_event(
+                fg_core::diagnostics::LogLevel::Info,
+                "taxis::cli",
+                "command_dispatch",
+                &invocation_summary,
+                None,
+                Some(serde_json::json!({
+                    "subcommand": effective_subcommand,
+                    "args_count": sub_args.len(),
+                    "json_mode": json_mode
+                })),
+            );
+        }
     }
 
     let ctx = CliContext {
@@ -454,4 +481,29 @@ fn main() {
     };
 
     dispatch_command(effective_subcommand, &ctx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_flag_value_or_eq, parse_cli_args};
+
+    #[test]
+    fn parses_log_level_equals_and_preserves_subcommand_verbose() {
+        let args: Vec<String> = vec![
+            "--log-level=off",
+            "--log-file=logs/out.jsonl",
+            "branch",
+            "--verbose",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(find_flag_value_or_eq(&args, "--log-level"), Some("off"));
+        assert_eq!(
+            find_flag_value_or_eq(&args, "--log-file"),
+            Some("logs/out.jsonl")
+        );
+        let (_, _, _, filtered) = parse_cli_args(&args);
+        assert_eq!(filtered, vec!["branch", "--verbose"]);
+    }
 }
