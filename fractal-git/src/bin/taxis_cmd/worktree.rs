@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fg_native::{RepoDocument, WorktreeMode, WorktreeRecord, WorktreeTier};
-use fg_topology::DiskBlackboardStore;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{FractalRef, QuotaGovernor, ScopeProjection};
 
@@ -217,44 +216,23 @@ fn handle_worktree_add(ctx: &CliContext) {
     }
     super::worktree_branch_guard::apply_branch_and_scope_guards(ctx, &mut options, &projection);
 
-    let bb_store = DiskBlackboardStore::new(&ctx.git_dir);
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let env_agent = std::env::var("TAXIS_AGENT_ID").ok();
-    let env_cell = std::env::var("TAXIS_CELL_ID").ok();
-    let agent = options.subagent_id.as_deref().or(env_agent.as_deref());
-    let cell = options.cell_id.as_deref().or(env_cell.as_deref());
-
     let scope_refs: Vec<&str> = projection.scopes.iter().map(String::as_str).collect();
-    match bb_store.check_paths(&scope_refs, agent, cell, now_ms) {
-        Ok(Some(collision)) => reject(
-            CliTag::VERIFY_FAIL,
-            format!(
-                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                collision.scope_id,
-                collision.file_path,
-                collision.conflicting_agent,
-                collision.conflicting_lease_id,
-                collision.remaining_ttl_seconds
-            ),
-        ),
-        Ok(None) => {}
-        Err(bb_err) => reject(
-            CliTag::VERIFY_FAIL,
-            format!("Blackboard lease store error: {bb_err}"),
-        ),
-    }
+    super::blackboard::assert_blackboard_scope_permitted(
+        &ctx.git_dir,
+        if projection.is_full {
+            None
+        } else {
+            Some(&scope_refs)
+        },
+        options.subagent_id.as_deref(),
+        options.cell_id.as_deref(),
+    );
 
     let started_at = Instant::now();
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
     let normalized_target = target_path.replace('\\', "/");
-    if let Err(err) = fg_core::validate_repo_relative_path(&normalized_target) {
-        reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"));
-    }
-    let destination = fg_core::safe_join(&work_root, &normalized_target)
-        .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+    let destination = resolve_safe_worktree_path(&work_root, &normalized_target)
+        .unwrap_or_else(|err| reject(CliTag::ERROR, err));
     if let Err(create_err) = std::fs::create_dir_all(&destination) {
         fail_io(
             format!("create worktree directory '{}'", destination.display()),
@@ -320,6 +298,65 @@ fn handle_worktree_add(ctx: &CliContext) {
 /// A scoped projection with a trailing separator denotes a directory envelope; a bare path
 /// denotes an unmaterialized file envelope. Creating the envelope makes the allocation observable on disk
 /// instead of merely asserted in the output.
+fn is_internal_metadata_path(rel_path: &str) -> bool {
+    rel_path.split(['/', '\\']).next().is_some_and(|head| {
+        let trimmed = head.trim_end_matches('.');
+        trimmed.eq_ignore_ascii_case(".git") || trimmed.eq_ignore_ascii_case(".taxis")
+    })
+}
+
+fn verify_contained_without_symlinks(
+    root: &Path,
+    joined: &Path,
+    rel_path: &str,
+) -> Result<(), String> {
+    let canon_root = std::fs::canonicalize(root)
+        .map_err(|err| format!("[PATH_ESCAPE] canonicalize worktree root: {err}"))?;
+    let rel = joined
+        .strip_prefix(root)
+        .map_err(|_| format!("[PATH_ESCAPE] '{rel_path}' escapes root"))?;
+    let mut cursor = root.to_path_buf();
+    for component in rel.components() {
+        cursor.push(component);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || std::fs::read_link(&cursor).is_ok() {
+                    return Err(format!(
+                        "[PATH_ESCAPE] path '{rel_path}' crosses or targets a symlink"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(format!("[PATH_ESCAPE] stat '{rel_path}': {err}")),
+        }
+    }
+    let mut ancestor = joined.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canon_anc = std::fs::canonicalize(dir)
+                .map_err(|err| format!("[PATH_ESCAPE] canonicalize '{rel_path}': {err}"))?;
+            if !canon_anc.starts_with(&canon_root) {
+                return Err(format!("[PATH_ESCAPE] '{rel_path}' resolves outside root"));
+            }
+            break;
+        }
+        ancestor = dir.parent();
+    }
+    Ok(())
+}
+
+fn resolve_safe_worktree_path(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    if is_internal_metadata_path(rel_path) {
+        return Err(format!(
+            "[PATH_ESCAPE] worktree path '{rel_path}' cannot target repository metadata"
+        ));
+    }
+    let joined =
+        fg_core::safe_join(root, rel_path).map_err(|err| format!("[PATH_ESCAPE] {err}"))?;
+    verify_contained_without_symlinks(root, &joined, rel_path)?;
+    Ok(joined)
+}
+
 fn materialize_projection(destination: &Path, projection: &ScopeProjection) -> usize {
     if projection.is_full {
         return 0;
@@ -330,8 +367,8 @@ fn materialize_projection(destination: &Path, projection: &ScopeProjection) -> u
         if cleaned.is_empty() {
             continue;
         }
-        let envelope = fg_core::safe_join(destination, &cleaned)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        let envelope = resolve_safe_worktree_path(destination, &cleaned)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, err));
         let result = if scope.ends_with('/') {
             std::fs::create_dir_all(&envelope)
         } else {
@@ -437,8 +474,8 @@ fn materialize_from_odb(
         if !include {
             continue;
         }
-        let dst_file = fg_core::safe_join(destination, rel_path)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        let dst_file = resolve_safe_worktree_path(destination, rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, err));
         let _ = ensure_parent_dir(&dst_file, created_parents);
         plans.push((entry.oid, dst_file, in_scope));
     }
@@ -521,10 +558,10 @@ fn collect_workspace_plans(
 
     let mut plans = Vec::with_capacity(selected.len().min(PROJECTION_SCAN_LIMIT));
     for (rel_path, in_scope) in selected.into_iter().take(PROJECTION_SCAN_LIMIT) {
-        let src_file = fg_core::safe_join(work_root, &rel_path)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
-        let dst_file = fg_core::safe_join(destination, &rel_path)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+        let src_file = resolve_safe_worktree_path(work_root, &rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, err));
+        let dst_file = resolve_safe_worktree_path(destination, &rel_path)
+            .unwrap_or_else(|err| reject(CliTag::ERROR, err));
         if ensure_parent_dir(&dst_file, created_parents).is_ok() {
             plans.push((src_file, dst_file, in_scope));
         }

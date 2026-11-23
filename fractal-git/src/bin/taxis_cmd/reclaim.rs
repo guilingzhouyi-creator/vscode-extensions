@@ -205,10 +205,12 @@ pub(crate) fn validate_reclaim_target(
     // Never allow deleting `.git` or `.taxis` itself (or internal stores like `.taxis/objects`).
     // Only managed `.taxis/worktrees/<child>` or `.git/worktrees/<child>` is allowed inside metadata.
     let first_comp = trimmed.split('/').next().unwrap_or("");
-    if first_comp == ".git" || first_comp == ".taxis" {
-        let managed_sub = trimmed
+    let trimmed_head = first_comp.trim_end_matches('.');
+    if trimmed_head.eq_ignore_ascii_case(".git") || trimmed_head.eq_ignore_ascii_case(".taxis") {
+        let lower_trimmed = trimmed.to_ascii_lowercase();
+        let managed_sub = lower_trimmed
             .strip_prefix(".taxis/worktrees/")
-            .or_else(|| trimmed.strip_prefix(".git/worktrees/"));
+            .or_else(|| lower_trimmed.strip_prefix(".git/worktrees/"));
         if managed_sub.is_none_or(|rest| rest.is_empty()) {
             return Err(format!(
                 "refusing to reclaim repository metadata directory '{raw_path}'"
@@ -234,9 +236,27 @@ fn verify_canonical_reclaim_boundary(
         .map_err(|err| format!("canonicalize work_root '{}': {err}", work_root.display()))?;
     let canon_git_dir = std::fs::canonicalize(git_dir).unwrap_or_else(|_| git_dir.to_path_buf());
 
+    if let Ok(rel) = candidate.strip_prefix(work_root) {
+        let mut cursor = work_root.to_path_buf();
+        for component in rel.components() {
+            cursor.push(component);
+            match std::fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || std::fs::read_link(&cursor).is_ok() {
+                        return Err(format!(
+                            "refusing to recursively delete symlink or symlinked ancestor '{raw_path}'"
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => return Err(format!("stat reclaim target '{raw_path}': {err}")),
+            }
+        }
+    }
+
     match std::fs::symlink_metadata(candidate) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if meta.file_type().is_symlink() || std::fs::read_link(candidate).is_ok() {
                 return Err(format!(
                     "refusing to recursively delete symlink target '{raw_path}'"
                 ));
@@ -287,7 +307,14 @@ fn assert_target_not_protected(
             "refusing to delete repository root or ancestor '{raw_path}'"
         ));
     }
-    if canon_target == canon_git_dir || canon_git_dir.starts_with(canon_target) {
+    let worktrees_dir = canon_git_dir.join("worktrees");
+    let canon_worktrees = std::fs::canonicalize(&worktrees_dir).unwrap_or(worktrees_dir);
+    let inside_managed_worktrees =
+        canon_target.starts_with(&canon_worktrees) && canon_target != canon_worktrees;
+    if canon_target == canon_git_dir
+        || canon_git_dir.starts_with(canon_target)
+        || (canon_target.starts_with(canon_git_dir) && !inside_managed_worktrees)
+    {
         return Err(format!(
             "refusing to delete git metadata directory '{raw_path}'"
         ));

@@ -82,6 +82,12 @@ pub(super) fn finish_conflicted_merge(
             reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"));
         }
     }
+    let lease_paths: Vec<&str> = merged_tree
+        .keys()
+        .map(String::as_str)
+        .chain(conflicts.iter().map(|c| c.path.as_str()))
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(c_ctx.view.git_dir(), &lease_paths);
 
     // 2. Stage conflicting files with stage 1, 2, 3 and write conflict markers
     for conflict in conflicts {

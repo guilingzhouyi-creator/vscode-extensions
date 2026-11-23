@@ -12,9 +12,10 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fg_core::models::SymbolClaim;
+use fg_core::models::{BlackboardCollision, SymbolClaim};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskBlackboardStore;
 
@@ -26,6 +27,62 @@ fn current_now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Asserts in one batch that mutating `rel_paths` is permitted under active blackboard leases.
+pub(crate) fn assert_blackboard_paths_permitted(git_dir: &Path, rel_paths: &[&str]) {
+    if rel_paths.is_empty() {
+        return;
+    }
+    assert_blackboard_scope_permitted(git_dir, Some(rel_paths), None, None);
+}
+
+/// Asserts that a full-repository mutation is not blocked by any active blackboard lease held by
+/// another agent.
+pub(crate) fn assert_blackboard_full_permitted(git_dir: &Path) {
+    assert_blackboard_scope_permitted(git_dir, None, None, None);
+}
+
+/// Evaluates explicit paths (`Some(paths)`) or full-repository (`None`) lease permissions.
+pub(crate) fn assert_blackboard_scope_permitted(
+    git_dir: &Path,
+    rel_paths: Option<&[&str]>,
+    explicit_agent: Option<&str>,
+    explicit_cell: Option<&str>,
+) {
+    if rel_paths.is_some_and(<[&str]>::is_empty) {
+        return;
+    }
+    let store = DiskBlackboardStore::new(git_dir);
+    let now_ms = current_now_ms();
+    let env_agent = std::env::var("TAXIS_AGENT_ID")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let env_cell = std::env::var("TAXIS_CELL_ID")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let agent = explicit_agent.or(env_agent.as_deref());
+    let cell = explicit_cell.or(env_cell.as_deref());
+    match store.check_paths_or_full(rel_paths, now_ms, agent, cell) {
+        Ok(Some(collision)) => reject(
+            CliTag::VERIFY_FAIL,
+            format!(
+                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+                collision.scope_id,
+                collision.file_path,
+                collision.conflicting_agent,
+                collision.conflicting_lease_id,
+                collision.remaining_ttl_seconds
+            ),
+        ),
+        Ok(None) => {}
+        Err(bb_err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {bb_err}"),
+        ),
+    }
 }
 
 /// Dispatches intent blackboard subcommands (claim, check, release, list).
@@ -46,13 +103,15 @@ pub fn handle_blackboard(ctx: &CliContext) {
         .unwrap_or_else(|| fg_core::constants::policy::DEFAULT_CARD_ID.to_owned());
     let card_id = card_id_owned.as_str();
     let cell_id = coords.cell_id.as_str();
+    let (_, _, head_agent) =
+        super::fractal_context::extract_ref_coordinates(coords.head_ref.as_ref());
     let store = DiskBlackboardStore::new(&ctx.git_dir);
     let now_ms = current_now_ms();
 
     match action {
         "claim" => handle_claim(ctx, &store, card_id, cell_id, now_ms),
         "check" => handle_check(ctx, &store, card_id, cell_id, now_ms),
-        "release" => handle_release(ctx, &store, card_id, cell_id, now_ms),
+        "release" => handle_release(ctx, &store, card_id, cell_id, head_agent.as_deref()),
         "list" | "show" => handle_list(ctx, &store, card_id, cell_id, now_ms),
         other => reject(
             CliTag::ERROR,
@@ -84,6 +143,19 @@ fn handle_claim(
     let ttl_sec: u64 = find_arg_value(&ctx.args, &["--ttl"])
         .and_then(|v| v.parse().ok())
         .unwrap_or(300);
+
+    let all_boards = match store.load_all() {
+        Ok(boards) => boards,
+        Err(err) => reject(
+            CliTag::VERIFY_FAIL,
+            format!("Blackboard lease store error: {err}"),
+        ),
+    };
+    for board in &all_boards {
+        if let Some(collision) = board.check_collision_symbol(file, scope, symbol, now_ms) {
+            reject_claim_collision(ctx, &collision);
+        }
+    }
 
     let mut claim = SymbolClaim::new(agent, file, scope, ttl_sec, now_ms);
     if let Some(name) = symbol {
@@ -118,26 +190,28 @@ fn handle_claim(
                 );
             }
         }
-        Err(collision) => {
-            if ctx.json_mode {
-                print_json(&serde_json::json!({
-                    "status": "conflict",
-                    "collision": collision,
-                }));
-            }
-            reject(
-                CliTag::VERIFY_FAIL,
-                format!(
-                    "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                    collision.scope_id,
-                    collision.file_path,
-                    collision.conflicting_agent,
-                    collision.conflicting_lease_id,
-                    collision.remaining_ttl_seconds
-                ),
-            );
-        }
+        Err(collision) => reject_claim_collision(ctx, &collision),
     }
+}
+
+fn reject_claim_collision(ctx: &CliContext, collision: &BlackboardCollision) -> ! {
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "status": "conflict",
+            "collision": collision,
+        }));
+    }
+    reject(
+        CliTag::VERIFY_FAIL,
+        format!(
+            "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+            collision.scope_id,
+            collision.file_path,
+            collision.conflicting_agent,
+            collision.conflicting_lease_id,
+            collision.remaining_ttl_seconds
+        ),
+    );
 }
 
 fn handle_check(
@@ -199,7 +273,7 @@ fn handle_release(
     store: &DiskBlackboardStore,
     card_id: &str,
     cell_id: &str,
-    _now_ms: i64,
+    head_agent: Option<&str>,
 ) {
     let maybe_lease = find_arg_value(&ctx.args, &["--lease"]);
     let maybe_agent = find_arg_value(&ctx.args, &["--agent"]);
@@ -211,30 +285,40 @@ fn handle_release(
     }
 
     let force = ctx.args.iter().any(|a| a == "--force" || a == "-f");
-    let has_authority = find_arg_value(&ctx.args, &["--token"]).is_some_and(|tok| {
-        fg_gate::authority::verify_human_authority(&ctx.git_dir, Some(tok)).is_ok()
-    });
-    let allow_override = force || has_authority;
-    let env_agent = std::env::var("TAXIS_AGENT_ID").ok();
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    let has_authority = fg_gate::authority::verify_human_authority(&ctx.git_dir, token_arg).is_ok();
+    if force && !has_authority {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            "blackboard release --force requires verified human authority",
+        );
+    }
+    let allow_override = has_authority;
+    let env_agent = std::env::var("TAXIS_AGENT_ID")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let caller_identity = env_agent.as_deref().or(head_agent);
 
-    if let (None, Some(target_agent), Some(ref caller)) = (maybe_lease, maybe_agent, &env_agent) {
-        if !allow_override && caller != target_agent {
-            reject(
-                CliTag::AUTHORITY_BREACH,
-                format!(
-                    "agent '{caller}' cannot release leases owned by '{target_agent}' without --force or human --token"
-                ),
-            );
+    if !allow_override {
+        if let Some(target_agent) = maybe_agent {
+            if caller_identity != Some(target_agent) {
+                reject(
+                    CliTag::AUTHORITY_BREACH,
+                    format!(
+                        "cannot release leases owned by '{target_agent}' without matching TAXIS_AGENT_ID or verified human authority"
+                    ),
+                );
+            }
         }
     }
 
-    let caller_agent = maybe_agent.or(env_agent.as_deref());
     let released_count = match store.update_card(card_id, cell_id, |board| {
         let count = if let Some(lease_id) = maybe_lease {
             if let Some(target_lease) = board.active_leases.iter().find(|l| l.lease_id == lease_id) {
-                if !allow_override && caller_agent != Some(target_lease.agent_uid.as_str()) {
+                if !allow_override && caller_identity != Some(target_lease.agent_uid.as_str()) {
                     return Err(fg_core::error::FractalError::PolicyViolation(format!(
-                        "cannot release lease '{}' owned by '{}' without matching --agent/TAXIS_AGENT_ID or --force/--token",
+                        "cannot release lease '{}' owned by '{}' without matching TAXIS_AGENT_ID or verified human authority",
                         lease_id, target_lease.agent_uid
                     )));
                 }
