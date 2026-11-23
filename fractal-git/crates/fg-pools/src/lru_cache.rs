@@ -302,15 +302,31 @@ impl<K: Hash + Eq + Clone, V> ByteLruCache<K, V> {
         }
     }
 
-    fn adjust_total_bytes(&self, added: usize, removed: usize) {
-        if added >= removed {
-            let delta = added - removed;
-            if delta > 0 {
-                self.total_bytes.fetch_add(delta, Ordering::AcqRel);
-            }
-        } else {
-            self.total_bytes
-                .fetch_sub(removed - added, Ordering::AcqRel);
+    fn adjust_total_bytes(&self, prev_bytes: usize, new_bytes: usize) {
+        if new_bytes > prev_bytes {
+            self.add_total_bytes(new_bytes - prev_bytes);
+        } else if prev_bytes > new_bytes {
+            self.sub_total_bytes(prev_bytes - new_bytes);
+        }
+    }
+
+    fn add_total_bytes(&self, delta: usize) {
+        if delta > 0 {
+            let _ = self
+                .total_bytes
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    Some(current.saturating_add(delta))
+                });
+        }
+    }
+
+    fn sub_total_bytes(&self, delta: usize) {
+        if delta > 0 {
+            let _ = self
+                .total_bytes
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    Some(current.saturating_sub(delta))
+                });
         }
     }
 
@@ -328,9 +344,10 @@ impl<K: Hash + Eq + Clone, V> ByteLruCache<K, V> {
                     return;
                 }
                 let idx = (origin_shard + offset) & self.shard_mask;
-                let evicted = self.shards[idx].lock().evict_one();
+                let mut shard = self.shards[idx].lock();
+                let evicted = shard.evict_one();
                 if evicted > 0 {
-                    self.total_bytes.fetch_sub(evicted, Ordering::AcqRel);
+                    self.sub_total_bytes(evicted);
                     evicted_any = true;
                 }
             }
@@ -352,19 +369,22 @@ impl<K: Hash + Eq + Clone, V> ByteLruCache<K, V> {
     pub fn insert(&self, key: K, value: V, size_bytes: usize) -> bool {
         let idx = self.shard_index(&key);
         if size_bytes > self.max_bytes {
-            let removed = self.shards[idx].lock().remove_key(&key);
+            let mut shard = self.shards[idx].lock();
+            let removed = shard.remove_key(&key);
             if removed > 0 {
-                self.total_bytes.fetch_sub(removed, Ordering::AcqRel);
+                self.sub_total_bytes(removed);
             }
             return false;
         }
 
         let shard_budget = (self.max_bytes / self.shards.len()).max(size_bytes);
-        let (added, evicted) = {
+        {
             let mut shard = self.shards[idx].lock();
-            shard.insert(key, value, size_bytes, shard_budget)
-        };
-        self.adjust_total_bytes(added, evicted);
+            let prev_bytes = shard.current_bytes;
+            let _ = shard.insert(key, value, size_bytes, shard_budget);
+            let new_bytes = shard.current_bytes;
+            self.adjust_total_bytes(prev_bytes, new_bytes);
+        }
         self.enforce_global_budget(idx);
         true
     }
@@ -395,9 +415,10 @@ impl<K: Hash + Eq + Clone, V> ByteLruCache<K, V> {
     /// Clears all cached items and resets byte footprint to zero.
     pub fn clear(&self) {
         for shard in &self.shards {
-            let cleared = shard.lock().clear();
+            let mut guard = shard.lock();
+            let cleared = guard.clear();
             if cleared > 0 {
-                self.total_bytes.fetch_sub(cleared, Ordering::AcqRel);
+                self.sub_total_bytes(cleared);
             }
         }
     }
@@ -428,5 +449,54 @@ mod tests {
         assert_eq!(cache.current_bytes(), 40);
         assert_eq!(cache.len(), 1);
         assert!(cache.contains(&"small".to_string()));
+    }
+
+    #[test]
+    fn test_byte_lru_concurrent_insert_clear_and_budget_no_wrap() {
+        use std::sync::Arc;
+
+        let max_bytes = 32 * 1024;
+        let cache = Arc::new(ByteLruCache::<u64, Vec<u8>>::new(max_bytes));
+        std::thread::scope(|scope| {
+            for tid in 0u64..6 {
+                let cache = Arc::clone(&cache);
+                scope.spawn(move || {
+                    for step in 0u64..800 {
+                        let key = (tid * 37 + step) % 96;
+                        let size = (((step % 8) + 1) * 512) as usize;
+                        if step % 23 == 0 {
+                            let _ = cache.insert(key, Vec::new(), max_bytes + 1);
+                        } else {
+                            assert!(cache.insert(key, vec![tid as u8; 8], size));
+                        }
+                        if step % 19 == 0 {
+                            let _ = cache.get(&key);
+                        }
+                        let observed = cache.current_bytes();
+                        assert!(
+                            observed < usize::MAX / 2,
+                            "total_bytes wrapped or drifted: {observed}"
+                        );
+                    }
+                });
+            }
+            for _ in 0..2 {
+                let cache = Arc::clone(&cache);
+                scope.spawn(move || {
+                    for _ in 0..300 {
+                        cache.clear();
+                        let observed = cache.current_bytes();
+                        assert!(
+                            observed < usize::MAX / 2,
+                            "total_bytes wrapped during clear: {observed}"
+                        );
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+
+        let exact_shard_sum: usize = cache.shards.iter().map(|s| s.lock().current_bytes).sum();
+        assert_eq!(cache.current_bytes(), exact_shard_sum);
     }
 }

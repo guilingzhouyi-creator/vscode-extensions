@@ -279,13 +279,12 @@ impl CcdIndex {
         if !self.contains(a) || !self.contains(b) {
             return Vec::new();
         }
-        let mut get_node = |oid: &Oid| -> Option<(CorrectedCommitDate, Vec<Oid>)> {
-            self.nodes.get(oid).map(|node| {
-                let parents = node.parents.as_slice().to_vec();
-                (node.ccd, parents)
-            })
+        let mut get_node = |oid: &Oid| -> Option<(CorrectedCommitDate, SmallParentList)> {
+            self.nodes
+                .get(oid)
+                .map(|node| (node.ccd, node.parents.clone()))
         };
-        DagWalker::find_merge_bases_with_ccd(a, b, &mut get_node)
+        DagWalker::find_merge_bases_with_ccd_small(a, b, &mut get_node)
     }
 }
 

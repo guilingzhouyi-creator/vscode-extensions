@@ -329,6 +329,33 @@ impl ThreeWayMerge {
     }
 }
 
+/// Presents tree entries ordered by raw `entry.name`, borrowing zero-copy when canonical order
+/// already matches raw name order (all entries except dirs coexisting with `<dir><byte < '/'>`).
+enum RawOrderedEntries<'e> {
+    Slice(&'e [GitTreeEntry]),
+    Sorted(Vec<&'e GitTreeEntry>),
+}
+
+impl<'e> RawOrderedEntries<'e> {
+    fn from_canonical(entries: &'e [GitTreeEntry]) -> Self {
+        if entries.windows(2).all(|pair| pair[0].name <= pair[1].name) {
+            Self::Slice(entries)
+        } else {
+            let mut sorted: Vec<&'e GitTreeEntry> = entries.iter().collect();
+            sorted.sort_by(|left, right| left.name.cmp(&right.name));
+            Self::Sorted(sorted)
+        }
+    }
+
+    #[inline]
+    fn get(&self, index: usize) -> Option<&'e GitTreeEntry> {
+        match self {
+            Self::Slice(entries) => entries.get(index),
+            Self::Sorted(entries) => entries.get(index).copied(),
+        }
+    }
+}
+
 /// Helper context holding state for hierarchical canonical merge traversal.
 struct CanonicalMergeContext<'a, F> {
     lookup_tree: &'a mut F,
@@ -352,26 +379,32 @@ where
         out_entries: &mut Vec<GitTreeEntry>,
     ) {
         const EMPTY_ENTRIES: &[GitTreeEntry] = &[];
-        let base_entries = base.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES);
-        let ours_entries = ours.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES);
-        let theirs_entries = theirs.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES);
+        let base_entries = RawOrderedEntries::from_canonical(
+            base.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES),
+        );
+        let ours_entries = RawOrderedEntries::from_canonical(
+            ours.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES),
+        );
+        let theirs_entries = RawOrderedEntries::from_canonical(
+            theirs.map(|tree| tree.entries()).unwrap_or(EMPTY_ENTRIES),
+        );
 
         let mut base_index = 0;
         let mut ours_index = 0;
         let mut theirs_index = 0;
 
         while let Some(min_name) = Self::next_min_name(
-            base_entries,
+            &base_entries,
             base_index,
-            ours_entries,
+            &ours_entries,
             ours_index,
-            theirs_entries,
+            &theirs_entries,
             theirs_index,
         ) {
-            let base_entry = Self::advance_matching_entry(base_entries, &mut base_index, min_name);
-            let ours_entry = Self::advance_matching_entry(ours_entries, &mut ours_index, min_name);
+            let base_entry = Self::advance_matching_entry(&base_entries, &mut base_index, min_name);
+            let ours_entry = Self::advance_matching_entry(&ours_entries, &mut ours_index, min_name);
             let theirs_entry =
-                Self::advance_matching_entry(theirs_entries, &mut theirs_index, min_name);
+                Self::advance_matching_entry(&theirs_entries, &mut theirs_index, min_name);
 
             self.resolve_three_way_entry(
                 depth,
@@ -382,45 +415,37 @@ where
                 out_entries,
             );
         }
+
+        out_entries.sort_by(GitTreeEntry::cmp_canonical);
     }
 
     fn next_min_name<'e>(
-        base_entries: &'e [GitTreeEntry],
+        base_entries: &RawOrderedEntries<'e>,
         base_index: usize,
-        ours_entries: &'e [GitTreeEntry],
+        ours_entries: &RawOrderedEntries<'e>,
         ours_index: usize,
-        theirs_entries: &'e [GitTreeEntry],
+        theirs_entries: &RawOrderedEntries<'e>,
         theirs_index: usize,
     ) -> Option<&'e str> {
-        let mut min_entry: Option<&'e GitTreeEntry> = None;
-        for candidate in [
+        [
             base_entries.get(base_index),
             ours_entries.get(ours_index),
             theirs_entries.get(theirs_index),
         ]
         .into_iter()
         .flatten()
-        {
-            match min_entry {
-                None => min_entry = Some(candidate),
-                Some(current) => {
-                    if candidate.cmp_canonical(current) == std::cmp::Ordering::Less {
-                        min_entry = Some(candidate);
-                    }
-                }
-            }
-        }
-        min_entry.map(|entry| entry.name.as_str())
+        .map(|entry| entry.name.as_str())
+        .min()
     }
 
     #[inline]
     fn advance_matching_entry<'e>(
-        entries: &'e [GitTreeEntry],
+        entries: &RawOrderedEntries<'e>,
         index: &mut usize,
         target_name: &str,
     ) -> Option<&'e GitTreeEntry> {
-        if *index < entries.len() && entries[*index].name == target_name {
-            let entry = &entries[*index];
+        let entry = entries.get(*index)?;
+        if entry.name == target_name {
             *index += 1;
             Some(entry)
         } else {
@@ -553,6 +578,10 @@ where
             self.base_ancestors.pop();
         }
         self.path_stack.truncate(prev_len);
+
+        if sub_entries.is_empty() {
+            return;
+        }
 
         let merged_sub_tree = GitTree::new(sub_entries);
         out_entries.push(GitTreeEntry::new(
@@ -758,5 +787,68 @@ mod tests {
             &mut lookup,
         );
         assert!(matches!(result, CanonicalMergeResult::Conflicted { .. }));
+    }
+
+    #[test]
+    fn test_canonical_tree_merge_file_vs_dir_across_hyphen_entry_conflicts() {
+        let oid = |b| Oid::from_bytes([b; 20]);
+        let f = |n, b| GitTreeEntry::new(FileMode::RegularFile, n, oid(b));
+        let sub = GitTree::new(vec![f("inner.txt", 0x33)]);
+        let d = |n, t: &GitTree| GitTreeEntry::new(FileMode::Directory, n, *t.oid());
+
+        let base = GitTree::new(vec![f("foo-bar", 0x11)]);
+        let ours = GitTree::new(vec![f("foo-bar", 0x11), d("foo", &sub)]);
+        let theirs = GitTree::new(vec![f("foo", 0x22), f("foo-bar", 0x11)]);
+        let mut lookup = |x: &Oid| (*x == *sub.oid()).then(|| sub.clone());
+
+        match ThreeWayMerge::merge_canonical_trees(
+            Some(&base),
+            Some(&ours),
+            Some(&theirs),
+            &mut lookup,
+        ) {
+            CanonicalMergeResult::Conflicted {
+                partial_tree,
+                conflicts,
+            } => {
+                assert_eq!(conflicts.len(), 1);
+                assert_eq!(conflicts[0].path, "foo");
+                assert_eq!(conflicts[0].mode_base, None);
+                assert_eq!(conflicts[0].mode_ours, Some(FileMode::Directory));
+                assert_eq!(conflicts[0].mode_theirs, Some(FileMode::RegularFile));
+                let partial = partial_tree.expect("foo-bar should survive in partial tree");
+                let names: Vec<&str> = partial.entries().iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, vec!["foo-bar"]);
+            }
+            other => panic!("Expected file-vs-directory conflict on 'foo', got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_canonical_tree_merge_omits_emptied_subdirectory() {
+        let f = |n, b| GitTreeEntry::new(FileMode::RegularFile, n, Oid::from_bytes([b; 20]));
+        let d = |n, t: &GitTree| GitTreeEntry::new(FileMode::Directory, n, *t.oid());
+        let sub_base = GitTree::new(vec![f("a.txt", 0x0a), f("b.txt", 0x0b)]);
+        let sub_ours = GitTree::new(vec![f("b.txt", 0x0b)]);
+        let sub_theirs = GitTree::new(vec![f("a.txt", 0x0a)]);
+
+        let base = GitTree::new(vec![f("keep.txt", 1), d("sub", &sub_base)]);
+        let ours = GitTree::new(vec![f("keep.txt", 1), d("sub", &sub_ours)]);
+        let theirs = GitTree::new(vec![f("keep.txt", 1), d("sub", &sub_theirs)]);
+        let subs = [&sub_base, &sub_ours, &sub_theirs];
+        let mut lookup = |x: &Oid| subs.iter().find(|t| *t.oid() == *x).map(|&t| t.clone());
+
+        match ThreeWayMerge::merge_canonical_trees(
+            Some(&base),
+            Some(&ours),
+            Some(&theirs),
+            &mut lookup,
+        ) {
+            CanonicalMergeResult::Clean(merged) => {
+                let names: Vec<&str> = merged.entries().iter().map(|e| e.name.as_str()).collect();
+                assert_eq!(names, vec!["keep.txt"]);
+            }
+            other => panic!("Expected clean merge omitting empty subdir, got {other:?}"),
+        }
     }
 }

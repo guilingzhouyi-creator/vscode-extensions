@@ -22,7 +22,7 @@ pub use fg_core::models::{
 };
 use std::collections::{BinaryHeap, VecDeque};
 
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct QueueItem {
     gen: u64,
     oid: Oid,
@@ -33,18 +33,6 @@ struct MergeBaseWalkState<'a> {
     queue: &'a mut BinaryHeap<QueueItem>,
     non_stale_in_queue: &'a mut usize,
     node_cache: &'a mut FastOidMap<(CorrectedCommitDate, SmallParentList)>,
-}
-
-impl Ord for QueueItem {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.gen.cmp(&other.gen)
-    }
-}
-
-impl PartialOrd for QueueItem {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
 }
 
 /// Compact stack-allocated parent container eliminating heap allocation
@@ -118,7 +106,7 @@ impl DagWalker {
 
         while let Some(item) = heap.pop() {
             if item.gen < ancestor_cutoff {
-                continue;
+                break;
             }
             if &item.oid == ancestor {
                 return true;
@@ -316,25 +304,37 @@ impl DagWalker {
     where
         F: FnMut(&Oid) -> Option<(CorrectedCommitDate, Vec<Oid>)>,
     {
+        Self::find_merge_bases_with_ccd_small(commit_a, commit_b, |oid| {
+            get_node(oid).map(|(ccd, parents)| (ccd, SmallParentList::from(parents)))
+        })
+    }
+
+    /// Finds all lowest common ancestors (LCAs / Merge Bases) between two commits
+    /// using Git's two-color painting algorithm accelerated by monotonic
+    /// Corrected Commit Dates (CCD v2), accepting stack-allocated [`SmallParentList`].
+    pub fn find_merge_bases_with_ccd_small<F>(
+        commit_a: &Oid,
+        commit_b: &Oid,
+        mut get_node: F,
+    ) -> Vec<Oid>
+    where
+        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, SmallParentList)>,
+    {
         if commit_a == commit_b {
             return vec![*commit_a];
         }
 
-        let node_a = get_node(commit_a);
-        let node_b = get_node(commit_b);
-        let (ccd_a, parents_a) = match node_a {
-            Some(node) => node,
-            None => return Vec::new(),
+        let Some((ccd_a, parents_a)) = get_node(commit_a) else {
+            return Vec::new();
         };
-        let (ccd_b, parents_b) = match node_b {
-            Some(n) => n,
-            None => return Vec::new(),
+        let Some((ccd_b, parents_b)) = get_node(commit_b) else {
+            return Vec::new();
         };
 
         let mut node_cache: FastOidMap<(CorrectedCommitDate, SmallParentList)> =
             FastOidMap::default();
-        node_cache.insert(*commit_a, (ccd_a, SmallParentList::from(parents_a)));
-        node_cache.insert(*commit_b, (ccd_b, SmallParentList::from(parents_b)));
+        node_cache.insert(*commit_a, (ccd_a, parents_a));
+        node_cache.insert(*commit_b, (ccd_b, parents_b));
 
         let candidate_bases = Self::collect_candidate_merge_bases(
             commit_a,
@@ -358,13 +358,13 @@ impl DagWalker {
         node_cache: &mut FastOidMap<(CorrectedCommitDate, SmallParentList)>,
     ) -> Option<CorrectedCommitDate>
     where
-        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, Vec<Oid>)>,
+        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, SmallParentList)>,
     {
         if let Some((ccd, _)) = node_cache.get(oid) {
             return Some(*ccd);
         }
         let (ccd, parents) = get_node(oid)?;
-        node_cache.insert(*oid, (ccd, SmallParentList::from(parents)));
+        node_cache.insert(*oid, (ccd, parents));
         Some(ccd)
     }
 
@@ -375,7 +375,7 @@ impl DagWalker {
         state: &mut MergeBaseWalkState<'_>,
         get_node: &mut F,
     ) where
-        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, Vec<Oid>)>,
+        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, SmallParentList)>,
     {
         let (flag_stale, flag_in_queue) = flag_bits;
         for &parent in parents {
@@ -417,7 +417,7 @@ impl DagWalker {
         node_cache: &mut FastOidMap<(CorrectedCommitDate, SmallParentList)>,
     ) -> Vec<Oid>
     where
-        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, Vec<Oid>)>,
+        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, SmallParentList)>,
     {
         const FLAG_A: u8 = 1 << 0;
         const FLAG_B: u8 = 1 << 1;
@@ -504,16 +504,15 @@ impl DagWalker {
         mut node_cache: FastOidMap<(CorrectedCommitDate, SmallParentList)>,
     ) -> Vec<Oid>
     where
-        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, Vec<Oid>)>,
+        F: FnMut(&Oid) -> Option<(CorrectedCommitDate, SmallParentList)>,
     {
         let mut cached_lookup = |oid: &Oid| -> Option<(CorrectedCommitDate, SmallParentList)> {
             if let Some(cached) = node_cache.get(oid) {
                 return Some(cached.clone());
             }
             let (ccd, parents) = get_node(oid)?;
-            let small = SmallParentList::from(parents);
-            node_cache.insert(*oid, (ccd, small.clone()));
-            Some((ccd, small))
+            node_cache.insert(*oid, (ccd, parents.clone()));
+            Some((ccd, parents))
         };
 
         let mut final_bases = Vec::with_capacity(candidate_bases.len());
@@ -700,5 +699,45 @@ mod tests {
             "expected O(distance) early termination (<30 lookups), got {} lookups",
             lookup_calls.get()
         );
+    }
+
+    #[test]
+    fn test_queue_item_ord_eq_consistency_and_small_merge_bases() {
+        let oid_a = Oid::from_bytes([1u8; 20]);
+        let oid_b = Oid::from_bytes([2u8; 20]);
+        let q1 = QueueItem {
+            gen: 10,
+            oid: oid_a,
+        };
+        let q2 = QueueItem {
+            gen: 10,
+            oid: oid_b,
+        };
+        assert_ne!(q1, q2);
+        assert_ne!(q1.cmp(&q2), std::cmp::Ordering::Equal);
+        assert_eq!(q1.cmp(&q1), std::cmp::Ordering::Equal);
+
+        let root = Oid::from_bytes([10u8; 20]);
+        let left = Oid::from_bytes([11u8; 20]);
+        let right = Oid::from_bytes([12u8; 20]);
+        let mut small_map: HashMap<Oid, (CorrectedCommitDate, SmallParentList)> = HashMap::new();
+        small_map.insert(root, (CorrectedCommitDate(10), SmallParentList::empty()));
+        small_map.insert(left, (CorrectedCommitDate(20), SmallParentList::one(root)));
+        small_map.insert(right, (CorrectedCommitDate(20), SmallParentList::one(root)));
+
+        let bases = DagWalker::find_merge_bases_with_ccd_small(&left, &right, |oid| {
+            small_map.get(oid).cloned()
+        });
+        assert_eq!(bases, vec![root]);
+
+        assert!(!DagWalker::is_ancestor_with_generation_small(
+            &left,
+            &right,
+            20,
+            20,
+            |oid| small_map
+                .get(oid)
+                .map(|(ccd, parents)| (ccd.0, parents.clone())),
+        ));
     }
 }
