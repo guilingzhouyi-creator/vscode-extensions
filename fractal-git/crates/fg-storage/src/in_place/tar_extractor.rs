@@ -12,7 +12,7 @@
 //! Domain Governance Rules: FGT-STO-001, FGT-PRF-001, FGT-COR-001.
 
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use fg_algorithms::space_plan::{
@@ -24,86 +24,23 @@ use flate2::read::GzDecoder;
 use crate::in_place::hole_puncher::HolePuncher;
 use crate::in_place::journal::{InPlaceJournal, InPlaceLogEntry};
 use crate::in_place::tail_truncator::TailTruncator;
-use crate::in_place::zip_extractor::{sanitize_relative_path, InPlaceExtractionReport};
+use crate::in_place::tar_header::{parse_tar_header_block, TAR_BLOCK_SIZE};
+pub use crate::in_place::tar_header::{parse_tar_octal, TarMember};
+use crate::in_place::zip_extractor::{
+    ensure_no_symlinks_under_dest, sanitize_relative_path, InPlaceExtractionReport,
+};
 
-/// Size of a fixed-layout UStar header block, in bytes.
-const TAR_BLOCK_SIZE: usize = 512;
-
-/// Maximum untrusted tar member payload size permitted for in-memory extraction (256 MiB).
+/// Maximum untrusted tar member payload size permitted for extraction (256 MiB).
 const MAX_TAR_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Ceiling on initial `Vec::with_capacity` preallocation before streaming tar payloads.
+/// Maximum decompressed byte stream accepted from a gzip-compressed tar archive (256 MiB).
+const MAX_TAR_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Ceiling on initial `Vec::with_capacity` / streaming buffer size for tar payloads.
 const MAX_TAR_PREALLOC_BYTES: usize = 64 * 1024;
 
 /// Gzip stream magic bytes (0x1f, 0x8b) used for suffix-independent format detection.
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
-
-/// Description of an indexed Tar archive member.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TarMember {
-    /// Relative path inside the tar archive.
-    pub name: String,
-    /// Absolute byte offset of the 512-byte header block from file start.
-    pub header_offset: u64,
-    /// Payload byte size.
-    pub size: u64,
-    /// Total block size including 512-byte header and 512-byte alignment padding.
-    pub total_span: u64,
-    /// POSIX file mode.
-    pub mode: u32,
-    /// Modification timestamp.
-    pub mtime: i64,
-    /// Whether this entry is a directory.
-    pub is_dir: bool,
-}
-
-/// Helper function to parse null/space-terminated octal numbers in tar headers.
-pub fn parse_tar_octal(octal_bytes: &[u8]) -> Option<u64> {
-    let raw_str = std::str::from_utf8(octal_bytes).ok()?;
-    let trimmed = raw_str.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-    if trimmed.is_empty() {
-        return Some(0);
-    }
-    u64::from_str_radix(trimmed, 8).ok()
-}
-
-/// Fixed-layout UStar fields shared by on-disk indexing and in-memory stream extraction.
-struct TarHeaderFields {
-    /// Relative path inside the tar archive.
-    name: String,
-    /// POSIX file mode.
-    mode: u32,
-    /// Payload byte size.
-    size: u64,
-    /// Modification timestamp.
-    mtime: i64,
-    /// Whether this entry is a directory.
-    is_dir: bool,
-}
-
-/// Parses the fixed-layout 512-byte UStar header block into its semantic fields.
-fn parse_tar_header_block(header: &[u8; TAR_BLOCK_SIZE]) -> TarHeaderFields {
-    let name_raw = &header[0..100];
-    let name_len = name_raw
-        .iter()
-        .position(|&b| b == 0)
-        .unwrap_or(name_raw.len());
-    let name = String::from_utf8_lossy(&name_raw[..name_len]).to_string();
-
-    let mode = parse_tar_octal(&header[100..108]).unwrap_or(0o644) as u32;
-    let size = parse_tar_octal(&header[124..136]).unwrap_or(0);
-    let mtime = parse_tar_octal(&header[136..148]).unwrap_or(0) as i64;
-    let typeflag = header[156];
-    let is_dir = typeflag == b'5' || name.ends_with('/');
-
-    TarHeaderFields {
-        name,
-        mode,
-        size,
-        mtime,
-        is_dir,
-    }
-}
 
 /// Indexes an uncompressed tar archive to prepare for reverse tail extraction.
 pub fn index_tar_archive(file: &mut File) -> FractalResult<Vec<TarMember>> {
@@ -124,7 +61,7 @@ pub fn index_tar_archive(file: &mut File) -> FractalResult<Vec<TarMember>> {
             break;
         }
 
-        let fields = parse_tar_header_block(&header);
+        let fields = parse_tar_header_block(&header)?;
         let data_start = current_offset
             .checked_add(TAR_BLOCK_SIZE as u64)
             .ok_or_else(|| FractalError::CorruptStore("tar member offset overflow".into()))?;
@@ -206,7 +143,7 @@ fn extract_single_tar_member_in_place(
     already_extracted: Option<&std::collections::HashSet<String>>,
 ) -> FractalResult<u64> {
     let rel_path = sanitize_relative_path(&member.name)?;
-    let target_path = dest.join(&rel_path);
+    let target_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
 
     let is_already_done =
         already_extracted.is_some_and(|set| set.contains(&member.name)) && target_path.exists();
@@ -293,7 +230,8 @@ pub fn extract_tar_in_place_with_journal<P: AsRef<Path>, D: AsRef<Path>>(
     for (idx, member) in members.iter().enumerate() {
         if member.is_dir {
             let rel_path = sanitize_relative_path(&member.name)?;
-            fs::create_dir_all(dest.join(rel_path)).map_err(FractalError::Io)?;
+            let dir_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
+            fs::create_dir_all(dir_path).map_err(FractalError::Io)?;
             continue;
         }
 
@@ -398,7 +336,7 @@ fn extract_plain_tar_standard(file: &mut File, dest: &Path) -> FractalResult<(us
 
     for member in &members {
         let rel_path = sanitize_relative_path(&member.name)?;
-        let target_path = dest.join(rel_path);
+        let target_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
 
         if member.is_dir {
             fs::create_dir_all(&target_path).map_err(FractalError::Io)?;
@@ -446,100 +384,82 @@ fn extract_plain_tar_standard(file: &mut File, dest: &Path) -> FractalResult<(us
     Ok((files_extracted, total_extracted_bytes))
 }
 
-/// Extracts a gzip-compressed tar archive by inflating the whole stream in memory.
+/// Extracts a gzip-compressed tar archive in streaming mode with a hard decompression ceiling.
 fn extract_gzip_tar_standard(file: &mut File, dest: &Path) -> FractalResult<(usize, u64)> {
     file.seek(SeekFrom::Start(0)).map_err(FractalError::Io)?;
-    let mut compressed = Vec::new();
-    file.read_to_end(&mut compressed)
-        .map_err(FractalError::Io)?;
-
-    let mut tar_bytes = Vec::new();
-    let mut decoder = GzDecoder::new(&compressed[..]);
-    decoder
-        .read_to_end(&mut tar_bytes)
-        .map_err(FractalError::Io)?;
-
-    extract_tar_bytes_standard(&tar_bytes, dest)
-}
-
-/// Walks a decompressed tar byte stream in 512-byte blocks and writes each member to disk.
-fn extract_tar_bytes_standard(tar_bytes: &[u8], dest: &Path) -> FractalResult<(usize, u64)> {
+    let decoder = GzDecoder::new(BufReader::new(file));
+    let mut bounded = BoundedReader::new(decoder, MAX_TAR_ARCHIVE_BYTES);
     let mut files_extracted = 0usize;
     let mut total_extracted_bytes: u64 = 0;
-    let mut offset = 0usize;
+    let mut header_buf = [0u8; TAR_BLOCK_SIZE];
+    let mut io_buf = [0u8; MAX_TAR_PREALLOC_BYTES];
 
-    while offset + TAR_BLOCK_SIZE <= tar_bytes.len() {
-        let block_end = offset + TAR_BLOCK_SIZE;
-        let mut header = [0u8; TAR_BLOCK_SIZE];
-        header.copy_from_slice(&tar_bytes[offset..block_end]);
-
-        if header.iter().all(|&byte| byte == 0) {
-            break;
+    while let Some(member_outcome) =
+        extract_next_tar_stream_member(&mut bounded, dest, &mut header_buf, &mut io_buf, true)?
+    {
+        if let Some(size) = member_outcome {
+            files_extracted += 1;
+            total_extracted_bytes = total_extracted_bytes.saturating_add(size);
         }
-
-        let fields = parse_tar_header_block(&header);
-        let payload_len = usize::try_from(fields.size).map_err(|_| {
-            FractalError::CorruptStore(format!(
-                "extract tar: member '{}' declares a payload larger than the address space",
-                fields.name
-            ))
-        })?;
-        let payload_start = block_end;
-        let payload_end = payload_start.checked_add(payload_len).ok_or_else(|| {
-            FractalError::CorruptStore(format!(
-                "extract tar: member '{}' payload range overflowed",
-                fields.name
-            ))
-        })?;
-
-        if payload_end > tar_bytes.len() {
-            return Err(FractalError::CorruptStore(format!(
-                "extract tar: member '{}' payload extends past the end of the decompressed stream",
-                fields.name
-            )));
-        }
-
-        if !fields.name.is_empty() {
-            let rel_path = sanitize_relative_path(&fields.name)?;
-            let target_path = dest.join(rel_path);
-            if fields.is_dir {
-                fs::create_dir_all(&target_path).map_err(FractalError::Io)?;
-            } else {
-                write_tar_member(
-                    &target_path,
-                    &tar_bytes[payload_start..payload_end],
-                    fields.mode,
-                )?;
-                files_extracted += 1;
-                total_extracted_bytes = total_extracted_bytes.saturating_add(fields.size);
-            }
-        }
-
-        let padded_size = fields
-            .size
-            .div_ceil(TAR_BLOCK_SIZE as u64)
-            .checked_mul(TAR_BLOCK_SIZE as u64)
-            .ok_or_else(|| {
-                FractalError::CorruptStore(
-                    "extract tar: member padding size overflowed".to_string(),
-                )
-            })?;
-        let padded_len = usize::try_from(padded_size).map_err(|_| {
-            FractalError::CorruptStore(
-                "extract tar: member padding exceeds the address space".to_string(),
-            )
-        })?;
-        let next_offset = payload_start.checked_add(padded_len).ok_or_else(|| {
-            FractalError::CorruptStore("extract tar: member span overflowed".to_string())
-        })?;
-
-        if next_offset > tar_bytes.len() {
-            break;
-        }
-        offset = next_offset;
     }
 
     Ok((files_extracted, total_extracted_bytes))
+}
+
+/// Bounds a reader to a hard maximum byte budget so decompression bombs fail before OOM.
+struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R> BoundedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+        }
+    }
+
+    fn inner_ref(&self) -> &R {
+        &self.inner
+    }
+
+    fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? > 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "decompressed tar.gz stream exceeds archive byte limit",
+                ));
+            }
+            return Ok(0);
+        }
+        let want = buf
+            .len()
+            .min(usize::try_from(self.remaining).unwrap_or(usize::MAX));
+        let count = self.inner.read(&mut buf[..want])?;
+        self.remaining -= count as u64;
+        Ok(count)
+    }
+}
+
+/// Maps bounded stream I/O errors into typed `FractalError` variants.
+fn map_tar_stream_io_error(err: std::io::Error) -> FractalError {
+    if err.kind() == std::io::ErrorKind::InvalidData {
+        FractalError::CorruptStore(err.to_string())
+    } else {
+        FractalError::Io(err)
+    }
 }
 
 /// Writes tar member payload bytes and applies the executable bits from the archived mode.
@@ -643,21 +563,24 @@ pub fn extract_targz_forward_hole_punch<P: AsRef<Path>, D: AsRef<Path>>(
     let mut hole_puncher = HolePuncher::open_read_write(archive_path.as_ref())?;
     let file = File::open(archive_path.as_ref()).map_err(FractalError::Io)?;
     let counting_reader = CountingReader::new(file);
-    let mut gz = GzDecoder::new(counting_reader);
+    let mut gz = BoundedReader::new(GzDecoder::new(counting_reader), MAX_TAR_ARCHIVE_BYTES);
 
     let mut files_extracted = 0;
     let mut total_extracted_bytes: u64 = 0;
     let mut last_punched_offset: u64 = 0;
-    let mut header_buf = [0u8; 512];
+    let mut header_buf = [0u8; TAR_BLOCK_SIZE];
+    let mut io_buf = [0u8; MAX_TAR_PREALLOC_BYTES];
 
-    while let Some(member_outcome) = extract_next_targz_member(&mut gz, dest, &mut header_buf)? {
+    while let Some(member_outcome) =
+        extract_next_tar_stream_member(&mut gz, dest, &mut header_buf, &mut io_buf, false)?
+    {
         if let Some(size) = member_outcome {
             files_extracted += 1;
             total_extracted_bytes = total_extracted_bytes.saturating_add(size);
         }
 
         // Periodically punch holes in the consumed raw compressed file
-        let current_consumed = gz.get_ref().bytes_read();
+        let current_consumed = gz.inner_ref().get_ref().bytes_read();
         if current_consumed.saturating_sub(last_punched_offset) >= punch_batch_bytes {
             let punch_len = current_consumed - last_punched_offset;
             hole_puncher.punch_hole(last_punched_offset, punch_len)?;
@@ -665,7 +588,7 @@ pub fn extract_targz_forward_hole_punch<P: AsRef<Path>, D: AsRef<Path>>(
         }
     }
 
-    drop(gz);
+    drop(gz.into_inner());
 
     // The gzip trailer (and any trailing padding) may remain unconsumed by the decoder, so punch
     // the whole remainder up to the real end of file before reporting. Punching folds the region
@@ -689,315 +612,91 @@ pub fn extract_targz_forward_hole_punch<P: AsRef<Path>, D: AsRef<Path>>(
     })
 }
 
-/// Reads and materializes the next tar member from the gzip stream.
+/// Reads and materializes the next tar member from a streaming reader in bounded 64 KiB chunks.
 ///
 /// Returns `Ok(None)` at end-of-archive, `Ok(Some(None))` for a directory entry,
 /// and `Ok(Some(Some(size)))` for a materialized file entry.
-fn extract_next_targz_member<R: Read>(
-    gz: &mut GzDecoder<R>,
+fn extract_next_tar_stream_member<R: Read>(
+    stream: &mut R,
     dest: &Path,
-    header_buf: &mut [u8; 512],
+    header_buf: &mut [u8; TAR_BLOCK_SIZE],
+    io_buf: &mut [u8],
+    apply_permissions: bool,
 ) -> FractalResult<Option<Option<u64>>> {
-    match gz.read_exact(header_buf) {
+    match stream.read_exact(header_buf) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(FractalError::Io(e)),
+        Err(e) => return Err(map_tar_stream_io_error(e)),
     }
 
     if header_buf.iter().all(|&b| b == 0) {
         return Ok(None);
     }
 
-    let fields = parse_tar_header_block(header_buf);
+    let fields = parse_tar_header_block(header_buf)?;
     if fields.size > MAX_TAR_MEMBER_BYTES {
         return Err(FractalError::CorruptStore(format!(
             "extract tar.gz: member '{}' declares payload size {} exceeding cap {}",
             fields.name, fields.size, MAX_TAR_MEMBER_BYTES
         )));
     }
-    let payload_len = usize::try_from(fields.size).map_err(|_| {
-        FractalError::CorruptStore(format!(
-            "extract tar.gz: member '{}' payload size exceeds address space",
-            fields.name
-        ))
-    })?;
-    let padded_size =
-        fields.size.div_ceil(512).checked_mul(512).ok_or_else(|| {
-            FractalError::CorruptStore("extract tar.gz: padded size overflow".into())
-        })?;
+    let padded_size = fields
+        .size
+        .div_ceil(TAR_BLOCK_SIZE as u64)
+        .checked_mul(TAR_BLOCK_SIZE as u64)
+        .ok_or_else(|| FractalError::CorruptStore("extract tar.gz: padded size overflow".into()))?;
     let rel_path = sanitize_relative_path(&fields.name)?;
+    let target_path = ensure_no_symlinks_under_dest(dest, &rel_path)?;
 
     if fields.is_dir {
-        fs::create_dir_all(dest.join(rel_path)).map_err(FractalError::Io)?;
+        fs::create_dir_all(&target_path).map_err(FractalError::Io)?;
         return Ok(Some(None));
     }
 
-    let mut payload = Vec::with_capacity(payload_len.min(MAX_TAR_PREALLOC_BYTES));
-    gz.take(fields.size)
-        .read_to_end(&mut payload)
-        .map_err(FractalError::Io)?;
-    if payload.len() != payload_len {
-        return Err(FractalError::CorruptStore(format!(
-            "extract tar.gz: member '{}' payload truncated ({} < {})",
-            fields.name,
-            payload.len(),
-            payload_len
-        )));
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent).map_err(FractalError::Io)?;
+    }
+    let mut out_file = File::create(&target_path).map_err(FractalError::Io)?;
+    let mut remaining = fields.size;
+    while remaining > 0 {
+        let want = remaining.min(io_buf.len() as u64) as usize;
+        let read = stream
+            .read(&mut io_buf[..want])
+            .map_err(map_tar_stream_io_error)?;
+        if read == 0 {
+            return Err(FractalError::CorruptStore(format!(
+                "extract tar.gz: member '{}' payload truncated ({} < {})",
+                fields.name,
+                fields.size - remaining,
+                fields.size
+            )));
+        }
+        out_file
+            .write_all(&io_buf[..read])
+            .map_err(FractalError::Io)?;
+        remaining -= read as u64;
+    }
+    out_file.flush().map_err(FractalError::Io)?;
+    drop(out_file);
+    if apply_permissions {
+        apply_tar_executable_bits(&target_path, fields.mode)?;
     }
 
     let padding_bytes = (padded_size - fields.size) as usize;
     if padding_bytes > 0 {
-        let mut pad_buf = vec![0u8; padding_bytes];
-        gz.read_exact(&mut pad_buf).map_err(FractalError::Io)?;
+        let mut pad_buf = [0u8; TAR_BLOCK_SIZE];
+        stream
+            .read_exact(&mut pad_buf[..padding_bytes])
+            .map_err(map_tar_stream_io_error)?;
     }
 
-    let target_path = dest.join(rel_path);
-    if let Some(parent) = target_path.parent() {
-        fs::create_dir_all(parent).map_err(FractalError::Io)?;
-    }
-    fs::write(&target_path, &payload).map_err(FractalError::Io)?;
     Ok(Some(Some(fields.size)))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::archive::TarWriter;
-    use flate2::write::GzEncoder;
-    use flate2::Compression;
-    use std::io::Write;
+#[path = "tar_extractor_tests.rs"]
+mod tests;
 
-    fn test_temp_dir(prefix: &str) -> tempfile::TempDir {
-        let base = std::env::current_dir()
-            .unwrap_or_else(|_| std::path::PathBuf::from("."))
-            .join("target")
-            .join("test_tmp");
-        let _ = std::fs::create_dir_all(&base);
-        tempfile::Builder::new()
-            .prefix(prefix)
-            .tempdir_in(&base)
-            .or_else(|_| tempfile::tempdir())
-            .expect("create test tempdir")
-    }
-
-    #[test]
-    fn test_tar_in_place_reverse_extraction() {
-        let dir = test_temp_dir("tar_extract_");
-        let tar_path = dir.path().join("test.tar");
-        let dest_dir = dir.path().join("dest");
-
-        // 1. Create a 2-file Tar archive
-        let file = File::create(&tar_path).expect("create tar");
-        let mut writer = TarWriter::new(file);
-
-        let data1 = b"Contents of first tar entry. High efficiency.";
-        let data2 = b"Contents of second tar entry. Zero allocation.";
-
-        writer
-            .append_file("entry1.txt", 0o644, 1000, data1)
-            .expect("entry1");
-        writer
-            .append_file("nested/entry2.txt", 0o644, 1001, data2)
-            .expect("entry2");
-        writer.finish().expect("finish");
-
-        // 2. Perform in-place extraction
-        let config = SpacePlanConfig::new(512, 512);
-        let report =
-            extract_tar_in_place(&tar_path, &dest_dir, &config).expect("extract tar in place");
-
-        assert_eq!(report.files_extracted, 2);
-        assert_eq!(report.final_archive_len, 0);
-
-        // 3. Verify extracted contents
-        let read1 = fs::read(dest_dir.join("entry1.txt")).expect("read 1");
-        assert_eq!(&read1[..], data1);
-
-        let read2 = fs::read(dest_dir.join("nested/entry2.txt")).expect("read 2");
-        assert_eq!(&read2[..], data2);
-    }
-
-    #[test]
-    fn test_tar_standard_extraction_keeps_archive_intact() {
-        let dir = test_temp_dir("tar_standard_");
-        let tar_path = dir.path().join("stream.tar");
-        let dest_dir = dir.path().join("standard_dest");
-
-        let data1 = b"Plain tar member one kept intact.";
-        let data2 = b"Plain tar member two inside a nested directory.";
-
-        let file = File::create(&tar_path).expect("create tar");
-        let mut writer = TarWriter::new(file);
-        writer
-            .append_file("one.txt", 0o755, 1000, data1)
-            .expect("entry one");
-        writer
-            .append_file("nested/two.txt", 0o644, 1001, data2)
-            .expect("entry two");
-        writer.finish().expect("finish tar");
-
-        let before = fs::read(&tar_path).expect("read tar before");
-        let original_len = before.len() as u64;
-
-        let report = extract_tar_standard(&tar_path, &dest_dir).expect("extract tar standard");
-
-        assert_eq!(report.files_extracted, 2);
-        assert_eq!(
-            report.total_extracted_bytes,
-            (data1.len() + data2.len()) as u64
-        );
-        assert_eq!(report.total_truncated_bytes, 0);
-        assert_eq!(report.final_archive_len, original_len);
-
-        let after = fs::read(&tar_path).expect("read tar after");
-        assert_eq!(after, before, "source archive must stay byte-identical");
-
-        let read1 = fs::read(dest_dir.join("one.txt")).expect("read one");
-        assert_eq!(&read1[..], data1);
-        let read2 = fs::read(dest_dir.join("nested/two.txt")).expect("read two");
-        assert_eq!(&read2[..], data2);
-    }
-
-    #[test]
-    fn test_tar_gz_standard_extraction_keeps_archive_intact() {
-        let dir = test_temp_dir("targz_standard_");
-        let gz_path = dir.path().join("stream.tar.gz");
-        let dest_dir = dir.path().join("standard_dest");
-
-        let data1 = b"Gzip tar member one served from the decompressed buffer.";
-        let data2 = b"Gzip tar member two with executable bits requested.";
-
-        let file = File::create(&gz_path).expect("create tar.gz");
-        let encoder = GzEncoder::new(file, Compression::default());
-        let mut writer = TarWriter::new(encoder);
-        writer
-            .append_file("alpha.txt", 0o644, 1000, data1)
-            .expect("alpha");
-        writer
-            .append_file("beta.sh", 0o755, 1001, data2)
-            .expect("beta");
-        let encoder = writer.finish().expect("finish tar");
-        let mut finished = encoder.finish().expect("finish gzip");
-        finished.flush().expect("flush gzip");
-        drop(finished);
-
-        let before = fs::read(&gz_path).expect("read tar.gz before");
-        let original_len = before.len() as u64;
-
-        let report = extract_tar_standard(&gz_path, &dest_dir).expect("extract tar.gz standard");
-
-        assert_eq!(report.files_extracted, 2);
-        assert_eq!(
-            report.total_extracted_bytes,
-            (data1.len() + data2.len()) as u64
-        );
-        assert_eq!(report.total_truncated_bytes, 0);
-        assert_eq!(report.final_archive_len, original_len);
-
-        let after = fs::read(&gz_path).expect("read tar.gz after");
-        assert_eq!(after, before, "source archive must stay byte-identical");
-
-        let read1 = fs::read(dest_dir.join("alpha.txt")).expect("read alpha");
-        assert_eq!(&read1[..], data1);
-        let read2 = fs::read(dest_dir.join("beta.sh")).expect("read beta");
-        assert_eq!(&read2[..], data2);
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            let mode = fs::metadata(dest_dir.join("beta.sh"))
-                .expect("beta metadata")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o111, 0o111);
-        }
-    }
-
-    #[test]
-    fn test_targz_forward_hole_punch_reports_measured_reclamation() {
-        let dir = test_temp_dir("targz_hole_");
-        let gz_path = dir.path().join("punch.tar.gz");
-        let dest_dir = dir.path().join("punch_dest");
-
-        let payload = vec![0x33u8; 16 * 1024];
-        let file = File::create(&gz_path).expect("create tar.gz");
-        let encoder = GzEncoder::new(file, Compression::default());
-        let mut writer = TarWriter::new(encoder);
-        writer
-            .append_file("payload.bin", 0o644, 1000, &payload)
-            .expect("payload");
-        let encoder = writer.finish().expect("finish tar");
-        let mut finished = encoder.finish().expect("finish gzip");
-        finished.flush().expect("flush gzip");
-        drop(finished);
-
-        let original_len = fs::metadata(&gz_path).expect("metadata").len();
-
-        let report = match extract_targz_forward_hole_punch(&gz_path, &dest_dir, 64) {
-            Ok(report) => report,
-            Err(FractalError::UnsupportedFilesystemCapability(_)) => return,
-            Err(error) => panic!("unexpected hole punch error: {error:?}"),
-        };
-
-        assert_eq!(report.files_extracted, 1);
-        assert_eq!(report.total_extracted_bytes, payload.len() as u64);
-        // Forward hole punching folds consumed regions into sparse extents and never shortens the
-        // archive, so the reported length must be the measured value and truncation stays at zero.
-        assert_eq!(report.final_archive_len, original_len);
-        assert_eq!(
-            report.total_truncated_bytes, 0,
-            "forward hole punching must not claim tail truncation"
-        );
-        assert!(
-            report.hole_punched_bytes > 0,
-            "punched-byte counters must be measured, not hardcoded at zero"
-        );
-        assert!(report.hole_punched_bytes <= original_len);
-        assert_eq!(
-            report.hole_punched_bytes + report.total_truncated_bytes,
-            original_len
-        );
-
-        let remaining_len = fs::metadata(&gz_path).expect("metadata after").len();
-        assert_eq!(remaining_len, report.final_archive_len);
-
-        let extracted = fs::read(dest_dir.join("payload.bin")).expect("read payload");
-        assert_eq!(extracted.len(), payload.len());
-        assert!(extracted.iter().all(|&byte| byte == 0x33));
-
-        let projected = report.into_extraction_report();
-        assert_eq!(projected.files_extracted, 1);
-        assert_eq!(projected.total_truncated_bytes, 0);
-        assert_eq!(projected.final_archive_len, original_len);
-    }
-
-    #[test]
-    fn rejects_forged_oversized_tar_member_without_oom() {
-        let dir = test_temp_dir("tar_forged_size_");
-        let tar_path = dir.path().join("forged.tar");
-        let dest_dir = dir.path().join("dest");
-
-        let mut header = [0u8; 512];
-        header[..8].copy_from_slice(b"evil.bin");
-        header[100..108].copy_from_slice(b"0000644\0");
-        // Declare 7 GiB payload in a 512-byte archive.
-        header[124..136].copy_from_slice(b"77777777777 ");
-        header[156] = b'0';
-        header[257..263].copy_from_slice(b"ustar\0");
-        let sum: u32 = header.iter().map(|&b| u32::from(b)).sum::<u32>() + 8 * u32::from(b' ');
-        let chk = format!("{:06o}\0 ", sum);
-        header[148..156].copy_from_slice(chk.as_bytes());
-        fs::write(&tar_path, header).expect("write forged tar");
-
-        assert!(extract_tar_standard(&tar_path, &dest_dir).is_err());
-
-        // Also verify .tar.gz rejects oversized member before allocating huge Vec.
-        let gz_path = dir.path().join("forged.tar.gz");
-        let gz_file = File::create(&gz_path).expect("create gz");
-        let mut gz_enc = GzEncoder::new(gz_file, Compression::default());
-        gz_enc.write_all(&header).expect("write gz header");
-        gz_enc.finish().expect("finish gz");
-        assert!(extract_tar_standard(&gz_path, &dest_dir).is_err());
-    }
-}
+#[cfg(test)]
+#[path = "tar_extractor_security_tests.rs"]
+mod security_tests;

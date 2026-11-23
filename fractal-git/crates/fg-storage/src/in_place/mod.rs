@@ -17,6 +17,8 @@ pub mod tail_truncator;
 #[cfg(feature = "archive")]
 pub mod tar_extractor;
 #[cfg(feature = "archive")]
+mod tar_header;
+#[cfg(feature = "archive")]
 pub mod zip_extractor;
 
 pub use bundle_consumer::{BundleConsumeOptions, BundleConsumeReport, InPlaceBundleConsumer};
