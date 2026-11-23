@@ -17,30 +17,28 @@ use fg_core::error::{FractalError, FractalResult};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
-/// Sampling interval for the high-bits select1 acceleration inventory.
-/// Every 64-th set bit (one) records its word index in `high_inventory` for O(1) select.
-const INVENTORY_INTERVAL: usize = 64;
+/// Maximum word count per Elias-Fano vector accepted by `EliasFanoBuilder::new` (~128 MiB/vec).
+const MAX_BUILDER_WORDS: usize = 16 * 1024 * 1024;
+/// Initial word preallocation cap in `EliasFanoBuilder::new` (512 KiB); `push` grows on demand.
+const INITIAL_PREALLOC_WORDS: usize = 65_536;
 
 /// Elias-Fano quasi-succinct representation of a monotonic non-decreasing integer sequence.
 ///
 /// Encodes a sequence `0 <= s_0 <= s_1 <= ... <= s_{n-1} <= U` into:
 /// - Low bits: compact array of `n` elements, each occupying `l = floor(log2(U / n))` bits.
 /// - High bits: unary encoded bitvector marking bucket transitions, occupying `<= 2n + 1` bits.
-/// - High inventory: sampling table for `O(1)` `select1` operations.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EliasFano {
     /// Total count of elements in the encoded sequence.
     count: usize,
     /// Upper bound (maximum element in the sequence, or 0 if empty).
     universe: u64,
-    /// Bit width allocated for each element's low-order portion.
+    /// Bit width allocated for each element's low-order portion (`< 64`).
     low_bit_width: u8,
     /// Low bits compact bitvector stored as 64-bit words.
     low_words: Vec<u64>,
     /// High bits unary-encoded bitvector stored as 64-bit words.
     high_words: Vec<u64>,
-    /// Sampled word indices for every `INVENTORY_INTERVAL`-th set bit (one) in `high_words`.
-    high_inventory: Vec<usize>,
     /// Prefix popcount of `high_words`: `rank_before_word[w] == popcount(high_words[..w])`,
     /// with a trailing entry holding the total one count (`len == high_words.len() + 1`).
     ///
@@ -58,12 +56,53 @@ pub struct EliasFano {
 const FINE_INVENTORY_SHIFT: usize = 3;
 const FINE_INVENTORY_STEP: usize = 1 << FINE_INVENTORY_SHIFT;
 
+impl<'de> Deserialize<'de> for EliasFano {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct EliasFanoRaw {
+            count: usize,
+            universe: u64,
+            low_bit_width: u8,
+            low_words: Vec<u64>,
+            high_words: Vec<u64>,
+        }
+
+        let raw = EliasFanoRaw::deserialize(deserializer)?;
+        Self::from_parts(
+            raw.count,
+            raw.universe,
+            raw.low_bit_width,
+            raw.low_words,
+            raw.high_words,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 impl EliasFano {
+    fn empty() -> Self {
+        Self {
+            count: 0,
+            universe: 0,
+            low_bit_width: 0,
+            low_words: Vec::new(),
+            high_words: Vec::new(),
+            rank_before_word: Vec::new(),
+            fine_inventory: Vec::new(),
+        }
+    }
+
     /// Rebuilds derived lookup tables from `high_words` in one linear pass.
     ///
     /// Every constructor funnels through here so the tables can never disagree with the bitvector
-    /// they describe, and `from_bytes` gets them without widening the serialized format.
-    fn derive_rank_index(high_words: &[u64]) -> (Vec<usize>, Vec<u32>) {
+    /// they describe, and `from_bytes` / `Deserialize` get them without widening serialized state.
+    fn derive_rank_index(high_words: &[u64]) -> FractalResult<(Vec<usize>, Vec<u32>)> {
+        if high_words.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let mut rank = Vec::with_capacity(high_words.len() + 1);
         let mut fine = Vec::with_capacity(high_words.len() * 4);
         let mut running = 0usize;
@@ -71,30 +110,70 @@ impl EliasFano {
         for (word_idx, &word) in high_words.iter().enumerate() {
             rank.push(running);
             running += word.count_ones() as usize;
-            while next_sample < running {
-                fine.push(word_idx as u32);
-                next_sample += FINE_INVENTORY_STEP;
+            if next_sample < running {
+                let word_idx_u32 = u32::try_from(word_idx).map_err(|_| {
+                    FractalError::ObjectCodec("EliasFano high_words index overflows u32".into())
+                })?;
+                while next_sample < running {
+                    fine.push(word_idx_u32);
+                    next_sample += FINE_INVENTORY_STEP;
+                }
             }
         }
         rank.push(running);
-        (rank, fine)
+        Ok((rank, fine))
     }
+
+    fn from_parts(
+        count: usize,
+        universe: u64,
+        low_bit_width: u8,
+        low_words: Vec<u64>,
+        high_words: Vec<u64>,
+    ) -> FractalResult<Self> {
+        if low_bit_width >= 64 {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFano invalid low_bit_width {low_bit_width} (must be < 64)"
+            )));
+        }
+
+        let required_low_bits = count
+            .checked_mul(usize::from(low_bit_width))
+            .ok_or_else(|| FractalError::ObjectCodec("EliasFano low-bit span overflow".into()))?;
+        let required_low_words = required_low_bits.div_ceil(64);
+        if low_words.len() < required_low_words {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFano low_words_len {} is smaller than required {required_low_words}",
+                low_words.len()
+            )));
+        }
+
+        let (rank_before_word, fine_inventory) = Self::derive_rank_index(&high_words)?;
+        let total_ones = rank_before_word.last().copied().unwrap_or(0);
+        if total_ones < count {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFano high_words set-bit count {total_ones} is smaller than element count {count}"
+            )));
+        }
+
+        Ok(Self {
+            count,
+            universe,
+            low_bit_width,
+            low_words,
+            high_words,
+            rank_before_word,
+            fine_inventory,
+        })
+    }
+
     /// Compresses a non-decreasing slice of 64-bit integers into an `EliasFano` structure.
     ///
     /// # Errors
     /// Returns `FractalError::ObjectCodec` if the input slice is not monotonically non-decreasing.
     pub fn from_slice(values: &[u64]) -> FractalResult<Self> {
         if values.is_empty() {
-            return Ok(Self {
-                count: 0,
-                universe: 0,
-                low_bit_width: 0,
-                low_words: Vec::new(),
-                high_words: Vec::new(),
-                high_inventory: Vec::new(),
-                rank_before_word: Vec::new(),
-                fine_inventory: Vec::new(),
-            });
+            return Ok(Self::empty());
         }
 
         let mut previous_value = values[0];
@@ -121,7 +200,7 @@ impl EliasFano {
             0
         };
 
-        let mut builder = EliasFanoBuilder::new(count, universe, low_bit_width);
+        let mut builder = EliasFanoBuilder::new(count, universe, low_bit_width)?;
         for &value in values {
             builder.push(value);
         }
@@ -156,7 +235,8 @@ impl EliasFano {
 
         let low = self.read_low_bits(index);
         let high = self.select_high_bucket(index);
-        Some((high << self.low_bit_width) | low)
+        let high_shifted = high.checked_shl(u32::from(self.low_bit_width))?;
+        Some(high_shifted | low)
     }
 
     /// Finds the first index and value whose stored integer is `>= target_value` (successor query).
@@ -218,9 +298,7 @@ impl EliasFano {
 
     /// Returns the exact memory footprint of the compressed vectors in bits.
     pub fn bit_size(&self) -> usize {
-        (self.low_words.len() * 64)
-            + (self.high_words.len() * 64)
-            + (self.high_inventory.len() * std::mem::size_of::<usize>() * 8)
+        (self.low_words.len() * 64) + (self.high_words.len() * 64)
     }
 
     /// Returns average bits per integer stored.
@@ -245,28 +323,31 @@ impl EliasFano {
 
     /// Serializes `EliasFano` into a compact byte vector with SHA-1 integrity check.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(
-            36 + 20
-                + (self.low_words.len() + self.high_words.len() + self.high_inventory.len()) * 8,
-        );
+        let mut buf =
+            Vec::with_capacity(36 + 20 + (self.low_words.len() + self.high_words.len()) * 8);
         buf.extend_from_slice(&Self::MAGIC);
         buf.extend_from_slice(&1u16.to_be_bytes());
         buf.push(self.low_bit_width);
         buf.push(0);
         buf.extend_from_slice(&(self.count as u64).to_be_bytes());
         buf.extend_from_slice(&self.universe.to_be_bytes());
-        buf.extend_from_slice(&(self.low_words.len() as u32).to_be_bytes());
-        buf.extend_from_slice(&(self.high_words.len() as u32).to_be_bytes());
-        buf.extend_from_slice(&(self.high_inventory.len() as u32).to_be_bytes());
+        buf.extend_from_slice(
+            &u32::try_from(self.low_words.len())
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        );
+        buf.extend_from_slice(
+            &u32::try_from(self.high_words.len())
+                .unwrap_or(u32::MAX)
+                .to_be_bytes(),
+        );
+        buf.extend_from_slice(&0u32.to_be_bytes());
 
         for &word in &self.low_words {
             buf.extend_from_slice(&word.to_le_bytes());
         }
         for &word in &self.high_words {
             buf.extend_from_slice(&word.to_le_bytes());
-        }
-        for &inv_offset in &self.high_inventory {
-            buf.extend_from_slice(&(inv_offset as u64).to_le_bytes());
         }
 
         let mut hasher = Sha1::new();
@@ -309,9 +390,9 @@ impl EliasFano {
         }
 
         let low_bit_width = bytes[6];
-        if low_bit_width > 64 {
+        if low_bit_width >= 64 {
             return Err(FractalError::ObjectCodec(format!(
-                "EliasFano invalid low_bit_width {low_bit_width} (must be <= 64)"
+                "EliasFano invalid low_bit_width {low_bit_width} (must be < 64)"
             )));
         }
         let count_u64 = u64::from_be_bytes([
@@ -356,32 +437,15 @@ impl EliasFano {
         let mut cursor = 36;
         let low_words = read_le_u64_vec(bytes, &mut cursor, low_words_len);
         let high_words = read_le_u64_vec(bytes, &mut cursor, high_words_len);
-        let high_inventory = read_le_u64_vec(bytes, &mut cursor, inventory_len)
-            .into_iter()
-            .map(usize::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| {
-                FractalError::ObjectCodec("EliasFano inventory offset overflows usize".into())
-            })?;
 
-        let (rank_before_word, fine_inventory) = Self::derive_rank_index(&high_words);
-        Ok(Self {
-            count,
-            universe,
-            low_bit_width,
-            low_words,
-            high_words,
-            high_inventory,
-            rank_before_word,
-            fine_inventory,
-        })
+        Self::from_parts(count, universe, low_bit_width, low_words, high_words)
     }
 
     /// Reads the `index`-th low-order bits segment.
     #[inline]
     fn read_low_bits(&self, index: usize) -> u64 {
         let width = self.low_bit_width as usize;
-        if width == 0 {
+        if width == 0 || width >= 64 {
             return 0;
         }
 
@@ -395,11 +459,7 @@ impl EliasFano {
             return 0;
         };
 
-        let low_mask = if width >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << width) - 1
-        };
+        let low_mask = (1u64 << width) - 1;
 
         let primary_word = primary_word_raw >> bit_in_word;
         if bit_in_word + width <= 64 {
@@ -512,55 +572,72 @@ pub struct EliasFanoBuilder {
     low_bit_width: u8,
     low_words: Vec<u64>,
     high_words: Vec<u64>,
-    high_inventory: Vec<usize>,
     inserted: usize,
     high_bits_len: usize,
 }
 
 impl EliasFanoBuilder {
-    /// Initializes builder allocating estimated word capacities.
-    pub fn new(count: usize, universe: u64, low_bit_width: u8) -> Self {
-        let clamped_width = low_bit_width.min(64);
-        let total_low_bits = count.saturating_mul(clamped_width as usize);
+    /// Initializes builder with validated word capacities.
+    ///
+    /// # Errors
+    /// Returns `FractalError::ObjectCodec` if `low_bit_width >= 64` or required word capacities
+    /// overflow or exceed [`MAX_BUILDER_WORDS`].
+    pub fn new(count: usize, universe: u64, low_bit_width: u8) -> FractalResult<Self> {
+        if low_bit_width >= 64 {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFanoBuilder invalid low_bit_width {low_bit_width} (must be < 64)"
+            )));
+        }
+
+        let total_low_bits = count
+            .checked_mul(usize::from(low_bit_width))
+            .ok_or_else(|| FractalError::ObjectCodec("EliasFano low-bit span overflow".into()))?;
         let low_words_cap = total_low_bits.div_ceil(64);
 
-        let max_high_bucket = if clamped_width >= 64 {
-            0
-        } else {
-            universe >> clamped_width
-        };
+        let max_high_bucket = usize::try_from(universe >> low_bit_width).map_err(|_| {
+            FractalError::ObjectCodec("EliasFano high bucket bound overflows usize".into())
+        })?;
         let total_high_bits = count
-            .saturating_add(max_high_bucket as usize)
-            .saturating_add(1);
+            .checked_add(max_high_bucket)
+            .and_then(|sum| sum.checked_add(1))
+            .ok_or_else(|| FractalError::ObjectCodec("EliasFano high-bit span overflow".into()))?;
         let high_words_cap = total_high_bits.div_ceil(64);
-        let inv_cap = count.div_ceil(INVENTORY_INTERVAL);
 
-        Self {
+        if low_words_cap > MAX_BUILDER_WORDS || high_words_cap > MAX_BUILDER_WORDS {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFanoBuilder word allocation exceeds cap {MAX_BUILDER_WORDS}: low={low_words_cap}, high={high_words_cap}"
+            )));
+        }
+
+        Ok(Self {
             count,
             universe,
-            low_bit_width: clamped_width,
-            low_words: vec![0u64; low_words_cap.max(1)],
-            high_words: vec![0u64; high_words_cap.max(1)],
-            high_inventory: Vec::with_capacity(inv_cap.max(1)),
+            low_bit_width,
+            low_words: vec![0u64; low_words_cap.clamp(1, INITIAL_PREALLOC_WORDS)],
+            high_words: vec![0u64; high_words_cap.clamp(1, INITIAL_PREALLOC_WORDS)],
             inserted: 0,
             high_bits_len: 0,
-        }
+        })
     }
 
     /// Appends next non-decreasing value to the compressed stream.
     pub fn push(&mut self, value: u64) {
         let width = self.low_bit_width as usize;
+        if width >= 64 {
+            return;
+        }
 
         if width > 0 {
-            let low_mask = if width >= 64 {
-                u64::MAX
-            } else {
-                (1u64 << width) - 1
-            };
+            let low_mask = (1u64 << width) - 1;
             let low_value = value & low_mask;
-            let bit_offset = self.inserted * width;
+            let Some(bit_offset) = self.inserted.checked_mul(width) else {
+                return;
+            };
             let word_idx = bit_offset / 64;
             let bit_in_word = bit_offset % 64;
+            if word_idx >= MAX_BUILDER_WORDS {
+                return;
+            }
 
             while word_idx >= self.low_words.len() {
                 self.low_words.push(0);
@@ -570,6 +647,9 @@ impl EliasFanoBuilder {
             if bit_in_word + width > 64 {
                 let bits_written = 64 - bit_in_word;
                 let next_idx = word_idx + 1;
+                if next_idx >= MAX_BUILDER_WORDS {
+                    return;
+                }
                 while next_idx >= self.low_words.len() {
                     self.low_words.push(0);
                 }
@@ -577,14 +657,18 @@ impl EliasFanoBuilder {
             }
         }
 
-        let high_value = if self.low_bit_width >= 64 {
-            0
-        } else {
-            value >> self.low_bit_width
+        let high_value = value >> self.low_bit_width;
+        let Ok(high_usize) = usize::try_from(high_value) else {
+            return;
         };
-        let one_pos = high_value as usize + self.inserted;
+        let Some(one_pos) = high_usize.checked_add(self.inserted) else {
+            return;
+        };
         let word_idx = one_pos / 64;
         let bit_in_word = one_pos % 64;
+        if word_idx >= MAX_BUILDER_WORDS {
+            return;
+        }
 
         while word_idx >= self.high_words.len() {
             self.high_words.push(0);
@@ -592,17 +676,13 @@ impl EliasFanoBuilder {
 
         self.high_words[word_idx] |= 1u64 << bit_in_word;
 
-        if self.inserted.is_multiple_of(INVENTORY_INTERVAL) {
-            self.high_inventory.push(word_idx);
-        }
-
         self.inserted += 1;
         self.high_bits_len = self.high_bits_len.max(one_pos + 1);
     }
 
     /// Finalizes and returns the immutable `EliasFano` data structure.
     pub fn build(mut self) -> EliasFano {
-        let total_low_bits = self.count * self.low_bit_width as usize;
+        let total_low_bits = self.count.saturating_mul(usize::from(self.low_bit_width));
         let required_low_words = total_low_bits.div_ceil(64);
         self.low_words.truncate(required_low_words);
 
@@ -610,7 +690,10 @@ impl EliasFanoBuilder {
         self.high_words.truncate(required_high_words);
 
         // Derived after truncation so the prefix table describes exactly the words that survive.
-        let (rank_before_word, fine_inventory) = EliasFano::derive_rank_index(&self.high_words);
+        let Ok((rank_before_word, fine_inventory)) = EliasFano::derive_rank_index(&self.high_words)
+        else {
+            return EliasFano::empty();
+        };
 
         EliasFano {
             count: self.count,
@@ -618,7 +701,6 @@ impl EliasFanoBuilder {
             low_bit_width: self.low_bit_width,
             low_words: self.low_words,
             high_words: self.high_words,
-            high_inventory: self.high_inventory,
             rank_before_word,
             fine_inventory,
         }
@@ -783,14 +865,62 @@ mod tests {
     #[test]
     fn test_elias_fano_rejects_invalid_low_bit_width() {
         let original = EliasFano::from_slice(&[1, 2, 3]).expect("from_slice");
-        let mut bytes = original.to_bytes();
-        bytes[6] = 65; // > 64 is invalid
-        let payload_end = bytes.len() - 20;
-        let mut hasher = Sha1::new();
-        hasher.update(&bytes[..payload_end]);
-        let checksum: [u8; 20] = hasher.finalize().into();
-        bytes[payload_end..].copy_from_slice(&checksum);
+        for bad_width in [64u8, 65u8] {
+            let mut bytes = original.to_bytes();
+            bytes[6] = bad_width;
+            let payload_end = bytes.len() - 20;
+            let mut hasher = Sha1::new();
+            hasher.update(&bytes[..payload_end]);
+            let checksum: [u8; 20] = hasher.finalize().into();
+            bytes[payload_end..].copy_from_slice(&checksum);
 
-        assert!(EliasFano::from_bytes(&bytes).is_err());
+            assert!(
+                EliasFano::from_bytes(&bytes).is_err(),
+                "low_bit_width={bad_width} must be rejected"
+            );
+            assert!(
+                EliasFanoBuilder::new(3, 100, bad_width).is_err(),
+                "builder low_bit_width={bad_width} must be rejected"
+            );
+        }
+
+        // Absurd OOM allocations must be rejected upfront
+        assert!(EliasFanoBuilder::new(1, u64::MAX, 0).is_err());
+        assert!(EliasFanoBuilder::new(usize::MAX, 100, 1).is_err());
+
+        // Insufficient high_words set bits (< count) must be rejected
+        let mut tampered_high = original.to_bytes();
+        let high_word_offset = 36 + original.low_words.len() * 8;
+        tampered_high[high_word_offset..high_word_offset + 8].copy_from_slice(&0u64.to_le_bytes());
+        let payload_end = tampered_high.len() - 20;
+        let mut hasher = Sha1::new();
+        hasher.update(&tampered_high[..payload_end]);
+        let checksum: [u8; 20] = hasher.finalize().into();
+        tampered_high[payload_end..].copy_from_slice(&checksum);
+        assert!(EliasFano::from_bytes(&tampered_high).is_err());
     }
+
+    #[test]
+    fn test_elias_fano_serde_json_roundtrip_get_correctness() {
+        let values: Vec<u64> = (0..150).map(|i| i * 17 + (i % 5)).collect();
+        let original = EliasFano::from_slice(&values).expect("from_slice");
+        let json = mini_json::to_string(&original).expect("serialize JSON");
+        let restored = mini_json::from_str::<EliasFano>(&json).expect("deserialize JSON");
+        assert_eq!(restored, original);
+        for (idx, &expected) in values.iter().enumerate() {
+            assert_eq!(restored.get(idx), Some(expected), "mismatch at {idx}");
+        }
+
+        let empty = EliasFano::from_slice(&[]).expect("empty");
+        let empty_json = mini_json::to_string(&empty).expect("serialize empty");
+        let empty_restored = mini_json::from_str::<EliasFano>(&empty_json).expect("empty deser");
+        assert_eq!(empty_restored, empty);
+        assert_eq!(empty_restored.get(0), None);
+
+        let bad_width_json = "{\"count\":1,\"universe\":1,\"low_bit_width\":64,\"low_words\":[0],\"high_words\":[1]}";
+        assert!(mini_json::from_str::<EliasFano>(bad_width_json).is_err());
+    }
+
+    #[path = "succinct_json_test.rs"]
+    mod mini_json;
 }
