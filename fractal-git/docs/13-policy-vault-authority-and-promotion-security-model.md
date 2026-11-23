@@ -1,7 +1,7 @@
 # 13. 策略保险箱、内置钩子管道与晋级鉴权安全模型
 
 > **所属模块**：`fractal-git/docs/`
-> **权威源码**：[`crates/fg-native/src/policy_vault/`](../crates/fg-native/src/policy_vault/mod.rs)、[`crates/fg-gate/src/policy_floor.rs`](../crates/fg-gate/src/policy_floor.rs)、[`crates/fg-gate/src/authority.rs`](../crates/fg-gate/src/authority.rs)、[`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs)、[`crates/fg-topology/src/authorizer.rs`](../crates/fg-topology/src/authorizer.rs)、[`crates/fg-topology/src/audit_tree/mod.rs`](../crates/fg-topology/src/audit_tree/mod.rs)
+> **权威源码**：[`crates/fg-native/src/policy_vault/`](../crates/fg-native/src/policy_vault/mod.rs)、[`crates/fg-core/src/models/quarantine.rs`](../crates/fg-core/src/models/quarantine.rs)、[`crates/fg-gate/src/policy_floor.rs`](../crates/fg-gate/src/policy_floor.rs)、[`crates/fg-gate/src/diff_bounds/mod.rs`](../crates/fg-gate/src/diff_bounds/mod.rs)、[`crates/fg-gate/src/commit_guard/lexicon.rs`](../crates/fg-gate/src/commit_guard/lexicon.rs)、[`crates/fg-gate/src/commit_guard/lexicon_terms.rs`](../crates/fg-gate/src/commit_guard/lexicon_terms.rs)、[`crates/fg-gate/src/authority.rs`](../crates/fg-gate/src/authority.rs)、[`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs)、[`crates/fg-topology/src/authorizer.rs`](../crates/fg-topology/src/authorizer.rs)、[`crates/fg-topology/src/audit_tree/mod.rs`](../crates/fg-topology/src/audit_tree/mod.rs)、[`ts/gate-bridge.ts`](../ts/gate-bridge.ts)
 > **关联契约**：[`quality-evidence.md`](quality-evidence.md)
 
 ---
@@ -25,14 +25,19 @@
 | **`TamperedOrCorrupt`** | 魔数、长度、`HMAC-SM3` 失败或 `repo_id` 失配 | **闭环拒绝**，返回结构化路径与损坏原因 |
 | **`UninitializedExternal`** | 外部裸目录，既无 `repo.txc` 也无 `.taxis-policy.{seal,txp}` | 按未初始化外部目录处理，不隐式伪造 Taxis 保险箱 |
 
+### 1.3 检疫区并发锁与原子隔离（`QuarantineFileLock`）
+[`crates/fg-core/src/models/quarantine.rs`](../crates/fg-core/src/models/quarantine.rs) 中的 `QuarantineFileLock` 通过独占 `.quarantine.lock` 锁文件串行化 `.taxis/quarantine/quarantine_registry.json` 的读写修改周期：针对 Windows NTFS `DELETE_PENDING` / 共享竞争引发的瞬态 `PermissionDenied`（`raw_os_error` `5 | 32 | 33`）与 Unix `EINTR` 提供有界退避重试（`MAX_TRANSIENT_RETRIES = 25`，2–50 ms，5 s 超时），配合 `write_file_atomic` 与 PID + 原子序号 + 熵标签生成防碰撞隔离 ID。
+
 ---
 
-## 2. 纯 Rust 内置钩子管道（`pipeline_hooks.rs`）
+## 2. 纯 Rust 内置钩子管道、`fg-gate` 硬化包络与 TS 门禁对齐
 
 早期桥接 `.git/hooks/*` 外部 shell 子进程的模块（`crates/fg-gate/src/git_hook/*`、`src/bin/taxis_cmd/git_hooks.rs`）已全部删除。当前提交与原位解压链路统一经 [`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs) 在进程内调用 `HookPipeline::with_defaults().assert_tier_approved(tier, context)`：
 - **消除外部依赖**：不再派生 `sh`/`bash`/`pwsh` 子进程，避免跨平台 shell 差异与外部任意脚本执行面；
 - **受保护主干默认沙箱重定向**：在 `Edition::Engineering` 默认策略下，当 `HEAD` 指向受保护主干（如 `refs/heads/main`）且调用方未提供合法人类提权凭证时，`taxis commit` 默认重定向写入沙箱分支 `refs/fractal/cell/cell-default/main` 并发出明确提示，不直接推进 `refs/heads/main`；
-- **提交信息结构与禁词守卫**：校验标题规范、`[Project]`、`[Why]`、`[Added]`/`[Changed]`/`[Fixed]`（`fix` 类型提交必须使用 `[Fixed]`）、`[Verification]`（必须引用本次变更实际引入的符号或测试证据，且禁止出现违禁词）。
+- **提交信息结构与词库拆分**：[`CommitMessageGuard`](../crates/fg-gate/src/commit_guard.rs) 校验标题规范、`[Project]`、`[Why]`、`[Added]`/`[Changed]`/`[Fixed]`（`fix` 类型提交必须使用 `[Fixed]`）与 `[Verification]` 证据；[`lexicon.rs`](../crates/fg-gate/src/commit_guard/lexicon.rs)（`< 700` ELOC）通过 `#[path = "lexicon_terms.rs"] mod lexicon_terms;` 将违禁词汇表拆入 [`lexicon_terms.rs`](../crates/fg-gate/src/commit_guard/lexicon_terms.rs)（`<= 240` ELOC），保持 100% `lexicon::scan` 与多词 DFA 对齐；
+- **两层差分体积包络与经验准入（`fg-gate::diff_bounds`）**：[`micro_envelope.rs`](../crates/fg-gate/src/diff_bounds/micro_envelope.rs) 与 [`batch_envelope.rs`](../crates/fg-gate/src/diff_bounds/batch_envelope.rs) 强制单文件新增上限（新文件 `240` / 既有文件 `180` / 重构见证 `260` 加权 ELOC，测试文件 `360`/`260`/`380`）、单文件删除上限（无见证 `120` / 有 `0.70` 见证覆盖 `360` ELOC）、实质行占比（`0.45` 下限 / `0.60` 目标）与 `TSPR`（`0.30` 下限 / `0.40` 目标 / `0.85` 密度担保），宏批次上限（`540` 加权新增 / `360` 删除 / `720` 跨文件重构新增，`0.5` 测试权重与 `0.8` 删除换手权重）及 Jeffreys `Beta(0.5, 0.5)` 后验准入下界（`[3.0, 25.0]`）；
+- **TS 桥接与内核 Rust 静态一致性**：[`ts/gate-bridge.ts`](../ts/gate-bridge.ts) 与 `fg-gate` 同步行首锚定冲突标记、`.git`/`.taxis`/`.`/`..` 危险路径、生产 Rust `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` 与无 `// SAFETY:` 证明的 `unsafe {`、热循环堆分配及 `160000` gitlink 40 位 hex OID 校验；配套脚本 [`.agents/skills/rust-engineering/scripts/validate-rust-conformance.js`](../../.agents/skills/rust-engineering/scripts/validate-rust-conformance.js) 进一步移除 `.lock().unwrap()`/`.read().unwrap()` 豁免，并对 `unsafe fn` 声明与 `unsafe {` 块统一强制要求前置 `// SAFETY:` 证明（跳过拆分后的 `*_tests.rs` 测试模块）。
 
 ---
 
@@ -77,6 +82,6 @@
 
 ---
 
-## 5. 已知工程待办（透明记录）
+## 5. 自举晋级演练闭环（`PROMOTION-BRIDGE-05`）
 
-- **`audit-taxis.{ps1,sh}` 第 5 级自举演练脚本同步**：自提交 `7744a295` 强制要求 `taxis promotion request` 携带已签名 `--receipt` 或 Sealed Audit Tree 以来，[`scripts/ps1/audit-taxis.ps1`](../scripts/ps1/audit-taxis.ps1) 与 [`scripts/sh/audit-taxis.sh`](../scripts/sh/audit-taxis.sh) 的 `PROMOTION-BRIDGE-05` 步骤仍以无 `--receipt` 参数发起演练调用，导致该步骤被上述安全门控正常阻断。该现象属于门禁生效与演练脚本滞后，后续应更新演练脚本签发测试回执，而不得削弱内核晋级验签。
+- [`scripts/ps1/audit-taxis.ps1`](../scripts/ps1/audit-taxis.ps1) 与 [`scripts/sh/audit-taxis.sh`](../scripts/sh/audit-taxis.sh) 的 `PROMOTION-BRIDGE-05` 步骤已接入 Sealed Fractal Audit Tree 闭环：先执行 `taxis audit run --sync` 并将审计树固化至 `refs/fractal/audit/trunk`，再携 `--require-audit-tree` 发起 `taxis promotion request` 并通过 `taxis promotion list --json` 校验候选入账与 `.taxis/repo.txc` 落盘，在保持内核鉴权零降级的前提下完成端到端自举验证。

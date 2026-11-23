@@ -1,27 +1,33 @@
 # 12. Taxis CLI 命令面、常驻守护进程 IPC 与协议边界规约
 
 > **所属模块**：`fractal-git/docs/`
-> **权威源码**：[`src/bin/taxis_cmd/registry.rs`](../src/bin/taxis_cmd/registry.rs)、[`registry_{early,middle,late}.rs`](../src/bin/taxis_cmd/registry_early.rs)、[`crates/fg-transport/src/ipc.rs`](../crates/fg-transport/src/ipc.rs)、[`src/bin/taxis_cmd/daemon.rs`](../src/bin/taxis_cmd/daemon.rs)、[`crates/fg-topology/src/blackboard.rs`](../crates/fg-topology/src/blackboard.rs)、[`crates/fg-core/src/constants/edition.rs`](../crates/fg-core/src/constants/edition.rs)
-> **领域治理规则**：`FGT-COR-001`、`FGT-TRN-001`、`FGT-OBJ-001`、`FGT-STO-001`
+> **权威源码**：[`src/bin/taxis.rs`](../src/bin/taxis.rs)、[`src/bin/taxis_cmd/registry.rs`](../src/bin/taxis_cmd/registry.rs)、[`registry_{early,middle,late}.rs`](../src/bin/taxis_cmd/registry_early.rs)、[`crates/fg-transport/src/ipc.rs`](../crates/fg-transport/src/ipc.rs)、[`src/bin/taxis_cmd/daemon_runtime.rs`](../src/bin/taxis_cmd/daemon_runtime.rs)、[`src/bin/taxis_cmd/daemon_persistent.rs`](../src/bin/taxis_cmd/daemon_persistent.rs)、[`crates/fg-storage/src/backends/odb_router.rs`](../crates/fg-storage/src/backends/odb_router.rs)、[`ts/native-binding.ts`](../ts/native-binding.ts)、[`ts/client/praxis-client.ts`](../ts/client/praxis-client.ts)
+> **领域治理规则**：`FGT-COR-001`、`FGT-PRF-001`、`FGT-TRN-001`、`FGT-OBJ-001`、`FGT-STO-001`
 
 ---
 
-## 1. 活跃 CLI 子命令表（编译期静态组装，共 96 项）
+## 1. 活跃 CLI 子命令表（编译期静态组装，共 100 项）
 
-`src/bin/taxis_cmd/registry.rs` 在编译期将 `registry_early`（32）、`registry_middle`（33）与 `registry_late`（31）拼接为 `&'static [CommandSpec]` 零堆分配分派表。`--help`、命令分派与未实现拒绝提示共用同一真源。
+`src/bin/taxis_cmd/registry.rs` 在编译期将 `registry_early`（32）、`registry_middle`（33）与 `registry_late`（35）拼接为 `&'static [CommandSpec]` 零堆分配分派表（92 项始终启用 + 8 项受 Cargo feature 门控）。`--help`、命令分派与未实现拒绝提示共用同一真源。
 
 | 功能域 | 活跃子命令与别名（括号内为简写/别名） | 编译特性开关 |
 | :--- | :--- | :--- |
 | **仓库生命周期与布局** | `init`, `doctor`, `relocate`, `install`, `uninstall`, `policy`, `config` (`cfg`), `version` (`-v`/`--version`), `help` (`-h`/`--help`), `diagnostics` (`diag`) | 始终启用 |
 | **工作区与暂存区（`INDX`）** | `status` (`st`), `add`, `rm`, `mv`, `restore`, `diff` (`di`), `ls-files`, `check-ignore`, `clean`, `stash`, `apply` | 始终启用 |
 | **提交、分支与历史重写** | `commit` (`ci`), `branch` (`br`), `checkout` (`co`), `switch` (`sw`), `merge` (`mg`), `reset`, `rebase` (`rb`), `cherry-pick` (`cp`), `revert`, `tag` | 始终启用 |
-| **历史查询与差异分析** | `log` (`lg`), `show` (`sh`), `rev-list`, `rev-parse`, `merge-base`, `reflog`, `grep`, `shortlog`, `describe`, `blame`, `bisect`, `range-diff`, `cherry`, `patch-id`, `name-rev` | 始终启用 |
+| **历史查询与差异分析** | `log` (`lg`), `show` (`sh`), `rev-list`, `rev-parse`, `merge-base`, `reflog`, `grep`, `shortlog`, `describe`, `blame`, `bisect`, `range-diff`, `cherry`, `patch-id`, `name-rev`, `changed` | 始终启用 |
 | **Git 数据协议底层管道** | `hash-object`, `cat-file`, `ls-tree`, `mktree`, `write-tree`, `read-tree`, `commit-tree`, `update-index`, `mktag`, `verify-commit`, `verify-tag`, `merge-tree`, `show-ref`, `for-each-ref`, `update-ref`, `symbolic-ref`, `bundle`, `repack` (`pack-objects`), `unpack-objects`, `index-pack`, `multi-pack-index` (`midx`), `commit-graph`, `count-objects`, `gc`, `prune`, `fsck`, `maintenance` | 始终启用 |
-| **分形工作树、租约与操作日志** | `worktree` (`wt`), `reclaim`, `blackboard` (`bb`), `project` (`pj`), `submodule` (`sub`), `operation` (`op`), `undo` | 始终启用 |
-| **门禁、晋级与审计检疫** | `verify` (`gate`/`check`), `gate-slice` (`slice-gate`), `authority` (`auth`), `promotion` (`pm`/`promo`), `quality` (`trace`), `audit` (`aud`), `quarantine` (`quar`), `daemon` (`serve`) | 始终启用 |
+| **分形工作树、租约与操作日志** | `worktree` (`wt`), `reclaim`, `blackboard` (`bb`), `project` (`pj`), `submodule` (`sub`), `operation` (`op`), `undo`, `topology` (`topo`) | 始终启用 |
+| **门禁、晋级与审计检疫** | `verify` (`gate`/`check`), `gate-slice` (`slice-gate`), `authority` (`auth`), `promotion` (`pm`/`promo`), `quality` (`trace`), `audit` (`aud`), `quarantine` (`quar`), `daemon` (`serve`), `preflight`, `schema` | 始终启用 |
 | **远端同步与克隆** | `clone`, `remote`, `fetch`, `push`, `pull` | `feature = "network"`（默认开启） |
 | **原位归档（TIPSE）** | `archive`, `unarchive` (`extract`) | `feature = "archive"`（默认开启） |
-| **性能微基准** | `bench` (`benchmark`) | `feature = "bench"`（默认开启） |
+| **性能微基准** | `bench` (`benchmark`)（含 `--e2e --native` / `--native-only`） | `feature = "bench"`（默认开启） |
+
+### 1.2 全局日志门控与热路径流水线
+- **显式日志分级门控（`taxis --log-level <trace|debug|info|warn|error|off>`）**：[`src/bin/taxis.rs`](../src/bin/taxis.rs) 解析 `--log-level`（优先于 `TAXIS_LOG_LEVEL` / `TAXIS_LOG`）并配置 [`crates/fg-core/src/diagnostics.rs`](../crates/fg-core/src/diagnostics.rs) 的原子 `LogLevel` 阈值，被过滤记录在格式化之前直接短路，消除默认路径上的诊断堆分配开销。
+- **对象路由与窗口读取**：[`OdbRouter`](../crates/fg-storage/src/backends/odb_router.rs) 按 `MultiPackIndex` (MIDX) $\to$ pack `.idx` $\to$ 256-bit `loose_shard_mask` 过滤的松散对象顺序查询（避免空分片目录大量缺失 `stat`）；[`PackWindowReader`](../crates/fg-storage/src/backends/pack_window.rs) 使用 16 槽 64 KiB LRU 窗口缓存，在磁盘 `seek_read`/`read_at` 前释放 `Mutex<WindowCache>` 并通过 `spare_buffers` 原位复用/收缩腾出槽位缓冲。
+- **零拷贝树遍历与增量物化**：[`GitTreeRef<'a>`](../crates/fg-object/src/borrowed.rs) 提供零拷贝树条目游标支撑规范树差分与三路合并热路径；[`CommitMaterializer`（`IncrementalTreeBuilder`）](../crates/fg-storage/src/commit_materializer.rs) 基于父提交树增量物化脏子树，未修改目录直接沿用既有树 OID。
+- **CLI 状态与定向暂存热路径**：[`RepoView`](../src/bin/taxis_cmd/repo_view.rs) 通过 [`CachedTaxcState`](../src/bin/taxis_cmd/repo_view_cache.rs) 会话内单次读取 `repo.txc`；[`status_collect.rs`](../src/bin/taxis_cmd/status_collect.rs) 采用双指针排序切片归并（`compare_index_slice_to_head`）与纳秒级 `stat_cache_matches_nanos`；[`stage.rs`](../src/bin/taxis_cmd/stage.rs) 对精确路径参数启用按路径定向加载 `IgnoreMatcher::load_for_paths` 与 `AttributeSet::load_for_paths`。
 
 ### 1.1 已永久退役并闭环拒绝的 14 项历史命令
 以下历史兼容通道与旧瓷器/空桩命令已从内核移除，调用一律返回非零退出码（由 `test_native_purification_invariants.rs` 回归守护）：
@@ -74,7 +80,10 @@
   2. 核心仓库操作：`Ping { timestamp_ms }`、`Status { scope_prefix }`、`Stage { entries }`、`Commit { target_ref, parent_oids, entries, message, author_name, author_email, ... }`、`DiffSlice { scope_prefix, base_oid, head_oid }`；
   3. 统一回执：`DaemonReceipt { receipt: IpcDaemonReceipt }`（携带微秒耗时 `latency_us`、内存热快照代次 `cache_generation`、`cache_hit`、`tree_oid`/`commit_oid`）；
   4. 异步审计调度：`ScheduleAudit { target_ref, force }`、`QueryAuditStatus`、`AuditStatus { active, paused, queued_jobs, last_review_id, last_tree_oid, last_audit_commit_oid, last_composite_score, last_decision, writes_audit_logs_dir }`、`QueryAuditReport { target_ref }`、`AuditReportResponse { found, audit_ref, commit_oid, evidence_json, receipt_json, aas_json }`。
-- **热缓存一致性**：`DaemonHotSession` 直接追踪 `.taxis/repo.txc` 快照，已移除早期针对松散 `.taxis/index` 的 mtime 竞争协调逻辑。
+- **热缓存、路由器复用与条件变量关停**：
+  - [`DaemonHotSession`](../src/bin/taxis_cmd/daemon_runtime.rs) 以单一 `RwLock<DaemonHotCore>` 持有 `IndxSection`、`InMemoryIndexTree` 与可复用 `Arc<OdbRouter>`（仅在 `pack` 目录签名变更时重建）；`Ping` / `Status` / `DiffSlice` 走共享读锁，异步审计快照通过 `snapshot_for_audit` 复接同一 `OdbRouter`。
+  - [`daemon_persistent.rs`](../src/bin/taxis_cmd/daemon_persistent.rs) 使用 `Condvar` 驱动的 `ShutdownSignal` 立即唤醒停机流程，消除固定休眠轮询。
+  - **门禁受控 `exec_commit`**：写路径提交在物化对象与单锁 `RepoDocument::mutate_sections_atomic` 事务推进前强制执行 `enforce_commit_guards_for`——覆盖 `validate_repo_relative_path`、`BranchGovernanceFloor` / `PolicyFloor` 保险箱健康校验、`BranchGuard::check_ref_mutation`、`CommitMessageGuard::parse_and_verify`、`DiskBlackboardStore::check_paths_or_full` 黑板租约校验，以及非 `Native` 档位下的 `ConflictGuard` + `evaluate_file_diff_5d_eloc_for_path` + `DiffBoundsGovernor` 行内载荷卫生门控。
 
 ---
 
@@ -93,3 +102,13 @@ Taxis 与外部 Git 生态的交互严格限定在标准二进制数据协议层
 - **对象模型（`fg-object`）**：`blob`、`tree`（目录隐式尾 `/` 排序）、`commit`、`tag` 均经 `validate-git-parity.js --require-git --require-taxis` 57 项向量逐字节验证（Windows Git 2.51.2 / Linux Git 2.47.3）；
 - **打包与索引（`fg-storage`）**：Packfile v2（含 OFS/REF Delta）、IDX v2、MIDX、`CGPH` Commit-Graph 与 Git Bundle v2；
 - **线协议（`fg-transport`）**：Smart Protocol v2 `pkt-line` 4 字节 Hex 帧与 sideband 编解码。
+
+---
+
+## 7. TypeScript 原生桥接与原生 E2E 基准场景
+
+- **TypeScript 原生容器探测与守护进程转发**：
+  - [`ts/native-binding.ts`](../ts/native-binding.ts) 提供 `resolveRepositoryLocation`（识别 `taxis-native` `.taxis/repo.txc` 与 `git-legacy` `.git` / `gitdir:` 指针）、`readTaxcHeadAndRefs` / `resolveTaxcRefOid`（只读解码 TAXC v2 `HEAD` 与 `REFS` 节）、`probeTaxisDaemonBridge`、`forwardPersistentDaemonIpc`（`HelloAuth` + 4B 长度前缀帧 TCP/UDS 转发）及 `invokeTaxisDaemonRequest`（`taxis daemon --once` stdin 帧调用）；对 `taxis-native` 仓库提交若无可用守护进程桥接则闭环拒收。
+  - [`PraxisGitClient`](../ts/client/praxis-client.ts) 暴露 `isNativeTaxisRepo()`、`probeDaemonReadiness()` 与 `forwardDaemonRequest()`，在 `resolveGitRefOid` 中优先经 `resolveTaxcRefOid` 解析原生引用。
+- **原生 E2E 基准场景（`taxis bench --e2e --native`）**：
+  - [`src/bin/taxis_cmd/bench_e2e.rs`](../src/bin/taxis_cmd/bench_e2e.rs) 通过 `--native` / `--native-only` 运行 `run_native_e2e_scenarios`，实测三项原生场景：`taxc_wkfl_roundtrip_zero_write`（`WKFL` 往返与 `MutationOutcome::Unchanged` 零写入验证）、`cli_hotpath_repoview_status_targeted`（`RepoView` + `collect_status_with_untracked` + 定向 `IgnoreMatcher`/`AttributeSet`）与 `daemon_ipc_codec_stage_status_commit`（`IpcCodec` 与 `DaemonHotSession` 阶段/状态/提交往返）。
