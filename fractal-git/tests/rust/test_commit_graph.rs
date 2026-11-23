@@ -218,7 +218,8 @@ fn chained_graph_bytes(base_graph_count: u8, num_commits: usize) -> Vec<u8> {
         buffer.extend_from_slice(&(0x9000_0000u32 + index as u32).to_be_bytes());
         // A second parent is recorded as the format's explicit absent marker.
         buffer.extend_from_slice(&0x7000_0000u32.to_be_bytes());
-        buffer.extend_from_slice(&(7u32 + index as u32).to_be_bytes());
+        // Git CDAT word 0 packs 30-bit generation in bits 31..2 and 2 high timestamp bits in 1..0.
+        buffer.extend_from_slice(&((7u32 + index as u32) << 2).to_be_bytes());
         buffer.extend_from_slice(&(1_700_000_000u32 + index as u32).to_be_bytes());
     }
 

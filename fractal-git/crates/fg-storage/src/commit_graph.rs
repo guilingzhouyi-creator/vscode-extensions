@@ -10,9 +10,11 @@
 
 use crate::backends::fanout::{binary_search_oid_table, fanout_range, OID_LEN};
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::Oid;
+use fg_core::models::{FastOidMap, Oid};
 use fg_core::write_file_atomic;
+pub use fg_object::SmallParentList;
 use sha1::{Digest, Sha1};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -23,7 +25,10 @@ const COMMIT_GRAPH_HASH_SHA1: u8 = 1;
 const CHUNK_ID_OIDF: &[u8; 4] = b"OIDF";
 const CHUNK_ID_OIDL: &[u8; 4] = b"OIDL";
 const CHUNK_ID_CDAT: &[u8; 4] = b"CDAT";
+const CHUNK_ID_EDGE: &[u8; 4] = b"EDGE";
 const NO_PARENT_MARKER: u32 = 0x7000_0000;
+const OCTOPUS_EDGE_BIT: u32 = 0x8000_0000;
+const MAX_COMMIT_GRAPH_GENERATION: u32 = 0x3fff_ffff;
 
 /// Normalized in-memory record for a commit indexed inside the commit-graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,18 +65,32 @@ impl CommitGraphWriter {
         self.entries.sort_by_key(|entry| entry.commit_oid);
 
         let num_commits = self.entries.len();
-        let chunk_count = 3u8;
+        let total_edge_words: usize = self
+            .entries
+            .iter()
+            .filter(|entry| entry.parent_oids.len() > 2)
+            .map(|entry| entry.parent_oids.len() - 1)
+            .sum();
+        if total_edge_words >= OCTOPUS_EDGE_BIT as usize {
+            return Err(FractalError::ObjectCodec(
+                "Commit-graph extra edge list overflows 31-bit index".to_string(),
+            ));
+        }
+        let has_edge_chunk = total_edge_words > 0;
+        let chunk_count = if has_edge_chunk { 4u8 } else { 3u8 };
 
         // Header: 8 bytes
-        // Chunk Table: (3 chunks + 1 terminator) * 12 bytes = 48 bytes
-        let header_and_table_size = 8 + 48;
+        // Chunk Table: (chunk_count + 1 terminator) * 12 bytes
+        let header_and_table_size = 8 + (usize::from(chunk_count) + 1) * 12;
         let oidf_offset = header_and_table_size as u64;
         let oidf_size = 256 * 4;
         let oidl_offset = oidf_offset + oidf_size as u64;
         let oidl_size = (num_commits * 20) as u64;
         let cdat_offset = oidl_offset + oidl_size;
         let cdat_size = (num_commits * 36) as u64;
-        let file_data_end = cdat_offset + cdat_size;
+        let edge_offset = cdat_offset + cdat_size;
+        let edge_size = (total_edge_words * 4) as u64;
+        let file_data_end = edge_offset + edge_size;
 
         let total_file_size = (file_data_end + 20) as usize;
         let mut buffer = Vec::with_capacity(total_file_size);
@@ -83,7 +102,7 @@ impl CommitGraphWriter {
         buffer.push(chunk_count);
         buffer.push(0); // Base graph count = 0
 
-        // 2. Chunk Table (4 entries * 12 bytes = 48 bytes)
+        // 2. Chunk Table ((chunk_count + 1) * 12 bytes)
         buffer.extend_from_slice(CHUNK_ID_OIDF);
         buffer.extend_from_slice(&oidf_offset.to_be_bytes());
 
@@ -92,6 +111,11 @@ impl CommitGraphWriter {
 
         buffer.extend_from_slice(CHUNK_ID_CDAT);
         buffer.extend_from_slice(&cdat_offset.to_be_bytes());
+
+        if has_edge_chunk {
+            buffer.extend_from_slice(CHUNK_ID_EDGE);
+            buffer.extend_from_slice(&edge_offset.to_be_bytes());
+        }
 
         // Terminator entry
         buffer.extend_from_slice(&[0u8; 4]);
@@ -119,10 +143,13 @@ impl CommitGraphWriter {
         }
 
         // Helper map to lookup commit position for parent encoding
-        let mut position_map = std::collections::HashMap::new();
+        let mut position_map: FastOidMap<u32> =
+            HashMap::with_capacity_and_hasher(num_commits, Default::default());
         for (pos_index, entry) in self.entries.iter().enumerate() {
             position_map.insert(entry.commit_oid, pos_index as u32);
         }
+
+        let mut edge_words: Vec<u32> = Vec::with_capacity(total_edge_words);
 
         // 5. CDAT (Commit Data table, num_commits * 36 bytes)
         for entry in &self.entries {
@@ -130,33 +157,59 @@ impl CommitGraphWriter {
             buffer.extend_from_slice(entry.tree_oid.as_bytes());
 
             // 4 bytes: First parent position
-            let first_parent_pos = if let Some(parent_oid) = entry.parent_oids.first() {
-                *position_map.get(parent_oid).unwrap_or(&NO_PARENT_MARKER)
-            } else {
-                NO_PARENT_MARKER
-            };
+            let first_parent_pos = entry
+                .parent_oids
+                .first()
+                .and_then(|parent_oid| position_map.get(parent_oid).copied())
+                .unwrap_or(NO_PARENT_MARKER);
             buffer.extend_from_slice(&first_parent_pos.to_be_bytes());
 
-            // 4 bytes: Second parent position
-            let second_parent_pos = if entry.parent_oids.len() > 1 {
-                *position_map
-                    .get(&entry.parent_oids[1])
-                    .unwrap_or(&NO_PARENT_MARKER)
-            } else {
+            // 4 bytes: Second parent position (or octopus EDGE index with MSB set)
+            let second_parent_pos = if entry.parent_oids.len() <= 1 {
                 NO_PARENT_MARKER
+            } else if entry.parent_oids.len() == 2 {
+                position_map
+                    .get(&entry.parent_oids[1])
+                    .copied()
+                    .unwrap_or(NO_PARENT_MARKER)
+            } else {
+                let edge_start = u32::try_from(edge_words.len()).map_err(|_| {
+                    FractalError::ObjectCodec("Commit-graph EDGE index overflow".to_string())
+                })?;
+                let remaining = &entry.parent_oids[1..];
+                for (idx, parent_oid) in remaining.iter().enumerate() {
+                    let pos = position_map
+                        .get(parent_oid)
+                        .copied()
+                        .unwrap_or(NO_PARENT_MARKER);
+                    let word = if idx + 1 == remaining.len() {
+                        pos | OCTOPUS_EDGE_BIT
+                    } else {
+                        pos
+                    };
+                    edge_words.push(word);
+                }
+                OCTOPUS_EDGE_BIT | edge_start
             };
             buffer.extend_from_slice(&second_parent_pos.to_be_bytes());
 
-            // 4 bytes: Generation number (topological depth, capped by the format's 30 usable bits)
-            let generation_word = entry.generation.min(0x3fff_ffff);
-            buffer.extend_from_slice(&generation_word.to_be_bytes());
+            // 4 bytes: Top 30 bits = topological generation, low 2 bits = timestamp bits 32..33
+            let generation_clamped = entry.generation.min(MAX_COMMIT_GRAPH_GENERATION);
+            let high_timestamp_bits = ((entry.timestamp_sec >> 32) & 0x3) as u32;
+            let generation_and_high_ts = (generation_clamped << 2) | high_timestamp_bits;
+            buffer.extend_from_slice(&generation_and_high_ts.to_be_bytes());
 
-            // 4 bytes: Commit time as a Unix timestamp
-            let timestamp_word = (entry.timestamp_sec & 0xffff_ffff) as u32;
-            buffer.extend_from_slice(&timestamp_word.to_be_bytes());
+            // 4 bytes: Low 32 bits of Unix commit timestamp
+            let timestamp_low32 = (entry.timestamp_sec & 0xffff_ffff) as u32;
+            buffer.extend_from_slice(&timestamp_low32.to_be_bytes());
         }
 
-        // 6. Trailing SHA-1 Checksum (20 bytes)
+        // 6. Optional EDGE (Extra Edge List for 3+ parent octopus merges)
+        for word in edge_words {
+            buffer.extend_from_slice(&word.to_be_bytes());
+        }
+
+        // 7. Trailing SHA-1 Checksum (20 bytes)
         let mut hasher = Sha1::new();
         hasher.update(&buffer);
         let checksum: [u8; 20] = hasher.finalize().into();
@@ -186,6 +239,8 @@ pub struct CommitGraphReader {
     oidf_offset: usize,
     oidl_offset: usize,
     cdat_offset: usize,
+    edge_offset: Option<usize>,
+    edge_count: usize,
     num_commits: usize,
     base_graph_count: u8,
 }
@@ -242,9 +297,11 @@ impl CommitGraphReader {
         let mut oidf_offset = None;
         let mut oidl_offset = None;
         let mut cdat_offset = None;
+        let mut edge_entry: Option<(usize, usize)> = None;
+        let mut chunk_offsets: Vec<usize> = Vec::with_capacity(chunk_count.saturating_add(1));
 
         let mut cursor = 8usize;
-        for _ in 0..chunk_count {
+        for chunk_idx in 0..chunk_count {
             let next_cursor = cursor.checked_add(12).ok_or_else(|| {
                 FractalError::ObjectCodec(
                     "Commit-graph chunk directory offset overflow".to_string(),
@@ -269,14 +326,37 @@ impl CommitGraphReader {
                 ));
             }
 
+            chunk_offsets.push(chunk_offset);
             if chunk_id == CHUNK_ID_OIDF {
                 oidf_offset = Some(chunk_offset);
             } else if chunk_id == CHUNK_ID_OIDL {
                 oidl_offset = Some(chunk_offset);
             } else if chunk_id == CHUNK_ID_CDAT {
                 cdat_offset = Some(chunk_offset);
+            } else if chunk_id == CHUNK_ID_EDGE {
+                edge_entry = Some((chunk_idx, chunk_offset));
             }
             cursor = next_cursor;
+        }
+
+        if let Some(term_end) = cursor.checked_add(12) {
+            if term_end <= payload_len && raw_bytes[cursor..cursor + 4] == [0u8; 4] {
+                let term_bytes: [u8; 8] = raw_bytes[cursor + 4..term_end]
+                    .try_into()
+                    .map_err(|_| FractalError::ObjectCodec("Slice conversion error".to_string()))?;
+                let term_offset =
+                    usize::try_from(u64::from_be_bytes(term_bytes)).map_err(|_| {
+                        FractalError::ObjectCodec(
+                            "Commit-graph terminator offset overflows usize".to_string(),
+                        )
+                    })?;
+                if term_offset > payload_len {
+                    return Err(FractalError::ObjectCodec(
+                        "Commit-graph terminator offset exceeds payload bounds".to_string(),
+                    ));
+                }
+                chunk_offsets.push(term_offset);
+            }
         }
 
         let oidf_off = oidf_offset.ok_or_else(|| {
@@ -330,11 +410,32 @@ impl CommitGraphReader {
             ));
         }
 
+        let (edge_offset, edge_count) = if let Some((edge_idx, edge_off)) = edge_entry {
+            let edge_end = chunk_offsets
+                .iter()
+                .enumerate()
+                .filter(|&(idx, &off)| idx != edge_idx && off >= edge_off)
+                .map(|(_, &off)| off)
+                .min()
+                .unwrap_or(payload_len);
+            let edge_span = edge_end.saturating_sub(edge_off);
+            if edge_span % 4 != 0 {
+                return Err(FractalError::ObjectCodec(
+                    "Commit-graph EDGE chunk length is not 4-byte aligned".to_string(),
+                ));
+            }
+            (Some(edge_off), edge_span / 4)
+        } else {
+            (None, 0)
+        };
+
         Ok(Self {
             binary_buffer: raw_bytes,
             oidf_offset: oidf_off,
             oidl_offset: oidl_off,
             cdat_offset: cdat_off,
+            edge_offset,
+            edge_count,
             num_commits,
             base_graph_count: base_graph_count_byte,
         })
@@ -402,6 +503,66 @@ impl CommitGraphReader {
         self.binary_buffer.get(cdat_off..cdat_end)
     }
 
+    /// Reads a 4-byte entry from the `EDGE` chunk at `edge_index`.
+    fn read_edge_word(&self, edge_offset: usize, edge_index: usize) -> Option<u32> {
+        if edge_index >= self.edge_count {
+            return None;
+        }
+        let word_offset = edge_offset.checked_add(edge_index.checked_mul(4)?)?;
+        let word_end = word_offset.checked_add(4)?;
+        let bytes: [u8; 4] = self
+            .binary_buffer
+            .get(word_offset..word_end)?
+            .try_into()
+            .ok()?;
+        Some(u32::from_be_bytes(bytes))
+    }
+
+    /// Extracts parent OIDs from a `CDAT` record (and `EDGE` for 3+ parents) without heap allocation
+    /// for standard 0..=2 parent commits.
+    fn extract_parents(&self, cdat_record: &[u8]) -> Option<SmallParentList> {
+        let parent_1_bytes: [u8; 4] = cdat_record.get(20..24)?.try_into().ok()?;
+        let parent_1_pos = u32::from_be_bytes(parent_1_bytes);
+
+        let parent_2_bytes: [u8; 4] = cdat_record.get(24..28)?.try_into().ok()?;
+        let parent_2_pos = u32::from_be_bytes(parent_2_bytes);
+
+        let mut parents = SmallParentList::new();
+        if let Some(parent_oid) = self.local_parent_oid(parent_1_pos) {
+            parents.push(parent_oid);
+        }
+
+        if (parent_2_pos & OCTOPUS_EDGE_BIT) != 0 {
+            let edge_offset = self.edge_offset?;
+            let mut edge_index = (parent_2_pos & !OCTOPUS_EDGE_BIT) as usize;
+            if edge_index >= self.edge_count {
+                return None;
+            }
+            while edge_index < self.edge_count {
+                let raw = self.read_edge_word(edge_offset, edge_index)?;
+                if let Some(parent_oid) = self.local_parent_oid(raw & !OCTOPUS_EDGE_BIT) {
+                    parents.push(parent_oid);
+                }
+                if (raw & OCTOPUS_EDGE_BIT) != 0 {
+                    return Some(parents);
+                }
+                edge_index += 1;
+            }
+            return None;
+        }
+
+        if let Some(parent_oid) = self.local_parent_oid(parent_2_pos) {
+            parents.push(parent_oid);
+        }
+        Some(parents)
+    }
+
+    /// Returns the parents of the commit at `position` without allocating on the heap for <= 2 parents.
+    pub fn get_parents(&self, position: usize) -> Option<SmallParentList> {
+        let cdat_record = self.cdat_record(position)?;
+        self.extract_parents(cdat_record)
+    }
+
     /// Extracts complete commit entry at zero-based commit index position.
     pub fn get_entry(&self, position: usize) -> Option<CommitGraphEntry> {
         if position >= self.num_commits {
@@ -423,32 +584,13 @@ impl CommitGraphReader {
         let tree_bytes: [u8; 20] = cdat_record[0..20].try_into().ok()?;
         let tree_oid = Oid::from_bytes(tree_bytes);
 
-        let parent_1_bytes: [u8; 4] = cdat_record[20..24].try_into().ok()?;
-        let parent_1_pos = u32::from_be_bytes(parent_1_bytes);
-
-        let parent_2_bytes: [u8; 4] = cdat_record[24..28].try_into().ok()?;
-        let parent_2_pos = u32::from_be_bytes(parent_2_bytes);
-
-        // Git records generation and commit time as two separate 32-bit words, not one packed
-        // 64-bit value: generation occupies bytes 28..32 and commit time occupies bytes 32..36.
-        let generation_bytes: [u8; 4] = cdat_record[28..32].try_into().ok()?;
-        let generation = u32::from_be_bytes(generation_bytes) & 0x3fff_ffff;
-
-        let time_bytes: [u8; 4] = cdat_record[32..36].try_into().ok()?;
-        let timestamp_sec = u32::from_be_bytes(time_bytes) as u64;
-
-        let mut parent_oids = Vec::new();
-        if let Some(parent_oid) = self.local_parent_oid(parent_1_pos) {
-            parent_oids.push(parent_oid);
-        }
-        if let Some(parent_oid) = self.local_parent_oid(parent_2_pos) {
-            parent_oids.push(parent_oid);
-        }
+        let (generation, timestamp_sec) = decode_cdat_gen_and_timestamp(cdat_record)?;
+        let parents = self.extract_parents(cdat_record)?;
 
         Some(CommitGraphEntry {
             commit_oid,
             tree_oid,
-            parent_oids,
+            parent_oids: parents.as_slice().to_vec(),
             generation,
             timestamp_sec,
         })
@@ -465,13 +607,10 @@ impl CommitGraphReader {
         }
         let mut timestamps = Vec::with_capacity(count);
         for position in 0..count {
-            if let Some(cdat_record) = self.cdat_record(position) {
-                let ts = u32::from_be_bytes([
-                    cdat_record[32],
-                    cdat_record[33],
-                    cdat_record[34],
-                    cdat_record[35],
-                ]) as u64;
+            if let Some((_, ts)) = self
+                .cdat_record(position)
+                .and_then(decode_cdat_gen_and_timestamp)
+            {
                 timestamps.push(ts);
             }
         }
@@ -487,13 +626,10 @@ impl CommitGraphReader {
         }
         let mut generations = Vec::with_capacity(count);
         for position in 0..count {
-            if let Some(cdat_record) = self.cdat_record(position) {
-                let gen_val = u32::from_be_bytes([
-                    cdat_record[28],
-                    cdat_record[29],
-                    cdat_record[30],
-                    cdat_record[31],
-                ]) & 0x3fff_ffff;
+            if let Some((gen_val, _)) = self
+                .cdat_record(position)
+                .and_then(decode_cdat_gen_and_timestamp)
+            {
                 generations.push(u64::from(gen_val));
             }
         }
@@ -502,31 +638,15 @@ impl CommitGraphReader {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_out_of_bounds_chunk_and_commit_count() {
-        let mut writer = CommitGraphWriter::new();
-        writer.add_commit(CommitGraphEntry {
-            commit_oid: Oid::from_bytes([0x11; 20]),
-            tree_oid: Oid::from_bytes([0x22; 20]),
-            parent_oids: Vec::new(),
-            generation: 1,
-            timestamp_sec: 1_700_000_000,
-        });
-        let mut bytes = writer.build_bytes().expect("build valid commit-graph");
-        // Forge CDAT chunk offset beyond payload_len and recompute trailer SHA-1.
-        let cdat_entry_offset = 8 + 2 * 12 + 4;
-        let forged_offset = (bytes.len() as u64).to_be_bytes();
-        bytes[cdat_entry_offset..cdat_entry_offset + 8].copy_from_slice(&forged_offset);
-        let payload_len = bytes.len() - 20;
-        let mut hasher = Sha1::new();
-        hasher.update(&bytes[..payload_len]);
-        let checksum: [u8; 20] = hasher.finalize().into();
-        bytes[payload_len..].copy_from_slice(&checksum);
-
-        assert!(CommitGraphReader::from_bytes(bytes).is_err());
-    }
+/// Decodes Git's packed 30-bit generation + 34-bit timestamp from `CDAT` bytes `28..36`.
+fn decode_cdat_gen_and_timestamp(cdat_record: &[u8]) -> Option<(u32, u64)> {
+    let word = u32::from_be_bytes(cdat_record.get(28..32)?.try_into().ok()?);
+    let low32 = u32::from_be_bytes(cdat_record.get(32..36)?.try_into().ok()?);
+    let generation = word >> 2;
+    let timestamp = (((word & 0x3) as i64) << 32) | (low32 as i64);
+    Some((generation, timestamp as u64))
 }
+
+#[cfg(test)]
+#[path = "commit_graph_tests.rs"]
+mod tests;
