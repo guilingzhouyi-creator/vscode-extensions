@@ -179,6 +179,18 @@ fn poisoned_err() -> FractalError {
     FractalError::PolicyViolation(String::from("daemon session poisoned"))
 }
 
+/// Extracts a concise operation-log description matching the commit type prefix.
+fn commit_op_description(message: &str) -> String {
+    let header = message.lines().next().unwrap_or_default().trim();
+    let commit_type = header
+        .split(['(', ':'])
+        .next()
+        .map(str::trim)
+        .filter(|prefix| !prefix.is_empty() && prefix.len() <= 24)
+        .unwrap_or("native");
+    format!("commit: {commit_type}")
+}
+
 impl DaemonHotCore {
     fn exec_status(&self, scope_prefix: Option<&str>) -> IpcDaemonReceipt {
         let scoped = scoped_tree(&self.index_tree, scope_prefix);
@@ -221,6 +233,8 @@ impl DaemonHotCore {
         if txc_path.is_file() {
             let next_indx = self.cached_indx.clone();
             let has_new_entries = !entries.is_empty();
+            let op_description = commit_op_description(message);
+            let actor_name = author_meta.0;
             RepoDocument::mutate_sections_atomic(&txc_path, |txn| {
                 let resolved_ref = if target_ref == "HEAD" {
                     match txn.head()? {
@@ -243,6 +257,14 @@ impl DaemonHotCore {
                 if has_new_entries {
                     *txn.indx_mut()? = next_indx;
                 }
+                crate::taxis_cmd::container_transaction::record_op_in_txn(
+                    txn,
+                    commit_oid,
+                    actor_name,
+                    "commit",
+                    op_description.clone(),
+                )
+                .map_err(|msg| fg_native::NativeError::Io(std::io::Error::other(msg)))?;
                 Ok(MutationOutcome::Commit(()))
             })
             .map_err(|err| FractalError::CorruptStore(err.to_string()))?;

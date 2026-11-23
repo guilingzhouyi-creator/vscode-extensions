@@ -10,7 +10,15 @@ use std::time::Duration;
 fn spawn_daemon_until_ready(repo: &std::path::Path) -> Child {
     let mut child = Command::new(env!("CARGO_BIN_EXE_taxis"))
         .current_dir(repo)
-        .args(["daemon", "start", "--json", "--max-lifetime-ms", "30000"])
+        .args([
+            "daemon",
+            "start",
+            "--json",
+            "--max-lifetime-ms",
+            "30000",
+            "--quiet-ms",
+            "60000",
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -44,6 +52,8 @@ fn cli_forwards_to_live_daemon_and_falls_back_on_stale_meta() {
     let dir = scratch_scoped_dir("cli-daemon-fwd", "hot-and-stale");
     provision_dev_repo(dir.path());
     fs::create_dir_all(dir.path().join("fractal-git")).expect("mkdir fractal-git");
+    // Isolate hot session forwarding telemetry from background async audit commits into repo.txc.
+    fs::write(dir.path().join(".taxis/audit.paused"), b"paused\n").expect("pause async audit");
 
     let mut daemon = spawn_daemon_until_ready(dir.path());
     std::thread::sleep(Duration::from_millis(80));
@@ -85,13 +95,19 @@ fn cli_forwards_to_live_daemon_and_falls_back_on_stale_meta() {
     let commit_json: serde_json::Value =
         serde_json::from_slice(&commit_out.stdout).expect("commit json");
     assert_eq!(commit_json["daemon_forwarded"], true);
+    assert_eq!(commit_json["cache_hit"], true);
+    let committed_hex = commit_json["commit_oid"]
+        .as_str()
+        .expect("commit_oid hex")
+        .to_owned();
+    let committed_oid = fractal_git::Oid::from_hex(&committed_hex).expect("valid commit oid");
     assert!(
         commit_json["cache_generation"].as_u64().unwrap_or(0) >= 2,
         "expected warm daemon generation >= 2, got {}",
         commit_json
     );
 
-    // 3. Cached ls-files reads directly from warm DaemonHotSession
+    // 3. Cached ls-files reads directly from warm DaemonHotSession without cache invalidation
     let ls_out = Command::new(env!("CARGO_BIN_EXE_taxis"))
         .current_dir(dir.path())
         .args(["--json", "ls-files"])
@@ -100,9 +116,33 @@ fn cli_forwards_to_live_daemon_and_falls_back_on_stale_meta() {
     assert!(ls_out.status.success());
     let ls_json: serde_json::Value = serde_json::from_slice(&ls_out.stdout).expect("ls-files json");
     assert_eq!(ls_json["daemon_forwarded"], true);
-    assert!(ls_json["cache_hit"].is_boolean());
+    assert_eq!(ls_json["cache_hit"], true);
     assert!(ls_json["cache_generation"].as_u64().unwrap_or(0) >= 2);
     assert_eq!(ls_json["files"], serde_json::json!(["fractal-git/app.rs"]));
+
+    // Verify commit was atomically recorded into OPLG and CONF ophead inside repo.txc
+    let doc = fractal_git::native::RepoDocument::load(&dir.path().join(".taxis/repo.txc"))
+        .expect("load repo.txc after daemon commit");
+    assert!(
+        doc.oplog
+            .entries()
+            .iter()
+            .any(|rec| rec.head_oid == Some(committed_oid)),
+        "OPLG must record daemon commit_oid {committed_oid}"
+    );
+    let op_out = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .current_dir(dir.path())
+        .args(["--json", "op"])
+        .output()
+        .expect("run taxis op");
+    assert!(op_out.status.success(), "taxis op failed: {:?}", op_out);
+    let op_json: serde_json::Value = serde_json::from_slice(&op_out.stdout).expect("taxis op json");
+    assert!(
+        op_json
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|entry| entry["command"] == "commit")),
+        "taxis --json op must expose commit entry: {op_json}"
+    );
 
     // 4. Hard-kill daemon leaving stale daemon.json, verify transparent fallback
     let _ = daemon.kill();

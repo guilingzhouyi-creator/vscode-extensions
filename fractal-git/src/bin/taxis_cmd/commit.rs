@@ -199,9 +199,10 @@ pub fn handle_commit(ctx: &CliContext) {
             Some(&message)
         },
     };
-    super::pipeline_hooks::assert_pipeline_context_approved_with_bounds(
+    super::pipeline_hooks::assert_pipeline_context_approved_with_options(
         &pipeline_ctx,
         diff_bounds_input,
+        flags.no_verify,
     );
 
     let final_message = message;

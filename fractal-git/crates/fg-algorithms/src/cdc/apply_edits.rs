@@ -195,29 +195,55 @@ fn coalesce_edit_windows(chunks: &[ChunkDescriptor], edits: &[EditOp<'_>]) -> Ve
     windows
 }
 
+/// Constructs an offset-overflow codec error outside the edit validation loop.
+#[cold]
+fn err_edit_offset_overflow(edit_index: usize, offset: usize) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "Edit {edit_index} offset overflow: offset={offset}"
+    ))
+}
+
+/// Constructs an out-of-range edit codec error outside the edit validation loop.
+#[cold]
+fn err_edit_range_exceeds_len(
+    edit_index: usize,
+    offset: usize,
+    edit_end: usize,
+    total_len: usize,
+) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "Edit {edit_index} range [{offset}, {edit_end}) exceeds total length {total_len}"
+    ))
+}
+
+/// Constructs an overlapping-edit codec error outside the edit validation loop.
+#[cold]
+fn err_overlapping_edit(edit_index: usize, offset: usize, last_end: usize) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "Overlapping edit detected at index {edit_index}: start {offset} < previous end {last_end}"
+    ))
+}
+
 /// Validates that edits are within bounds and strictly non-overlapping.
 fn validate_edits(total_len: usize, edits: &[EditOp<'_>]) -> FractalResult<()> {
     let mut last_end = 0;
     for (edit_index, edit) in edits.iter().enumerate() {
-        let edit_end = edit.offset.checked_add(edit.length).ok_or_else(|| {
-            FractalError::ObjectCodec(format!(
-                "Edit {edit_index} offset overflow: offset={}",
-                edit.offset
-            ))
-        })?;
+        let edit_end = edit
+            .offset
+            .checked_add(edit.length)
+            .ok_or_else(|| err_edit_offset_overflow(edit_index, edit.offset))?;
 
         if edit_end > total_len {
-            return Err(FractalError::ObjectCodec(format!(
-                "Edit {edit_index} range [{}, {edit_end}) exceeds total length {total_len}",
-                edit.offset
-            )));
+            return Err(err_edit_range_exceeds_len(
+                edit_index,
+                edit.offset,
+                edit_end,
+                total_len,
+            ));
         }
 
         if edit.offset < last_end {
-            return Err(FractalError::ObjectCodec(format!(
-                "Overlapping edit detected at index {edit_index}: start {} < previous end {last_end}",
-                edit.offset
-            )));
+            return Err(err_overlapping_edit(edit_index, edit.offset, last_end));
         }
 
         last_end = edit_end;

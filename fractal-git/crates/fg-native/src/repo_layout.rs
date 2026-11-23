@@ -1,8 +1,8 @@
 //! Module: fg-native — Repository Directory Layout
 //! File Path: crates/fg-native/src/repo_layout.rs
 //! Architecture Role: Owns the physical shape of a repository directory: which directories exist,
-//!   which guard file keeps Git out of them, and whether the directory is the store itself or a link
-//!   to it.
+//!   how `.taxis/` stays isolated from Git sentinels, and whether the directory is the store itself
+//!   or a link to it.
 //! Dependencies & Triggers: Driven by `taxis init` (creates) and `taxis doctor` (inspects); read by
 //!   every command that has to locate the container.
 //! Responsibilities: Create the development layout, classify an existing layout from the
@@ -12,16 +12,14 @@
 //!     junction reports `exists() == true` while every child path reports `false`, so an existence
 //!     check cannot distinguish "store deleted" from "repository deleted" — and those need different
 //!     repairs.
-//!   - The guard file is written before the container. If the process dies between the two steps,
-//!     the directory is already protected from `git add -A`; the reverse order leaves a window in
-//!     which a host repository can absorb the native store into its own index.
+//!   - Native TAXC v2 repositories exclude `.git` sentinels inside `.taxis/`; all metadata resides in
+//!     `repo.txc` and native object directories without writing Git compatibility markers.
 //!   - A declared mode that disagrees with the physical layout is reported, never silently accepted.
 //!     Rewriting a release repository in place because it happened to look like a directory is how a
 //!     shared store gets clobbered.
-//!   - Hiding the directory is best effort on Windows and a no-op elsewhere. A failure to hide is
-//!     reported to the caller but does not fail initialization: the guard file is what protects the
-//!     contents, and refusing to create a repository because an attribute could not be set would
-//!     block the very case the guard file exists for.
+//!   - Hiding `.taxis/` is best effort on Windows and a no-op elsewhere. A failure to hide is
+//!     reported to the caller but does not fail initialization: directory protection is enforced
+//!     through strict isolation and atomic container writes rather than cosmetic file attributes.
 
 use std::path::{Path, PathBuf};
 
@@ -218,9 +216,8 @@ impl RepoLayout {
 /// Attempts to hide the repository directory, reporting the outcome where the platform has the
 /// attribute.
 ///
-/// The result is advisory. A host that refuses the attribute still gets a working repository; the
-/// guard file is what keeps Git out, and failing initialization over a cosmetic attribute would
-/// block the very case the guard file protects.
+/// The result is advisory. A host that refuses the attribute still gets a working repository;
+/// failing initialization over a cosmetic filesystem attribute would block legitimate setups.
 #[cfg(windows)]
 pub fn attempt_hide(repo_dir: &Path) -> Option<bool> {
     Some(hide_directory(repo_dir).is_ok())
@@ -338,8 +335,7 @@ pub fn hide_path(target: &Path) -> NativeResult<()> {
 ///
 /// # Errors
 ///
-/// Returns [`NativeError::Io`] when the attribute cannot be set. Callers treat this as advisory:
-/// the guard file is the protection that matters.
+/// Returns [`NativeError::Io`] when the attribute cannot be set. Callers treat this as advisory.
 #[cfg(windows)]
 pub fn hide_directory(directory: &Path) -> NativeResult<()> {
     hide_path(directory)

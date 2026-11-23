@@ -1,5 +1,11 @@
+.taxis/
 target/
 dist/
+node_modules/
+.auto-refactor-cache/
+.bench-corpus/
+reports/
 *.node
 *.d.ts.map
 *.js.map
+*.log

@@ -52,10 +52,7 @@ pub use blackboard::{DiskBlackboardStore, BLACKBOARD_DIR};
 pub use conflict_tree::{AgentConflictSliceReport, ConflictSlice, ConflictTreeManager};
 pub use fanout::{assert_fanout_available, assert_fanout_available_in};
 pub use fg_native::policy_vault::{LoadedPolicyVault, PolicyVaultState, PolicyVaultStore};
-pub use history_rollup::{
-    CardMilestoneRecord, HierarchicalHistoryRollup, HierarchicalRollupFolder, MilestoneRollupEntry,
-    PyramidFolder,
-};
+pub use history_rollup::{HierarchicalHistoryRollup, MilestoneRollupEntry};
 pub use lineage::{FractalLineageReceipt, LineageEventKind, LineageLedger, LineageRecordParams};
 pub use manifold::{Riemann5DPhaseVector, TrinityManifoldEvaluator, TrinityManifoldSnapshot};
 pub use operation::{Operation, OperationGraph, OperationMetadata, RepoViewSnapshot};

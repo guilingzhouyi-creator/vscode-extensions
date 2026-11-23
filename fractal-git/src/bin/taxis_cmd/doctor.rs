@@ -4,7 +4,8 @@
 //!   and reports every mismatch instead of stopping at the first one.
 //! Dependencies & Triggers: Dispatched by `taxis doctor`; reads the container and the workspace entry.
 //! Responsibilities: Classify the workspace entry, compare it with `META.layout_mode`, verify the
-//!   container decodes and every section re-encodes, and confirm the guard file and hidden attribute.
+//!   container decodes and every section re-encodes, and confirm native isolation (zero `.git`
+//!   sentinel) and hidden attribute.
 //! Exit Semantics & Design Rationale:
 //!   - Classification goes through `symlink_metadata`, not `Path::exists`. On Windows an orphaned
 //!     junction reports as an existing path while every child path reports as absent, so an existence
@@ -12,7 +13,8 @@
 //!     repairs.
 //!   - Every finding is collected before reporting. Stopping at the first mismatch would make the
 //!     operator re-run the command once per defect.
-//!   - The guard file and the hidden attribute are repaired, because both are derivable from the
+//!   - The hidden attribute is repaired because it is derivable from the repository directory alone;
+//!     any `.git` sentinel inside `.taxis/` is flagged as a native isolation violation.
 //!     format and neither carries user data. Anything that would rewrite a section is reported only:
 //!     silently repairing a section could discard the very records the operator is trying to recover.
 //!   - The command is idempotent. A second run over a healthy repository reports no repairs.

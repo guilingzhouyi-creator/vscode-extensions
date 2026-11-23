@@ -48,17 +48,9 @@ impl MilestoneRollupEntry {
     }
 }
 
-/// Backward-compatible type alias during incremental migration.
-pub type CardMilestoneRecord = MilestoneRollupEntry;
-
 /// Hierarchical rollup engine compressing multi-agent micro-records into milestones.
 #[derive(Debug, Default)]
 pub struct HierarchicalHistoryRollup;
-
-/// Backward-compatible type alias during incremental migration.
-pub type HierarchicalRollupFolder = HierarchicalHistoryRollup;
-/// Backward-compatible type alias during incremental migration.
-pub type PyramidFolder = HierarchicalHistoryRollup;
 
 impl HierarchicalHistoryRollup {
     /// Creates a new `HierarchicalHistoryRollup` instance.

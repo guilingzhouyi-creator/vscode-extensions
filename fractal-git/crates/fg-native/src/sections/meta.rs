@@ -172,17 +172,13 @@ impl MetaSection {
         let native_version = reader.read_u16("native_version")?;
         let layout_mode = LayoutMode::from_u8(reader.read_u8("layout_mode")?)?;
 
-        let conflict_mode = if !reader.is_exhausted() {
-            let disc = reader.read_u8("conflict_mode")?;
-            ConflictPresentationMode::from_u8(disc).map_err(|other| {
-                NativeError::UnknownDiscriminant {
-                    field: "conflict_mode",
-                    value: other,
-                }
-            })?
-        } else {
-            ConflictPresentationMode::AgentAlgebraic
-        };
+        let disc = reader.read_u8("conflict_mode")?;
+        let conflict_mode = ConflictPresentationMode::from_u8(disc).map_err(|other| {
+            NativeError::UnknownDiscriminant {
+                field: "conflict_mode",
+                value: other,
+            }
+        })?;
 
         reader.expect_exhausted(SECTION_TAG)?;
 
@@ -283,19 +279,18 @@ mod tests {
     }
 
     #[test]
-    fn backward_compatible_decoding_without_conflict_mode() {
-        use fg_core::models::ConflictPresentationMode;
+    fn rejects_short_meta_missing_conflict_mode() {
         let original = sample();
         let mut encoded = original.encode().expect("encode");
-        // Pop the conflict_mode byte off the end to simulate predecessor version container
-        let popped = encoded.pop().expect("pop conflict mode byte");
-        assert_eq!(popped, ConflictPresentationMode::AgentAlgebraic.as_u8());
-        let decoded = MetaSection::decode(&encoded).expect("backward-compat decode");
-        assert_eq!(
-            decoded.conflict_mode,
-            ConflictPresentationMode::AgentAlgebraic
-        );
-        assert_eq!(decoded.repo_id, original.repo_id);
+        let _ = encoded.pop().expect("pop conflict mode byte");
+        let error = MetaSection::decode(&encoded).expect_err("truncated META must fail");
+        assert!(matches!(
+            error,
+            NativeError::FieldOverrun {
+                field: "conflict_mode",
+                ..
+            }
+        ));
     }
 
     #[test]

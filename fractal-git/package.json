@@ -7,6 +7,7 @@
   "scripts": {
     "build": "node ../auto-refactor/node_modules/typescript/bin/tsc -p tsconfig.json",
     "build:native": "cargo build --release",
+    "build:dist": "pwsh -File scripts/ps1/build-dist.ps1",
     "gate:topology": "node scripts/common/validate-crate-topology.js",
     "gate:parity": "node scripts/common/validate-git-parity.js --require-git",
     "gate:bridge": "node scripts/common/validate-gate-bridge.js",

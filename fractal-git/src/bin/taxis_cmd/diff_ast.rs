@@ -155,7 +155,34 @@ fn extract_metrics(outcome: Option<&FileAuditOutcome>) -> (usize, usize, usize, 
 fn analyze_side(rel_path: &str, bytes_opt: Option<&[u8]>) -> Option<FileAuditOutcome> {
     let content = bytes_opt?;
     let slices = [SnapshotFileSlice { rel_path, content }];
-    audit_snapshot_slices(&slices)
-        .ok()
-        .and_then(|mut bundle| bundle.file_outcomes.pop())
+    if let Ok(mut bundle) = audit_snapshot_slices(&slices) {
+        return bundle.file_outcomes.pop();
+    }
+    #[cfg(not(feature = "ast-gate"))]
+    {
+        let language = fg_gate::audit_engine::SourceLanguage::detect(rel_path);
+        let mut findings = Vec::with_capacity(4);
+        if let Ok(hygiene) = fg_gate::audit_engine::hygiene_expert::inspect_file_hygiene(
+            &slices[0],
+            language,
+            &mut findings,
+        ) {
+            return Some(FileAuditOutcome {
+                file: rel_path.to_owned(),
+                language,
+                lines: hygiene.lines,
+                non_blank_lines: hygiene.non_blank_lines,
+                eloc: hygiene.eloc,
+                max_nesting_depth: 0,
+                exported_symbols: 0,
+                function_complexities: Vec::new(),
+                internal_imports: Vec::new(),
+                external_packages: Vec::new(),
+                shannon_entropy: hygiene.shannon_entropy,
+                trivial_forwarders: 0,
+                findings,
+            });
+        }
+    }
+    None
 }

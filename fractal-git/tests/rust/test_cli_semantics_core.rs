@@ -237,3 +237,67 @@ fn cherry_pick_conflict_and_abort_restores_worktree_index_and_orig_head() {
         run_taxis_ok(repo, &["status", "--porcelain"])
     );
 }
+
+#[test]
+fn commit_no_verify_skips_auto_audit_while_default_blocks_loop_alloc() {
+    let tmp = test_temp_dir("sem_nv_");
+    let repo = tmp.path();
+    run_taxis_ok(repo, &["init", "--dev"]);
+
+    let loop_code = [
+        "pub fn hot_loop_alloc(vals: &[u8]) {",
+        "    for v in vals {",
+        "        let scratch = Vec::new();",
+        "        let _ = (v, scratch);",
+        "    }",
+        "}",
+    ]
+    .join("\n");
+    write_file(repo, "fractal-git/hot_loop.rs", &loop_code);
+    run_taxis_ok(repo, &["add", "fractal-git/hot_loop.rs"]);
+
+    let msg = [
+        "feat(fractal-git): verify hot loop guard bypass",
+        "",
+        "[Project]",
+        "fractal-git",
+        "",
+        "[Why]",
+        "Test --no-verify bypasses AutoAuditHook while default workspace-strict enforces FGT-PRF-001.",
+        "",
+        "[Added]",
+        "- fractal-git/hot_loop.rs (hot_loop_alloc)",
+        "",
+        "[Changed]",
+        "- fractal-git/hot_loop.rs",
+        "",
+        "[Verification]",
+        "Verified hot_loop_alloc in fractal-git/hot_loop.rs via cargo test.",
+    ]
+    .join("\n");
+    let rejected = run_taxis(
+        repo,
+        &["commit", "--policy", "workspace-strict", "-m", &msg],
+    );
+    assert!(
+        !rejected.status.success(),
+        "strict policy without --no-verify must block loop Vec::new"
+    );
+    let rejected_stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        rejected_stderr.contains("FGT-PRF-001") || rejected_stderr.contains("fgt-hook-auto-audit"),
+        "expected AutoAuditHook FGT-PRF-001 rejection, got: {rejected_stderr}"
+    );
+
+    run_taxis_ok(
+        repo,
+        &[
+            "commit",
+            "--no-verify",
+            "--policy",
+            "workspace-strict",
+            "-m",
+            &msg,
+        ],
+    );
+}

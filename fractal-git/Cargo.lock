@@ -210,7 +210,6 @@ name = "fg-gate"
 version = "0.1.0"
 dependencies = [
  "fg-core",
- "fg-object",
  "fg-topology",
  "ops-graph",
  "ops-math",
@@ -253,7 +252,6 @@ name = "fg-object"
 version = "0.1.0"
 dependencies = [
  "fg-core",
- "flate2",
  "serde",
  "serde_json",
  "sha1",
@@ -264,7 +262,6 @@ name = "fg-pools"
 version = "0.1.0"
 dependencies = [
  "fg-core",
- "fg-object",
  "parking_lot",
 ]
 
@@ -304,8 +301,6 @@ name = "fg-transport"
 version = "0.1.0"
 dependencies = [
  "fg-core",
- "fg-object",
- "fg-topology",
  "serde",
  "serde_json",
 ]

@@ -23,6 +23,9 @@ license-file = "../LICENSE"
 
 [features]
 default = ["bench", "ast-gate", "mimalloc", "network", "archive"]
+# Dual distribution presets excluding benchmark harness bloat while keeping all runtime capabilities:
+dist-ast = ["ast-gate", "mimalloc", "network", "archive"]
+dist-slim = ["mimalloc", "network", "archive"]
 bench = ["fg-algorithms/bench", "fg-storage/bench"]
 ast-gate = ["fg-gate/ast-gate"]
 mimalloc = ["dep:mimalloc"]
@@ -124,6 +127,8 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package.oxc_ast]
 opt-level = "s"
+[profile.release.package.oxc_ast_visit]
+opt-level = "s"
 [profile.release.package.oxc_allocator]
 opt-level = "s"
 [profile.release.package.oxc_span]
@@ -131,6 +136,20 @@ opt-level = "s"
 [profile.release.package.oxc_syntax]
 opt-level = "s"
 [profile.release.package.oxc_diagnostics]
+opt-level = "s"
+[profile.release.package.oxc_ecmascript]
+opt-level = "s"
+[profile.release.package.oxc_regular_expression]
+opt-level = "s"
+[profile.release.package.oxc_data_structures]
+opt-level = "s"
+[profile.release.package.oxc_str]
+opt-level = "s"
+[profile.release.package."syn:2.0.119"]
+opt-level = "s"
+[profile.release.package.ops-graph]
+opt-level = "s"
+[profile.release.package.ops-math]
 opt-level = "s"
 
 # Maximum-compactness CLI distribution profile: root CLI at `opt-level = "s"` + `panic = "abort"`,
@@ -218,6 +237,7 @@ required-features = ["bench"]
 [[test]]
 name = "test_adversarial_projection"
 path = "tests/rust/test_adversarial_projection.rs"
+required-features = ["bench"]
 
 [[test]]
 name = "test_adversarial_durability"
@@ -226,3 +246,8 @@ path = "tests/rust/test_adversarial_durability.rs"
 [[test]]
 name = "test_multihash_and_transport"
 path = "tests/rust/test_multihash_and_transport.rs"
+
+[[example]]
+name = "window_probe"
+path = "examples/window_probe.rs"
+required-features = ["bench"]

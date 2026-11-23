@@ -12,7 +12,6 @@
 //!   - Single-source `QuarantineRegistry` definition shared across subsystems.
 //!   - Uses [`crate::fs_atomic::write_file_atomic`] and a monotonic fallback nonce so two
 //!     circuit-breaker triggers within the same Unix second never overwrite one another.
-//!   - Automatically migrates prior `quarantine_index.json` to `quarantine_registry.json`.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
@@ -201,37 +200,25 @@ pub struct IsolateMutationRequest<'a> {
 impl QuarantineRegistry {
     /// Registry filename under the quarantine root.
     pub const REGISTRY_FILENAME: &'static str = "quarantine_registry.json";
-    /// Prior index filename supported for automatic migration.
-    pub const HISTORICAL_INDEX_FILENAME: &'static str = "quarantine_index.json";
 
-    /// Loads the quarantine registry from a given directory, automatically migrating prior files.
+    /// Loads the quarantine registry from `quarantine_dir`, returning empty when absent.
     pub fn load_from_dir(quarantine_dir: &Path) -> FractalResult<Self> {
         let registry_file = quarantine_dir.join(Self::REGISTRY_FILENAME);
-        let prior_file = quarantine_dir.join(Self::HISTORICAL_INDEX_FILENAME);
-        let target_file = if registry_file.exists() {
-            registry_file
-        } else if prior_file.exists() {
-            prior_file
-        } else {
+        if !registry_file.exists() {
             return Ok(Self::default());
-        };
+        }
 
-        let index_bytes = fs::read(&target_file)?;
+        let index_bytes = fs::read(&registry_file)?;
         let registry: Self = serde_json::from_slice(&index_bytes)?;
         Ok(registry)
     }
 
-    /// Atomically persists the quarantine registry into `quarantine_dir` and purges prior file if present.
+    /// Atomically persists the quarantine registry into `quarantine_dir`.
     pub fn save_to_dir(&self, quarantine_dir: &Path) -> FractalResult<()> {
         fs::create_dir_all(quarantine_dir)?;
         let registry_file = quarantine_dir.join(Self::REGISTRY_FILENAME);
         let serialized_bytes = serde_json::to_vec_pretty(self)?;
         write_file_atomic(&registry_file, &serialized_bytes, true)?;
-
-        let prior_file = quarantine_dir.join(Self::HISTORICAL_INDEX_FILENAME);
-        if prior_file.exists() {
-            let _ = fs::remove_file(prior_file);
-        }
         Ok(())
     }
 
@@ -448,9 +435,7 @@ pub fn validate_patch_filename(patch_file: &str) -> FractalResult<()> {
             "Invalid quarantine patch filename forbidden: {patch_file}"
         )));
     }
-    if patch_file == QuarantineRegistry::REGISTRY_FILENAME
-        || patch_file == QuarantineRegistry::HISTORICAL_INDEX_FILENAME
-    {
+    if patch_file == QuarantineRegistry::REGISTRY_FILENAME {
         return Err(FractalError::PolicyViolation(format!(
             "Quarantine patch filename cannot alias registry metadata: {patch_file}"
         )));

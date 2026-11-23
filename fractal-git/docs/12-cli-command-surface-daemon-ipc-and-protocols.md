@@ -41,14 +41,16 @@
 
 ## 2. 编译特性开关与两档发行配置（`Cargo.toml`）
 
-### 2.1 Cargo Feature 矩阵
-- **默认全特性（`default`）**：`["bench", "ast-gate", "mimalloc", "network", "archive"]`
-- **纯本地极简裁剪（`--no-default-features`）**：移除 `bench`、`oxc_parser` AST 门禁、`mimalloc` 分配器、网络命令与归档编解码器，保留完整本地版本控制与 Git 数据协议读写能力。
+### 2.1 Cargo Feature 矩阵与双轨发行版本
+- **默认研发全特性（`default`）**：`["bench", "ast-gate", "mimalloc", "network", "archive"]`（包含 `taxis bench` 微基准与 E2E 夹具引擎，供本地测试与 `audit-taxis` 门禁使用）。
+- **发行版一 · 含 AST 全特性（`dist-ast`）**：`--no-default-features --features dist-ast`（启用 `["ast-gate", "mimalloc", "network", "archive"]`），剔除基准测试套件（`bench`），保留完整 JS/TS（`oxc_parser`）与 Rust（`syn`，已裁剪 `quote`/`printing`/`proc-macro`）纯内存 AST 门禁与全部运行特性。
+- **发行版二 · 无 AST 全特性（`dist-slim`）**：`--no-default-features --features dist-slim`（启用 `["mimalloc", "network", "archive"]`），仅剔除 `ast-gate` 解析器与 `bench`，**完整保留 `mimalloc`、`network`、`archive`/`unarchive`、守护进程 IPC、TAXC v2 容器及所有版本控制功能**（`diff --format ast-summary` 对 `.rs`/`.ts` 自动优雅降级为 `line-fallback` 行/ELOC 统计）。
+- **纯本地极限裁剪（`--no-default-features`）**：移除全部可选特性，仅保留核心本地版本控制与 Git 数据协议读写能力。
 
-### 2.2 双轨发行优化配置
-- **`release`（速度优先默认）**：内核、存储、加密、压缩、差分与根 CLI 热路径保持 `opt-level = 3` + Fat LTO + `codegen-units = 1` + `strip = "symbols"`；冷治理/IPC/JSON/AST 子 crate（`fg-gate`/`fg-transport`/`fg-topology`/`serde*`/`chrono`/`oxc_*`）使用 `opt-level = "s"` 控制单态体积。
-- **`release-compact`（极简体积分发）**：根 CLI 切换至 `opt-level = "s"` + `panic = "abort"`（剥离 `.eh_frame` 展开表），同时对 `fg-core`/`fg-object`/`fg-index`/`fg-algorithms`/`fg-pools`/`fg-native`/`fg-storage`/`zlib-rs`/`flate2` 保留 `opt-level = 3`。
-- Linux x86_64 实测体积（Rust 1.99.0 + `mold`）：`release` 全特性 `8.2 MiB`、`release` 纯本地 `6.1 MiB`、`release-compact` 纯本地 `4.3 MiB`。
+### 2.2 双轨编译优化配置与一键产物打包
+- **`release`（默认速度优先）**：内核、存储、加密、压缩、差分与根 CLI 热路径保持 `opt-level = 3` + Fat LTO + `codegen-units = 1` + `strip = "symbols"`；冷治理/IPC/JSON/AST 子 crate（含 `oxc_*`、`syn`、`ops-graph`、`ops-math`、`fg-gate`、`fg-transport`、`fg-topology`）使用 `opt-level = "s"` 控制体积。
+- **`release-compact`（正式发行打包配置）**：根 CLI 切换至 `opt-level = "s"` + `panic = "abort"`（剥离 unwind 展开表），同时对 `fg-core`/`fg-object`/`fg-index`/`fg-algorithms`/`fg-pools`/`fg-native`/`fg-storage`/`zlib-rs`/`flate2`/`mimalloc` 等热路径保留 `opt-level = 3`。
+- 一键输出双发行产物至 `target/dist/`（`taxis-ast` 与 `taxis-slim`）：`pwsh -File scripts/ps1/build-dist.ps1` / `bash scripts/sh/build-dist.sh`。
 
 ---
 

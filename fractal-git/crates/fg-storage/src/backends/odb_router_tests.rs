@@ -270,3 +270,82 @@ fn pack_lookup_precedes_loose_and_falls_back_when_absent() {
     assert!(matches!(router.read(&unsharded), Ok(None)));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn falls_back_to_pack_idx_when_midx_offset_is_stale() {
+    let dir = scratch_dir("midx_stale_offset_fallback");
+    let pack_dir = dir.join("pack");
+    fs::create_dir_all(&pack_dir).expect("create pack dir");
+
+    let (a_oid, a_offset) = write_single_blob_pack(&pack_dir, "pack-a", b"alpha blob");
+    let (missing_oid, _) = (Oid::from_bytes([0x5a; 20]), 0u64);
+
+    let mut pnam = Vec::new();
+    pnam.extend_from_slice(b"pack-a.idx\0");
+    while pnam.len() % 4 != 0 {
+        pnam.push(0);
+    }
+    let stale_offset = a_offset.saturating_add(4);
+    let mut entries = vec![
+        (a_oid, 0u32, stale_offset),
+        (missing_oid, 0u32, stale_offset),
+    ];
+    entries.sort_by_key(|(oid, _, _)| *oid);
+
+    let pnam_start = 12 + 5 * 12;
+    let oidf_start = pnam_start + pnam.len();
+    let oidl_start = oidf_start + 256 * 4;
+    let ooff_start = oidl_start + entries.len() * 20;
+    let payload_end = ooff_start + entries.len() * 8;
+
+    let mut midx_bytes = Vec::with_capacity(payload_end + 20);
+    midx_bytes.extend_from_slice(b"MIDX");
+    midx_bytes.extend_from_slice(&[1, 1, 4, 0]);
+    midx_bytes.extend_from_slice(&1u32.to_be_bytes());
+    for (id, off) in [
+        (*b"PNAM", pnam_start as u64),
+        (*b"OIDF", oidf_start as u64),
+        (*b"OIDL", oidl_start as u64),
+        (*b"OOFF", ooff_start as u64),
+        ([0u8; 4], payload_end as u64),
+    ] {
+        midx_bytes.extend_from_slice(&id);
+        midx_bytes.extend_from_slice(&off.to_be_bytes());
+    }
+    midx_bytes.extend_from_slice(&pnam);
+    let mut counts = [0u32; 256];
+    for (oid, _, _) in &entries {
+        counts[oid.as_bytes()[0] as usize] += 1;
+    }
+    let mut cum = 0u32;
+    for c in counts {
+        cum += c;
+        midx_bytes.extend_from_slice(&cum.to_be_bytes());
+    }
+    for (oid, _, _) in &entries {
+        midx_bytes.extend_from_slice(oid.as_bytes());
+    }
+    for (_, pack_id, off) in &entries {
+        midx_bytes.extend_from_slice(&pack_id.to_be_bytes());
+        midx_bytes.extend_from_slice(&(*off as u32).to_be_bytes());
+    }
+    let mut hasher = Sha1::new();
+    hasher.update(&midx_bytes);
+    let sum: [u8; 20] = hasher.finalize().into();
+    midx_bytes.extend_from_slice(&sum);
+    fs::write(pack_dir.join("multi-pack-index"), &midx_bytes).expect("write stale midx");
+
+    let router = OdbRouter::open(&dir).expect("open router");
+    assert_eq!(
+        router
+            .read_required(&a_oid)
+            .expect("idx recovers stale midx")
+            .payload,
+        b"alpha blob"
+    );
+    let err = router
+        .read_required(&missing_oid)
+        .expect_err("unrecoverable stale midx offset must preserve CorruptStore");
+    assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
+    let _ = fs::remove_dir_all(&dir);
+}

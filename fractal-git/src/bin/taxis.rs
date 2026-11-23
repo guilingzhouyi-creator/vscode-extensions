@@ -29,10 +29,12 @@ use taxis_cmd::dispatch::{dispatch_command, resolve_canonical_subcommand};
 
 fn compiled_build_features() -> String {
     format!(
-        "ast_gate={} bench={} mimalloc={}",
+        "ast_gate={} archive={} network={} mimalloc={} bench={}",
         cfg!(feature = "ast-gate"),
-        cfg!(feature = "bench"),
-        cfg!(feature = "mimalloc")
+        cfg!(feature = "archive"),
+        cfg!(feature = "network"),
+        cfg!(feature = "mimalloc"),
+        cfg!(feature = "bench")
     )
 }
 

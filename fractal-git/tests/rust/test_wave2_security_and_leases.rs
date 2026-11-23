@@ -131,14 +131,19 @@ fn wave2b_promotion_reject_requires_auth_and_blocks_verify_exec_receipt() {
     assert!(init.status.success());
 
     fs::create_dir_all(repo.join("src")).expect("mkdir src");
-    fs::write(
-        repo.join("src/lib_probe.rs"),
-        "//! Probe module.\n\n/// Doubles input.\npub fn probe_double(x: u32) -> u32 {\n    let doubled = x.saturating_mul(2);\n    doubled.saturating_add(1)\n}\n",
-    )
-    .expect("write src/lib_probe.rs");
-    assert!(run_taxis(repo, &["add", "src/lib_probe.rs"])
-        .status
-        .success());
+    let (probe_rel, probe_body) = if cfg!(feature = "ast-gate") {
+        (
+            "src/lib_probe.rs",
+            "//! Probe module.\n\n/// Doubles input.\npub fn probe_double(x: u32) -> u32 {\n    let doubled = x.saturating_mul(2);\n    doubled.saturating_add(1)\n}\n",
+        )
+    } else {
+        (
+            "src/probe_helper.py",
+            "\"\"\"Probe module.\"\"\"\n\n\ndef probe_double(value: int) -> int:\n    \"\"\"Doubles input safely.\"\"\"\n    doubled = value * 2\n    return doubled + 1\n",
+        )
+    };
+    fs::write(repo.join(probe_rel), probe_body).expect("write probe file");
+    assert!(run_taxis(repo, &["add", probe_rel]).status.success());
     let msg = compliant_kernel_msg("feat(core): add probe helper", "probe_double");
     let committed = run_taxis_with_auth(
         repo,

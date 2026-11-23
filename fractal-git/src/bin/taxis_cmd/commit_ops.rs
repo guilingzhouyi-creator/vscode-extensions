@@ -566,8 +566,14 @@ pub(crate) fn try_commit_via_daemon_fast_path(
     };
     if !fg_native::container_path(&ctx.git_dir).is_file() {
         advance_head_after_commit(&ctx.git_dir, fast.target_ref, &commit_oid);
+        record_commit_in_operation_graph(
+            ctx,
+            &commit_oid,
+            fast.target_ref,
+            fast.actor,
+            fast.witness,
+        );
     }
-    record_commit_in_operation_graph(ctx, &commit_oid, fast.target_ref, fast.actor, fast.witness);
     touch_affected_project_ids(&ctx.git_dir, fast.affected_projects);
     if let Some(turnover) = fast.audited_turnover {
         let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);

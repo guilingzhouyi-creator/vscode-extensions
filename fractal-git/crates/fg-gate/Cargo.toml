@@ -20,7 +20,6 @@ ast-gate = [
 
 [dependencies]
 fg-core = { path = "../fg-core" }
-fg-object = { path = "../fg-object" }
 fg-topology = { path = "../fg-topology" }
 ops-graph = { path = "../../../auto-refactor/crates/ops-graph" }
 ops-math = { path = "../../../auto-refactor/crates/ops-math" }
@@ -34,4 +33,4 @@ oxc_ast_visit = { version = "0.158.0", optional = true }
 oxc_parser = { version = "0.158.0", optional = true }
 oxc_span = { version = "0.158.0", optional = true }
 oxc_syntax = { version = "0.158.0", optional = true }
-syn = { version = "2.0.119", features = ["full", "visit"], optional = true }
+syn = { version = "2.0.119", default-features = false, features = ["parsing", "full", "visit", "clone-impls"], optional = true }

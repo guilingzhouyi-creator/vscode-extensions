@@ -478,6 +478,7 @@ impl OdbRouter {
         oid: &Oid,
         remaining_depth: usize,
     ) -> FractalResult<Option<PackedObject>> {
+        let mut midx_err = None;
         if let Some(midx) = self.midx.as_ref() {
             if let Some(location) = midx.lookup(oid) {
                 let slot = self
@@ -486,10 +487,13 @@ impl OdbRouter {
                     .copied()
                     .flatten();
                 if let Some(pack) = slot.and_then(|idx| self.packs.get(idx)) {
-                    return pack
+                    match pack
                         .pack
                         .read_at_with_depth(location.offset, self, remaining_depth)
-                        .map(Some);
+                    {
+                        Ok(object) => return Ok(Some(object)),
+                        Err(err) => midx_err = Some(err),
+                    }
                 }
             }
         }
@@ -501,7 +505,10 @@ impl OdbRouter {
                     .map(Some);
             }
         }
-        Ok(None)
+        match midx_err {
+            Some(err) => Err(err),
+            None => Ok(None),
+        }
     }
 
     /// Resolves `oid` through the object store with an explicit remaining delta-chain budget.
