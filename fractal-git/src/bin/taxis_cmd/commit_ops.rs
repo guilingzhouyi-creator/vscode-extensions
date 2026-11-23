@@ -27,7 +27,8 @@ use fg_topology::project_store::DiskProjectStore;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
     ActorIdentity, BlockProvenanceEntry, BlockProvenanceParams, DiskProvenanceStore, DiskRefStore,
-    FractalRef, GitSignature, LooseOdb, TaxisPolicy, ValidatedCommitWitness, WalJournal, WalRecord,
+    FractalRef, GitSignature, LooseOdb, RefStore, TaxisPolicy, ValidatedCommitWitness, WalJournal,
+    WalRecord,
 };
 
 use super::checkout::worktree_stat;
@@ -262,6 +263,8 @@ pub(crate) fn output_commit_result(
 ) {
     if ctx.json_mode {
         let commit_payload = serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
             "status": "committed",
             "commit_oid": commit_oid.to_hex(),
             "tree_oid": tree_oid.to_hex(),
@@ -509,4 +512,176 @@ fn is_unchanged_commit(
         }
     }
     false
+}
+
+/// Typed context for dispatching commits over the persistent Taxis daemon fast path.
+pub(crate) struct DaemonFastCommitCtx<'a> {
+    pub(crate) flags: &'a super::commit_flags::CommitCliFlags<'a>,
+    pub(crate) has_bypass: bool,
+    pub(crate) repo_view: Option<&'a super::repo_view::RepoView>,
+    pub(crate) target_ref: &'a FractalRef,
+    pub(crate) final_message: &'a str,
+    pub(crate) human_author: Option<&'a str>,
+    pub(crate) agent_id: &'a str,
+    pub(crate) cell_id: &'a str,
+    pub(crate) git_native_default: bool,
+    pub(crate) policy: &'a TaxisPolicy,
+    pub(crate) actor: &'a ActorIdentity,
+    pub(crate) witness: &'a ValidatedCommitWitness,
+    pub(crate) staged_files: &'a [String],
+    pub(crate) affected_projects: &'a [String],
+    pub(crate) audited_turnover: Option<f64>,
+}
+
+/// Attempts zero-overhead commit forwarding through the warm persistent daemon.
+pub(crate) fn try_commit_via_daemon_fast_path(
+    ctx: &CliContext,
+    fast: &DaemonFastCommitCtx<'_>,
+) -> bool {
+    if fast.flags.amend
+        || fast.has_bypass
+        || ctx.args.iter().any(|arg| arg == "--allow-empty")
+        || !find_all_arg_values(&ctx.args, &["--file", "--add"]).is_empty()
+    {
+        return false;
+    }
+    let parent_oids = resolve_daemon_commit_parents(&ctx.git_dir, fast.repo_view, fast.target_ref);
+    let signer = resolve_commit_committer(
+        ctx,
+        fast.git_native_default,
+        fast.human_author,
+        fast.agent_id,
+        fast.cell_id,
+        fast.repo_view,
+    );
+    let Some(receipt) = super::daemon_cli_bridge::try_forward_commit(
+        ctx,
+        fast.target_ref,
+        &parent_oids,
+        fast.final_message,
+        (&signer.name, &signer.email),
+    ) else {
+        return false;
+    };
+    let (Some(commit_hex), Some(tree_hex)) = (&receipt.commit_oid, &receipt.tree_oid) else {
+        return false;
+    };
+    let (Ok(commit_oid), Ok(tree_oid)) = (Oid::from_hex(commit_hex), Oid::from_hex(tree_hex))
+    else {
+        return false;
+    };
+    advance_head_after_commit(&ctx.git_dir, fast.target_ref, &commit_oid);
+    record_commit_in_operation_graph(ctx, &commit_oid, fast.target_ref, fast.actor, fast.witness);
+    touch_affected_project_ids(&ctx.git_dir, fast.affected_projects);
+    if let Some(turnover) = fast.audited_turnover {
+        let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
+        super::gate_slice::append_admission_ledger_sample(&work_root, &commit_oid, turnover);
+    }
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "status": "committed",
+            "commit_oid": commit_oid.to_hex(),
+            "tree_oid": tree_oid.to_hex(),
+            "files": fast.staged_files,
+            "policy": fast.policy.name,
+            "commit_type": fast.witness.commit_type,
+            "scope": fast.witness.scope,
+            "is_human": fast.actor.is_human(),
+            "actor": fast.actor.display_name(),
+            "daemon_forwarded": true,
+            "cache_hit": receipt.cache_hit,
+            "cache_generation": receipt.cache_generation,
+        }));
+    } else {
+        output_commit_result(
+            ctx,
+            &commit_oid,
+            &tree_oid,
+            fast.policy,
+            fast.actor,
+            fast.witness,
+            fast.staged_files,
+        );
+    }
+    true
+}
+
+fn resolve_daemon_commit_parents(
+    git_dir: &Path,
+    repo_view: Option<&super::repo_view::RepoView>,
+    target_ref: &FractalRef,
+) -> Vec<String> {
+    let ref_store = DiskRefStore::new(git_dir);
+    if let Ok(Some(tip)) = ref_store.get_ref(&target_ref.to_git_ref()) {
+        return vec![tip.to_hex()];
+    }
+    repo_view
+        .and_then(|v| v.effective_head_commit().ok().flatten())
+        .map(|(_, oid)| vec![oid.to_hex()])
+        .unwrap_or_default()
+}
+
+/// Resolves the committer signature used for commit headers and `--signoff`.
+pub(crate) fn resolve_commit_committer(
+    ctx: &CliContext,
+    git_native_default: bool,
+    human_author: Option<&str>,
+    agent_id: &str,
+    cell_id: &str,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> GitSignature {
+    let timestamp_sec = chrono::Utc::now().timestamp();
+    if git_native_default {
+        if let Some(view) = repo_view {
+            return super::index_plumbing::resolve_git_signature(
+                view,
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "GIT_COMMITTER_DATE",
+            );
+        }
+        if let Ok(view) = super::repo_view::RepoView::open(ctx) {
+            return super::index_plumbing::resolve_git_signature(
+                &view,
+                "GIT_COMMITTER_NAME",
+                "GIT_COMMITTER_EMAIL",
+                "GIT_COMMITTER_DATE",
+            );
+        }
+        return resolve_git_native_signature(ctx, repo_view);
+    }
+    match human_author {
+        Some(human_name) => GitSignature::new(
+            human_name,
+            super::commit_identity::human_email(human_name),
+            timestamp_sec,
+        ),
+        None => GitSignature::for_agent(agent_id, cell_id, timestamp_sec),
+    }
+}
+
+/// Resolves author signature from Git environment variables or `.git/config`.
+pub(crate) fn resolve_git_native_signature(
+    ctx: &CliContext,
+    repo_view: Option<&super::repo_view::RepoView>,
+) -> GitSignature {
+    if let Some(view) = repo_view {
+        return super::index_plumbing::resolve_git_signature(
+            view,
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+        );
+    }
+    if let Ok(view) = super::repo_view::RepoView::open(ctx) {
+        return super::index_plumbing::resolve_git_signature(
+            &view,
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+        );
+    }
+    GitSignature::new("Taxis User", "taxis@local", current_unix_seconds())
 }

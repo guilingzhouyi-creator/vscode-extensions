@@ -218,6 +218,7 @@ fn compute_commit_diff(view: &RepoView, record: &CommitRecord) -> FractalResult<
         name_only: false,
         name_status: false,
         stat_only: false,
+        ast_summary: false,
         no_prefix: false,
         exit_code: false,
         quiet: false,

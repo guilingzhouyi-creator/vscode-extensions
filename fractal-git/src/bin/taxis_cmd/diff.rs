@@ -163,6 +163,7 @@ pub(crate) struct DiffRequest {
     pub(crate) name_only: bool,
     pub(crate) name_status: bool,
     pub(crate) stat_only: bool,
+    pub(crate) ast_summary: bool,
     /// Whether patch headers print bare paths instead of the a/ and b/ prefixed forms.
     pub(crate) no_prefix: bool,
     /// Whether a difference should make the process exit with status 1.
@@ -194,6 +195,7 @@ impl Default for DiffRequest {
             name_only: false,
             name_status: false,
             stat_only: false,
+            ast_summary: false,
             no_prefix: false,
             exit_code: false,
             quiet: false,
@@ -226,7 +228,9 @@ pub fn handle_diff(ctx: &CliContext) {
         Err(diff_err) => reject(CliTag::ERROR, diff_err),
     };
 
-    if ctx.json_mode {
+    if request.ast_summary {
+        super::diff_ast::report_ast_summary(&comparisons, ctx.json_mode);
+    } else if ctx.json_mode {
         report_json(&view, &request, &comparisons);
     } else if !request.quiet {
         let width = super::abbrev::abbreviation_width(view.approximate_object_count());
@@ -291,12 +295,33 @@ fn parse_request(args: &[String]) -> Result<DiffRequest, String> {
         ..DiffRequest::default()
     };
 
-    for argument in &options {
+    let mut idx = 0;
+    while idx < options.len() {
+        let argument = options[idx].as_str();
+        if argument == "--format" {
+            let Some(val) = options.get(idx + 1) else {
+                return Err("diff option '--format' requires a value (e.g. ast-summary)".to_owned());
+            };
+            apply_diff_format_value(&mut request, val)?;
+            idx += 2;
+            continue;
+        }
         apply_diff_option_token(&mut request, argument)?;
+        idx += 1;
     }
 
     finalize_diff_scope(&mut request)?;
     Ok(request)
+}
+
+fn apply_diff_format_value(request: &mut DiffRequest, value: &str) -> Result<(), String> {
+    match value {
+        "ast-summary" => {
+            request.ast_summary = true;
+            Ok(())
+        }
+        other => Err(format!("diff does not support '--format={other}'")),
+    }
 }
 
 /// Applies one option or revision token to [`DiffRequest`].
@@ -307,6 +332,7 @@ fn apply_diff_option_token(request: &mut DiffRequest, argument: &str) -> Result<
         "--name-only" => request.name_only = true,
         "--name-status" => request.name_status = true,
         "--stat" => request.stat_only = true,
+        "--ast-summary" | "--format=ast-summary" => request.ast_summary = true,
         "--exit-code" => request.exit_code = true,
         "--quiet" => {
             request.exit_code = true;

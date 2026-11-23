@@ -9,6 +9,7 @@
 //! Exit Semantics & Design Rationale: Fails closed with `AUTHORITY_BREACH` or
 //!   `COMMIT_GOVERNANCE_FAIL` whenever credentials or bypass justifications are missing or invalid.
 
+use std::fs;
 use std::path::Path;
 
 use fg_core::models::{current_unix_seconds, AuthoritySecret, Oid};
@@ -16,8 +17,8 @@ use fg_core::OdbStore;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
 use fractal_git::{
-    ActorIdentity, AgentPushContext, DiskRefStore, FractalRef, LooseOdb, TaxisPolicy,
-    ValidatedCommitWitness,
+    ActorIdentity, AgentPushContext, CommitMessageGuard, DiskRefStore, FractalRef, LooseOdb,
+    TaxisPolicy, ValidatedCommitWitness,
 };
 
 use super::common::{fail_io, find_arg_value, reject};
@@ -242,4 +243,79 @@ pub(super) fn unvalidated_witness(message: &str, _policy: &TaxisPolicy) -> Valid
         std::collections::HashMap::new(),
         message,
     )
+}
+
+/// Verifies commit message against policy constraints, exiting on failure.
+pub(super) fn verify_commit_governance(
+    message: &str,
+    policy: &TaxisPolicy,
+    staged_files: &[String],
+    work_root: &Path,
+) -> ValidatedCommitWitness {
+    let candidates = collect_staged_symbols(staged_files, work_root);
+    match CommitMessageGuard::parse_and_verify_with_symbols(
+        message,
+        policy,
+        Some(staged_files),
+        &candidates,
+    ) {
+        Ok(commit_witness) => commit_witness,
+        Err(gov_err) => {
+            fg_core::diag_debug!(
+                "governance",
+                "commit governance rejection under policy '{}': {:?}",
+                policy.name,
+                gov_err
+            );
+            let is_diag = fg_core::diagnostics::is_diagnostic_mode();
+            let display_msg = gov_err.user_display(is_diag);
+            if is_diag {
+                reject(
+                    CliTag::COMMIT_GOVERNANCE_FAIL,
+                    format!(
+                        "Commit message rejected by Taxis policy '{}':\n{}",
+                        policy.name, display_msg
+                    ),
+                );
+            } else {
+                reject(
+                    CliTag::ERROR,
+                    format!("commit message rejected:\n{display_msg}"),
+                );
+            }
+        }
+    }
+}
+
+/// Collects declaration symbols from the staged files that are readable as text.
+fn collect_staged_symbols(
+    staged_files: &[String],
+    work_root: &Path,
+) -> Vec<fg_gate::commit_guard::declaration::CandidateSymbol> {
+    let mut candidates = Vec::new();
+    for path in staged_files {
+        let lower = path.to_lowercase();
+        let is_source = [".rs", ".ts", ".gd", ".js"]
+            .iter()
+            .any(|extension| lower.ends_with(extension));
+        if !is_source {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(work_root.join(path)) else {
+            continue;
+        };
+        let lines: Vec<&str> = content.lines().collect();
+        for symbol in
+            fg_gate::commit_guard::declaration::extract_candidate_symbols_from_lines(&lines)
+        {
+            if !candidates.iter().any(
+                |existing: &fg_gate::commit_guard::declaration::CandidateSymbol| {
+                    existing.name == symbol.name
+                },
+            ) {
+                candidates.push(symbol);
+            }
+        }
+    }
+    candidates
 }

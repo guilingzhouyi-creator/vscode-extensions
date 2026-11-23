@@ -124,6 +124,36 @@ pub fn handle_ls_files(ctx: &CliContext) {
         Ok(parsed) => parsed,
         Err(err) => reject(CliTag::ERROR, err),
     };
+    if opts.show_cached
+        && !opts.show_deleted
+        && !opts.show_modified
+        && !opts.show_others
+        && !opts.show_unmerged
+        && !opts.show_ignored
+        && !opts.show_stage
+        && !opts.nul_terminated
+        && opts.path_filters.is_empty()
+    {
+        if let Some(receipt) = super::daemon_cli_bridge::try_forward_cached_entries(&ctx.git_dir) {
+            if ctx.json_mode {
+                print_json(&serde_json::json!({
+                    "engine": "taxis",
+                    "ok": true,
+                    "operation": "ls-files",
+                    "count": receipt.entries.len(),
+                    "files": receipt.entries,
+                    "daemon_forwarded": true,
+                    "cache_hit": receipt.cache_hit,
+                    "cache_generation": receipt.cache_generation,
+                }));
+            } else {
+                for path in &receipt.entries {
+                    println!("{path}");
+                }
+            }
+            return;
+        }
+    }
     let view = match RepoView::open(ctx) {
         Ok(opened) => opened,
         Err(open_err) => fail_fatal(open_err),
