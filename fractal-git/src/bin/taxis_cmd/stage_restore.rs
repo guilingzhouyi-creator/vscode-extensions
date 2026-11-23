@@ -16,7 +16,7 @@ use fg_core::models::{FileMode, IndexStage, Oid};
 use fg_index::IndexEntry;
 
 use super::checkout::{load_index_entries, plan_worktree_path, worktree_stat};
-use super::common::{fail_fatal, fail_io, fail_usage, CliContext};
+use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
 use super::repo_view::RepoView;
 use super::stage::{
     matches_any_pathspec, normalize_rel_spec, path_matches_spec, persist_index_state,
@@ -41,6 +41,7 @@ pub fn handle_restore(ctx: &CliContext) {
         Err(reason) => fail_fatal(reason),
     };
     let mut index_map = load_index_entries(view.git_dir());
+    assert_restore_blackboard_permitted(&view, &opts, &pathspecs, &index_map);
 
     if opts.staged {
         let rev = opts.source_rev.as_deref().unwrap_or("HEAD");
@@ -55,6 +56,47 @@ pub fn handle_restore(ctx: &CliContext) {
             restore_worktree_from_index(&view, &pathspecs, &index_map);
         }
     }
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "operation": "restore",
+            "staged": opts.staged,
+            "worktree": opts.worktree,
+            "source": opts.source_rev,
+            "pathspecs": pathspecs,
+        }));
+    }
+}
+
+fn assert_restore_blackboard_permitted(
+    view: &RepoView,
+    opts: &RestoreOptions,
+    pathspecs: &[String],
+    index_map: &BTreeMap<String, IndexEntry>,
+) {
+    if pathspecs.iter().any(|spec| spec.is_empty() || spec == ".") {
+        super::blackboard::assert_blackboard_full_permitted(view.git_dir());
+        return;
+    }
+    let mut targets: BTreeSet<String> = index_map
+        .keys()
+        .filter(|path| matches_any_pathspec(path, pathspecs))
+        .cloned()
+        .collect();
+    if let Some(ref rev) = opts.source_rev {
+        let source_tree = load_revision_tree_or_empty(view, rev);
+        for path in source_tree.keys() {
+            if matches_any_pathspec(path, pathspecs) {
+                targets.insert(path.clone());
+            }
+        }
+    }
+    for spec in pathspecs {
+        targets.insert(spec.clone());
+    }
+    let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &refs);
 }
 
 /// Parses command-line arguments for `taxis restore`.

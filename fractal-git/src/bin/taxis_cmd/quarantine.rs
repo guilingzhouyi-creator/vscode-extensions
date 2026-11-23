@@ -187,6 +187,34 @@ fn handle_restore(ctx: &CliContext, args: &[String]) {
     let quarantine_directory = default_quarantine_dir(&ctx.git_dir);
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
 
+    let existing_record = QuarantineRegistry::find_by_id(&quarantine_directory, quarantine_id)
+        .unwrap_or_else(|query_error| fail_io("query quarantine record", query_error))
+        .unwrap_or_else(|| {
+            reject(
+                CliTag::ERROR,
+                format!("Quarantine record '{}' not found", quarantine_id),
+            );
+        });
+    let first_comp = existing_record
+        .rel_path
+        .split(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if first_comp.eq_ignore_ascii_case(".git") || first_comp.eq_ignore_ascii_case(".taxis") {
+        reject(
+            CliTag::ERROR,
+            format!(
+                "Refusing to restore repository metadata path '{}'",
+                existing_record.rel_path
+            ),
+        );
+    }
+    super::blackboard::assert_blackboard_paths_permitted(
+        &ctx.git_dir,
+        &[existing_record.rel_path.as_str()],
+    );
+
     let restored_record =
         QuarantineRegistry::restore_to_workspace(&quarantine_directory, quarantine_id, &work_root)
             .unwrap_or_else(|restore_error| fail_io("restore quarantine record", restore_error));
@@ -259,13 +287,18 @@ fn handle_isolate(ctx: &CliContext, args: &[String]) {
     let reason = find_arg_value(args, &["--reason"]).unwrap_or("Manual quarantine isolation");
 
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
-    let first_comp = rel_path.split(['/', '\\']).next().unwrap_or("");
-    if first_comp == ".git" || first_comp == ".taxis" {
+    let first_comp = rel_path
+        .split(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    if first_comp.eq_ignore_ascii_case(".git") || first_comp.eq_ignore_ascii_case(".taxis") {
         reject(
             CliTag::ERROR,
             format!("Refusing to isolate repository metadata path '{rel_path}'"),
         );
     }
+    super::blackboard::assert_blackboard_paths_permitted(&ctx.git_dir, &[rel_path.as_str()]);
     if let Err(err) = fg_core::models::quarantine::validate_safe_rel_path(&work_root, rel_path) {
         reject(CliTag::ERROR, err);
     }

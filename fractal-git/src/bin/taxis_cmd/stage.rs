@@ -23,12 +23,11 @@ use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{FileMode, IndexStage};
 use fg_core::traits::OdbStore;
 use fg_index::{AttributeSet, IgnoreMatcher, IndexEntry};
-use fg_topology::DiskBlackboardStore;
-use fractal_git::constants::cli::CliTag;
 use fractal_git::LooseOdb;
 
+use super::blackboard::assert_blackboard_paths_permitted;
 use super::checkout::{load_index_entries, plan_worktree_path, update_dirc_index, worktree_stat};
-use super::common::{fail_fatal, fail_io, fail_usage, CliContext};
+use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
 use super::repo_view::RepoView;
 pub use super::stage_restore::handle_restore;
 use super::tree_view::{stat_cache_trusted, worktree_mode};
@@ -83,11 +82,32 @@ pub fn handle_add(ctx: &CliContext) {
         .filter(|spec| !spec.is_empty() && *spec != ".")
         .collect();
     assert_blackboard_paths_permitted(view.git_dir(), &non_root_specs);
-    let mut index_map = load_index_entries(view.git_dir());
     let matcher = match view.ignore_matcher() {
         Ok(loaded) => loaded,
         Err(err) => fail_fatal(err),
     };
+    if !options.dry_run && !options.all && !options.update {
+        if let Some(receipt) =
+            super::daemon_cli_bridge::try_forward_add(&view, &matcher, &options.pathspecs)
+        {
+            if ctx.json_mode {
+                print_json(&serde_json::json!({
+                    "engine": "taxis",
+                    "ok": true,
+                    "operation": "add",
+                    "dry_run": false,
+                    "tracked_count": receipt.entry_count,
+                    "pathspecs": options.pathspecs,
+                    "daemon_forwarded": true,
+                    "cache_hit": receipt.cache_hit,
+                    "cache_generation": receipt.cache_generation,
+                    "tree_oid": receipt.tree_oid,
+                }));
+            }
+            return;
+        }
+    }
+    let mut index_map = load_index_entries(view.git_dir());
     let attributes = match view.attributes() {
         Ok(loaded) => loaded,
         Err(err) => fail_fatal(err),
@@ -116,6 +136,16 @@ pub fn handle_add(ctx: &CliContext) {
     if !options.dry_run {
         persist_index_state(view.git_dir(), &index_map);
         super::daemon::daemon_transport::notify_daemon_async_audit(view.git_dir(), None);
+    }
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "operation": "add",
+            "dry_run": options.dry_run,
+            "tracked_count": index_map.len(),
+            "pathspecs": options.pathspecs,
+        }));
     }
 }
 
@@ -403,38 +433,6 @@ fn has_tracked_under(tracked: &BTreeSet<String>, dir_rel: &str) -> bool {
         .is_some_and(|first| first.starts_with(&prefix))
 }
 
-/// Asserts in one batch that writing to `rel_paths` is permitted by active blackboard leases.
-fn assert_blackboard_paths_permitted(git_dir: &Path, rel_paths: &[&str]) {
-    if rel_paths.is_empty() {
-        return;
-    }
-    let store = DiskBlackboardStore::new(git_dir);
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    let agent = std::env::var("TAXIS_AGENT_ID").ok();
-    let cell = std::env::var("TAXIS_CELL_ID").ok();
-    match store.check_paths(rel_paths, agent.as_deref(), cell.as_deref(), now_ms) {
-        Ok(Some(collision)) => super::common::reject(
-            CliTag::VERIFY_FAIL,
-            format!(
-                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                collision.scope_id,
-                collision.file_path,
-                collision.conflicting_agent,
-                collision.conflicting_lease_id,
-                collision.remaining_ttl_seconds
-            ),
-        ),
-        Ok(None) => {}
-        Err(bb_err) => super::common::reject(
-            CliTag::VERIFY_FAIL,
-            format!("Blackboard lease store error: {bb_err}"),
-        ),
-    }
-}
-
 /// Hashes one working-tree file, writes its blob to the ODB, and updates `index_map`.
 fn stage_single_file(
     s_ctx: &StageContext<'_>,
@@ -520,18 +518,29 @@ pub fn handle_rm(ctx: &CliContext) {
         &pathspecs,
         (opts.recursive, opts.ignore_unmatch),
     );
+    let rm_refs: Vec<&str> = to_remove.iter().map(String::as_str).collect();
+    assert_blackboard_paths_permitted(view.git_dir(), &rm_refs);
 
     for path in &to_remove {
         index_map.remove(path);
         if !opts.cached {
             remove_worktree_file_and_empty_parents(view.work_root(), path);
         }
-        if !opts.quiet {
+        if !opts.quiet && !ctx.json_mode {
             println!("rm '{path}'");
         }
     }
 
     persist_index_state(view.git_dir(), &index_map);
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "operation": "rm",
+            "cached": opts.cached,
+            "removed": to_remove,
+        }));
+    }
 }
 
 /// Parses command-line arguments for `taxis rm`.
@@ -624,6 +633,7 @@ pub fn handle_mv(ctx: &CliContext) {
     };
     let mut index_map = load_index_entries(view.git_dir());
     let dest = resolve_mv_destination(view.work_root(), &source, &dest);
+    assert_blackboard_paths_permitted(view.git_dir(), &[source.as_str(), dest.as_str()]);
 
     let Some(mut entry) = index_map.remove(&source) else {
         fail_fatal(format!("bad source, source={source}, destination={dest}"));
@@ -634,8 +644,17 @@ pub fn handle_mv(ctx: &CliContext) {
     entry.size = size;
     entry.mtime_seconds = mtime_seconds;
     entry.mtime_nanos = mtime_nanos;
-    index_map.insert(dest, entry);
+    index_map.insert(dest.clone(), entry);
     persist_index_state(view.git_dir(), &index_map);
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "operation": "mv",
+            "source": source,
+            "destination": dest,
+        }));
+    }
 }
 
 /// Parses command-line arguments for `taxis mv`.

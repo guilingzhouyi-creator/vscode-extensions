@@ -139,15 +139,58 @@ fn load_patch_payload(files: &[String]) -> FractalResult<Vec<u8>> {
     Ok(combined)
 }
 
-/// Validates a single patch-relative path under `work_root`, rejecting traversal and `.git`/`.taxis`.
+/// Validates a single patch-relative path under `work_root`, rejecting traversal, symlinks, and
+/// `.git`/`.taxis` metadata paths case-insensitively.
 fn resolve_patch_target_path(work_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
-    let first = rel_path.split('/').next().unwrap_or("");
-    if first == ".git" || first == ".taxis" {
+    let first = rel_path.split(['/', '\\']).next().unwrap_or("");
+    let trimmed_head = first.trim_end_matches('.');
+    if trimmed_head.eq_ignore_ascii_case(".git") || trimmed_head.eq_ignore_ascii_case(".taxis") {
         return Err(format!(
             "[PATH_ESCAPE] patch target '{rel_path}' cannot modify repository metadata"
         ));
     }
-    fg_core::safe_join(work_root, rel_path).map_err(|err| format!("[PATH_ESCAPE] {err}"))
+    let joined =
+        fg_core::safe_join(work_root, rel_path).map_err(|err| format!("[PATH_ESCAPE] {err}"))?;
+    verify_no_symlink_escape(work_root, &joined, rel_path)?;
+    Ok(joined)
+}
+
+fn verify_no_symlink_escape(work_root: &Path, joined: &Path, rel_path: &str) -> Result<(), String> {
+    let canon_root = std::fs::canonicalize(work_root)
+        .map_err(|err| format!("[PATH_ESCAPE] canonicalize worktree root: {err}"))?;
+    let rel = joined
+        .strip_prefix(work_root)
+        .map_err(|_| format!("[PATH_ESCAPE] '{rel_path}' escapes worktree root"))?;
+    let mut cursor = work_root.to_path_buf();
+    for component in rel.components() {
+        cursor.push(component);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || std::fs::read_link(&cursor).is_ok() {
+                    return Err(format!(
+                        "[PATH_ESCAPE] patch target '{rel_path}' traverses or targets a symlink"
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(format!("[PATH_ESCAPE] stat '{rel_path}': {err}")),
+        }
+    }
+    let mut ancestor = joined.parent();
+    while let Some(dir) = ancestor {
+        if dir.exists() {
+            let canon_anc = std::fs::canonicalize(dir)
+                .map_err(|err| format!("[PATH_ESCAPE] canonicalize '{rel_path}': {err}"))?;
+            if !canon_anc.starts_with(&canon_root) {
+                return Err(format!(
+                    "[PATH_ESCAPE] patch target '{rel_path}' resolves outside worktree root"
+                ));
+            }
+            break;
+        }
+        ancestor = dir.parent();
+    }
+    Ok(())
 }
 
 /// Validates raw `diff --git`, `---`, and `+++` headers before `parse_unified_diff` drops orphan stanzas.
@@ -209,6 +252,18 @@ pub fn execute_apply(
     opts: &ApplyOptions,
 ) -> Result<(), String> {
     preflight_patch_paths(view.work_root(), patches)?;
+    if !opts.check_only {
+        let mut patch_paths: Vec<&str> = Vec::new();
+        for patch in patches {
+            if let Some(old_path) = patch.old_path.as_deref() {
+                patch_paths.push(old_path);
+            }
+            if let Some(new_path) = patch.new_path.as_deref() {
+                patch_paths.push(new_path);
+            }
+        }
+        super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &patch_paths);
+    }
 
     let odb = LooseOdb::new(view.git_dir());
     let mut staged_entries = match view.index() {
