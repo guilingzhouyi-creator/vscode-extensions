@@ -23,6 +23,7 @@ use std::path::Path;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
+use sha1::{Digest, Sha1};
 
 use crate::backends::fanout::{
     binary_search_oid_table, fanout_range, read_be_u32, read_be_u64, FANOUT_BUCKETS, OID_LEN,
@@ -126,6 +127,15 @@ impl MultiPackIndex {
                 bytes[5]
             )));
         }
+        let mut hasher = Sha1::new();
+        hasher.update(&bytes[..payload_end]);
+        let expected_checksum: [u8; TRAILING_HASH_LEN] = hasher.finalize().into();
+        if bytes[payload_end..] != expected_checksum[..] {
+            return Err(FractalError::CorruptStore(format!(
+                "multi-pack-index '{}' trailing SHA-1 checksum mismatch",
+                path.display()
+            )));
+        }
         let chunk_count = usize::from(bytes[6]);
         let table_span = chunk_count.checked_mul(CHUNK_ENTRY_LEN).ok_or_else(|| {
             FractalError::CorruptStore(format!(
@@ -152,6 +162,9 @@ impl MultiPackIndex {
         let mut oidl = None;
         let mut ooff = None;
         let mut loff = None;
+        let mut pnam_idx = None;
+        let mut ooff_idx = None;
+        let mut chunk_offsets: Vec<usize> = Vec::with_capacity(chunk_count.saturating_add(1));
         for index in 0..chunk_count {
             let base = MIDX_HEADER_LEN + index * CHUNK_ENTRY_LEN;
             let id = [
@@ -173,13 +186,43 @@ impl MultiPackIndex {
                     path.display()
                 )));
             }
+            chunk_offsets.push(offset);
             match id {
-                CHUNK_PNAM => pnam = Some(offset),
+                CHUNK_PNAM => {
+                    pnam = Some(offset);
+                    pnam_idx = Some(index);
+                }
                 CHUNK_OIDF => oidf = Some(offset),
                 CHUNK_OIDL => oidl = Some(offset),
-                CHUNK_OOFF => ooff = Some(offset),
+                CHUNK_OOFF => {
+                    ooff = Some(offset);
+                    ooff_idx = Some(index);
+                }
                 CHUNK_LOFF => loff = Some(offset),
                 _ => {}
+            }
+        }
+
+        let min_chunk_offset = chunk_offsets.iter().copied().min().unwrap_or(payload_end);
+        if let Some(term_end) = table_end.checked_add(CHUNK_ENTRY_LEN) {
+            if term_end <= payload_end
+                && min_chunk_offset >= term_end
+                && bytes.get(table_end..table_end + 4) == Some(&[0u8; 4][..])
+            {
+                let raw_term = read_be_u64(&bytes, table_end + 4);
+                let term_offset = usize::try_from(raw_term).map_err(|_| {
+                    FractalError::CorruptStore(format!(
+                        "multi-pack-index '{}' terminator offset {raw_term} overflows usize",
+                        path.display()
+                    ))
+                })?;
+                if term_offset > payload_end {
+                    return Err(FractalError::CorruptStore(format!(
+                        "multi-pack-index '{}' terminator offset {term_offset} exceeds payload length {payload_end}",
+                        path.display()
+                    )));
+                }
+                chunk_offsets.push(term_offset);
             }
         }
 
@@ -225,10 +268,14 @@ impl MultiPackIndex {
                 path.display()
             )));
         }
-        let actual_span = match loff {
-            Some(loff_offset) if loff_offset > ooff => loff_offset - ooff,
-            _ => payload_end.saturating_sub(ooff),
-        };
+        let next_after_ooff = chunk_offsets
+            .iter()
+            .enumerate()
+            .filter(|&(idx, &off)| Some(idx) != ooff_idx && off >= ooff)
+            .map(|(_, &off)| off)
+            .min()
+            .unwrap_or(payload_end);
+        let actual_span = next_after_ooff.saturating_sub(ooff);
         if actual_span != expected_span {
             return Err(FractalError::CorruptStore(format!(
                 "multi-pack-index '{}' OOFF span is {actual_span} bytes for {object_count} objects; \
@@ -237,7 +284,14 @@ impl MultiPackIndex {
             )));
         }
 
-        let pack_names = read_pack_names(&bytes, pnam);
+        let pnam_end = chunk_offsets
+            .iter()
+            .enumerate()
+            .filter(|&(idx, &off)| Some(idx) != pnam_idx && off >= pnam)
+            .map(|(_, &off)| off)
+            .min()
+            .unwrap_or(payload_end);
+        let pack_names = read_pack_names(&bytes[..pnam_end], pnam);
         Ok(Self {
             bytes,
             pack_names,
@@ -385,8 +439,16 @@ mod tests {
         out.extend_from_slice(&1200u32.to_be_bytes());
         out.extend_from_slice(&0u32.to_be_bytes());
         out.extend_from_slice(&4096u32.to_be_bytes());
-        out.extend_from_slice(&[0u8; 20]);
+        append_sha1(&mut out);
         out
+    }
+
+    fn append_sha1(buf: &mut Vec<u8>) {
+        use sha1::{Digest, Sha1};
+        let mut hasher = Sha1::new();
+        hasher.update(buf.as_slice());
+        let sum: [u8; 20] = hasher.finalize().into();
+        buf.extend_from_slice(&sum);
     }
 
     #[test]
@@ -442,6 +504,86 @@ mod tests {
         // Forge OIDL chunk offset past EOF.
         let oidl_offset_pos = MIDX_HEADER_LEN + 2 * CHUNK_ENTRY_LEN + 4;
         bytes[oidl_offset_pos..oidl_offset_pos + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert!(MultiPackIndex::parse(bytes, Path::new("multi-pack-index")).is_err());
+    }
+
+    #[test]
+    fn accepts_ooff_followed_by_ridx_chunk_and_rejects_mismatched_span() {
+        let first = Oid::from_bytes([0x01; OID_LEN]);
+        let second = Oid::from_bytes([0x02; OID_LEN]);
+        let mut pnam = b"pack-a.idx\0".to_vec();
+        while !pnam.len().is_multiple_of(4) {
+            pnam.push(0);
+        }
+
+        let pnam_start = MIDX_HEADER_LEN + 6 * CHUNK_ENTRY_LEN;
+        let oidf_start = pnam_start + pnam.len();
+        let oidl_start = oidf_start + 256 * 4;
+        let ooff_start = oidl_start + 2 * OID_LEN;
+        let ridx_start = ooff_start + 2 * 8;
+        let payload_end = ridx_start + 8;
+
+        let build_with_ridx = |ridx_table_offset: u64| -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(b"MIDX");
+            out.push(1);
+            out.push(1);
+            out.push(5);
+            out.push(0);
+            out.extend_from_slice(&1u32.to_be_bytes());
+            for (id, offset) in [
+                (*b"PNAM", pnam_start as u64),
+                (*b"OIDF", oidf_start as u64),
+                (*b"OIDL", oidl_start as u64),
+                (*b"OOFF", ooff_start as u64),
+                (*b"RIDX", ridx_table_offset),
+                ([0u8; 4], payload_end as u64),
+            ] {
+                out.extend_from_slice(&id);
+                out.extend_from_slice(&offset.to_be_bytes());
+            }
+            out.extend_from_slice(&pnam);
+            for bucket in 0..256usize {
+                let value = if bucket < 0x01 {
+                    0
+                } else if bucket < 0x02 {
+                    1
+                } else {
+                    2
+                };
+                out.extend_from_slice(&(value as u32).to_be_bytes());
+            }
+            out.extend_from_slice(first.as_bytes());
+            out.extend_from_slice(second.as_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&1200u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&4096u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&1u32.to_be_bytes());
+            append_sha1(&mut out);
+            out
+        };
+
+        let valid = build_with_ridx(ridx_start as u64);
+        let midx = MultiPackIndex::parse(valid, Path::new("multi-pack-index"))
+            .expect("MIDX with trailing RIDX chunk must parse");
+        assert_eq!(midx.lookup(&first).expect("first").offset, 1200);
+        assert_eq!(midx.lookup(&second).expect("second").offset, 4096);
+
+        // Shifting RIDX offset inward makes OOFF span shorter than expected.
+        let invalid = build_with_ridx((ridx_start - 4) as u64);
+        assert!(MultiPackIndex::parse(invalid, Path::new("multi-pack-index")).is_err());
+    }
+
+    #[test]
+    fn rejects_corrupt_trailing_sha1_checksum() {
+        let mut bytes = build_midx(
+            &Oid::from_bytes([0x01; OID_LEN]),
+            &Oid::from_bytes([0x02; OID_LEN]),
+        );
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
         assert!(MultiPackIndex::parse(bytes, Path::new("multi-pack-index")).is_err());
     }
 }

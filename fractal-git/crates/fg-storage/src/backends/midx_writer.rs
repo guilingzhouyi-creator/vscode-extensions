@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
+use fg_core::write_file_atomic;
 use sha1::Digest;
 
 use super::fanout::{FANOUT_BUCKETS, OID_LEN};
@@ -42,6 +43,9 @@ const CHUNK_PNAM: [u8; 4] = *b"PNAM";
 const CHUNK_OIDF: [u8; 4] = *b"OIDF";
 const CHUNK_OIDL: [u8; 4] = *b"OIDL";
 const CHUNK_OOFF: [u8; 4] = *b"OOFF";
+const CHUNK_LOFF: [u8; 4] = *b"LOFF";
+const LARGE_OFFSET_LIMIT: u64 = 0x7fff_ffff;
+const LARGE_OFFSET_FLAG: u32 = 0x8000_0000;
 
 /// Multi-pack index writer.
 pub struct MidxWriter;
@@ -94,14 +98,28 @@ impl MidxWriter {
                 }
             }
         }
+        while pnam_bytes.len() % 4 != 0 {
+            pnam_bytes.push(0);
+        }
 
         let pack_count = u32::try_from(idx_stems.len()).map_err(|_| {
             FractalError::CorruptStore("pack count exceeds u32::MAX in multi-pack index".into())
         })?;
         let total_objects = object_map.len();
+        let large_offsets_count = object_map
+            .values()
+            .filter(|&&(_, offset)| offset > LARGE_OFFSET_LIMIT)
+            .count();
+        if large_offsets_count >= LARGE_OFFSET_FLAG as usize {
+            return Err(FractalError::CorruptStore(
+                "MIDX large offset table index overflows 31-bit slot".to_string(),
+            ));
+        }
+        let needs_loff = large_offsets_count > 0;
+        let chunk_count = if needs_loff { 5usize } else { 4usize };
 
         let pnam_len = pnam_bytes.len();
-        let pnam_start = MIDX_HEADER_LEN + 4 * CHUNK_ENTRY_LEN;
+        let pnam_start = MIDX_HEADER_LEN + (chunk_count + 1) * CHUNK_ENTRY_LEN;
 
         let oidf_start = pnam_start + pnam_len;
         let oidf_len = FANOUT_BUCKETS * 4;
@@ -110,12 +128,14 @@ impl MidxWriter {
         let oidl_len = total_objects * OID_LEN;
 
         let ooff_start = oidl_start + oidl_len;
+        let loff_start = ooff_start + total_objects * 8;
+        let payload_end = loff_start + large_offsets_count * 8;
 
-        let mut header_and_chunks = Vec::new();
+        let mut header_and_chunks = Vec::with_capacity(payload_end + 20);
         header_and_chunks.extend_from_slice(&MIDX_MAGIC);
         header_and_chunks.push(MIDX_VERSION);
         header_and_chunks.push(MIDX_HASH_SHA1);
-        header_and_chunks.push(4);
+        header_and_chunks.push(chunk_count as u8);
         header_and_chunks.push(0);
         header_and_chunks.extend_from_slice(&pack_count.to_be_bytes());
 
@@ -128,6 +148,12 @@ impl MidxWriter {
             header_and_chunks.extend_from_slice(&id);
             header_and_chunks.extend_from_slice(&offset.to_be_bytes());
         }
+        if needs_loff {
+            header_and_chunks.extend_from_slice(&CHUNK_LOFF);
+            header_and_chunks.extend_from_slice(&(loff_start as u64).to_be_bytes());
+        }
+        header_and_chunks.extend_from_slice(&[0u8; 4]);
+        header_and_chunks.extend_from_slice(&(payload_end as u64).to_be_bytes());
 
         header_and_chunks.extend_from_slice(&pnam_bytes);
 
@@ -147,17 +173,22 @@ impl MidxWriter {
             header_and_chunks.extend_from_slice(oid.as_bytes());
         }
 
+        let mut loff_offsets: Vec<u64> = Vec::with_capacity(large_offsets_count);
         for &(pack_id, offset) in object_map.values() {
-            if offset > 0x7fff_ffff {
-                return Err(FractalError::CorruptStore(format!(
-                    "pack offset {offset} exceeds 31-bit MIDX OOFF limit (LOFF chunk not written)"
-                )));
-            }
-            let offset_u32 = u32::try_from(offset).map_err(|_| {
-                FractalError::CorruptStore(format!("pack offset {offset} exceeds u32::MAX"))
-            })?;
+            let offset_word = if offset > LARGE_OFFSET_LIMIT {
+                let slot = u32::try_from(loff_offsets.len()).map_err(|_| {
+                    FractalError::CorruptStore("MIDX LOFF slot index overflows u32".into())
+                })?;
+                loff_offsets.push(offset);
+                LARGE_OFFSET_FLAG | slot
+            } else {
+                offset as u32
+            };
             header_and_chunks.extend_from_slice(&pack_id.to_be_bytes());
-            header_and_chunks.extend_from_slice(&offset_u32.to_be_bytes());
+            header_and_chunks.extend_from_slice(&offset_word.to_be_bytes());
+        }
+        for large_offset in loff_offsets {
+            header_and_chunks.extend_from_slice(&large_offset.to_be_bytes());
         }
 
         let mut hasher = sha1::Sha1::new();
@@ -166,9 +197,7 @@ impl MidxWriter {
         header_and_chunks.extend_from_slice(&checksum);
 
         let midx_path = pack_dir.join("multi-pack-index");
-        let temp_path = pack_dir.join(format!("tmp-midx-{}.tmp", std::process::id()));
-        fs::write(&temp_path, &header_and_chunks)?;
-        fs::rename(&temp_path, &midx_path)?;
+        write_file_atomic(&midx_path, &header_and_chunks, true)?;
 
         Ok(midx_path)
     }
@@ -231,15 +260,30 @@ mod tests {
     }
 
     #[test]
-    fn rejects_pack_offset_exceeding_31_bit_midx_ooff_limit() {
+    fn writes_and_reads_loff_chunk_for_offsets_above_2gib() {
         let temp_dir = test_temp_dir("midx_large_off");
         let pack_dir = temp_dir.path();
 
-        let entries = vec![crate::backends::pack_writer::PackEntryMeta {
-            oid: Oid::from_bytes([0x33; 20]),
-            crc32: 0,
-            offset: 0x8000_0000,
-        }];
+        let small_oid = Oid::from_bytes([0x11; 20]);
+        let large_oid_1 = Oid::from_bytes([0x33; 20]);
+        let large_oid_2 = Oid::from_bytes([0x44; 20]);
+        let entries = vec![
+            crate::backends::pack_writer::PackEntryMeta {
+                oid: small_oid,
+                crc32: 0,
+                offset: 128,
+            },
+            crate::backends::pack_writer::PackEntryMeta {
+                oid: large_oid_1,
+                crc32: 0,
+                offset: 0x8000_0000,
+            },
+            crate::backends::pack_writer::PackEntryMeta {
+                oid: large_oid_2,
+                crc32: 0,
+                offset: 0x1_2345_6789,
+            },
+        ];
         let idx_path = pack_dir.join("pack-large.idx");
         let pack_path = pack_dir.join("pack-large.pack");
         std::fs::write(&pack_path, b"FAKE_PACK").expect("write pack");
@@ -247,8 +291,59 @@ mod tests {
         crate::backends::idx_writer::IdxWriter::write_idx(entries, &Oid::ZERO, idx_file)
             .expect("write_idx");
 
-        let err =
-            MidxWriter::write_midx(pack_dir).expect_err("large offset without LOFF must fail");
-        assert!(matches!(err, FractalError::CorruptStore(_)));
+        let midx_path = MidxWriter::write_midx(pack_dir).expect("write_midx with LOFF");
+        let midx = MultiPackIndex::load(&midx_path).expect("load midx with LOFF");
+        assert_eq!(midx.object_count(), 3);
+        assert_eq!(midx.lookup(&small_oid).expect("small").offset, 128);
+        assert_eq!(
+            midx.lookup(&large_oid_1).expect("large1").offset,
+            0x8000_0000
+        );
+        assert_eq!(
+            midx.lookup(&large_oid_2).expect("large2").offset,
+            0x1_2345_6789
+        );
+    }
+
+    #[test]
+    fn pads_pnam_chunk_to_four_byte_multiple() {
+        let temp_dir = test_temp_dir("midx_pnam_align");
+        let pack_dir = temp_dir.path();
+
+        // "pack-a.idx\0" is 11 bytes, which requires 1 extra NUL byte to align to 4 bytes.
+        let oid = Oid::from_bytes([0x55; 20]);
+        let idx_path = pack_dir.join("pack-a.idx");
+        let pack_path = pack_dir.join("pack-a.pack");
+        std::fs::write(&pack_path, b"FAKE_PACK").expect("write pack");
+        let idx_file = std::fs::File::create(&idx_path).expect("create idx");
+        crate::backends::idx_writer::IdxWriter::write_idx(
+            vec![crate::backends::pack_writer::PackEntryMeta {
+                oid,
+                crc32: 0,
+                offset: 64,
+            }],
+            &Oid::ZERO,
+            idx_file,
+        )
+        .expect("write_idx");
+
+        let midx_path = MidxWriter::write_midx(pack_dir).expect("write_midx");
+        let raw = std::fs::read(&midx_path).expect("read midx");
+        let oidf_offset = u64::from_be_bytes(
+            raw[MIDX_HEADER_LEN + CHUNK_ENTRY_LEN + 4..MIDX_HEADER_LEN + CHUNK_ENTRY_LEN + 12]
+                .try_into()
+                .expect("oidf offset"),
+        ) as usize;
+        let pnam_offset = u64::from_be_bytes(
+            raw[MIDX_HEADER_LEN + 4..MIDX_HEADER_LEN + 12]
+                .try_into()
+                .expect("pnam offset"),
+        ) as usize;
+        assert_eq!((oidf_offset - pnam_offset) % 4, 0);
+        assert_eq!(oidf_offset % 4, 0);
+        assert_eq!(raw[oidf_offset - 1], 0);
+
+        let midx = MultiPackIndex::parse(raw, &midx_path).expect("parse aligned midx");
+        assert_eq!(midx.pack_names(), &["pack-a.idx".to_string()]);
     }
 }

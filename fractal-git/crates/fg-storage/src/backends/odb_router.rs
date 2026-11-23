@@ -61,6 +61,7 @@ thread_local! {
 pub struct OdbRouter {
     objects_dir: PathBuf,
     midx: Option<MultiPackIndex>,
+    midx_pack_to_slot: Vec<Option<usize>>,
     packs: Vec<LoadedPack>,
     cache: Option<ByteLruCache<Oid, CachedObject>>,
     loose_shard_mask: [u64; 4],
@@ -129,10 +130,24 @@ impl OdbRouter {
         }
 
         let loose_shard_mask = Self::scan_loose_shards(&objects_dir);
+        let midx_pack_to_slot = match midx.as_ref() {
+            Some(index) => index
+                .pack_names()
+                .iter()
+                .map(|midx_name| {
+                    let needle = pack_stem(midx_name);
+                    packs
+                        .iter()
+                        .position(|pack| pack_stem(&pack.name) == needle)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
 
         Ok(Self {
             objects_dir,
             midx,
+            midx_pack_to_slot,
             packs,
             cache: if max_cache_bytes > 0 {
                 Some(ByteLruCache::new(max_cache_bytes))
@@ -470,8 +485,12 @@ impl OdbRouter {
     ) -> FractalResult<Option<PackedObject>> {
         if let Some(midx) = self.midx.as_ref() {
             if let Some(location) = midx.lookup(oid) {
-                let position = location.pack_id as usize;
-                if let Some(pack) = self.packs.get(position) {
+                let slot = self
+                    .midx_pack_to_slot
+                    .get(location.pack_id as usize)
+                    .copied()
+                    .flatten();
+                if let Some(pack) = slot.and_then(|idx| self.packs.get(idx)) {
                     return pack
                         .pack
                         .read_at_with_depth(location.offset, self, remaining_depth)
@@ -574,6 +593,13 @@ impl DeltaBaseSource for OdbRouter {
         let object = self.read_required_with_depth(oid, remaining_depth)?;
         Ok((object.kind, object.payload))
     }
+}
+
+/// Extracts the bare pack stem from a `.idx` or `.pack` filename.
+fn pack_stem(name: &str) -> &str {
+    name.strip_suffix(IDX_SUFFIX)
+        .or_else(|| name.strip_suffix(PACK_SUFFIX))
+        .unwrap_or(name)
 }
 
 fn parse_two_hex(hi: u8, lo: u8) -> Option<u8> {
@@ -775,6 +801,135 @@ mod tests {
             .read(&cyclic_oid)
             .expect_err("self-referential REF_DELTA must fail without stack overflow");
         assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_midx_objects_with_mismatched_pack_order_and_extra_pack() {
+        use crate::backends::idx_writer::IdxWriter;
+        use crate::backends::pack_writer::PackEntryMeta;
+        use fg_core::models::compute_object_oid;
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use sha1::{Digest, Sha1};
+        use std::io::Write;
+
+        let dir = scratch_dir("midx_reordered_packs");
+        let pack_dir = dir.join("pack");
+        fs::create_dir_all(&pack_dir).expect("create pack dir");
+
+        let write_single_blob_pack = |stem: &str, payload: &[u8]| -> (Oid, u64) {
+            assert!(payload.len() < 16, "helper assumes small payload");
+            let oid = compute_object_oid(ObjectKind::Blob, payload);
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(payload).expect("write zlib");
+            let compressed = enc.finish().expect("finish zlib");
+
+            let mut pack_bytes = Vec::new();
+            pack_bytes.extend_from_slice(b"PACK");
+            pack_bytes.extend_from_slice(&2u32.to_be_bytes());
+            pack_bytes.extend_from_slice(&1u32.to_be_bytes());
+            pack_bytes.push((3u8 << 4) | (payload.len() as u8));
+            pack_bytes.extend_from_slice(&compressed);
+            let mut ph = Sha1::new();
+            ph.update(&pack_bytes);
+            let psum: [u8; 20] = ph.finalize().into();
+            pack_bytes.extend_from_slice(&psum);
+
+            let pack_path = pack_dir.join(format!("{stem}.pack"));
+            let idx_path = pack_dir.join(format!("{stem}.idx"));
+            fs::write(&pack_path, &pack_bytes).expect("write pack");
+            let meta = PackEntryMeta {
+                oid,
+                crc32: 0,
+                offset: 12,
+            };
+            let idx_file = fs::File::create(&idx_path).expect("create idx");
+            IdxWriter::write_idx(vec![meta], &Oid::from_bytes(psum), idx_file).expect("write idx");
+            (oid, 12)
+        };
+
+        // Extra pack sorts BEFORE pack-a and pack-b, shifting every positional slot index.
+        let (extra_oid, _) = write_single_blob_pack("pack-0-extra", b"extra blob");
+        let (a_oid, a_offset) = write_single_blob_pack("pack-a", b"alpha blob");
+        let (b_oid, b_offset) = write_single_blob_pack("pack-b", b"beta blob");
+
+        // Build MIDX with reversed pack order ("pack-b.idx", "pack-a.idx") and a stale unmapped pack.
+        let mut pnam = Vec::new();
+        pnam.extend_from_slice(b"pack-b.idx\0pack-a.idx\0pack-missing.idx\0");
+        while pnam.len() % 4 != 0 {
+            pnam.push(0);
+        }
+        let mut entries = vec![
+            (a_oid, 1u32, a_offset),
+            (b_oid, 0u32, b_offset),
+            // Map extra_oid to unmapped pack_id 2 so router exercises fallback scan on stale MIDX.
+            (extra_oid, 2u32, 12),
+        ];
+        entries.sort_by_key(|(oid, _, _)| *oid);
+
+        let pnam_start = 12 + 5 * 12;
+        let oidf_start = pnam_start + pnam.len();
+        let oidl_start = oidf_start + 256 * 4;
+        let ooff_start = oidl_start + entries.len() * 20;
+        let payload_end = ooff_start + entries.len() * 8;
+
+        let mut midx_bytes = Vec::with_capacity(payload_end + 20);
+        midx_bytes.extend_from_slice(b"MIDX");
+        midx_bytes.push(1);
+        midx_bytes.push(1);
+        midx_bytes.push(4);
+        midx_bytes.push(0);
+        midx_bytes.extend_from_slice(&3u32.to_be_bytes());
+        for (id, off) in [
+            (*b"PNAM", pnam_start as u64),
+            (*b"OIDF", oidf_start as u64),
+            (*b"OIDL", oidl_start as u64),
+            (*b"OOFF", ooff_start as u64),
+            ([0u8; 4], payload_end as u64),
+        ] {
+            midx_bytes.extend_from_slice(&id);
+            midx_bytes.extend_from_slice(&off.to_be_bytes());
+        }
+        midx_bytes.extend_from_slice(&pnam);
+        let mut counts = [0u32; 256];
+        for (oid, _, _) in &entries {
+            counts[oid.as_bytes()[0] as usize] += 1;
+        }
+        let mut cum = 0u32;
+        for c in counts {
+            cum += c;
+            midx_bytes.extend_from_slice(&cum.to_be_bytes());
+        }
+        for (oid, _, _) in &entries {
+            midx_bytes.extend_from_slice(oid.as_bytes());
+        }
+        for (_, pack_id, off) in &entries {
+            midx_bytes.extend_from_slice(&pack_id.to_be_bytes());
+            midx_bytes.extend_from_slice(&(*off as u32).to_be_bytes());
+        }
+        let mut hasher = Sha1::new();
+        hasher.update(&midx_bytes);
+        let sum: [u8; 20] = hasher.finalize().into();
+        midx_bytes.extend_from_slice(&sum);
+        fs::write(pack_dir.join("multi-pack-index"), &midx_bytes).expect("write midx");
+
+        let router = OdbRouter::open(&dir).expect("open router");
+        assert_eq!(
+            router.read_required(&a_oid).expect("read a").payload,
+            b"alpha blob"
+        );
+        assert_eq!(
+            router.read_required(&b_oid).expect("read b").payload,
+            b"beta blob"
+        );
+        assert_eq!(
+            router
+                .read_required(&extra_oid)
+                .expect("read extra")
+                .payload,
+            b"extra blob"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
