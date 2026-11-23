@@ -68,7 +68,12 @@ function collectRustFiles(dir) {
         }
         stack.push(full);
       } else if (entry.isFile() && entry.name.endsWith('.rs')) {
-        if (entry.name.endsWith('_test.rs') || entry.name === 'tests.rs' || entry.name === 'test.rs') {
+        if (
+          entry.name.endsWith('_test.rs') ||
+          entry.name.endsWith('_tests.rs') ||
+          entry.name === 'tests.rs' ||
+          entry.name === 'test.rs'
+        ) {
           continue;
         }
         result.push(full);
@@ -132,9 +137,7 @@ function checkRuleDrift(line, lineNum, filePath, registeredRules, errors) {
 function checkProductionPanics(trimmed, lineNum, filePath, errors) {
   if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) return;
   if (/\.(?:unwrap|expect)\s*\(/.test(trimmed)) {
-    if (!trimmed.includes('.lock().unwrap()') && !trimmed.includes('.read().unwrap()')) {
-      errors.push(`${filePath}:${lineNum}: Prohibited unwrap/expect in production path (FGT-ERR-001 / RSM-UNWRAP-001)`);
-    }
+    errors.push(`${filePath}:${lineNum}: Prohibited unwrap/expect in production path (FGT-ERR-001 / RSM-UNWRAP-001)`);
   }
   if (/\b(?:panic!|todo!|unimplemented!|unreachable!)\s*\(/.test(trimmed)) {
     errors.push(`${filePath}:${lineNum}: Prohibited crash macro in production path (FGT-ERR-001 / RSM-PNC-001)`);
@@ -143,7 +146,9 @@ function checkProductionPanics(trimmed, lineNum, filePath, errors) {
 
 function checkUnsafeSafety(trimmed, lines, lineIndex, filePath, errors) {
   if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) return;
-  if (!/\bunsafe\s*\{/.test(trimmed)) return;
+  const isUnsafeBlock = /\bunsafe\s*\{/.test(trimmed);
+  const isUnsafeFn = /\bunsafe\s+(?:extern\s+(?:"[^"]*"\s+)?)?fn\b/.test(trimmed);
+  if (!isUnsafeBlock && !isUnsafeFn) return;
   let hasSafetyDoc = false;
   for (let j = Math.max(0, lineIndex - 5); j <= lineIndex; j++) {
     if (lines[j].includes('SAFETY:')) {
@@ -152,7 +157,8 @@ function checkUnsafeSafety(trimmed, lines, lineIndex, filePath, errors) {
     }
   }
   if (!hasSafetyDoc) {
-    errors.push(`${filePath}:${lineIndex + 1}: Bare unsafe block without preceding '// SAFETY:' invariant proof (FGT-SAF-001 / RSM-SAF-001)`);
+    const kind = isUnsafeFn ? 'unsafe fn declaration' : 'unsafe block';
+    errors.push(`${filePath}:${lineIndex + 1}: Bare ${kind} without preceding '// SAFETY:' invariant proof (FGT-SAF-001 / RSM-SAF-001)`);
   }
 }
 
@@ -200,13 +206,21 @@ function runSelfProbes(registeredRules) {
   const badSample = [
     'pub fn bad_sig(name: &String) -> u32 {',
     '    let v = Some(1).unwrap();',
+    '    let _g = mutex.lock().unwrap();',
     '    unsafe { std::ptr::null::<u8>().read() };',
     '    todo!("unimplemented");',
     '}',
+    'pub unsafe fn bare_unsafe_fn() {}',
   ].join('\n');
   const badErrors = validateRustSourceText(badSample, 'probe_bad.rs', registeredRules);
-  if (badErrors.length < 4) {
-    throw new Error(`Self-probe failed: expected >= 4 violations on bad sample, got ${badErrors.length}`);
+  if (
+    badErrors.length < 6 ||
+    !badErrors.some((e) => e.includes('probe_bad.rs:3:')) ||
+    !badErrors.some((e) => e.includes('probe_bad.rs:7:'))
+  ) {
+    throw new Error(
+      `Self-probe failed: expected >= 6 violations (including .lock().unwrap() and bare unsafe fn), got ${badErrors.length}`,
+    );
   }
 
   const goodSample = [
@@ -215,6 +229,8 @@ function runSelfProbes(registeredRules) {
     '    let _x = unsafe { 1u8 };',
     '    name.as_bytes().first().copied()',
     '}',
+    '// SAFETY: caller guarantees invariants for test probe.',
+    'pub unsafe fn documented_unsafe_fn() {}',
     '#[cfg(test)]',
     'mod tests {',
     '    #[test]',

@@ -679,7 +679,7 @@ function parseArgs(args) {
 
 
 const RE_IGNORED_PATHS = /\/(?:dist|out|target|node_modules|fixtures|baseline|reports|archive|tmp|temp)\/|corpus/;
-const AUDITABLE_EXTENSIONS = new Set('.ts,.js,.mjs,.cjs,.gd,.py,.sh,.ps1'.split(','));
+const AUDITABLE_EXTENSIONS = new Set('.ts,.js,.mjs,.cjs,.gd,.py,.sh,.ps1,.rs'.split(','));
 
 /**
  * Filters supported code files and ignores vendor/build outputs.
