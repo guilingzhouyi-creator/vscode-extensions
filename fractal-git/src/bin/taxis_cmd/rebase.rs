@@ -41,17 +41,20 @@ use super::checkout::{
     assert_worktree_cleanliness_for, materialize_files, remove_stale_files, update_dirc_index,
     update_references,
 };
+use super::checkout_refs::compat_cell_ref_for_branch;
 use super::commit_walk::{parse_commit_record, walk_commits, CommitRecord};
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext};
+use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
 use super::fractal_context::{extract_ref_coordinates, strip_branch_prefixes};
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::rebase_state::{
     committer_signature, conclude_rebase, format_offset_minutes, handle_rebase_abort,
-    handle_rebase_continue, persist_state, rebase_state_dir, write_orig_head, RebaseOutcomeContext,
-    RebaseState, ReplayOutcome, StopKind,
+    handle_rebase_continue, persist_initial_rebase_state, RebaseOutcomeContext, RebaseState,
+    ReplayOutcome, StopKind,
 };
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff};
+use super::workflow_state::{has_native_container, has_rebase_in_progress, write_rebase_head};
 
 /// Parsed options for 'taxis rebase'.
 #[derive(Debug, Clone)]
@@ -391,10 +394,7 @@ impl<'a> ReplaySession<'a> {
     }
 
     fn conflict_stop(&self, conflict: MergeConflict) -> StepOutcome {
-        let _ = fs::write(
-            self.view.git_dir().join("REBASE_HEAD"),
-            format!("{}\n", conflict.commit.to_hex()),
-        );
+        write_rebase_head(self.view.git_dir(), conflict.commit);
         StepOutcome::Stopped {
             stopped_sha: conflict.commit,
             message: format!(
@@ -429,7 +429,7 @@ pub fn handle_rebase(ctx: &CliContext) {
 
     let view = RepoView::open_or_exit(ctx);
 
-    if rebase_state_dir(view.git_dir()).is_dir() {
+    if has_rebase_in_progress(view.git_dir()) {
         reject(
             CliTag::ERROR,
             "a rebase is already in progress; run 'taxis rebase --continue' or 'taxis rebase --abort'",
@@ -542,8 +542,7 @@ pub fn handle_rebase(ctx: &CliContext) {
         done: Vec::new(),
         remaining: plan.items.clone(),
     };
-    write_orig_head(view.git_dir(), ours_commit);
-    persist_state(view.git_dir(), &state);
+    persist_initial_rebase_state(view.git_dir(), ours_commit, &state);
 
     let mut session = ReplaySession::new(&view, upstream_commit, upstream_commit);
     let (outcome, done, remaining) = session.drive(plan.items.clone());
@@ -593,8 +592,34 @@ fn execute_fast_forward_rebase(
     effective_branch: Option<&str>,
     json_mode: bool,
 ) {
-    project_worktree(view, ours_commit, upstream_commit, effective_branch);
-    record_rebase_op(view, upstream_commit, upstream_arg, effective_branch);
+    if has_native_container(view.git_dir()) {
+        let index_entries = materialize_rebase_worktree(view, ours_commit, upstream_commit);
+        let compat_cell =
+            effective_branch.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let desc = format!("rebase onto {upstream_arg}");
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                upstream_commit,
+                effective_branch,
+                Some(&index_entries),
+            )
+            .and_then(|()| {
+                record_op_in_txn(txn, upstream_commit, "operator", "rebase", desc).map(|_| ())
+            });
+            Ok(match outcome {
+                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("fast-forward rebase container transaction", err);
+        }
+        record_rebase_lineage(view, upstream_commit, upstream_arg, effective_branch);
+    } else {
+        project_worktree(view, ours_commit, upstream_commit, effective_branch);
+        record_rebase_op(view, upstream_commit, upstream_arg, effective_branch);
+    }
     if json_mode {
         print_json(&serde_json::json!({
             "engine": "taxis",
@@ -633,13 +658,12 @@ fn report_rebase_completion(
     }
 }
 
-/// Projects the worktree, index, and references from one commit's tree onto another's.
-pub(crate) fn project_worktree(
+/// Checks leases, updates worktree files for a rebase projection, and returns updated index entries.
+pub(crate) fn materialize_rebase_worktree(
     view: &RepoView,
     from_commit: Oid,
     target_commit: Oid,
-    branch: Option<&str>,
-) {
+) -> Vec<fg_index::IndexEntry> {
     let current_files = flatten_commit_tree(view, &from_commit).unwrap_or_default();
     let (_, target_tree) = match view.resolve_tree(&target_commit.to_hex()) {
         Ok(resolved) => resolved,
@@ -666,7 +690,36 @@ pub(crate) fn project_worktree(
     super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &mutated_paths);
 
     remove_stale_files(view.work_root(), &current_files, &target_files);
-    let index_entries = materialize_files(view, &target_files);
+    materialize_files(view, &target_files)
+}
+
+/// Projects the worktree, index, and references from one commit's tree onto another's.
+pub(crate) fn project_worktree(
+    view: &RepoView,
+    from_commit: Oid,
+    target_commit: Oid,
+    branch: Option<&str>,
+) {
+    let index_entries = materialize_rebase_worktree(view, from_commit, target_commit);
+    if has_native_container(view.git_dir()) {
+        let compat_cell = branch.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                target_commit,
+                branch,
+                Some(&index_entries),
+            );
+            Ok(match outcome {
+                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("project rebase worktree container", err);
+        }
+        return;
+    }
     update_dirc_index(view.git_dir(), &index_entries);
     update_references(view.git_dir(), view.work_root(), target_commit, branch);
 }
@@ -798,21 +851,13 @@ fn run_shell_command(work_root: &Path, command: &str) -> bool {
     }
 }
 
-/// Records rebase operation into OperationGraph and cryptographic lineage ledger.
-pub(crate) fn record_rebase_op(
+/// Records cryptographic rebase lineage receipt.
+pub(crate) fn record_rebase_lineage(
     view: &RepoView,
     new_head: Oid,
     upstream: &str,
     branch_name: Option<&str>,
 ) {
-    record_head_operation(HeadOperationSpec {
-        git_dir: view.git_dir(),
-        head_oid: new_head,
-        branch_or_ref: branch_name,
-        actor: "operator",
-        command: "rebase",
-        description: format!("rebase onto {upstream}"),
-    });
     let target_branch = branch_name.unwrap_or("HEAD");
     let parsed = FractalRef::parse(target_branch);
     let (cell_opt, _, _) = extract_ref_coordinates(parsed.as_ref());
@@ -830,4 +875,22 @@ pub(crate) fn record_rebase_op(
             parent_oid_hex: "",
         },
     );
+}
+
+/// Records rebase operation into OperationGraph and cryptographic lineage ledger.
+pub(crate) fn record_rebase_op(
+    view: &RepoView,
+    new_head: Oid,
+    upstream: &str,
+    branch_name: Option<&str>,
+) {
+    record_head_operation(HeadOperationSpec {
+        git_dir: view.git_dir(),
+        head_oid: new_head,
+        branch_or_ref: branch_name,
+        actor: "operator",
+        command: "rebase",
+        description: format!("rebase onto {upstream}"),
+    });
+    record_rebase_lineage(view, new_head, upstream, branch_name);
 }

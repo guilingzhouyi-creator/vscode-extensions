@@ -12,15 +12,18 @@ use std::path::Path;
 
 use fg_core::models::Oid;
 use fg_index::IndexEntry;
+use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, RefStore};
 
 use super::checkout::CheckoutOptions;
 use super::common::{fail_io, reject};
+use super::container_transaction::{apply_checkout_in_txn, run_container_txn};
 use super::native_index::StagingIndex;
 use super::switch::record_prev_head;
+use super::workflow_state::has_native_container;
 
-fn legacy_compat_cell_ref(git_dir: &Path, branch: &str) -> Option<String> {
+pub(crate) fn compat_cell_ref_for_branch(git_dir: &Path, branch: &str) -> Option<String> {
     if branch.starts_with("refs/") || branch.starts_with("cell/") || branch == "integration" {
         return None;
     }
@@ -49,7 +52,7 @@ fn write_references(
             } else {
                 format!("refs/heads/{branch}")
             };
-            let cell_ref = legacy_compat_cell_ref(ref_store.git_dir(), branch);
+            let cell_ref = compat_cell_ref_for_branch(ref_store.git_dir(), branch);
             let head_ref_exists = ref_store.get_ref(&reference).ok().flatten().is_some();
             let cell_ref_exists = cell_ref
                 .as_deref()
@@ -92,6 +95,25 @@ pub(super) fn write_references_with_hooks(
     target_commit: Oid,
     branch_name: Option<&str>,
 ) {
+    if has_native_container(git_dir) {
+        let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
+        if let Err(err) = run_container_txn(git_dir, |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                target_commit,
+                branch_name,
+                None,
+            );
+            Ok(match outcome {
+                Ok(()) => MutationOutcome::Commit(Ok(())),
+                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            reject(CliTag::ERROR, err);
+        }
+        return;
+    }
     let ref_store = DiskRefStore::new(git_dir);
     record_prev_head(git_dir, &ref_store, branch_name, Some(target_commit));
     if let Some(detail) = write_references(&ref_store, target_commit, branch_name) {
@@ -99,12 +121,40 @@ pub(super) fn write_references_with_hooks(
     }
 }
 
+/// Atomically updates `WKFL.prev_head`, `REFS`, `HEAD`, and `INDX` in one container transaction.
 pub(super) fn sync_container_index_and_refs(
     git_dir: &Path,
     entries: &[IndexEntry],
-    _target_commit: Oid,
-    _branch_name: Option<&str>,
+    target_commit: Oid,
+    branch_name: Option<&str>,
 ) {
+    if has_native_container(git_dir) {
+        let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
+        if let Err(err) = run_container_txn(git_dir, |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                target_commit,
+                branch_name,
+                Some(entries),
+            );
+            Ok(match outcome {
+                Ok(()) => MutationOutcome::Commit(Ok(())),
+                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io(
+                format!("write checkout state in '{}'", git_dir.display()),
+                err,
+            );
+        }
+        return;
+    }
+    let ref_store = DiskRefStore::new(git_dir);
+    record_prev_head(git_dir, &ref_store, branch_name, Some(target_commit));
+    if let Some(detail) = write_references(&ref_store, target_commit, branch_name) {
+        reject(CliTag::ERROR, detail);
+    }
     if fg_native::container_path(git_dir).is_file() {
         if let Err(err) = StagingIndex::save_atomic(git_dir, entries) {
             fail_io(

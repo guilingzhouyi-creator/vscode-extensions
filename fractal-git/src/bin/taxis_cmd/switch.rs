@@ -19,12 +19,12 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use fg_core::models::Oid;
 use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::RepoDocument;
+use fg_native::sections::indx::IndxSection;
+use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
 use fractal_git::DiskRefStore;
@@ -34,8 +34,12 @@ use super::checkout::{
     CheckoutOptions,
 };
 use super::common::{fail_fatal, fail_io, fail_usage, reject, CliContext};
+use super::container_transaction::run_container_txn;
 use super::repo_view::RepoView;
 use super::tree_view::flatten_commit_tree;
+use super::workflow_state::{
+    has_native_container, prev_head_from_native, read_prev_head, write_prev_head_standalone,
+};
 
 /// Dispatches the `switch` command (`taxis switch` / `taxis sw`).
 pub fn handle_switch(ctx: &CliContext) {
@@ -46,15 +50,11 @@ pub fn handle_switch(ctx: &CliContext) {
     execute_checkout_or_switch(ctx, opts);
 }
 
-/// Resolves `-` / `@{-1}` via `.git/PREV_HEAD`, failing cleanly when no previous branch exists.
+/// Resolves `-` / `@{-1}` via TAXC `WKFL.prev_head` or `PREV_HEAD`, failing cleanly when absent.
 pub(crate) fn resolve_previous_head_target(view: &RepoView, opts: &mut CheckoutOptions) {
-    let prev_path = view.git_dir().join("PREV_HEAD");
-    if let Ok(prev_str) = fs::read_to_string(&prev_path) {
-        let trimmed = prev_str.trim();
-        if !trimmed.is_empty() {
-            opts.target = trimmed.to_string();
-            return;
-        }
+    if let Some(prev) = read_prev_head(view.git_dir()) {
+        opts.target = prev;
+        return;
     }
     if opts.is_switch {
         fail_fatal("invalid reference: @{-1}");
@@ -165,30 +165,31 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
         let empty = BTreeMap::new();
         let _ = check_switch_conflicts(view, &current_files, &empty, opts.force);
         remove_stale_files(view.work_root(), &current_files, &empty);
-        update_dirc_index(view.git_dir(), &[]);
+        if !has_native_container(view.git_dir()) {
+            update_dirc_index(view.git_dir(), &[]);
+        }
     }
 
-    let ref_store = DiskRefStore::new(view.git_dir());
-    record_prev_head(view.git_dir(), &ref_store, Some(branch), None);
     let sym_target = format!("refs/heads/{branch}");
-    if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
-        fail_io("update symbolic HEAD for orphan branch", err);
-    }
-    let container_path = fg_native::container_path(view.git_dir());
-    if container_path.is_file() {
-        let mut doc = match RepoDocument::load(&container_path) {
-            Ok(doc) => doc,
-            Err(err) => fail_io(
-                format!("load container '{}'", container_path.display()),
-                err,
-            ),
-        };
-        doc.head = NativeHeadState::Symbolic { target: sym_target };
-        if let Err(err) = doc.save_atomic(&container_path) {
-            fail_io(
-                format!("save container '{}'", container_path.display()),
-                err,
-            );
+    if has_native_container(view.git_dir()) {
+        let clear_index = opts.is_switch;
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            if let Some(prev) = prev_head_from_native(txn.head()?, Some(branch), None) {
+                txn.wkfl_mut()?.prev_head = Some(prev);
+            }
+            *txn.head_mut()? = NativeHeadState::Symbolic { target: sym_target };
+            if clear_index {
+                *txn.indx_mut()? = IndxSection::new();
+            }
+            Ok(MutationOutcome::Commit(Ok(())))
+        }) {
+            fail_io("update container for orphan branch", err);
+        }
+    } else {
+        let ref_store = DiskRefStore::new(view.git_dir());
+        record_prev_head(view.git_dir(), &ref_store, Some(branch), None);
+        if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
+            fail_io("update symbolic HEAD for orphan branch", err);
         }
     }
     if !opts.quiet {
@@ -196,34 +197,14 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
     }
 }
 
-/// Records the active branch or OID into `PREV_HEAD` when switching to a different branch or commit.
+/// Records the active branch or OID into `WKFL.prev_head` / `PREV_HEAD` when switching targets.
 pub(crate) fn record_prev_head(
     git_dir: &Path,
-    ref_store: &DiskRefStore,
+    _ref_store: &DiskRefStore,
     next_branch: Option<&str>,
     next_oid: Option<Oid>,
 ) {
-    if let Ok(head_state) = ref_store.head() {
-        let (prev_name, is_same_target) = match head_state {
-            fg_topology::refs::HeadState::Symbolic { name, .. } => {
-                let short = name
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(&name)
-                    .to_string();
-                let next_short = next_branch.map(|b| b.strip_prefix("refs/heads/").unwrap_or(b));
-                let same = next_short == Some(short.as_str());
-                (short, same)
-            }
-            fg_topology::refs::HeadState::Detached(oid) => {
-                let same = next_branch.is_none() && next_oid == Some(oid);
-                (oid.to_hex(), same)
-            }
-            fg_topology::refs::HeadState::Absent => (String::new(), true),
-        };
-        if !prev_name.is_empty() && !is_same_target {
-            let _ = fs::write(git_dir.join("PREV_HEAD"), format!("{prev_name}\n"));
-        }
-    }
+    write_prev_head_standalone(git_dir, next_branch, next_oid);
 }
 
 /// Consumes a required flag argument, calling `fail_usage` if none follows.

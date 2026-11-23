@@ -39,6 +39,8 @@ pub(crate) use super::commit_identity::{is_protected_trunk, resolve_actor_identi
 pub(crate) use super::commit_ops::verify_project_lease_authorization;
 use super::commit_ops::*;
 use super::common::{fail_io, find_all_arg_values, find_arg_value, reject, CliContext};
+use super::container_transaction::{apply_commit_in_txn, run_container_txn, CommitContainerPatch};
+use super::workflow_state::has_native_container;
 
 /// Dispatches atomic commit creation with governance and identity checks.
 pub fn handle_commit(ctx: &CliContext) {
@@ -257,42 +259,100 @@ pub fn handle_commit(ctx: &CliContext) {
             active_head.as_deref(),
         ),
     );
-    if let Some(ref grant) = bypass {
-        persist_commit_bypass_audit_ref(
-            &ctx.git_dir,
-            materialized.commit_oid,
-            grant,
-            &policy,
-            &final_message,
-        );
-    }
-
     let sync_ctx = strip_message_file_flags(ctx);
-    sync_committed_index_and_container_cached(
-        &sync_ctx,
-        (&tx_id, wal.as_ref(), &target_ref),
-        (
-            &staged_files,
-            materialized.commit_oid,
-            &materialized.blob_oids,
-            &materialized.modes,
-        ),
-        cached_index.as_ref(),
-        repo_view.as_ref(),
-    );
-    if amend_state
+    let detached_head = amend_state
         .as_ref()
-        .is_some_and(|state| state.detached_head)
-    {
-        let ref_store = DiskRefStore::new(&ctx.git_dir);
-        if let Err(err) = ref_store.update_head_detached(&materialized.commit_oid) {
-            fail_io("advance detached HEAD", err);
+        .is_some_and(|state| state.detached_head);
+    if has_container {
+        let target_git_ref = target_ref.to_git_ref();
+        let active_head_sync =
+            if !detached_head && find_arg_value(&ctx.args, &["--target"]).is_none() {
+                active_head
+                    .as_deref()
+                    .filter(|head_ref| *head_ref != target_git_ref && !is_protected_trunk(head_ref))
+            } else {
+                None
+            };
+        let actor_name = actor.display_name();
+        let op_desc = format!("commit: {}", witness.commit_type);
+        if let Err(err) = run_container_txn(&ctx.git_dir, |txn| {
+            let base_indx = txn.indx()?.clone();
+            let replacement_indx = prepare_committed_native_index(
+                &sync_ctx,
+                (&tx_id, wal.as_ref()),
+                (&staged_files, &materialized.blob_oids, &materialized.modes),
+                cached_index.as_ref(),
+                repo_view.as_ref(),
+                &base_indx,
+            );
+            let outcome = apply_commit_in_txn(
+                txn,
+                CommitContainerPatch {
+                    target_ref: &target_git_ref,
+                    commit_oid: materialized.commit_oid,
+                    active_head_sync,
+                    detached_head,
+                    bypass_audit_ref: None,
+                    replacement_indx,
+                    actor: &actor_name,
+                    description: op_desc,
+                },
+            );
+            Ok(match outcome {
+                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("finalize commit container transaction", err);
+        }
+        finalize_commit_wal(&tx_id, wal.as_ref(), &target_ref, materialized.commit_oid);
+        if let Some(ref grant) = bypass {
+            persist_commit_bypass_audit_ref(
+                &ctx.git_dir,
+                materialized.commit_oid,
+                grant,
+                &policy,
+                &final_message,
+            );
         }
     } else {
-        advance_head_after_commit(&ctx.git_dir, &target_ref, &materialized.commit_oid);
+        if let Some(ref grant) = bypass {
+            persist_commit_bypass_audit_ref(
+                &ctx.git_dir,
+                materialized.commit_oid,
+                grant,
+                &policy,
+                &final_message,
+            );
+        }
+        sync_committed_index_and_container_cached(
+            &sync_ctx,
+            (&tx_id, wal.as_ref(), &target_ref),
+            (
+                &staged_files,
+                materialized.commit_oid,
+                &materialized.blob_oids,
+                &materialized.modes,
+            ),
+            cached_index.as_ref(),
+            repo_view.as_ref(),
+        );
+        if detached_head {
+            let ref_store = DiskRefStore::new(&ctx.git_dir);
+            if let Err(err) = ref_store.update_head_detached(&materialized.commit_oid) {
+                fail_io("advance detached HEAD", err);
+            }
+        } else {
+            advance_head_after_commit(&ctx.git_dir, &target_ref, &materialized.commit_oid);
+        }
+        record_commit_in_operation_graph(
+            ctx,
+            &materialized.commit_oid,
+            &target_ref,
+            &actor,
+            &witness,
+        );
     }
-
-    record_commit_in_operation_graph(ctx, &materialized.commit_oid, &target_ref, &actor, &witness);
     record_block_provenance(ctx, &materialized, &staged_files, agent_id, cell_id);
     touch_affected_project_ids(&ctx.git_dir, &affected_projects);
     if let Some(turnover) = audited_turnover {
@@ -698,6 +758,10 @@ fn materialize_staged_files(
             Err(materialize_err) => fail_io("materialize commit", materialize_err),
         }
     };
+
+    if has_native_container(&ctx.git_dir) {
+        return materialized;
+    }
 
     if amend_state.is_some_and(|state| state.detached_head) {
         if let Err(update_err) = ref_store.update_head_detached(&materialized.commit_oid) {

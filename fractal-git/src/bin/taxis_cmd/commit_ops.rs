@@ -18,7 +18,6 @@ use std::path::Path;
 use fg_core::models::{current_unix_seconds, FileMode, IndexStage, LeaseStatus, Oid};
 use fg_index::IndexEntry;
 use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, StatCache};
-use fg_native::RepoDocument;
 use fg_object::borrowed::GitCommitRef;
 use fg_storage::commit_materializer::{
     write_index_commit_objects_with_parents, IndexCommitRequest,
@@ -34,6 +33,9 @@ use fractal_git::{
 use super::checkout::worktree_stat;
 use super::common::{fail_io, find_all_arg_values, print_json, reject, CliContext};
 use super::operation::{record_head_operation, HeadOperationSpec};
+use super::workflow_state::{
+    clear_merge_state as clear_workflow_merge_state, read_merge_heads as read_workflow_merge_heads,
+};
 
 /// Path handed to the tree builder when the caller supplies no `--file` flag.
 pub(crate) const DEFAULT_COMMIT_FILE: &str = "README.md";
@@ -57,56 +59,47 @@ pub(crate) fn open_and_begin_commit_wal(git_dir: &Path, tx_id: &str) -> Option<W
     Some(wal)
 }
 
-/// Synchronizes the native container `INDX` section and WAL records after a commit.
-pub(crate) fn sync_committed_index_and_container_cached(
+/// Builds the updated native `INDX` section for `--add`/`--file` commits and records WAL `StageFile`s.
+pub(crate) fn prepare_committed_native_index(
     ctx: &CliContext,
-    tx: (&str, Option<&WalJournal>, &FractalRef),
-    materialized: (&[String], Oid, &[Oid], &[FileMode]),
+    tx: (&str, Option<&WalJournal>),
+    materialized: (&[String], &[Oid], &[FileMode]),
     cached_index: Option<&super::native_index::StagingIndex>,
     repo_view: Option<&super::repo_view::RepoView>,
-) {
-    let (tx_id, wal, target_ref) = tx;
-    let (staged_files, commit_oid, blob_oids, modes) = materialized;
+    base_indx: &fg_native::IndxSection,
+) -> Option<fg_native::IndxSection> {
+    let (tx_id, wal) = tx;
+    let (staged_files, blob_oids, modes) = materialized;
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
     let declared_files = find_all_arg_values(&ctx.args, &["--file", "--add"]);
     let used_direct_index = declared_files.is_empty()
         && (cached_index.is_some_and(|idx| !idx.entries().is_empty())
             || repo_view.is_some_and(|v| v.effective_head_commit().ok().flatten().is_some()));
-
-    if !used_direct_index {
-        let mut index_entry_map = std::collections::BTreeMap::new();
-        if let Some(existing_index) = cached_index {
-            for entry in existing_index.entries() {
-                index_entry_map.insert(entry.path.clone(), entry.clone());
-            }
-        }
-        let container_path = fg_native::container_path(&ctx.git_dir);
-        let mut native_indx = if container_path.is_file() {
-            RepoDocument::load_indx_section(&container_path).unwrap_or_default()
-        } else {
-            fg_native::IndxSection::new()
-        };
-        upsert_staged_entries_after_commit(
-            (&work_root, tx_id, wal),
-            (staged_files, blob_oids, modes),
-            (&mut index_entry_map, &mut native_indx),
-        );
-        if container_path.is_file() {
-            if let Err(err) = RepoDocument::update_indx_atomic(&container_path, |indx| {
-                *indx = native_indx.clone();
-                Ok(())
-            }) {
-                reject(
-                    CliTag::ERROR,
-                    format!(
-                        "update container index '{}': {err}",
-                        container_path.display()
-                    ),
-                );
-            }
+    if used_direct_index {
+        return None;
+    }
+    let mut index_entry_map = std::collections::BTreeMap::new();
+    if let Some(existing_index) = cached_index {
+        for entry in existing_index.entries() {
+            index_entry_map.insert(entry.path.clone(), entry.clone());
         }
     }
+    let mut native_indx = base_indx.clone();
+    upsert_staged_entries_after_commit(
+        (&work_root, tx_id, wal),
+        (staged_files, blob_oids, modes),
+        (&mut index_entry_map, &mut native_indx),
+    );
+    Some(native_indx)
+}
 
+/// Appends WAL `UpdateRef` and `CommitTx` records and checkpoints the WAL journal.
+pub(crate) fn finalize_commit_wal(
+    tx_id: &str,
+    wal: Option<&WalJournal>,
+    target_ref: &FractalRef,
+    commit_oid: Oid,
+) {
     if let Some(w) = wal {
         if let Err(err) = w.append(&WalRecord::UpdateRef {
             tx_id: tx_id.to_string(),
@@ -115,9 +108,6 @@ pub(crate) fn sync_committed_index_and_container_cached(
         }) {
             reject(CliTag::ERROR, format!("append WAL UpdateRef: {err}"));
         }
-    }
-
-    if let Some(w) = wal {
         if let Err(err) = w.append(&WalRecord::CommitTx {
             tx_id: tx_id.to_string(),
             commit_oid,
@@ -128,6 +118,28 @@ pub(crate) fn sync_committed_index_and_container_cached(
             reject(CliTag::ERROR, format!("checkpoint commit WAL: {err}"));
         }
     }
+}
+
+/// Synchronizes the native container `INDX` section and WAL records after a commit (non-TAXC fallback).
+pub(crate) fn sync_committed_index_and_container_cached(
+    ctx: &CliContext,
+    tx: (&str, Option<&WalJournal>, &FractalRef),
+    materialized: (&[String], Oid, &[Oid], &[FileMode]),
+    cached_index: Option<&super::native_index::StagingIndex>,
+    repo_view: Option<&super::repo_view::RepoView>,
+) {
+    let (tx_id, wal, target_ref) = tx;
+    let (staged_files, commit_oid, blob_oids, modes) = materialized;
+    let empty_indx = fg_native::IndxSection::new();
+    let _ = prepare_committed_native_index(
+        ctx,
+        (tx_id, wal),
+        (staged_files, blob_oids, modes),
+        cached_index,
+        repo_view,
+        &empty_indx,
+    );
+    finalize_commit_wal(tx_id, wal, target_ref, commit_oid);
 }
 
 /// Inserts newly materialized staged files into the DIRC map and native index section.
@@ -221,34 +233,15 @@ pub(crate) fn advance_head_after_commit(git_dir: &Path, target_ref: &FractalRef,
 
 /// Reads every pending `MERGE_HEAD` parent recorded by the three-way merge path.
 pub(crate) fn read_merge_heads(git_dir: &Path) -> Vec<Oid> {
-    let contents = match fs::read_to_string(git_dir.join("MERGE_HEAD")) {
-        Ok(contents) => contents,
-        Err(_) => return Vec::new(),
-    };
-    let mut heads = Vec::new();
-    for line in contents
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        match Oid::from_hex(line) {
-            Ok(oid) => heads.push(oid),
-            Err(_) => reject(
-                CliTag::ERROR,
-                format!("MERGE_HEAD contains an invalid object id '{line}'"),
-            ),
-        }
+    match read_workflow_merge_heads(git_dir) {
+        Ok(heads) => heads,
+        Err(detail) => reject(CliTag::ERROR, detail),
     }
-    heads
 }
 
-/// Removes the merge bookkeeping files once a merge commit is final.
+/// Removes the merge bookkeeping state once a merge commit is final.
 pub(crate) fn clear_merge_state(git_dir: &Path, had_merge_head: bool) {
-    if !had_merge_head {
-        return;
-    }
-    let _ = fs::remove_file(git_dir.join("MERGE_HEAD"));
-    let _ = fs::remove_file(git_dir.join("MERGE_MSG"));
+    clear_workflow_merge_state(git_dir, had_merge_head);
 }
 
 /// Outputs commit creation results as JSON or human-readable text.

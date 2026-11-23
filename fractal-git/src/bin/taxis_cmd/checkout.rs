@@ -207,18 +207,27 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
-    write_references_with_hooks(
-        view.git_dir(),
-        view.work_root(),
-        target_commit,
-        effective_branch.as_deref(),
-    );
-    sync_container_index_and_refs(
-        view.git_dir(),
-        &index_entries,
-        target_commit,
-        effective_branch.as_deref(),
-    );
+    if super::workflow_state::has_native_container(view.git_dir()) {
+        sync_container_index_and_refs(
+            view.git_dir(),
+            &index_entries,
+            target_commit,
+            effective_branch.as_deref(),
+        );
+    } else {
+        write_references_with_hooks(
+            view.git_dir(),
+            view.work_root(),
+            target_commit,
+            effective_branch.as_deref(),
+        );
+        sync_container_index_and_refs(
+            view.git_dir(),
+            &index_entries,
+            target_commit,
+            effective_branch.as_deref(),
+        );
+    }
 
     let _ = previous_head;
     let target_subject = view
