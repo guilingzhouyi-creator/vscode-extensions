@@ -53,6 +53,9 @@ pub const MAX_RECORD_COUNT: usize = 16 * 1024 * 1024;
 /// Ceiling on the byte length of any single length-prefixed string field.
 pub const MAX_FIELD_LEN: usize = 1 << 20;
 
+/// Bounded ceiling on any single TAXC section payload (64 MiB).
+pub const MAX_SECTION_PAYLOAD_LEN: u64 = 64 * 1024 * 1024;
+
 /// Minimum viable container length: header, trailer, and zero sections.
 pub const MIN_CONTAINER_LEN: usize = HEADER_LEN + TRAILER_LEN;
 

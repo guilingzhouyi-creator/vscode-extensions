@@ -244,9 +244,15 @@ impl IndxSection {
             });
         }
 
+        let entry_count =
+            u32::try_from(self.entries.len()).map_err(|_| NativeError::CountExceeded {
+                field: "index",
+                declared: self.entries.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
         let mut writer =
             FieldWriter::with_capacity(4 + self.entries.len() * (RECORD_TAIL_LEN + 32));
-        writer.write_u32(self.entries.len() as u32);
+        writer.write_u32(entry_count);
 
         for entry in &self.entries {
             validate_path(entry.path.as_str(), entry.mode)?;
@@ -254,7 +260,7 @@ impl IndxSection {
 
             writer.write_string("entry_path", entry.path.as_str())?;
             writer.write_u32(entry.mode.to_u32());
-            writer.write_oid(&entry.oid);
+            writer.write_oid(&entry.oid)?;
             writer.write_u8(entry.stage.to_u8());
             writer.write_u8(entry.flags);
             write_stat(&mut writer, &entry.stat);
@@ -693,7 +699,7 @@ mod tests {
         writer.write_u32(1);
         writer.write_string("entry_path", "a.txt").expect("write");
         writer.write_u32(0o100_600);
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(0);
         writer.write_u8(0);
         writer.extend_zeros(super::STAT_LEN);
@@ -709,7 +715,7 @@ mod tests {
         writer.write_u32(1);
         writer.write_string("entry_path", "a.txt").expect("write");
         writer.write_u32(FileMode::RegularFile.to_u32());
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(7);
         writer.write_u8(0);
         writer.extend_zeros(super::STAT_LEN);
@@ -726,7 +732,7 @@ mod tests {
         for path in ["z.txt", "a.txt"] {
             writer.write_string("entry_path", path).expect("write");
             writer.write_u32(FileMode::RegularFile.to_u32());
-            writer.write_oid(&oid_from(0x01));
+            writer.write_oid(&oid_from(0x01)).expect("write oid");
             writer.write_u8(0);
             writer.write_u8(0);
             writer.extend_zeros(super::STAT_LEN);
@@ -747,7 +753,7 @@ mod tests {
         for _ in 0..2 {
             writer.write_string("entry_path", "a.txt").expect("write");
             writer.write_u32(FileMode::RegularFile.to_u32());
-            writer.write_oid(&oid_from(0x01));
+            writer.write_oid(&oid_from(0x01)).expect("write oid");
             writer.write_u8(0);
             writer.write_u8(0);
             writer.extend_zeros(super::STAT_LEN);
@@ -789,7 +795,7 @@ mod tests {
         writer.write_u32(1);
         writer.write_string("entry_path", "a.txt").expect("write");
         writer.write_u32(FileMode::RegularFile.to_u32());
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(0);
         writer.write_u8(0);
         writer.extend_zeros(super::STAT_LEN - 4);

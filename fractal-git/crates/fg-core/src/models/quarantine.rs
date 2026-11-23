@@ -43,6 +43,19 @@ struct QuarantineFileLock {
 
 impl QuarantineFileLock {
     const LOCK_FILENAME: &'static str = ".quarantine.lock";
+    const MAX_TRANSIENT_RETRIES: u32 = 25;
+
+    fn is_transient_contention(err: &std::io::Error) -> bool {
+        #[cfg(windows)]
+        {
+            err.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+        }
+        #[cfg(not(windows))]
+        {
+            err.kind() == std::io::ErrorKind::Interrupted
+        }
+    }
 
     fn acquire(quarantine_dir: &Path, timeout_ms: u64) -> FractalResult<Self> {
         fs::create_dir_all(quarantine_dir)?;
@@ -50,6 +63,7 @@ impl QuarantineFileLock {
         let start = Instant::now();
         let timeout = Duration::from_millis(timeout_ms);
         let mut backoff_ms = 2u64;
+        let mut transient_retries = 0u32;
         loop {
             match fs::OpenOptions::new()
                 .write(true)
@@ -57,7 +71,16 @@ impl QuarantineFileLock {
                 .open(&lock_path)
             {
                 Ok(_) => return Ok(Self { lock_path }),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::AlreadyExists
+                        || (Self::is_transient_contention(&err)
+                            && transient_retries < Self::MAX_TRANSIENT_RETRIES) =>
+                {
+                    if Self::is_transient_contention(&err) {
+                        transient_retries += 1;
+                    } else {
+                        transient_retries = 0;
+                    }
                     if start.elapsed() >= timeout {
                         return Err(FractalError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,

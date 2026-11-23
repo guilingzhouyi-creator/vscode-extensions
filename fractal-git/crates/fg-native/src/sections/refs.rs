@@ -131,16 +131,22 @@ impl RefsSection {
             });
         }
 
+        let record_count =
+            u32::try_from(self.records.len()).map_err(|_| NativeError::CountExceeded {
+                field: "refs",
+                declared: self.records.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
         let mut writer = FieldWriter::with_capacity(4 + self.records.len() * 48);
-        writer.write_u32(self.records.len() as u32);
+        writer.write_u32(record_count);
 
         for record in &self.records {
             writer.write_string("ref_name", &record.name)?;
-            writer.write_oid(&record.oid);
+            writer.write_oid(&record.oid)?;
             match &record.peeled {
                 Some(peeled) => {
                     writer.write_u8(PEELED_PRESENT);
-                    writer.write_oid(peeled);
+                    writer.write_oid(peeled)?;
                 }
                 None => writer.write_u8(PEELED_ABSENT),
             }
@@ -338,12 +344,12 @@ mod tests {
         writer
             .write_string("ref_name", "refs/heads/z")
             .expect("write");
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(0);
         writer
             .write_string("ref_name", "refs/heads/a")
             .expect("write");
-        writer.write_oid(&oid_from(0x02));
+        writer.write_oid(&oid_from(0x02)).expect("write oid");
         writer.write_u8(0);
         let payload = writer.finish();
 
@@ -362,7 +368,7 @@ mod tests {
             writer
                 .write_string("ref_name", "refs/heads/main")
                 .expect("write");
-            writer.write_oid(&oid_from(0x01));
+            writer.write_oid(&oid_from(0x01)).expect("write oid");
             writer.write_u8(0);
         }
         let payload = writer.finish();
@@ -378,7 +384,7 @@ mod tests {
         writer
             .write_string("ref_name", "refs/heads/main")
             .expect("write");
-        writer.write_oid(&oid_from(0x01));
+        writer.write_oid(&oid_from(0x01)).expect("write oid");
         writer.write_u8(7);
         let payload = writer.finish();
 
