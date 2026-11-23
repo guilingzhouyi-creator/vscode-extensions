@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use fg_core::models::{ct_eq_bytes, AuditRecord};
+use fg_gate::authority::verify_human_authority;
 use fg_gate::resolve_authority_secret;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{
@@ -265,13 +266,24 @@ fn verify_receipt_bytes(
             "verification receipt HMAC signature check failed",
         );
     }
+    if record.mod_id == "verify_exec" || record.actor == "taxis-verify-exec" {
+        reject(
+            CliTag::PROMOTION_REJECTED,
+            "verify --exec shell command receipts cannot authorize trunk promotion",
+        );
+    }
     if record.ikce.mut_kill.is_none() {
         reject(
             CliTag::PROMOTION_REJECTED,
             "verification receipt lacks measured mutation evidence",
         );
     }
-    let expected_rev: String = candidate_oid.to_hex().chars().take(8).collect();
+    let full_candidate_hex = candidate_oid.to_hex();
+    let expected_rev: String = if record.rev.len() == full_candidate_hex.len() {
+        full_candidate_hex
+    } else {
+        full_candidate_hex.chars().take(8).collect()
+    };
     if !ct_eq_bytes(record.rev.as_bytes(), expected_rev.as_bytes()) {
         reject(
             CliTag::PROMOTION_REJECTED,
@@ -499,6 +511,15 @@ fn handle_elevation_approval(
         ),
     };
     let signed_nonce = parse_challenge_nonce(find_arg_value(&ctx.args, &["--nonce"]));
+    let attestation_timestamp_ms = match find_arg_value(&ctx.args, &["--timestamp-ms"]) {
+        Some(raw) => raw.parse::<i64>().unwrap_or_else(|_| {
+            reject(
+                CliTag::ELEVATION_APPROVAL_FAILED,
+                "--timestamp-ms must be a signed integer timestamp in milliseconds",
+            )
+        }),
+        None => current_time_ms,
+    };
 
     let active_req = match ledger.get_active_candidate(current_time_ms) {
         Some(cand) => cand.clone(),
@@ -515,7 +536,7 @@ fn handle_elevation_approval(
         operator_name: operator.clone(),
         operator_email: email,
         approval_session_token: session,
-        timestamp_ms: current_time_ms,
+        timestamp_ms: attestation_timestamp_ms,
     };
 
     let authority_secret = match resolve_authority_secret(&ctx.git_dir) {
@@ -574,6 +595,14 @@ fn handle_elevation_rejection(
     ledger: &mut PromotionStagingLedger,
     current_time_ms: i64,
 ) {
+    if let Err(auth_err) =
+        verify_human_authority(&ctx.git_dir, find_arg_value(&ctx.args, &["--token"]))
+    {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("elevation rejection requires verified human authority: {auth_err}"),
+        );
+    }
     let req_id_opt = find_arg_value(&ctx.args, &["--id"]).map(|val| val.to_string());
     let operator = require_operator_flag(ctx, CliTag::ELEVATION_REJECT_FAILED);
     let feedback = find_arg_value(&ctx.args, &["--feedback", "--reason"])

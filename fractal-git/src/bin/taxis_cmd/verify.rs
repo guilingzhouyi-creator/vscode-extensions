@@ -34,6 +34,14 @@ pub fn handle_verify(ctx: &CliContext) {
         super::gate_slice::handle_gate_slice(ctx);
         return;
     }
+    if ctx
+        .args
+        .iter()
+        .any(|arg| arg == "--exec" || arg.starts_with("--exec="))
+    {
+        super::verify_exec::handle_verify_exec(ctx);
+        return;
+    }
 
     let secret = match resolve_authority_secret(&ctx.git_dir) {
         Ok(secret) => secret,
@@ -122,8 +130,10 @@ pub fn handle_verify(ctx: &CliContext) {
     let quota_ok = quota.assert_spawn_capacity(0).is_ok() && quota.assert_storage_budget(0).is_ok();
 
     let all_gates_passed = pre_receive_ok && msg_guard_ok && conflict_ok && quota_ok;
-    if let Some(ref verified_receipt) = receipt {
-        persist_verify_receipt(ctx, verified_receipt, all_gates_passed);
+    if all_gates_passed {
+        if let Some(ref verified_receipt) = receipt {
+            persist_verify_receipt(ctx, verified_receipt, true);
+        }
     }
     report_verify(
         ctx,
@@ -175,7 +185,9 @@ fn inspect_workspace_and_issue_receipt(
     }
 
     if let Some(ref mut receipt) = latest_receipt {
-        let candidate_oid = find_arg_value(&ctx.args, &["--candidate", "--oid"])
+        let explicit_candidate = find_arg_value(&ctx.args, &["--candidate", "--oid"]);
+        let full_candidate = explicit_candidate.is_some_and(|hex| hex.trim().len() == 40);
+        let candidate_oid = explicit_candidate
             .and_then(|hex| Oid::from_hex(hex).ok())
             .or_else(|| match DiskRefStore::new(&ctx.git_dir).head() {
                 Ok(HeadState::Symbolic {
@@ -185,7 +197,11 @@ fn inspect_workspace_and_issue_receipt(
                 _ => None,
             });
         if let Some(oid) = candidate_oid {
-            receipt.record.rev = oid.to_hex().chars().take(8).collect();
+            receipt.record.rev = if full_candidate {
+                oid.to_hex()
+            } else {
+                oid.to_hex().chars().take(8).collect()
+            };
             receipt.record.sign(secret);
             receipt.receipt_digest = compute_sm3_hex(&receipt.record.canonical_payload());
         }
@@ -285,10 +301,7 @@ fn persist_verify_receipt(ctx: &CliContext, receipt: &AutoAuditReceipt, all_gate
         return;
     };
     for target in resolve_receipt_destinations(ctx) {
-        if let Some(parent) = target.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(&target, &serialized);
+        let _ = fg_core::write_file_atomic(&target, &serialized, true);
     }
 }
 
