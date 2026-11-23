@@ -30,6 +30,9 @@ const SECTION_TAG: &str = "PROM";
 /// Byte width of the challenge nonce.
 pub const CHALLENGE_NONCE_LEN: usize = 32;
 
+/// Maximum archived promotion history records retained in `PROM`.
+pub const MAX_PROM_HISTORY: usize = 512;
+
 /// Lifecycle state of a staged promotion request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromotionStatus {
@@ -130,7 +133,7 @@ impl PromotionRecord {
             return Err(NativeError::NonFiniteScore);
         }
 
-        writer.write_oid(&self.candidate_oid);
+        writer.write_oid(&self.candidate_oid)?;
         writer.write_string("source_ref", &self.source_ref)?;
         writer.write_string("target_ref", &self.target_ref)?;
         writer.write_f64_bits(self.composite_score);
@@ -188,7 +191,7 @@ impl PromSection {
         self.active = None;
     }
 
-    /// Appends a record directly to history.
+    /// Appends a record directly to history, pruning oldest records beyond [`MAX_PROM_HISTORY`].
     ///
     /// Used when a candidate is resolved in the same step it was created, so it never occupies the
     /// active slot.
@@ -205,10 +208,11 @@ impl PromSection {
             });
         }
         self.history.push(record);
+        self.prune_history(MAX_PROM_HISTORY);
         Ok(())
     }
 
-    /// Moves the active candidate into history.
+    /// Moves the active candidate into history, pruning oldest records beyond [`MAX_PROM_HISTORY`].
     ///
     /// # Errors
     ///
@@ -224,8 +228,19 @@ impl PromSection {
                 });
             }
             self.history.push(record);
+            self.prune_history(MAX_PROM_HISTORY);
         }
         Ok(())
+    }
+
+    /// Prunes the oldest archived history records down to `max_history`, returning removed count.
+    pub fn prune_history(&mut self, max_history: usize) -> usize {
+        if self.history.len() <= max_history {
+            return 0;
+        }
+        let excess = self.history.len() - max_history;
+        self.history.drain(..excess);
+        excess
     }
 
     /// Finds a record by request id across the active slot and history.
@@ -256,6 +271,12 @@ impl PromSection {
                 ceiling: MAX_RECORD_COUNT,
             });
         }
+        let history_len =
+            u32::try_from(self.history.len()).map_err(|_| NativeError::CountExceeded {
+                field: "promotion_history",
+                declared: self.history.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
 
         let mut writer = FieldWriter::with_capacity(64 + self.history.len() * 200);
         match self.active.as_ref() {
@@ -266,7 +287,7 @@ impl PromSection {
             None => writer.write_u8(0),
         }
 
-        writer.write_u32(self.history.len() as u32);
+        writer.write_u32(history_len);
         for record in &self.history {
             write_record(&mut writer, record)?;
         }
@@ -584,5 +605,24 @@ mod tests {
             PromSection::decode(&payload).expect_err("trailing byte must fail"),
             NativeError::TruncatedRecord { tag: "PROM", .. }
         ));
+    }
+
+    #[test]
+    fn prom_history_prunes_oldest_records_beyond_retention_cap() {
+        let mut ledger = PromSection::new();
+        let total = super::MAX_PROM_HISTORY + 12;
+        for idx in 0..total {
+            ledger
+                .record_history(record(&format!("promo-{idx}"), PromotionStatus::Approved))
+                .expect("record history");
+        }
+        assert_eq!(ledger.history_len(), super::MAX_PROM_HISTORY);
+        assert_eq!(ledger.history()[0].request_id, "promo-12");
+        assert_eq!(
+            ledger.history()[super::MAX_PROM_HISTORY - 1].request_id,
+            format!("promo-{}", total - 1)
+        );
+        let decoded = PromSection::decode(&ledger.encode().expect("encode")).expect("decode");
+        assert_eq!(decoded, ledger);
     }
 }

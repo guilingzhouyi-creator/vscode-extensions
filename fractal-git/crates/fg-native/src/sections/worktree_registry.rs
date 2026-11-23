@@ -256,14 +256,26 @@ impl WktrSection {
             });
         }
 
+        let record_count =
+            u32::try_from(self.records.len()).map_err(|_| NativeError::CountExceeded {
+                field: "worktrees",
+                declared: self.records.len(),
+                ceiling: MAX_RECORD_COUNT,
+            })?;
         let mut writer = FieldWriter::with_capacity(4 + self.records.len() * 64);
-        writer.write_u32(self.records.len() as u32);
+        writer.write_u32(record_count);
 
         for record in &self.records {
             validate_record(record)?;
+            let scope_count =
+                u16::try_from(record.scopes.len()).map_err(|_| NativeError::CountExceeded {
+                    field: "worktree_scopes",
+                    declared: record.scopes.len(),
+                    ceiling: u16::MAX as usize,
+                })?;
             writer.write_string("worktree_path", &record.path)?;
             writer.write_u8(record.mode.to_u8());
-            writer.write_u16(record.scopes.len() as u16);
+            writer.write_u16(scope_count);
             for scope in &record.scopes {
                 writer.write_string("worktree_scope", scope)?;
             }
@@ -667,5 +679,21 @@ mod tests {
                 "sparse worktree path '{bad_path}' should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn encode_rejects_more_than_u16_max_scopes() {
+        let mut registry = WktrSection::new();
+        let scopes = vec!["src/".to_owned(); (u16::MAX as usize) + 1];
+        registry
+            .upsert(WorktreeRecord::sparse("agent", scopes))
+            .expect("upsert");
+        assert!(matches!(
+            registry.encode(),
+            Err(NativeError::CountExceeded {
+                field: "worktree_scopes",
+                ..
+            })
+        ));
     }
 }

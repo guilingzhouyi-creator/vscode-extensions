@@ -24,9 +24,10 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_native::checksum::crc32c;
 use std::cell::RefCell;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 thread_local! {
     static WAL_FRAME_SCRATCH: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
@@ -95,13 +96,24 @@ const KIND_UPDATE_REF: u8 = 2;
 const KIND_COMMIT_TX: u8 = 3;
 const KIND_ABORT_TX: u8 = 4;
 
+fn push_sha1_oid(target: &mut Vec<u8>, oid: &Oid) -> FractalResult<()> {
+    let sha1 = oid.as_sha1_bytes().ok_or_else(|| {
+        FractalError::ObjectCodec(format!(
+            "WAL records only support 20-byte SHA-1 OIDs, got {}",
+            oid.algorithm().as_str()
+        ))
+    })?;
+    target.extend_from_slice(sha1);
+    Ok(())
+}
+
 impl WalRecord {
     /// Appends the canonical byte body of this record onto `body`.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::CorruptStore`] when a field exceeds the frame ceiling or carries an
-    /// interior NUL, both of which the format forbids.
+    /// interior NUL, or [`FractalError::ObjectCodec`] when an OID is not SHA-1.
     fn encode_body_into(&self, body: &mut Vec<u8>) -> FractalResult<()> {
         match self {
             Self::BeginTx {
@@ -116,7 +128,7 @@ impl WalRecord {
                 body.push(KIND_STAGE_FILE);
                 push_string(body, tx_id)?;
                 push_string(body, path)?;
-                body.extend_from_slice(oid.as_bytes());
+                push_sha1_oid(body, oid)?;
             }
             Self::UpdateRef {
                 tx_id,
@@ -126,12 +138,12 @@ impl WalRecord {
                 body.push(KIND_UPDATE_REF);
                 push_string(body, tx_id)?;
                 push_string(body, git_ref)?;
-                body.extend_from_slice(new_oid.as_bytes());
+                push_sha1_oid(body, new_oid)?;
             }
             Self::CommitTx { tx_id, commit_oid } => {
                 body.push(KIND_COMMIT_TX);
                 push_string(body, tx_id)?;
-                body.extend_from_slice(commit_oid.as_bytes());
+                push_sha1_oid(body, commit_oid)?;
             }
             Self::AbortTx { tx_id, reason } => {
                 body.push(KIND_ABORT_TX);
@@ -291,6 +303,7 @@ impl WalReplay {
 /// Append-only WAL journal manager.
 pub struct WalJournal {
     journal_path: PathBuf,
+    append_file: Mutex<Option<File>>,
 }
 
 impl WalJournal {
@@ -304,7 +317,10 @@ impl WalJournal {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Ok(Self { journal_path: path })
+        Ok(Self {
+            journal_path: path,
+            append_file: Mutex::new(None),
+        })
     }
 
     /// Returns the journal file path.
@@ -336,19 +352,29 @@ impl WalJournal {
         Ok(body_len)
     }
 
-    /// Writes assembled frame buffer to the journal in one `write_all` syscall and `sync_all`.
+    /// Writes assembled frame buffer using the cached append descriptor and `sync_all`.
     fn flush_frame_buffer(&self, frame_buf: &[u8]) -> FractalResult<()> {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.journal_path)?;
+        let mut guard = self
+            .append_file
+            .lock()
+            .map_err(|_| FractalError::CorruptStore("WAL append file mutex poisoned".into()))?;
+        if guard.is_none() {
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.journal_path)?;
+            *guard = Some(file);
+        }
+        let Some(file) = guard.as_mut() else {
+            return Err(FractalError::CorruptStore(
+                "WAL append file handle unavailable".into(),
+            ));
+        };
 
-        file.write_all(frame_buf)?;
-        // The only durable point in the append. Recording the record identity *after* `sync_all`
-        // returns is what makes the log trustworthy after a crash: an entry present in the log is
-        // known to be on disk, and an entry absent was never fsynced. Logging before the sync would
-        // make every record look committed, which is the opposite of what recovery needs.
-        file.sync_all()?;
+        if let Err(err) = file.write_all(frame_buf).and_then(|()| file.sync_all()) {
+            *guard = None;
+            return Err(FractalError::Io(err));
+        }
         Ok(())
     }
 
@@ -436,7 +462,18 @@ impl WalJournal {
                 discarded_tail_bytes: 0,
             });
         }
-        if bytes.len() < WAL_MAGIC.len() || bytes[..WAL_MAGIC.len()] != WAL_MAGIC {
+        if bytes.len() < WAL_MAGIC.len() {
+            if WAL_MAGIC.starts_with(&bytes) {
+                return Ok(WalReplay {
+                    records: Vec::new(),
+                    discarded_tail_bytes: bytes.len(),
+                });
+            }
+            return Err(FractalError::CorruptStore(
+                "WAL journal does not start with the TAXW frame magic".into(),
+            ));
+        }
+        if bytes[..WAL_MAGIC.len()] != WAL_MAGIC {
             return Err(FractalError::CorruptStore(
                 "WAL journal does not start with the TAXW frame magic".into(),
             ));
@@ -515,12 +552,17 @@ impl WalJournal {
         Ok(self.replay()?.records)
     }
 
-    /// Removes the journal after a successful checkpoint.
+    /// Closes any cached append handle and removes the journal after a successful checkpoint.
     ///
     /// # Errors
     ///
     /// Propagates removal failures other than absence.
     pub fn checkpoint(&self) -> FractalResult<()> {
+        let mut guard = self
+            .append_file
+            .lock()
+            .map_err(|_| FractalError::CorruptStore("WAL append file mutex poisoned".into()))?;
+        *guard = None;
         match std::fs::remove_file(&self.journal_path) {
             Ok(()) => Ok(()),
             Err(remove_err) if remove_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -734,6 +776,80 @@ mod tests {
         assert!(journal.append_batch(&invalid_batch).is_err());
         assert_eq!(journal.read_all().expect("unchanged"), batch);
 
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_non_sha1_oids_without_truncating() {
+        let path = scratch_path("non_sha1");
+        let journal = WalJournal::open(&path).expect("open");
+        let sha256_record = WalRecord::StageFile {
+            tx_id: "tx-s256".to_owned(),
+            path: "a.rs".to_owned(),
+            oid: Oid::from_sha256([0xAB; 32]),
+        };
+        assert!(journal.append(&sha256_record).is_err());
+
+        let sm3_record = WalRecord::CommitTx {
+            tx_id: "tx-sm3".to_owned(),
+            commit_oid: Oid::from_sm3([0xCD; 32]),
+        };
+        assert!(journal.append(&sm3_record).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn torn_leading_header_replays_cleanly_without_error() {
+        for partial in [
+            b"T".as_slice(),
+            b"TA".as_slice(),
+            b"TAX".as_slice(),
+            b"TAXW\x10\x00".as_slice(),
+        ] {
+            let path = scratch_path("torn_head");
+            std::fs::write(&path, partial).expect("write partial");
+            let journal = WalJournal::open(&path).expect("open");
+            let replay = journal.replay().expect("torn header must replay cleanly");
+            assert!(replay.records.is_empty());
+            assert_eq!(replay.discarded_tail_bytes, partial.len());
+            assert!(replay.had_torn_tail());
+            let _ = std::fs::remove_file(&path);
+        }
+
+        let bad_path = scratch_path("bad_head");
+        std::fs::write(&bad_path, b"BA").expect("write bad magic");
+        assert!(WalJournal::open(&bad_path).expect("open").replay().is_err());
+        let _ = std::fs::remove_file(&bad_path);
+    }
+
+    #[test]
+    fn checkpoint_releases_cached_handle_for_reopen_and_append() {
+        let path = scratch_path("reuse_handle");
+        let journal = WalJournal::open(&path).expect("open");
+        journal
+            .append(&WalRecord::BeginTx {
+                tx_id: "tx-1".to_owned(),
+                timestamp_ms: 10,
+            })
+            .expect("append 1");
+        journal
+            .append(&WalRecord::CommitTx {
+                tx_id: "tx-1".to_owned(),
+                commit_oid: oid_from(0x77),
+            })
+            .expect("append 2");
+        journal
+            .checkpoint()
+            .expect("checkpoint must drop handle and delete");
+        assert!(!path.exists());
+
+        journal
+            .append(&WalRecord::BeginTx {
+                tx_id: "tx-2".to_owned(),
+                timestamp_ms: 20,
+            })
+            .expect("append after checkpoint reopens cleanly");
+        assert_eq!(journal.read_all().expect("read").len(), 1);
         let _ = std::fs::remove_file(&path);
     }
 }

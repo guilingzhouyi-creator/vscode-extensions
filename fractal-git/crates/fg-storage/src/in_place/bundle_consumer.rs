@@ -188,19 +188,19 @@ impl InPlaceBundleConsumer {
             fs::rename(&staging_idx_path, &final_idx_path).map_err(FractalError::Io)?;
         }
 
-        for planned_ref_update in &planned_ref_updates {
-            cas_write_ref(resolved_git_dir, planned_ref_update)?;
+        let native_container = fg_native::container_path(resolved_git_dir);
+        if native_container.is_file() {
+            cas_write_native_refs_batch(&native_container, &planned_ref_updates)?;
+        } else {
+            for planned_ref_update in &planned_ref_updates {
+                cas_write_ref(resolved_git_dir, planned_ref_update)?;
+            }
         }
 
-        let bundle_bytes_reclaimed = if options.truncate_source {
-            source.truncate_to_zero()?
+        let (bundle_bytes_reclaimed, source_retained_bytes) = if options.truncate_source {
+            (source.truncate_to_zero()?, 0)
         } else {
-            0
-        };
-        let source_retained_bytes = if options.truncate_source {
-            0
-        } else {
-            original_bundle_len
+            (0, original_bundle_len)
         };
 
         Ok(BundleConsumeReport {
@@ -649,7 +649,7 @@ fn ref_path_inside(git_dir: &Path, name: &str) -> FractalResult<PathBuf> {
 fn cas_write_ref(git_dir: &Path, update: &BundleRefUpdate) -> FractalResult<()> {
     let container = fg_native::container_path(git_dir);
     if container.is_file() {
-        return cas_write_native_ref(&container, update);
+        return cas_write_native_refs_batch(&container, std::slice::from_ref(update));
     }
     let name = update.target.as_str();
     let lock_path = ref_path_inside(git_dir, &format!("{name}{REF_LOCK_SUFFIX}"))?;
@@ -687,51 +687,77 @@ fn cas_write_ref(git_dir: &Path, update: &BundleRefUpdate) -> FractalResult<()> 
     Ok(())
 }
 
-/// Applies one CAS reference update directly inside `repo.txc` under `ContainerFileLock`.
-fn cas_write_native_ref(container: &Path, update: &BundleRefUpdate) -> FractalResult<()> {
-    let name = update.target.as_str();
-    let mut outcome: FractalResult<()> = Ok(());
-    fg_native::RepoDocument::update_head_and_refs_atomic(container, |head, refs| {
-        if name == "HEAD" {
-            let current = match head {
-                fg_native::HeadState::Detached { oid } => Some(*oid),
-                fg_native::HeadState::Symbolic { .. } => {
-                    outcome = Err(FractalError::RefConflict(
-                        "HEAD became symbolic while the bundle ingest held its lock".into(),
-                    ));
-                    return Ok(());
-                }
-            };
-            if current != update.expected_old {
-                outcome = Err(FractalError::RefConflict(format!(
-                    "CAS ref update conflict on HEAD: expected {:?}, got {:?}",
-                    update.expected_old.map(|oid| oid.to_hex()),
-                    current.map(|oid| oid.to_hex()),
-                )));
-                return Ok(());
+fn cas_conflict_err(name: &str, expected: Option<Oid>, current: Option<Oid>) -> FractalError {
+    FractalError::RefConflict(format!(
+        "CAS ref update conflict on {name}: expected {:?}, got {:?}",
+        expected.map(|oid| oid.to_hex()),
+        current.map(|oid| oid.to_hex()),
+    ))
+}
+
+fn check_native_ref_precondition(
+    head_detached: Option<Oid>,
+    refs: &fg_native::RefsSection,
+    update: &BundleRefUpdate,
+) -> FractalResult<()> {
+    let current = if update.target == "HEAD" {
+        if head_detached.is_none() {
+            return Err(FractalError::RefConflict(
+                "HEAD became symbolic while the bundle ingest held its lock".into(),
+            ));
+        }
+        head_detached
+    } else {
+        refs.get(&update.target).map(|rec| rec.oid)
+    };
+    if current != update.expected_old {
+        return Err(cas_conflict_err(
+            &update.target,
+            update.expected_old,
+            current,
+        ));
+    }
+    Ok(())
+}
+
+/// Applies all CAS reference updates atomically inside `repo.txc` with zero write on conflict.
+fn cas_write_native_refs_batch(container: &Path, updates: &[BundleRefUpdate]) -> FractalResult<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let mut cas_conflict: Option<FractalError> = None;
+    fg_native::RepoDocument::mutate_sections_atomic(container, |txn| {
+        let head_detached = match txn.head()? {
+            fg_native::HeadState::Detached { oid } => Some(*oid),
+            fg_native::HeadState::Symbolic { .. } => None,
+        };
+        let conflict = {
+            let refs = txn.refs()?;
+            updates
+                .iter()
+                .find_map(|upd| check_native_ref_precondition(head_detached, refs, upd).err())
+        };
+        if let Some(err) = conflict {
+            cas_conflict = Some(err);
+            return Ok(fg_native::MutationOutcome::Unchanged(()));
+        }
+        for update in updates {
+            if update.target == "HEAD" {
+                *txn.head_mut()? = fg_native::HeadState::Detached {
+                    oid: update.new_oid,
+                };
+            } else {
+                txn.refs_mut()?.upsert(fg_native::RefRecord {
+                    name: update.target.clone(),
+                    oid: update.new_oid,
+                    peeled: None,
+                })?;
             }
-            *head = fg_native::HeadState::Detached {
-                oid: update.new_oid,
-            };
-            return Ok(());
         }
-        let current = refs.get(name).map(|rec| rec.oid);
-        if current != update.expected_old {
-            outcome = Err(FractalError::RefConflict(format!(
-                "CAS ref update conflict on {name}: expected {:?}, got {:?}",
-                update.expected_old.map(|oid| oid.to_hex()),
-                current.map(|oid| oid.to_hex()),
-            )));
-            return Ok(());
-        }
-        refs.upsert(fg_native::RefRecord {
-            name: name.to_owned(),
-            oid: update.new_oid,
-            peeled: None,
-        })
+        Ok(fg_native::MutationOutcome::Commit(()))
     })
     .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
-    outcome
+    cas_conflict.map_or(Ok(()), Err)
 }
 
 /// Verifies the expected old value under the lock and writes the new object id into the lock file.
@@ -743,11 +769,7 @@ fn write_locked_ref(
     let name = update.target.as_str();
     let current = current_target_oid(git_dir, name)?;
     if current != update.expected_old {
-        return Err(FractalError::RefConflict(format!(
-            "CAS ref update conflict on {name}: expected {:?}, got {:?}",
-            update.expected_old.map(|oid| oid.to_hex()),
-            current.map(|oid| oid.to_hex()),
-        )));
+        return Err(cas_conflict_err(name, update.expected_old, current));
     }
     lock_file
         .write_all(format!("{}\n", update.new_oid.to_hex()).as_bytes())
@@ -1014,5 +1036,40 @@ mod tests {
         )
         .is_err());
         assert!(!bad_git.join("refs/heads/main").exists());
+    }
+
+    #[test]
+    fn test_native_batch_cas_aborts_atomically_with_zero_disk_write() {
+        let dir = test_temp_dir("bnd_native_cas_");
+        let git_dir = dir.path().join(".taxis");
+        let container = fg_native::RepoLayout::release(dir.path(), &git_dir)
+            .initialize()
+            .expect("init")
+            .container_path;
+        let (oid_a, oid_b) = (Oid::from_bytes([0x11; 20]), Oid::from_bytes([0x22; 20]));
+        let upd = |target: &str, expected_old, new_oid| BundleRefUpdate {
+            target: target.to_owned(),
+            expected_old,
+            new_oid,
+        };
+        let before = fs::read(&container).expect("read");
+        let conflict = [
+            upd("refs/heads/a", None, oid_a),
+            upd("refs/heads/b", Some(oid_a), oid_b),
+        ];
+        assert!(matches!(
+            cas_write_native_refs_batch(&container, &conflict),
+            Err(FractalError::RefConflict(_))
+        ));
+        assert_eq!(fs::read(&container).expect("read"), before);
+
+        let clean = [
+            upd("refs/heads/a", None, oid_a),
+            upd("refs/heads/b", None, oid_b),
+        ];
+        cas_write_native_refs_batch(&container, &clean).expect("clean batch");
+        let (_, refs) = fg_native::RepoDocument::load_head_and_refs(&container).expect("reload");
+        assert_eq!(refs.get("refs/heads/a").map(|r| r.oid), Some(oid_a));
+        assert_eq!(refs.get("refs/heads/b").map(|r| r.oid), Some(oid_b));
     }
 }
