@@ -12,6 +12,13 @@ use crate::branch_test_fixtures::{
 };
 use crate::cli_harness::{run_taxis, run_taxis_ok, test_temp_dir};
 
+#[path = "test_wave2_leases_and_bounds.rs"]
+mod test_wave2_leases_and_bounds;
+#[path = "test_wave2_path_containment.rs"]
+mod test_wave2_path_containment;
+#[path = "test_wave2_security_and_leases.rs"]
+mod test_wave2_security_and_leases;
+
 #[test]
 fn strict_mode_closes_all_bypass_vectors_and_enforces_worktree_zero_residue() {
     let tmp = test_temp_dir("fgt_strict_bypasses_");
