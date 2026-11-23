@@ -17,10 +17,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use fg_core::models::{current_unix_seconds, Oid};
+use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, OperationGraph, RepoViewSnapshot};
 
 use super::common::{print_json, CliContext};
+use super::container_transaction::{record_op_in_txn, run_container_txn};
+use super::workflow_state::has_native_container;
 
 /// Parameters for recording a HEAD-advancing repository operation.
 pub(crate) struct HeadOperationSpec<'a> {
@@ -34,6 +37,18 @@ pub(crate) struct HeadOperationSpec<'a> {
 
 /// Records a repository state snapshot into the `OperationGraph` (best-effort).
 pub(crate) fn record_head_operation(spec: HeadOperationSpec<'_>) {
+    if has_native_container(spec.git_dir) {
+        let description = spec.description;
+        let _ = run_container_txn(spec.git_dir, |txn| {
+            let outcome =
+                record_op_in_txn(txn, spec.head_oid, spec.actor, spec.command, description);
+            Ok(match outcome {
+                Ok(_) => MutationOutcome::Commit(Ok(())),
+                Err(err) => MutationOutcome::Unchanged(Err(err)),
+            })
+        });
+        return;
+    }
     let Ok(mut op_graph) = OperationGraph::load_or_init(spec.git_dir) else {
         return;
     };

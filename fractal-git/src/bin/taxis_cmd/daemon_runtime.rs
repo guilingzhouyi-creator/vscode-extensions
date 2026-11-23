@@ -29,9 +29,10 @@ use fg_core::models::{
 use fg_core::traits::{OdbStore, RefStore};
 use fg_gate::{BranchGovernanceFloor, BranchGuard, CommitMessageGuard, PolicyFloor};
 use fg_index::InMemoryIndexTree;
-use fg_native::sections::indx::IndexEntry as NativeIndexEntry;
+use fg_native::sections::head::HeadState as NativeHeadState;
+use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, IndxSection};
 use fg_native::sections::refs::RefRecord;
-use fg_native::RepoDocument;
+use fg_native::{MutationOutcome, RepoDocument};
 use fg_storage::OdbRouter;
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 use fractal_git::{DiskRefStore, LooseOdb};
@@ -44,7 +45,7 @@ pub(crate) struct AuditSessionSnapshot {
 
 struct DaemonHotCore {
     git_dir: PathBuf,
-    container_doc: Option<RepoDocument>,
+    cached_indx: IndxSection,
     index_tree: InMemoryIndexTree,
     cache_generation: u64,
     request_count: AtomicU64,
@@ -53,7 +54,7 @@ struct DaemonHotCore {
     odb_router: Option<Arc<OdbRouter>>,
 }
 
-/// In-memory resident daemon session caching `RepoDocument`, `InMemoryIndexTree`, and `OdbRouter`.
+/// In-memory resident daemon session caching `IndxSection`, `InMemoryIndexTree`, and `OdbRouter`.
 #[derive(Clone)]
 pub struct DaemonHotSession {
     core: Arc<RwLock<DaemonHotCore>>,
@@ -63,11 +64,11 @@ impl DaemonHotSession {
     /// Warms a new resident session from `.taxis/repo.txc` and `objects/pack`.
     #[must_use]
     pub fn open(git_dir: &Path) -> Self {
-        let (container_doc, index_tree, container_mtime) = load_session_from_disk(git_dir);
+        let (cached_indx, index_tree, container_mtime) = load_session_from_disk(git_dir);
         Self {
             core: Arc::new(RwLock::new(DaemonHotCore {
                 git_dir: git_dir.to_path_buf(),
-                container_doc,
+                cached_indx,
                 index_tree,
                 cache_generation: 1,
                 request_count: AtomicU64::new(0),
@@ -178,7 +179,7 @@ impl DaemonHotCore {
     fn exec_stage(&mut self, entries: &[IpcStageEntry]) -> FractalResult<IpcDaemonReceipt> {
         let odb = LooseOdb::new(&self.git_dir);
         let tree_oid = self.stage_and_persist_tree(&odb, entries)?;
-        self.flush_container();
+        self.flush_indx_atomic();
         self.cache_generation += 1;
         let mut receipt =
             empty_receipt("stage", self.index_tree.entry_count(), "staged".to_owned());
@@ -200,15 +201,39 @@ impl DaemonHotCore {
         let tree_oid = self.stage_and_persist_tree(&odb, entries)?;
         let payload = format_commit_payload(&tree_oid, parent_oids, message, author_meta)?;
         let commit_oid = odb.write_object(OBJ_COMMIT, payload.as_bytes())?;
-        DiskRefStore::new(&self.git_dir).update_ref(target_ref, &commit_oid, None)?;
-        if let Some(ref mut doc) = self.container_doc {
-            let _ = doc.refs.upsert(RefRecord {
-                name: target_ref.to_owned(),
-                oid: commit_oid,
-                peeled: None,
-            });
+        let txc_path = fg_native::container_path(&self.git_dir);
+        if txc_path.is_file() {
+            let next_indx = self.cached_indx.clone();
+            let has_new_entries = !entries.is_empty();
+            RepoDocument::mutate_sections_atomic(&txc_path, |txn| {
+                let resolved_ref = if target_ref == "HEAD" {
+                    match txn.head()? {
+                        NativeHeadState::Detached { .. } => {
+                            *txn.head_mut()? = NativeHeadState::Detached { oid: commit_oid };
+                            None
+                        }
+                        NativeHeadState::Symbolic { target } => Some(target.clone()),
+                    }
+                } else {
+                    Some(target_ref.to_owned())
+                };
+                if let Some(ref_name) = resolved_ref {
+                    txn.refs_mut()?.upsert(RefRecord {
+                        name: ref_name,
+                        oid: commit_oid,
+                        peeled: None,
+                    })?;
+                }
+                if has_new_entries {
+                    *txn.indx_mut()? = next_indx;
+                }
+                Ok(MutationOutcome::Commit(()))
+            })
+            .map_err(|err| FractalError::CorruptStore(err.to_string()))?;
+            self.container_mtime = path_mtime(&txc_path);
+        } else {
+            DiskRefStore::new(&self.git_dir).update_ref(target_ref, &commit_oid, None)?;
         }
-        self.flush_container();
         self.cache_generation += 1;
         let mut receipt = empty_receipt(
             "commit",
@@ -247,24 +272,21 @@ impl DaemonHotCore {
         entries: &[IpcStageEntry],
     ) -> FractalResult<Oid> {
         for entry in entries {
-            stage_one_entry(
-                odb,
-                &mut self.index_tree,
-                self.container_doc.as_mut(),
-                entry,
-            )?;
+            stage_one_entry(odb, &mut self.index_tree, &mut self.cached_indx, entry)?;
         }
         self.index_tree
             .write_tree_with_payload_persister(|payload| odb.write_object(OBJ_TREE, payload))
     }
 
-    fn flush_container(&mut self) {
-        if let Some(ref doc) = self.container_doc {
-            let path = fg_native::container_path(&self.git_dir);
-            if path.exists() {
-                let _ = doc.save_atomic(&path);
-                self.container_mtime = path_mtime(&path);
-            }
+    fn flush_indx_atomic(&mut self) {
+        let path = fg_native::container_path(&self.git_dir);
+        if path.is_file() {
+            let next_indx = self.cached_indx.clone();
+            let _ = RepoDocument::mutate_sections_atomic(&path, |txn| {
+                *txn.indx_mut()? = next_indx;
+                Ok(MutationOutcome::Commit(()))
+            });
+            self.container_mtime = path_mtime(&path);
         }
     }
 
@@ -286,7 +308,7 @@ impl DaemonHotCore {
         if !txc_changed {
             return false;
         }
-        (self.container_doc, self.index_tree, self.container_mtime) =
+        (self.cached_indx, self.index_tree, self.container_mtime) =
             load_session_from_disk(&self.git_dir);
         self.cache_generation += 1;
         true
@@ -338,22 +360,22 @@ fn path_mtime(path: &Path) -> Option<SystemTime> {
         .and_then(|meta| meta.modified().ok())
 }
 
-fn load_session_from_disk(
-    git_dir: &Path,
-) -> (Option<RepoDocument>, InMemoryIndexTree, Option<SystemTime>) {
+fn load_session_from_disk(git_dir: &Path) -> (IndxSection, InMemoryIndexTree, Option<SystemTime>) {
     let txc_path = fg_native::container_path(git_dir);
     let txc_mtime = path_mtime(&txc_path);
-    let container_doc = RepoDocument::load(&txc_path).ok();
+    let indx = if txc_path.is_file() {
+        RepoDocument::load_indx_section(&txc_path).unwrap_or_default()
+    } else {
+        IndxSection::new()
+    };
     let mut index_tree = InMemoryIndexTree::new();
-    apply_container_entries(container_doc.as_ref(), &mut index_tree);
-    (container_doc, index_tree, txc_mtime)
+    apply_container_entries(&indx, &mut index_tree);
+    (indx, index_tree, txc_mtime)
 }
 
-fn apply_container_entries(doc_opt: Option<&RepoDocument>, index_tree: &mut InMemoryIndexTree) {
-    if let Some(doc) = doc_opt {
-        for entry in doc.indx.entries() {
-            let _ = index_tree.stage_oid(&entry.path, entry.mode, entry.oid);
-        }
+fn apply_container_entries(indx: &IndxSection, index_tree: &mut InMemoryIndexTree) {
+    for entry in indx.entries() {
+        let _ = index_tree.stage_oid(&entry.path, entry.mode, entry.oid);
     }
 }
 
@@ -372,7 +394,7 @@ fn parse_ipc_mode(mode_str: &str) -> FractalResult<FileMode> {
 fn stage_one_entry(
     odb: &LooseOdb,
     tree: &mut InMemoryIndexTree,
-    doc: Option<&mut RepoDocument>,
+    indx: &mut IndxSection,
     entry: &IpcStageEntry,
 ) -> FractalResult<()> {
     let mode = parse_ipc_mode(&entry.mode)?;
@@ -383,11 +405,7 @@ fn stage_one_entry(
         (None, None, _) => return Err(FractalError::ObjectCodec("Missing IPC oid".to_owned())),
     };
     tree.stage_oid(&entry.path, mode, oid)?;
-    if let Some(container) = doc {
-        let _ = container
-            .indx
-            .upsert(NativeIndexEntry::new(entry.path.clone(), mode, oid));
-    }
+    let _ = indx.upsert(NativeIndexEntry::new(entry.path.clone(), mode, oid));
     Ok(())
 }
 

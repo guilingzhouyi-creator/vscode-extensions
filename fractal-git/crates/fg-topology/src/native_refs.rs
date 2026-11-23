@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
-use fg_native::{HeadState as NativeHeadState, RefRecord, RepoDocument};
+use fg_native::{HeadState as NativeHeadState, MutationOutcome, RefRecord, RepoDocument};
 
 use crate::refs::{DiskRefStore, FractalRef, HeadState};
 use crate::refs_protection::validate_ref_name;
@@ -127,16 +127,24 @@ impl DiskRefStore {
         validate_ref_name(ref_name)?;
         validate_ref_name(target)?;
         if ref_name == HEAD_NAME {
-            return RepoDocument::update_head_and_refs_atomic(container, |head, _| {
-                *head = NativeHeadState::Symbolic {
+            return RepoDocument::mutate_sections_atomic(container, |txn| {
+                if txn.head()?.symbolic_target() == Some(target) {
+                    return Ok(MutationOutcome::Unchanged(()));
+                }
+                *txn.head_mut()? = NativeHeadState::Symbolic {
                     target: target.to_owned(),
                 };
-                Ok(())
+                Ok(MutationOutcome::Commit(()))
             })
             .map_err(map_native_err);
         }
-        RepoDocument::update_conf_atomic(container, |conf| {
-            conf.set("symref", Some(ref_name), "target", target)
+        RepoDocument::mutate_sections_atomic(container, |txn| {
+            if txn.conf()?.get("symref", Some(ref_name), "target") == Some(target) {
+                return Ok(MutationOutcome::Unchanged(()));
+            }
+            txn.conf_mut()?
+                .set("symref", Some(ref_name), "target", target)?;
+            Ok(MutationOutcome::Commit(()))
         })
         .map_err(map_native_err)
     }
@@ -147,21 +155,32 @@ impl DiskRefStore {
         container: &Path,
         oid: &Oid,
     ) -> FractalResult<()> {
-        RepoDocument::update_head_and_refs_atomic(container, |head, _refs| {
-            *head = NativeHeadState::Detached { oid: *oid };
-            Ok(())
+        RepoDocument::mutate_sections_atomic(container, |txn| {
+            if txn.head()?.detached_oid() == Some(oid) {
+                return Ok(MutationOutcome::Unchanged(()));
+            }
+            *txn.head_mut()? = NativeHeadState::Detached { oid: *oid };
+            Ok(MutationOutcome::Commit(()))
         })
         .map_err(map_native_err)
     }
 
     /// Persists `ORIG_HEAD` inside `repo.txc` `REFS` without writing a loose file.
     pub(crate) fn native_write_orig_head(&self, container: &Path, oid: &Oid) -> FractalResult<()> {
-        RepoDocument::update_head_and_refs_atomic(container, |_head, refs| {
-            refs.upsert(RefRecord {
+        RepoDocument::mutate_sections_atomic(container, |txn| {
+            if txn
+                .refs()?
+                .get("ORIG_HEAD")
+                .is_some_and(|rec| rec.oid == *oid && rec.peeled.is_none())
+            {
+                return Ok(MutationOutcome::Unchanged(()));
+            }
+            txn.refs_mut()?.upsert(RefRecord {
                 name: "ORIG_HEAD".to_owned(),
                 oid: *oid,
                 peeled: None,
-            })
+            })?;
+            Ok(MutationOutcome::Commit(()))
         })
         .map_err(map_native_err)
     }
@@ -175,34 +194,28 @@ impl DiskRefStore {
         expected_old: Option<&Oid>,
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
-        let mut outcome: FractalResult<()> = Ok(());
-        RepoDocument::update_head_and_refs_atomic(container, |head, refs| {
-            if ref_name == HEAD_NAME {
-                match head {
+        RepoDocument::mutate_sections_atomic(container, |txn| {
+            let target_name = if ref_name == HEAD_NAME {
+                match txn.head()? {
                     NativeHeadState::Detached { oid: current } => {
-                        if let Err(err) = check_cas(HEAD_NAME, Some(*current), expected_old) {
-                            outcome = Err(err);
-                            return Ok(());
+                        let current = *current;
+                        if let Err(err) = check_cas(HEAD_NAME, Some(current), expected_old) {
+                            return Ok(MutationOutcome::Unchanged(Err(err)));
                         }
-                        *current = *new_oid;
-                        return Ok(());
+                        if current == *new_oid {
+                            return Ok(MutationOutcome::Unchanged(Ok(())));
+                        }
+                        *txn.head_mut()? = NativeHeadState::Detached { oid: *new_oid };
+                        return Ok(MutationOutcome::Commit(Ok(())));
                     }
-                    NativeHeadState::Symbolic { target } => {
-                        let target_name = target.clone();
-                        return apply_native_ref_cas(
-                            refs,
-                            &target_name,
-                            new_oid,
-                            expected_old,
-                            &mut outcome,
-                        );
-                    }
+                    NativeHeadState::Symbolic { target } => target.clone(),
                 }
-            }
-            apply_native_ref_cas(refs, ref_name, new_oid, expected_old, &mut outcome)
+            } else {
+                ref_name.to_owned()
+            };
+            apply_native_ref_cas_txn(txn, &target_name, new_oid, expected_old)
         })
-        .map_err(map_native_err)?;
-        outcome
+        .map_err(map_native_err)?
     }
 
     /// Performs a lock-protected compare-and-swap reference deletion inside `repo.txc`.
@@ -213,53 +226,64 @@ impl DiskRefStore {
         expected_old: Option<&Oid>,
     ) -> FractalResult<bool> {
         validate_ref_name(ref_name)?;
-        let mut outcome: FractalResult<bool> = Ok(false);
-        RepoDocument::update_head_and_refs_atomic(container, |_head, refs| {
-            let previous = refs.get(ref_name).map(|rec| rec.oid);
+        RepoDocument::mutate_sections_atomic(container, |txn| {
+            let previous = txn.refs()?.get(ref_name).map(|rec| rec.oid);
             if let Err(err) = check_cas(ref_name, previous, expected_old) {
-                outcome = Err(err);
-                return Ok(());
+                return Ok(MutationOutcome::Unchanged(Err(err)));
             }
-            outcome = Ok(refs.remove(ref_name).is_some());
-            Ok(())
+            let has_ref = previous.is_some();
+            let has_sym = txn
+                .conf()?
+                .get("symref", Some(ref_name), "target")
+                .is_some();
+            if !has_ref && !has_sym {
+                return Ok(MutationOutcome::Unchanged(Ok(false)));
+            }
+            if has_ref {
+                txn.refs_mut()?.remove(ref_name);
+            }
+            if has_sym {
+                txn.conf_mut()?
+                    .unset("symref", Some(ref_name), "target", None);
+            }
+            Ok(MutationOutcome::Commit(Ok(true)))
         })
-        .map_err(map_native_err)?;
-        let removed_ref = outcome?;
-        let removed_sym = RepoDocument::update_conf_atomic(container, |conf| {
-            Ok(conf.unset("symref", Some(ref_name), "target", None) > 0)
-        })
-        .map_err(map_native_err)?;
-        Ok(removed_ref || removed_sym)
+        .map_err(map_native_err)?
     }
 }
 
-fn apply_native_ref_cas(
-    refs: &mut fg_native::RefsSection,
+fn apply_native_ref_cas_txn(
+    txn: &mut fg_native::SectionTxn<'_>,
     target_name: &str,
     new_oid: &Oid,
     expected_old: Option<&Oid>,
-    outcome: &mut FractalResult<()>,
-) -> fg_native::NativeResult<()> {
-    let previous = refs.get(target_name).map(|rec| rec.oid);
+) -> fg_native::NativeResult<MutationOutcome<FractalResult<()>>> {
+    let previous = txn
+        .refs()?
+        .get(target_name)
+        .map(|rec| (rec.oid, rec.peeled));
+    let previous_oid = previous.map(|(oid, _)| oid);
     if let Some(fractal_ref) = FractalRef::parse(target_name) {
         if let Err(err) = fractal_ref.verify_telemetry_update_policy(
-            previous.or_else(|| expected_old.copied()),
+            previous_oid.or_else(|| expected_old.copied()),
             Some(*new_oid),
             false,
         ) {
-            *outcome = Err(err);
-            return Ok(());
+            return Ok(MutationOutcome::Unchanged(Err(err)));
         }
     }
-    if let Err(err) = check_cas(target_name, previous, expected_old) {
-        *outcome = Err(err);
-        return Ok(());
+    if let Err(err) = check_cas(target_name, previous_oid, expected_old) {
+        return Ok(MutationOutcome::Unchanged(Err(err)));
     }
-    refs.upsert(RefRecord {
+    if previous == Some((*new_oid, None)) {
+        return Ok(MutationOutcome::Unchanged(Ok(())));
+    }
+    txn.refs_mut()?.upsert(RefRecord {
         name: target_name.to_owned(),
         oid: *new_oid,
         peeled: None,
-    })
+    })?;
+    Ok(MutationOutcome::Commit(Ok(())))
 }
 
 fn check_cas(

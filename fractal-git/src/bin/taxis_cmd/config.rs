@@ -44,14 +44,18 @@ fn map_native_config_err(err: fg_native::NativeError) -> ConfigError {
     }
 }
 
+fn is_internal_conf_section(section: &str) -> bool {
+    section == "symref" || section == super::container_transaction::OPHEAD_CONF_SECTION
+}
+
 /// Loads effective repository configuration, overlaying TAXC `CONF` entries over user/system layers.
 pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
-    let mut cfg = RepoConfig::load(git_dir);
     let container = fg_native::container_path(git_dir);
     if container.is_file() {
+        let mut cfg = RepoConfig::load_global_only(git_dir);
         if let Ok(conf) = RepoDocument::load_conf_section(&container) {
             for entry in conf.entries() {
-                if entry.section == "symref" {
+                if is_internal_conf_section(&entry.section) {
                     continue;
                 }
                 if let Ok(key) =
@@ -61,8 +65,9 @@ pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
                 }
             }
         }
+        return cfg;
     }
-    cfg
+    RepoConfig::load(git_dir)
 }
 
 /// Reads all user-visible configuration entries from `repo.txc` `CONF` or an external config file.
@@ -71,7 +76,7 @@ pub(crate) fn read_repo_config(config_path: &Path) -> Result<Vec<ConfigEntry>, C
         let conf = RepoDocument::load_conf_section(&container).map_err(map_native_config_err)?;
         let mut out = Vec::with_capacity(conf.entries().len());
         for entry in conf.entries() {
-            if entry.section == "symref" {
+            if is_internal_conf_section(&entry.section) {
                 continue;
             }
             if let Ok(key) =
@@ -91,6 +96,9 @@ pub(crate) fn read_repo_value(
     key: &ConfigKey,
 ) -> Result<Option<String>, ConfigError> {
     if let Some(container) = native_container_for_config(config_path) {
+        if is_internal_conf_section(key.section()) {
+            return Ok(None);
+        }
         let conf = RepoDocument::load_conf_section(&container).map_err(map_native_config_err)?;
         return Ok(conf
             .get(key.section(), key.subsection(), key.name())

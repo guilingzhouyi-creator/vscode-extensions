@@ -23,6 +23,7 @@ use fg_core::models::{
 use fg_core::traits::{OdbStore, RefStore};
 use fg_native::document::RepoDocument;
 use fg_native::sections::prom::{PromSection, PromotionRecord, PromotionStatus};
+use fg_native::MutationOutcome;
 use std::path::{Path, PathBuf};
 
 use crate::authorizer::ElevationAuthorizer;
@@ -67,10 +68,10 @@ impl PromotionStagingLedger {
             });
         }
 
-        let document = RepoDocument::load(&disk_path).map_err(native_to_domain)?;
+        let prom = RepoDocument::load_prom_section(&disk_path).map_err(native_to_domain)?;
         let ledger_data = PromotionLedgerData {
-            active_candidate: document.prom.active().map(to_request),
-            history: document.prom.history().iter().map(to_request).collect(),
+            active_candidate: prom.active().map(to_request),
+            history: prom.history().iter().map(to_request).collect(),
         };
 
         Ok(Self {
@@ -88,15 +89,18 @@ impl PromotionStagingLedger {
         let Some(ref path) = self.disk_path else {
             return Ok(());
         };
-
-        let lock_path = path.with_extension("txc.lock");
-        let _lock_guard = fg_native::container::ContainerFileLock::acquire(&lock_path, 5000)
-            .map_err(native_to_domain)?;
-
-        let mut document = RepoDocument::load(path).map_err(native_to_domain)?;
-        document.prom = self.to_prom_section()?;
-        let bytes = document.to_bytes().map_err(native_to_domain)?;
-        fg_core::write_file_atomic(path, &bytes, true).map_err(FractalError::Io)
+        if !path.exists() {
+            return Err(FractalError::CorruptStore(format!(
+                "promotion ledger has no repository container at '{}'",
+                path.display()
+            )));
+        }
+        let section = self.to_prom_section()?;
+        RepoDocument::mutate_sections_atomic(path, |txn| {
+            *txn.prom_mut()? = section;
+            Ok(MutationOutcome::Commit(()))
+        })
+        .map_err(native_to_domain)
     }
 
     /// Projects the in-memory ledger onto the container's `PROM` section.

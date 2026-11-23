@@ -13,8 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fg_core::crypto::hmac_sm3;
 use fg_core::error::{FractalError, FractalResult};
+use fg_core::models::Oid;
 use fg_core::safe_join;
 use fg_native::policy_vault::PolicyVaultStore;
+use fg_native::{MutationOutcome, RefRecord, RepoDocument};
 
 use crate::refs::validate_ref_name;
 
@@ -105,6 +107,23 @@ impl LineageLedger {
             if !receipt.commit_oid_hex.is_empty() && is_valid_cell_id(&receipt.cell_id) {
                 let rel_ref = format!("{LINEAGE_TELEMETRY_PREFIX}{}", receipt.cell_id);
                 if validate_ref_name(&rel_ref).is_ok() {
+                    let container = fg_native::container_path(&ledger.common_dir);
+                    if container.is_file() {
+                        if let Ok(oid) = Oid::from_hex(&receipt.commit_oid_hex) {
+                            let _ = RepoDocument::mutate_sections_atomic(&container, |txn| {
+                                if txn.refs()?.get(&rel_ref).is_some_and(|r| r.oid == oid) {
+                                    return Ok(MutationOutcome::Unchanged(()));
+                                }
+                                txn.refs_mut()?.upsert(RefRecord {
+                                    name: rel_ref.clone(),
+                                    oid,
+                                    peeled: None,
+                                })?;
+                                Ok(MutationOutcome::Commit(()))
+                            });
+                        }
+                        return;
+                    }
                     if let Ok(telemetry_ref) = safe_join(&ledger.common_dir, &rel_ref) {
                         if let Some(parent) = telemetry_ref.parent() {
                             let _ = fs::create_dir_all(parent);
