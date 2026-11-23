@@ -521,23 +521,34 @@ impl HookPipeline {
     /// (authority credential); the CardToCell tier stays reserved until a gate for it exists,
     /// so callers must not assume that every tier has a registered hook.
     pub fn with_defaults() -> Self {
-        Self::build_with_diff_bounds(DiffBoundsGovernanceHook::new())
+        Self::with_options(None, false)
     }
 
     /// Creates a pipeline populated with the default industrial gates and a precomputed
     /// differential bounds snapshot.
     pub fn with_diff_bounds(input: DiffBoundsHookInput) -> Self {
-        Self::build_with_diff_bounds(DiffBoundsGovernanceHook::with_bounds_input(input))
+        Self::with_options(Some(input), false)
     }
 
-    fn build_with_diff_bounds(diff_bounds_hook: DiffBoundsGovernanceHook) -> Self {
+    /// Creates a pipeline with optional differential bounds and `--no-verify` bypass control.
+    ///
+    /// When `no_verify` is true, advisory preflight gates (`DiffBoundsGovernanceHook` and
+    /// `AutoAuditHook`) are omitted while mandatory structural guards (`HygieneConflictHook`,
+    /// `CommitGovernanceHook`, `TopologyFractalHook`, and `ElevationPromotionGateHook`) stay active.
+    pub fn with_options(diff_bounds: Option<DiffBoundsHookInput>, no_verify: bool) -> Self {
         let mut pipeline = Self::new();
         pipeline.register(Arc::new(HygieneConflictHook));
         pipeline.register(Arc::new(CommitGovernanceHook));
-        pipeline.register(Arc::new(diff_bounds_hook));
-        pipeline.register(Arc::new(crate::auto_audit_hook::AutoAuditHook::new(
-            HookTier::SubToCard,
-        )));
+        if !no_verify {
+            let diff_bounds_hook = match diff_bounds {
+                Some(input) => DiffBoundsGovernanceHook::with_bounds_input(input),
+                None => DiffBoundsGovernanceHook::new(),
+            };
+            pipeline.register(Arc::new(diff_bounds_hook));
+            pipeline.register(Arc::new(crate::auto_audit_hook::AutoAuditHook::new(
+                HookTier::SubToCard,
+            )));
+        }
         pipeline.register(Arc::new(TopologyFractalHook::new(HookTier::SubToCard)));
         pipeline.register(Arc::new(TopologyFractalHook::new(HookTier::CardToCell)));
         pipeline.register(Arc::new(TopologyFractalHook::new(HookTier::CellToTrunk)));

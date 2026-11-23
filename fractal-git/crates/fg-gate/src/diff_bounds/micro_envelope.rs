@@ -256,8 +256,16 @@ fn strip_js_ts_extension(file_name: &str) -> Option<&str> {
 
 fn is_prefixed_test_script_or_module(path: &str) -> bool {
     let name = file_name_slice(path);
+    let is_rust_test = (name.starts_with("test_") && name.len() > 8)
+        || name == "tests.rs"
+        || name == "test.rs"
+        || name.ends_with("_test.rs")
+        || name.ends_with("_tests.rs");
+    if is_rust_test && name.ends_with(".rs") {
+        return true;
+    }
     if name.starts_with("test_")
-        && (name.ends_with(".rs") || name.ends_with(".gd") || name.ends_with(".py"))
+        && (name.ends_with(".gd") || name.ends_with(".py"))
         && name.len() > 8
     {
         return true;
@@ -552,6 +560,10 @@ mod tests {
         assert!(is_test_file_path("auto-refactor/tests/unit/foo.test.ts"));
         assert!(is_test_file_path("src\\__tests__\\bar.spec.mts"));
         assert!(is_test_file_path("fractal-git/tests/rust/test_gate.rs"));
+        assert!(is_test_file_path(
+            "crates/fg-storage/src/backends/odb_router_tests.rs"
+        ));
+        assert!(is_test_file_path("crates/fg-core/src/sample_test.rs"));
         assert!(is_test_file_path("scripts/common/test-gate-guards.js"));
         assert!(is_test_file_path("auto-refactor/scripts/validate-diff.js"));
         assert!(is_test_file_path("auto-refactor/scripts/validate-diff.ts"));

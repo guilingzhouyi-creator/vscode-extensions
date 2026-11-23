@@ -20,6 +20,7 @@
 //! - `FGT-QRN-001`: Quarantine isolation and Bayesian credit circuit-breaker guard
 //! - `FGT-STO-001`: Storage crash safety and zero work loss
 
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -156,15 +157,14 @@ impl AutoAuditHook {
         actor_name: &str,
     ) -> FractalResult<AutoAuditReceipt> {
         let verifier_violations = self.verifier.verify_source_slice(rel_path, source_code);
-        let (mut block_violations, transient_allocs) =
-            collect_verifier_blocks(&verifier_violations);
+        let (mut block_summary, transient_allocs) = collect_verifier_blocks(&verifier_violations);
 
         let canary_report = self.canary.evaluate_slice(source_code, test_code);
         let gaming_detected =
             !canary_report.static_hygiene_passed && canary_report.tautological_assert_count > 0;
-        append_canary_blocks(&canary_report, &mut block_violations);
+        append_canary_blocks(&canary_report, &mut block_summary);
 
-        if !block_violations.is_empty() {
+        if !block_summary.is_empty() {
             if let Some(quarantine_dir) = self.quarantine_dir.as_ref().filter(|_| gaming_detected) {
                 QuarantineRegistry::isolate_mutation(IsolateMutationRequest {
                     quarantine_dir,
@@ -178,7 +178,7 @@ impl AutoAuditHook {
                     nonce: 0,
                 })?;
             }
-            return Err(FractalError::PolicyViolation(block_violations.join("; ")));
+            return Err(FractalError::PolicyViolation(block_summary));
         }
 
         let (passed_trials, total_trials) = match &canary_report.mutation_trials {
@@ -312,7 +312,10 @@ impl AutoAuditHook {
                 jail_violation.rule_id, jail_violation.message
             ));
         }
-        if !enforce_source || !is_source_slice_path(path) {
+        if !enforce_source
+            || !is_source_slice_path(path)
+            || crate::audit_engine::rule_registry::is_test_code_path(path)
+        {
             return None;
         }
         let file_path = Path::new(path);
@@ -340,8 +343,8 @@ impl AutoAuditHook {
             ));
         };
         let violations = self.verifier.verify_source_slice(path, source_code);
-        let (blocks, _) = collect_verifier_blocks(&violations);
-        (!blocks.is_empty()).then(|| blocks.join("; "))
+        let (summary, _) = collect_verifier_blocks(&violations);
+        (!summary.is_empty()).then_some(summary)
     }
 }
 
@@ -358,32 +361,39 @@ fn is_source_slice_path(path: &str) -> bool {
         .any(|candidate| ext.eq_ignore_ascii_case(candidate))
 }
 
-/// Collects blocking TKCV violations and counts loop allocation violations without loop heap formatting.
-fn collect_verifier_blocks(violations: &[VerifierViolation]) -> (Vec<String>, usize) {
-    let mut blocks = Vec::new();
+/// Collects blocking TKCV violations into one pre-allocated summary buffer without loop formatting.
+fn collect_verifier_blocks(violations: &[VerifierViolation]) -> (String, usize) {
+    let mut summary = String::with_capacity(256);
     let mut transient_allocs = 0usize;
     for v in violations {
         if v.severity == ViolationSeverity::Block {
-            blocks.push(format!(
+            if !summary.is_empty() {
+                summary.push_str("; ");
+            }
+            let _ = write!(
+                summary,
                 "[{}] {}:{}: {}",
                 v.rule_id, v.file, v.line, v.message
-            ));
+            );
             transient_allocs +=
                 usize::from(v.rule_id == "FGT-PRF-001" || v.rule_id == "ADV-PRF-002");
         }
     }
-    (blocks, transient_allocs)
+    (summary, transient_allocs)
 }
 
-/// Appends blocking IKCE canary violations into `blocks`.
-fn append_canary_blocks(canary_report: &CanaryReport, blocks: &mut Vec<String>) {
+/// Appends blocking IKCE canary violations into `summary`.
+fn append_canary_blocks(canary_report: &CanaryReport, summary: &mut String) {
     for v in &canary_report.violations {
         let tag = if v.contains("FGT-TAU-001") {
             "FGT-TAU-001"
         } else {
             "FGT-MUT-001"
         };
-        blocks.push(format!("[{tag}] [IKCE] {v}"));
+        if !summary.is_empty() {
+            summary.push_str("; ");
+        }
+        let _ = write!(summary, "[{tag}] [IKCE] {v}");
     }
 }
 
@@ -560,5 +570,37 @@ mod tests {
             .audit_source_and_test("crates/fg-gate/calc.rs", source, tests, "agent-01")
             .expect_err("0 trials yields posterior mean 0.50 < 0.80");
         assert!(matches!(err, FractalError::GateRejection { .. }));
+    }
+
+    #[test]
+    fn auto_audit_hook_exempts_test_files_from_loop_alloc_while_keeping_path_jail() {
+        let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
+        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let hook = AutoAuditHook::new(HookTier::SubToCard);
+
+        let allowed = vec!["crates/fg-demo/src/helper_tests.rs".to_owned()];
+        let ctx_ok = HookContext {
+            tier: HookTier::SubToCard,
+            source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
+            target_ref: "refs/fractal/cell/c1/card/k1/main",
+            actor: &actor,
+            policy: &policy,
+            staged_files: &allowed,
+            commit_message: None,
+        };
+        assert!(hook.evaluate(&ctx_ok).expect("eval").is_passing());
+
+        let prod_violations = hook.verifier.verify_source_slice(
+            "crates/fg-demo/src/hot.rs",
+            "pub fn hot() {\n    for i in 0..2 {\n        let s = i.to_string();\n        let _ = s;\n    }\n}\n",
+        );
+        assert!(prod_violations.iter().any(|v| v.rule_id == "FGT-PRF-001"));
+
+        let escaped = vec!["crates/../outside_tests.rs".to_owned()];
+        let ctx_jail = HookContext {
+            staged_files: &escaped,
+            ..ctx_ok
+        };
+        assert!(!hook.evaluate(&ctx_jail).expect("eval").is_passing());
     }
 }

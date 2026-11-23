@@ -33,6 +33,7 @@ use super::checkout::{
 use super::checkout_refs::compat_cell_ref_for_branch;
 use super::common::{fail_fatal, print_json, reject, CliContext};
 use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::native_index::StagingIndex;
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
@@ -77,6 +78,8 @@ pub fn handle_reset(ctx: &CliContext) {
     };
 
     let (target_files, current_files) = prepare_reset_trees(&view, opts.mode, &tree_oid);
+    let effective_head_info = view.effective_head_commit().ok().flatten();
+    let effective_ref_name = effective_head_info.as_ref().map(|(name, _)| name.as_str());
     let effective_branch = view
         .head_branch()
         .ok()
@@ -102,11 +105,10 @@ pub fn handle_reset(ctx: &CliContext) {
     }
 
     // Git records the position it is leaving in ORIG_HEAD before it moves HEAD.
-    let previous_head = view
-        .effective_head_commit()
-        .ok()
-        .flatten()
-        .map(|(_, oid)| oid);
+    let previous_head = effective_head_info.as_ref().map(|(_, oid)| *oid);
+    let active_cell_sandbox = effective_ref_name
+        .is_some_and(|name| name.starts_with("refs/fractal/cell/"))
+        && effective_branch.is_some();
     if has_native_container(view.git_dir()) {
         let index_entries = match opts.mode {
             ResetMode::Soft => None,
@@ -132,7 +134,25 @@ pub fn handle_reset(ctx: &CliContext) {
                     }
                 }
             }
-            if let Err(detail) = apply_checkout_in_txn(
+            if active_cell_sandbox {
+                // Keep protected HEAD trunk untouched; update only the active sandbox cell ref + INDX.
+                if let Some(cell_ref) = effective_ref_name {
+                    if let Err(err) = txn.refs_mut()?.upsert(RefRecord {
+                        name: cell_ref.to_owned(),
+                        oid: target_commit,
+                        peeled: None,
+                    }) {
+                        return Ok(MutationOutcome::Unchanged(Err(err.to_string())));
+                    }
+                }
+                if let Some(entries) = index_entries.as_deref() {
+                    let encoded = match StagingIndex::to_native_section(entries) {
+                        Ok(sec) => sec,
+                        Err(err) => return Ok(MutationOutcome::Unchanged(Err(err.to_string()))),
+                    };
+                    *txn.indx_mut()? = encoded;
+                }
+            } else if let Err(detail) = apply_checkout_in_txn(
                 txn,
                 compat_cell.as_deref(),
                 target_commit,
@@ -289,7 +309,10 @@ fn assert_reset_trunk_allowed(
         return;
     }
     let (target_commit, _force) = target_and_force;
-    let Some(current_head) = view.head_commit().ok().flatten() else {
+    if view.head_commit().ok().flatten().is_none() {
+        return;
+    }
+    let Some((_, current_head)) = view.effective_head_commit().ok().flatten() else {
         return;
     };
     let human_authorized =
@@ -349,7 +372,7 @@ fn apply_reset_mode(
 /// Parses command line flags into structured reset options.
 fn parse_reset_options(args: &[String]) -> ResetOptions {
     let mut mode = ResetMode::Mixed;
-    let mut target = "HEAD".to_string();
+    let mut target = "HEAD";
     let mut force = false;
 
     for arg in args {
@@ -359,7 +382,7 @@ fn parse_reset_options(args: &[String]) -> ResetOptions {
             "--hard" => mode = ResetMode::Hard,
             "-f" | "--force" => force = true,
             other if !other.starts_with('-') => {
-                target = other.to_string();
+                target = other;
             }
             _ => {}
         }
@@ -367,7 +390,7 @@ fn parse_reset_options(args: &[String]) -> ResetOptions {
 
     ResetOptions {
         mode,
-        target,
+        target: target.to_string(),
         force,
     }
 }

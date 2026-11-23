@@ -7,6 +7,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
+
+use fg_core::models::authority::AUTHORITY_SECRET_ENV;
 
 use fg_native::{HeadState as NativeHeadState, RepoDocument};
 use fractal_git::{DiskRefStore, FractalError, Oid, RefStore};
@@ -299,4 +302,93 @@ fn wave3_undo_restores_symbolic_detached_head_and_reconciles_branches() {
         }
     );
     assert_no_loose_taxis_artifacts(repo, "after detached undo");
+}
+
+#[test]
+fn wave3_reset_head_succeeds_after_sandbox_cell_commit_without_advancing_trunk() {
+    let tmp = test_temp_dir("w3_reset_cell_");
+    let repo = tmp.path();
+    let secret_hex = "1111111111111111111111111111111111111111111111111111111111111111";
+    run_taxis_ok(repo, &["init", "--dev", "--authority-secret", secret_hex]);
+
+    let issued = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .current_dir(repo)
+        .env(AUTHORITY_SECRET_ENV, secret_hex)
+        .args(["--json", "authority", "issue", "--subject", "human"])
+        .output()
+        .expect("spawn taxis authority issue");
+    assert!(
+        issued.status.success(),
+        "authority issue failed: {}",
+        String::from_utf8_lossy(&issued.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&issued.stdout).expect("parse authority issue json");
+    let human_token = parsed["token"]
+        .as_str()
+        .expect("human token string")
+        .to_owned();
+
+    fs::write(repo.join("base.txt"), "base\n").expect("write base");
+    run_taxis_ok(repo, &["add", "base.txt"]);
+    run_taxis_ok(
+        repo,
+        &[
+            "commit",
+            "-m",
+            &compliant_msg("feat(base): initial trunk commit", "init"),
+            "--target",
+            "refs/heads/main",
+            "--human",
+            "human",
+            "--token",
+            &human_token,
+        ],
+    );
+    let trunk_base = run_taxis_ok(repo, &["rev-parse", "refs/heads/main"]);
+
+    // Subsequent agent commit on main auto-routes to sandbox cell ref while HEAD keeps main at trunk_base.
+    fs::write(repo.join("cell.txt"), "cell\n").expect("write cell");
+    run_taxis_ok(repo, &["add", "cell.txt"]);
+    run_taxis_ok(
+        repo,
+        &[
+            "commit",
+            "-m",
+            &compliant_msg("feat(cell): sandbox cell commit", "cell"),
+        ],
+    );
+    let cell_tip = run_taxis_ok(repo, &["rev-parse", "refs/fractal/cell/cell-default/main"]);
+    assert_ne!(cell_tip, trunk_base);
+
+    // Stage an extra file, then unstage via `taxis reset HEAD` — must succeed without AUTHORITY_BREACH
+    // and must keep refs/heads/main pinned at trunk_base.
+    fs::write(repo.join("extra.txt"), "extra\n").expect("write extra");
+    run_taxis_ok(repo, &["add", "extra.txt"]);
+    run_taxis_ok(repo, &["reset", "HEAD"]);
+
+    assert_eq!(run_taxis_ok(repo, &["diff", "--cached"]), "");
+    assert_eq!(
+        run_taxis_ok(repo, &["rev-parse", "refs/heads/main"]),
+        trunk_base,
+        "reset HEAD must not advance protected trunk main"
+    );
+    assert_eq!(
+        run_taxis_ok(repo, &["rev-parse", "refs/fractal/cell/cell-default/main"]),
+        cell_tip,
+        "reset HEAD must keep active sandbox cell branch at cell_tip"
+    );
+
+    // Resetting backwards to trunk_base without human token must still be blocked.
+    let backwards = run_taxis(repo, &["reset", &trunk_base]);
+    assert!(!backwards.status.success());
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&backwards.stdout),
+        String::from_utf8_lossy(&backwards.stderr)
+    );
+    assert!(
+        combined.contains("AUTHORITY_BREACH"),
+        "expected AUTHORITY_BREACH, got: {combined}"
+    );
 }

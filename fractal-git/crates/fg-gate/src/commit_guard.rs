@@ -511,21 +511,15 @@ impl CommitMessageGuard {
         commit_type: &str,
         is_breaking: bool,
         scan: &sections::SectionScan,
-        sections: &HashMap<String, String>,
+        _sections: &HashMap<String, String>,
         policy: &TaxisPolicy,
         violations: &mut Vec<String>,
     ) {
-        if commit_type == "fix" {
-            let has_fixed = sections.keys().any(|section_key| {
-                let lower = section_key.to_lowercase();
-                lower == "fixed" || lower == "修复" || lower == "修复缺陷"
-            });
-            if !has_fixed {
-                violations.push(
-                    "GUARD-MSG-001: Fix commits must use '[Fixed]' section instead of '[Changed]'"
-                        .into(),
-                );
-            }
+        if commit_type == "fix" && !scan.has_slot(sections::SectionSlot::Fixed) {
+            violations.push(
+                "GUARD-MSG-001: Fix commits must use '[Fixed]' section instead of '[Changed]'"
+                    .into(),
+            );
         }
 
         if !policy.required_sections.is_empty() {
@@ -751,5 +745,29 @@ impl CommitMessageGuard {
                 rule_ids::RULE_CMG_STY_006
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fix_commit_accepts_bilingual_fixed_heading() {
+        let msg = concat!(
+            "fix(verifier): resolve bilingual fix heading slot\n\n",
+            "[Project / 项目归属]\n- fractal-git\n\n",
+            "[Why / 动机背景]\n- Dual headings such as Fixed with Chinese label must match the Fixed semantic slot.\n\n",
+            "[Fixed / 修复内容]\n- check_type_specific_sections delegates to SectionSlot::Fixed resolution.\n\n",
+            "[Verification / 验证结论]\n- test_fix_commit_accepts_bilingual_fixed_heading proves fix commits accept dual Fixed headings."
+        );
+        let policy = TaxisPolicy::workspace_strict();
+        let touched = ["crates/fg-gate/src/verifier/mod.rs".to_string()];
+        let res = CommitMessageGuard::parse_and_verify(msg, &policy, Some(&touched));
+        assert!(
+            res.is_ok(),
+            "expected bilingual [Fixed / 修复内容] to pass workspace-strict guard, got: {:?}",
+            res.err()
+        );
     }
 }

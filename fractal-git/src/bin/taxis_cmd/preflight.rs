@@ -62,7 +62,10 @@ pub fn handle_preflight(ctx: &CliContext) {
         .unwrap_or(5)
         .clamp(1, 20);
     let do_claim = ctx.args.iter().any(|a| a == "--claim");
-    let entries = collect_status_with_untracked(&view, true).unwrap_or_default();
+    let entries = match collect_status_with_untracked(&view, true) {
+        Ok(collected) => collected,
+        Err(status_err) => fail_fatal(status_err),
+    };
     let status_summary = build_status_summary(&entries, scope);
     let head_label = resolve_head_label(&view);
     let (claimed_lease, blackboard_conflicts, active_leases) =

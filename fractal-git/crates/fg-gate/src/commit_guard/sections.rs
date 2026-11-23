@@ -86,7 +86,7 @@ impl SectionSlot {
             Self::Added => &["added", "新增", "新增内容", "新增功能"],
             Self::Changed => &["changed", "变更", "变更调整", "修改", "调整", "重构"],
             Self::Removed => &["removed", "删除", "移除"],
-            Self::Fixed => &["fixed", "修复", "修复缺陷"],
+            Self::Fixed => &["fixed", "修复", "修复缺陷", "修复内容"],
             Self::Breaking => &["breaking changes", "breaking change", "破坏性变更"],
             Self::Verification => &["verification", "验证", "验证结论"],
         }

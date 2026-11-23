@@ -47,10 +47,16 @@ pub fn assert_pipeline_context_approved_with_bounds(
     context: &HookContext<'_>,
     diff_bounds: Option<DiffBoundsHookInput>,
 ) {
-    let pipeline = match diff_bounds {
-        Some(bounds_input) => HookPipeline::with_diff_bounds(bounds_input),
-        None => HookPipeline::with_defaults(),
-    };
+    assert_pipeline_context_approved_with_options(context, diff_bounds, false);
+}
+
+/// Evaluates the Fractal hook pipeline with optional differential bounds and `--no-verify` bypass.
+pub fn assert_pipeline_context_approved_with_options(
+    context: &HookContext<'_>,
+    diff_bounds: Option<DiffBoundsHookInput>,
+    no_verify: bool,
+) {
+    let pipeline = HookPipeline::with_options(diff_bounds, no_verify);
     if let Err(pipeline_error) = pipeline.assert_tier_approved(context.tier, context) {
         fg_core::diag_debug!(
             "governance",

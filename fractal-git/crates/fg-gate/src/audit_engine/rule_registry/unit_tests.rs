@@ -31,6 +31,13 @@ mod tests {
         assert!(is_test_code_path("benches/perf.rs"));
         assert!(is_test_code_path("src/app.spec.ts"));
         assert!(is_test_code_path("tests.rs"));
+        assert!(is_test_code_path(
+            "crates/fg-storage/src/backends/odb_router_tests.rs"
+        ));
+        assert!(is_test_code_path(
+            "crates/fg-algorithms/src/succinct/tests/succinct_json_test.rs"
+        ));
+        assert!(is_test_code_path("crates/fg-core/src/sample_test.rs"));
         assert!(is_test_or_fixture_path("fixtures/mock.json"));
         assert!(is_test_or_fixture_path(
             "src/fixtures/parity-mixed/unsafe-sample.ts"

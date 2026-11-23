@@ -59,12 +59,14 @@ struct AddOptions {
     update: bool,
     force: bool,
     dry_run: bool,
+    emit_dry_run_paths: bool,
     pathspecs: Vec<String>,
 }
 
 /// Dispatches `taxis add`.
 pub fn handle_add(ctx: &CliContext) {
-    let options = parse_add_options(&ctx.args);
+    let mut options = parse_add_options(&ctx.args);
+    options.emit_dry_run_paths = options.dry_run && !ctx.json_mode;
     if !options.all && !options.update && options.pathspecs.is_empty() {
         fail_usage("Nothing specified, nothing added.\nMaybe you wanted to say 'git add .'?");
     }
@@ -190,7 +192,7 @@ fn parse_add_options(args: &[String]) -> AddOptions {
                         'f' => options.force = true,
                         'n' => options.dry_run = true,
                         'v' => {}
-                        _ => fail_usage(format!("add: unknown option '-{ch}'")),
+                        _ => fail_unknown_short_option("add", ch),
                     }
                 }
             }
@@ -247,11 +249,19 @@ fn stage_tracked_updates(
         if fs::symlink_metadata(&full_path)
             .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
         {
+            if options.emit_dry_run_paths {
+                println!("add '{rel_path}'");
+            }
             if !options.dry_run {
                 to_stage.push(rel_path.as_str());
             }
         } else {
-            index_map.remove(rel_path);
+            if options.emit_dry_run_paths {
+                println!("remove '{rel_path}'");
+            }
+            if !options.dry_run {
+                index_map.remove(rel_path);
+            }
         }
     }
     if !options.dry_run {
@@ -279,7 +289,7 @@ fn stage_pathspecs_or_all(
         collect_worktree_files(walk_ctx, "", &mut worktree_files);
         for spec in &options.pathspecs {
             if !spec.is_empty() && !spec_matches_anything(spec, &worktree_files, walk_ctx.tracked) {
-                fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                fail_unmatched_pathspec(spec);
             }
         }
     }
@@ -304,10 +314,20 @@ fn stage_pathspecs_or_all(
     all_touched.extend(deleted_tracked.iter().map(String::as_str));
     assert_blackboard_paths_permitted(view.git_dir(), &all_touched);
 
-    if !options.dry_run {
-        let stage_refs: Vec<&str> = files_to_stage.iter().map(String::as_str).collect();
-        stage_files_with_targeted_attrs(view, odb, index_timestamp, &stage_refs, index_map);
+    if options.dry_run {
+        if options.emit_dry_run_paths {
+            for rel_path in &files_to_stage {
+                println!("add '{rel_path}'");
+            }
+            for tracked in &deleted_tracked {
+                println!("remove '{tracked}'");
+            }
+        }
+        return;
     }
+
+    let stage_refs: Vec<&str> = files_to_stage.iter().map(String::as_str).collect();
+    stage_files_with_targeted_attrs(view, odb, index_timestamp, &stage_refs, index_map);
     for tracked in &deleted_tracked {
         index_map.remove(tracked);
     }
@@ -335,7 +355,7 @@ fn collect_literal_pathspec_files(
                     collect_worktree_files(walk_ctx, spec, &mut sub_files);
                 }
                 if sub_files.is_empty() && !has_tracked_under(walk_ctx.tracked, spec) {
-                    fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                    fail_unmatched_pathspec(spec);
                 }
                 out.append(&mut sub_files);
             }
@@ -344,13 +364,13 @@ fn collect_literal_pathspec_files(
                     && !walk_ctx.tracked.contains(spec)
                     && walk_ctx.matcher.is_ignored(spec, false);
                 if ignored {
-                    fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                    fail_unmatched_pathspec(spec);
                 }
                 out.push(spec.clone());
             }
             Err(_) => {
                 if !walk_ctx.tracked.contains(spec) && !has_tracked_under(walk_ctx.tracked, spec) {
-                    fail_fatal(format!("pathspec '{spec}' did not match any files"));
+                    fail_unmatched_pathspec(spec);
                 }
             }
         }
@@ -601,7 +621,7 @@ fn parse_rm_args(args: &[String]) -> RmOptions {
                         'r' => opts.recursive = true,
                         'f' => {}
                         'q' => opts.quiet = true,
-                        _ => fail_usage(format!("rm: unknown option '-{ch}'")),
+                        _ => fail_unknown_short_option("rm", ch),
                     }
                 }
             }
@@ -631,14 +651,14 @@ fn resolve_rm_targets(
                 found_for_spec = true;
             } else if path_matches_spec(tracked, spec) {
                 if !recursive {
-                    fail_fatal(format!("not removing '{spec}' recursively without -r"));
+                    fail_rm_non_recursive(spec);
                 }
                 matched.insert(tracked.clone());
                 found_for_spec = true;
             }
         }
         if !found_for_spec && !ignore_unmatch {
-            fail_fatal(format!("pathspec '{spec}' did not match any files"));
+            fail_unmatched_pathspec(spec);
         }
     }
     matched.into_iter().collect()
@@ -697,7 +717,7 @@ fn parse_mv_args(args: &[String]) -> (bool, String, String) {
                     match ch {
                         'f' => force = true,
                         'k' | 'v' => {}
-                        _ => fail_usage(format!("mv: unknown option '-{ch}'")),
+                        _ => fail_unknown_short_option("mv", ch),
                     }
                 }
             }
@@ -838,4 +858,16 @@ pub(crate) fn path_matches_spec(rel_path: &str, spec: &str) -> bool {
     rel_path
         .strip_prefix(spec)
         .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn fail_unknown_short_option(cmd: &str, ch: char) -> ! {
+    fail_usage(format!("{cmd}: unknown option '-{ch}'"))
+}
+
+fn fail_unmatched_pathspec(spec: &str) -> ! {
+    fail_fatal(format!("pathspec '{spec}' did not match any files"))
+}
+
+fn fail_rm_non_recursive(spec: &str) -> ! {
+    fail_fatal(format!("not removing '{spec}' recursively without -r"))
 }

@@ -24,7 +24,11 @@ pub fn is_test_code_path(rel_path: &str) -> bool {
         || suffix_match
         || rel_path.starts_with("tests.")
         || rel_path == "tests.rs"
+        || rel_path == "test.rs"
         || rel_path.ends_with("/tests.rs")
+        || rel_path.ends_with("/test.rs")
+        || rel_path.ends_with("_test.rs")
+        || rel_path.ends_with("_tests.rs")
 }
 
 /// Returns `true` when `rel_path` is a test, fixture, benchmark, or markdown specification path.
