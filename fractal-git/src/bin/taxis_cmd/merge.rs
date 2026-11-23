@@ -19,7 +19,6 @@
 
 use super::common::fail_fatal;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 
 use fg_algorithms::merge::{
     BlockThreeWayMerge, ConflictEntry, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
@@ -40,13 +39,19 @@ use super::checkout::{
     materialize_files_preserving, preflight_worktree_paths, remove_stale_files, update_dirc_index,
     update_references,
 };
+use super::checkout_refs::compat_cell_ref_for_branch;
 use super::common::{fail_io, print_json, reject, CliContext};
+use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
 use super::merge_finish::{
     finish_conflicted_merge, record_merge_operation, ConflictedMergeContext,
 };
-use super::merge_lineage::{maybe_reclaim_merged_source, MergeLineageContext};
+use super::merge_lineage::{
+    maybe_reclaim_merged_source, record_merge_lineage, MergeLineageContext,
+};
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
+use super::workflow_state::{clear_merge_state, has_merge_in_progress, has_native_container};
 
 /// Options for `taxis merge`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,8 +282,7 @@ fn parse_merge_options(args: &[String]) -> MergeOptions {
 
 /// Aborts a merge in progress, restoring worktree and index to HEAD.
 fn handle_merge_abort(view: &RepoView) {
-    let merge_head_file = view.git_dir().join("MERGE_HEAD");
-    if !merge_head_file.is_file() {
+    if !has_merge_in_progress(view.git_dir()) {
         reject(
             CliTag::ERROR,
             "fatal: There is no merge to abort (MERGE_HEAD missing).",
@@ -303,12 +307,30 @@ fn handle_merge_abort(view: &RepoView) {
         ),
     };
 
-    let _ = fs::remove_file(&merge_head_file);
-    let _ = fs::remove_file(view.git_dir().join("MERGE_MSG"));
-
-    if !current_files.is_empty() {
-        let index_entries = materialize_files(view, &current_files);
-        update_dirc_index(view.git_dir(), &index_entries);
+    let index_entries =
+        (!current_files.is_empty()).then(|| materialize_files(view, &current_files));
+    if has_native_container(view.git_dir()) {
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            txn.wkfl_mut()?.clear_merge();
+            if let Some(ref entries) = index_entries {
+                match StagingIndex::to_native_section(entries) {
+                    Ok(section) => *txn.indx_mut()? = section,
+                    Err(detail) => {
+                        return Ok(fg_native::MutationOutcome::Unchanged(Err(
+                            detail.to_string()
+                        )))
+                    }
+                }
+            }
+            Ok(fg_native::MutationOutcome::Commit(Ok(())))
+        }) {
+            fail_io("abort merge container transaction", err);
+        }
+    } else {
+        clear_merge_state(view.git_dir(), true);
+        if let Some(ref entries) = index_entries {
+            update_dirc_index(view.git_dir(), entries);
+        }
     }
 
     println!("Merge aborted.");
@@ -408,10 +430,40 @@ fn execute_fast_forward(
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(view, &new_files, &carried, &existing_index);
-    update_dirc_index(view.git_dir(), &index_entries);
-    update_references(view.git_dir(), view.work_root(), theirs_commit, branch_name);
-
-    record_merge_operation(view, theirs_commit, &opts.target, branch_name);
+    if has_native_container(view.git_dir()) {
+        let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let desc = format!("merge: {}", opts.target);
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                theirs_commit,
+                branch_name,
+                Some(&index_entries),
+            )
+            .and_then(|()| {
+                record_op_in_txn(txn, theirs_commit, "operator", "merge", desc).map(|_| ())
+            });
+            Ok(match outcome {
+                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("finalize fast-forward merge", err);
+        }
+        record_merge_lineage(
+            view,
+            &MergeLineageContext {
+                source_raw: &opts.target,
+                dest_branch: branch_name,
+                merged_commit: theirs_commit,
+            },
+        );
+    } else {
+        update_dirc_index(view.git_dir(), &index_entries);
+        update_references(view.git_dir(), view.work_root(), theirs_commit, branch_name);
+        record_merge_operation(view, theirs_commit, &opts.target, branch_name);
+    }
     if opts.reclaim {
         maybe_reclaim_merged_source(
             view,
@@ -724,20 +776,53 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     let existing_index = load_index_entries(m_ctx.view.git_dir());
     let index_entries =
         materialize_files_preserving(m_ctx.view, &new_files, &carried, &existing_index);
-    update_dirc_index(m_ctx.view.git_dir(), &index_entries);
-    update_references(
-        m_ctx.view.git_dir(),
-        m_ctx.view.work_root(),
-        commit_oid,
-        m_ctx.branch_name,
-    );
+    if has_native_container(m_ctx.view.git_dir()) {
+        let compat_cell = m_ctx
+            .branch_name
+            .and_then(|b| compat_cell_ref_for_branch(m_ctx.view.git_dir(), b));
+        let desc = format!("merge: {}", m_ctx.opts.target);
+        if let Err(err) = run_container_txn(m_ctx.view.git_dir(), |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                commit_oid,
+                m_ctx.branch_name,
+                Some(&index_entries),
+            )
+            .and_then(|()| {
+                record_op_in_txn(txn, commit_oid, "operator", "merge", desc).map(|_| ())
+            });
+            Ok(match outcome {
+                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("finalize clean merge", err);
+        }
+        record_merge_lineage(
+            m_ctx.view,
+            &MergeLineageContext {
+                source_raw: &m_ctx.opts.target,
+                dest_branch: m_ctx.branch_name,
+                merged_commit: commit_oid,
+            },
+        );
+    } else {
+        update_dirc_index(m_ctx.view.git_dir(), &index_entries);
+        update_references(
+            m_ctx.view.git_dir(),
+            m_ctx.view.work_root(),
+            commit_oid,
+            m_ctx.branch_name,
+        );
 
-    record_merge_operation(
-        m_ctx.view,
-        commit_oid,
-        &m_ctx.opts.target,
-        m_ctx.branch_name,
-    );
+        record_merge_operation(
+            m_ctx.view,
+            commit_oid,
+            &m_ctx.opts.target,
+            m_ctx.branch_name,
+        );
+    }
     if m_ctx.opts.reclaim {
         maybe_reclaim_merged_source(
             m_ctx.view,

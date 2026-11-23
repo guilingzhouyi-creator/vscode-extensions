@@ -27,11 +27,14 @@ use fractal_git::constants::cli::CliTag;
 
 use super::checkout::update_dirc_index;
 use super::common::{fail_io, print_json, reject, CliContext};
+use super::container_transaction::run_container_txn;
 use super::merge::MergeOptions;
 use super::merge_lineage::{record_merge_lineage, MergeLineageContext};
+use super::native_index::StagingIndex;
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::TreeEntry;
+use super::workflow_state::{has_native_container, set_merge_wkfl, write_merge_state_fallback};
 
 /// Context parameter object for completing a conflicted merge.
 pub(super) struct ConflictedMergeContext<'a> {
@@ -136,23 +139,35 @@ pub(super) fn finish_conflicted_merge(
 
     let agent_slices = build_agent_conflict_slices(conflicts, c_ctx);
 
-    update_dirc_index(c_ctx.view.git_dir(), &index_entries);
-    let _ = fs::write(
-        c_ctx.view.git_dir().join("MERGE_HEAD"),
-        format!("{}\n", c_ctx.theirs_commit.to_hex()),
+    let merge_msg = format!(
+        "Merge branch '{}'\n\n# Conflicts:\n#\t{}\n",
+        c_ctx.opts.target,
+        conflicts
+            .iter()
+            .map(|c| c.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\n#\t")
     );
-    let _ = fs::write(
-        c_ctx.view.git_dir().join("MERGE_MSG"),
-        format!(
-            "Merge branch '{}'\n\n# Conflicts:\n#\t{}\n",
-            c_ctx.opts.target,
-            conflicts
-                .iter()
-                .map(|c| c.path.as_str())
-                .collect::<Vec<_>>()
-                .join("\n#\t")
-        ),
-    );
+    if has_native_container(c_ctx.view.git_dir()) {
+        if let Err(err) = run_container_txn(c_ctx.view.git_dir(), |txn| {
+            let section = match StagingIndex::to_native_section(&index_entries) {
+                Ok(s) => s,
+                Err(detail) => {
+                    return Ok(fg_native::MutationOutcome::Unchanged(Err(
+                        detail.to_string()
+                    )))
+                }
+            };
+            *txn.indx_mut()? = section;
+            set_merge_wkfl(txn.wkfl_mut()?, &[c_ctx.theirs_commit], &merge_msg);
+            Ok(fg_native::MutationOutcome::Commit(Ok(())))
+        }) {
+            fail_io("persist conflicted merge state", err);
+        }
+    } else {
+        update_dirc_index(c_ctx.view.git_dir(), &index_entries);
+        write_merge_state_fallback(c_ctx.view.git_dir(), &[c_ctx.theirs_commit], &merge_msg);
+    }
 
     if c_ctx.ctx.json_mode {
         print_json(&serde_json::json!({
