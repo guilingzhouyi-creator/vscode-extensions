@@ -1,24 +1,42 @@
 # Fractal Git Architecture Specification
 
-> **Subsystem**: Fractal Git (`fractal-git/` / Taxis)  
-> **Target Role**: Core Versioning, Concurrent Spatial Time-Machine & In-Kernel Quality Verifier for Agent-Native Systems  
-> **Source Pointer**: [`docs/agent-native-system-blueprint.md`](../../docs/agent-native-system-blueprint.md) §4.2~§4.3  
+> **Subsystem**: Fractal Git (`fractal-git/` / Taxis)
+> **Target Role**: Pure-Rust Native Version Control Kernel, Multi-Agent Topology Governance & Static Quality Gate
+> **Source Pointer**: [`docs/agent-native-system-blueprint.md`](../../docs/agent-native-system-blueprint.md) §六
 > **Detailed Docs Index**: [`docs/README.md`](README.md)
 
 ---
 
-## 1. Topological Hierarchy & Promotion Gates
+## 1. Native Repository Storage vs. Git Data-Protocol Boundary
 
-Fractal Git organizes worktrees, branches, and verification traces into a strict topological promotion lattice:
+Taxis separates **local repository state storage** from **Git binary protocol interoperability**:
+
+- **Native `.taxis/` Repository Layout**:
+  - `.taxis/repo.txc`: TAXC v2 binary sectioned container holding `8` mandatory sections (`META`, `HEAD`, `REFS`, `INDX`, `CONF`, `OPLG`, `PROM`, `WKTR`) and `1` optional section (`IDMP`), verified by CRC32C and serialized across processes via `ContainerFileLock` (`.taxis/repo.txc.lock`) + atomic temp-write/rename.
+  - `.taxis/objects/`: Content-addressed object store (`LooseOdb` + Packfile v2 / IDX / MIDX).
+  - `.taxis/journal/`: Write-ahead log and crash-recovery records.
+  - `.taxis/.taxis-policy.{txp,seal}`: Kernel-owned policy vault.
+  - **Strict absence of Git layout files**: Native `.taxis/` repositories never create `.taxis/.git`, loose `HEAD`, `refs/`, `packed-refs`, `index` (DIRC), `config` (INI), `hooks/`, `logs/`, or `worktrees/`.
+- **Git Binary Data-Protocol Compatibility**:
+  - Byte-identical Git object framing (`blob`, `tree` with trailing-`/` directory sort, `commit`, `tag` — verified across 57 vectors against system `git`), Packfile v2, IDX v2, MIDX, OFS/REF Delta, Git Bundle v2, `CGPH` commit-graph, and Smart Protocol v2 (`pkt-line`).
+  - `git-export`, `git-import`, `--git-compat`, DIRC index codecs, and `.git/hooks/*` shell bridges are **removed**. External Git exchange happens strictly via Git bundles or Smart Protocol `fetch`/`push`.
+
+---
+
+## 2. Five-Tier Topological Hierarchy & Promotion Gates
+
+Fractal Git enforces a 5-tier D/F-safe reference grammar (`crates/fg-topology/src/branch_grammar/`):
 
 ```mermaid
 flowchart TD
-  TRUNK["Trunk / Main<br/>Permanent SSOT | Composite Quality Gate (Score >= 85, Error = 0)"]
-  CELL_MAIN["Cell Main (Integration Branch)<br/>Semi-permanent | L2 Cross-Agent & Topology Gating"]
-  CARD_WT["Card Worktree (Parent Agent Private)<br/>Ephemeral (Card Scope) | L1 Slice Gate (<10ms)"]
-  SUB_WT["SubAgent Worktree (Exploration Probes)<br/>Transient (Minutes/Seconds) | MCTS Tournament"]
+  TRUNK["Tier 0: System Trunk (main / master)<br/>Human-approved release target"]
+  INTEGRATION["Tier 1: Integration Trunk (integration / refs/fractal/trunk)<br/>Cross-cell integration gate"]
+  CELL_MAIN["Tier 2: Cell Main (cell/&lt;cell&gt;/main)<br/>Domain integration branch"]
+  CARD_WT["Tier 3: Canonical Card (cell/&lt;cell&gt;/card/&lt;card&gt;/main or &lt;type&gt;/&lt;cell&gt;/&lt;desc&gt;)<br/>Parent agent private branch"]
+  SUB_WT["Tier 4: SubAgent Leaf (cell/&lt;cell&gt;/card/&lt;card&gt;/sub/&lt;agent&gt;)<br/>Ephemeral exploration branch"]
 
-  TRUNK === CELL_MAIN
+  TRUNK === INTEGRATION
+  INTEGRATION === CELL_MAIN
   CELL_MAIN --- CARD_WT
   CARD_WT -.- SUB_WT
 
@@ -28,143 +46,88 @@ flowchart TD
     AUDIT_ROOT --- AGENT_CHAIN
   end
 
-  CARD_WT -.->|"Pre-Review Audit Attestation"| AGENT_CHAIN
-  SUB_WT -.->|"Canary Verification Report"| AGENT_CHAIN
+  CARD_WT -.->|"Compact Audit Record"| AGENT_CHAIN
+  SUB_WT -.->|"Verification Summary"| AGENT_CHAIN
 ```
 
-### 1.1 Promotion & Reclamation Axioms
-1. **Isolation Axiom**: `SubAgent` can only merge into its direct parent `Card` worktree; direct promotion to `CellMain` or `Trunk` triggers a fatal `TopologyBreach`.
-2. **Dual-Faced Gate Authority**:
-   - `CellMain`: Tactical domain integration overseen by domain coordinators via dual-faced commit metadata summaries;
-   - `Trunk`: Strategic production release overseen by system architects via architectural impact matrices.
-3. **On-Demand Microsecond Reclamation**: Upon merging upstream, temporary scratch directories are physically unmounted and pruned within `<50ms` (and `<20ms` for Direct-Bypass test caches), while Git commit DAG objects remain permanently indexed in `.git/objects/`.
+### 2.1 Topology & Authority Rules
+1. **Tier Isolation (`TopologyVerifier`)**: A `SubAgent` branch may only merge into its direct parent `Card` branch; attempting to promote directly to `CellMain`, `Integration`, or `System Trunk` returns `FractalError::TopologyBreach`.
+2. **D/F Collision Safety**: Legacy 4-segment `cell/<cell>/card/<card>` refs are rejected because they collide with `cell/<cell>/card/<card>/sub/<agent>` paths; canonical cards end with `/main`.
+3. **Human Elevation & Promotion Receipts**:
+   - Advancing protected trunks via `taxis promotion` requires cryptographically verified Quality Evidence v1 receipts (`.taxis/verify-receipt.json` or a sealed Fractal Audit Tree) signed with HMAC-SM3 using an explicit 32-byte `AuthoritySecret` (see [`quality-evidence.md`](quality-evidence.md)).
+   - Unverified CLI `--score`/`--cai`/`--ci-lower` claims without a verified receipt are rejected fail-closed.
 
 ---
 
-## 2. Dual-Zone Architecture: Test Caching vs Pre-Review Verification
-
-Fractal Git partitions high-frequency automated execution into two orthogonal physical and logical zones:
-
-```mermaid
-flowchart LR
-  DIRTY["Working Tree Modifications"] --> DISPATCHER{"Zone Execution Dispatcher"}
-  
-  subgraph ZONE_A["Zone A: Direct-Bypass Test Cache"]
-    RAM_DISK["LayerVFS Memory Staging"] --> TEST_EXEC["High-Frequency Local Unit Tests"]
-    TEST_EXEC --> QUICK_CLEAN["Direct-Bypass SSD Inode Reclamation (<20ms)"]
-  end
-
-  subgraph ZONE_B["Zone B: Kernel-Verified Pre-Review Zone"]
-    TKCV["TKCV 5-Dimension Formal Invariants (<5ms)"] --> IKCE["IKCE Hidden Mutation Canary (K >= 60%)"]
-    IKCE --> CREDIT["Bayesian Credit Update (Jeffreys Beta)"]
-  end
-
-  DISPATCHER -->|"Local Test Loop / Scratch"| ZONE_A
-  DISPATCHER -->|"Candidate Commit Request"| ZONE_B
-
-  ZONE_B -->|"Mutation Kill Failed / Deception"| QUARANTINE[".taxis/quarantine/ (ACL Locked)"]
-  ZONE_B -->|"Formal + Canary Verified"| APPROVE["GateApproved State"]
-```
-
-1. **Direct-Bypass Test Cache (Zone A)**:
-   - Dedicated scratch workspace for high-frequency unit testing;
-   - Uses zero-copy memory staging with Direct-Bypass recycling under `<20ms`;
-   - Never writes partial or failing states to Git ODB DAG.
-2. **Kernel-Verified Pre-Review Zone (Zone B)**:
-   - Strict gatekeeper for all promotion-bound candidate commits;
-   - Enforces TKCV formal invariant proofs and IKCE blind mutation killing;
-   - Isolates deceptive or defective code into `.taxis/quarantine/` with operating system write locks.
-
----
-
-## 3. Worktree Deterministic Lifecycle State Machine
-
-Worktrees progress through an explicit type-state state machine, guaranteeing deterministic transitions and eliminating phantom states:
+## 3. Verification Pipeline, Quarantine & Worktree Lifecycle
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Spawned: createWorkspace() from baseline OID
+  [*] --> Spawned: allocate scoped worktree (WKTR)
   Spawned --> InPreReview: enter_pre_review()
   
   state InPreReview {
-    [*] --> InvariantCheck: evaluate_tkcv()
-    InvariantCheck --> CanaryTesting: invariants_valid (TKCV <5ms)
-    InvariantCheck --> Rejected: invariant_breached
-    CanaryTesting --> GateApproved: canary_killed (K >= 60%)
-    CanaryTesting --> Quarantined: deceptive_pass / kill_insufficient
+    [*] --> StaticCheck: TKCV static heuristics + audit_engine
+    StaticCheck --> CanaryCheck: static checks pass
+    StaticCheck --> Rejected: blocking violation
+    CanaryCheck --> GateApproved: measured evidence satisfies policy
+    CanaryCheck --> Quarantined: deceptive / gaming / policy breach
   }
 
-  InPreReview --> Spawned: Rework requested (gate rejected)
-  InPreReview --> Quarantined: enter_quarantine() (isolated to .taxis/quarantine/)
+  InPreReview --> Spawned: rework requested
+  InPreReview --> Quarantined: isolate patch to .taxis/quarantine/
   
-  GateApproved --> Materialized: record_materialization() [Commit written to ODB]
-  Materialized --> Reclaimed: mark_reclaimed() [Directory pruned <50ms]
-  Quarantined --> Reclaimed: audit_resolved()
+  GateApproved --> Materialized: write commit to .taxis/objects/ & update repo.txc
+  Materialized --> Reclaimed: remove worktree dir & taxis worktree prune
+  Quarantined --> Reclaimed: taxis quarantine restore / discard
   Reclaimed --> [*]
 ```
 
-### Lifecycle Transition Invariants
-- `Spawned -> InPreReview`: Allocates private LayerVFS layer and assigns task jail;
-- `InPreReview -> GateApproved`: Must satisfy both TKCV 5D invariants and IKCE canary kill ratio ($K \ge 60\%$);
-- `InPreReview -> Quarantined`: Triggered when mutation kill falls below critical threshold or deceptive code is detected;
-- `GateApproved -> Materialized`: Atomically writes Commit object, updates branch ref, and appends telemetry hash chain;
-- `Materialized -> Reclaimed`: Prunes physical workspace directory within `<50ms`.
+### 3.1 What Each Verification Component Actually Does
+
+| Component | Module | Actual Implemented Capability | Explicit Non-Claim / Boundary |
+| :--- | :--- | :--- | :--- |
+| **TKCV (`KernelAstVerifier`)** | `crates/fg-gate/src/verifier/mod.rs` | Deterministic in-memory lexical/structural heuristic checks: Path Jail (`GUARD-JAIL-001`), loop allocation patterns (`FGT-PRF-001`), paired handle lifecycle warnings, `>= 4` param check, destructive `remove_dir_all` guard (`GUARD-DESTR-001`). | **Not** a formal theorem prover, SMT solver, or Linux eBPF abstract interpreter. |
+| **Multi-Language AST Gate (`audit_engine`)** | `crates/fg-gate/src/audit_engine/` | Rule-based static checks across JS/TS (`oxc_parser`), Rust, Python, Shell, GDScript, and hygiene patterns (optional via `ast-gate` Cargo feature). | Rule-based static analysis, not semantic equivalence proof. |
+| **IKCE (`KernelCanaryEngine`)** | `crates/fg-gate/src/canary/mod.rs` | Text-based mutation-candidate generation (`OperatorInversion`, `BooleanFlip`, `BoundaryShift`) and tautological assertion detection (`assert!(true)`, `assert_eq!(x, x)`). | Does **not** execute code or unit tests internally; actual kill rate ($K \ge 60\%$ default) requires an external `MutationRunner` adapter, otherwise explicitly reports `unmeasured`. |
+| **Bayesian Credit (`AgentCreditController`)** | `crates/fg-gate/src/credit.rs` | Jeffreys $\text{Beta}(0.5, 0.5)$ conjugate posterior mean ($\hat{\mu} = \frac{0.5 + s}{1.0 + n}$) and credible interval; threshold check (default `0.65`) and quarantine isolation (`BLOCK_GAMING_DETECTED`). | With zero measured trials, posterior mean (`0.5`) reflects only the prior; cannot upgrade unmeasured output into passing evidence. |
+| **Quality Evidence v1** | `crates/fg-core/src/models/quality_evidence.rs` | RFC 8785 canonical JSON + structural schema validation + SM3 / HMAC-SM3 receipt signing (`AuthoritySecret`). | Valid MAC proves key integrity only; issuer trust, freshness, and snapshot binding are validated separately by the promotion gate. |
+| **Compact Telemetry Chain** | `crates/fg-topology/src/{refs,history_rollup,manifold}.rs` | Append-only compact NDJSON (`< 350B`) records linked via HMAC-SHA1 under `refs/fractal/telemetry/*`, with monotonic ref update checks and best-effort OS read-only / `chattr +a` protection. | Legacy diagnostic/history trail; lacks trial denominators and **cannot** substitute for v1 signed receipts. `chattr +a` is best-effort and requires OS privilege/filesystem support. |
 
 ---
 
-## 4. In-Kernel Quality & Independent Verification Subsystems
+## 4. Concurrency Model: In-Memory Tree Assembly vs. Container Locking
 
-### 4.1 TKCV (Taxis Kernel Correctness Verifier)
-- **Execution Overhead**: Linear AST inspection executed in $<5\text{ms}$;
-- **5-Dimension Formal Invariants**:
-  1. *AST Closure & Balance*: Structural node integrity;
-  2. *Symbol Reachability & Liveness*: Detection of dead functions and hollow stub exports;
-  3. *Pure Function Equivalence*: Zero undeclared side-effects in critical paths;
-  4. *Memory Lifecycle Unidirectionality*: Paired handle allocations and zero orphan descriptors;
-  5. *Type & Error Exhaustiveness*: Exhaustive pattern matching and absence of swallow-all catch blocks.
+Taxis does **not** eliminate all locks globally; instead, it narrows locking to atomic container commits:
 
-### 4.2 IKCE (In-Kernel Canary Engine)
-- **Blind Mutation Killing**: Injects micro-mutations (operator flipping, boundary shifts, statement elimination);
-- **Kill Threshold**: Requires $K = \frac{D_{\text{killed}}}{D_{\text{total}}} \ge 60\%$;
-- **Zero-Assertion Defense**: Automatically catches tests that pass regardless of core logic destruction.
-
-### 4.3 Bayesian Dynamic Credit Controller
-- **Conjugate Posterior Updating**:
-  $$\alpha_{t+1} = \alpha_t + \mathbb{I}(\text{Pass}), \quad \beta_{t+1} = \beta_t + \mathbb{I}(\text{Fail})$$
-  $$\text{Credit} = 100 \times \frac{\alpha}{\alpha + \beta} \quad (\text{Prior: } \text{Beta}(0.5, 0.5))$$
-- **Adaptive Gate Scheduling**: Automatically bypasses deep canary rounds for high-credit agents ($\text{Credit} \ge 90$) while enforcing full isolation for low-credit agents ($\text{Credit} < 60$).
-
-### 4.4 Cryptographic Telemetry Audit Chain (`refs/fractal/telemetry/*`)
-- **Isolation**: Stored under isolated reference namespace `refs/fractal/telemetry/*` outside regular branch graphs;
-- **Hash-Linked Immutable Trail**: Each verification event references previous telemetry block hash via SHA-256;
-- **OS-Level Tamper Resistance**: Enforces read-only ACL on Windows and `chattr +a` (append-only) attributes on Linux.
+1. **In-Memory Staging (`fg-index::InMemoryIndexTree`)**: Each caller builds an isolated `BTreeMap`-backed tree in memory and serializes canonical `GitTree` objects without holding any file lock.
+2. **Immutable Object Writes (`.taxis/objects/`)**: Loose blobs, trees, and commits are content-addressed and written via temp-file + atomic rename; identical objects deduplicate safely without cross-process locks.
+3. **Container Persistence (`.taxis/repo.txc`)**: Updating `HEAD`, `REFS`, `INDX`, `CONF`, `OPLG`, `PROM`, or `WKTR` acquires `ContainerFileLock` (`.taxis/repo.txc.lock`), patches only the target section(s) (`document_patch.rs`), recomputes CRC32C, and atomically renames the temp file into place.
 
 ---
 
-## 5. Lockless In-Memory Virtual Index
-
-Traditional Git serializes concurrent access via `.git/index.lock`. Fractal Git eliminates this bottleneck:
-- Each agent receives an isolated in-memory index builder;
-- Staged entries are compiled in memory and flushed directly as loose objects (`blob` and `tree`);
-- Eliminates file lock contention and provides `<3ms` commit tree assembly across 100+ concurrent worker subagents.
-
----
-
-## 6. Dual-Faced Commit Data Layout
+## 5. Dual-Faced Commit Message Layout
 
 ```
 +------------------------------------------------------------------+
 | tree <40-char-sha1>                                              |
 | parent <40-char-sha1>                                            |
-| author <agent_uid> <<agent_uid>@<cell_id>.praxis.local> <ts> +0000|
-| committer <agent_uid> <<agent_uid>@<cell_id>.praxis.local> <ts>   |
+| author <name> <<email>> <ts> <tz>                                |
+| committer <name> <<email>> <ts> <tz>                             |
 |                                                                  |
 | feat(core): atomic task implementation                           |
 |                                                                  |
-| [Project: fractal-git]                                           |
-| [Why] Resolves domain requirement card-101                       |
-| [Changed] Added AST-verified parsing logic                       |
-| [Verification] Verified AST invariant assertion with zero cycle  |
+| [Project]                                                        |
+| - fractal-git                                                    |
+|                                                                  |
+| [Why]                                                            |
+| - Resolves domain requirement card-101                           |
+|                                                                  |
+| [Added]                                                          |
+| - Added AST-verified parsing logic                               |
+|                                                                  |
+| [Verification]                                                   |
+| - Verified parse_node regression suite                           |
 |                                                                  |
 | Praxis-Agent-Meta: {"card_id":"...","score":100.0,...}           |
 +------------------------------------------------------------------+
@@ -172,33 +135,33 @@ Traditional Git serializes concurrent access via `.git/index.lock`. Fractal Git 
 
 ---
 
-## 7. In-Place Storage Engine & Reversibility (In-Place ODB Engine)
+## 6. In-Place Storage Engine (TIPSE)
 
 ```
 PeakDiskUsage = max(S_archive, S_extracted) + Delta_batch
 ```
 
-The In-Place ODB Engine eliminates the classic $S_{\text{archive}} + S_{\text{extracted}}$ 2x disk space bottleneck during large archive imports and git unbundling:
-- **Discrete Event SpacePlan**: Simulates minimum trough water-level using `i128` wide arithmetic before touching disk;
-- **Reverse Tail-Truncation**: Extracts archive members from high to low physical offsets and commits batched file truncations (`SetEndOfFile` / `ftruncate`);
-- **Forward Hole-Punching**: Sparse file punch hole (`FSCTL_SET_SPARSE` / `FALLOC_FL_PUNCH_HOLE`) for streaming `.tar.gz`;
-- **Pack Slicing Progressive Repack**: Slices large repository repacks into 64MB~256MB pack slices (`--max-pack-size`), immediately verifying each slice and pruning redundant loose objects;
-- **Crash Recovery & Restorer**: Write-Ahead Logging (`InPlaceJournal` with `INPLACE-ODB-WAL-v1`) guarantees crash consistency; `ArchiveRestorer` synthesizes valid Central Directory & EOCD headers upon abortion.
+TIPSE (`fg-storage::in_place`, `fg-algorithms::space_plan`) reduces peak disk requirements during archive extraction, bundle ingestion, and repository repacking:
+- **Discrete Event SpacePlan**: Simulates minimum free-space trough using `i128` arithmetic before touching disk; fails closed (`FractalError::InsufficientDiskSpace`) when headroom is insufficient.
+- **Reverse Tail-Truncation**: Extracts ZIP members from highest to lowest offset and commits batched file truncations (`SetEndOfFile` / `ftruncate`) after `fsync`.
+- **Forward Hole-Punching**: Uses `FSCTL_SET_SPARSE` + `FSCTL_SET_ZERO_DATA` (Windows/NTFS) or `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)` (Linux) for streaming `.tar.gz`.
+- **Progressive Pack Slicing (`repack --low-disk`)**: Writes bounded pack slices (default `64 MiB`, min `1 MiB`), verifies each slice, and prunes redundant loose objects incrementally.
+- **Crash Recovery**: `InPlaceJournal` (`INPLACE-ODB-WAL-v1`) + `ArchiveRestorer` (rebuilds Central Directory & EOCD on abort).
 
 Detailed specification: [`08-taxis-in-place-storage-engine.md`](08-taxis-in-place-storage-engine.md).
 
 ---
 
-## 8. Crate Topology & Architectural Dependency Matrix
+## 7. Crate Topology & Architectural Dependency Matrix
 
-Fractal Git is strictly architected as 10 focused kernel subsystems with a unidirectional acyclic dependency graph (DAG):
+Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DAG (`scripts/common/validate-crate-topology.js`):
 
 ```
 [Presentation & Application Layer]
        src/bin/taxis.rs / ts/
                │
 [Root Facade]
-         src/lib.rs
+         src/lib.rs (rlib)
          ┌─────┴──────────────┐
          ▼                    ▼
 [L3: Protocols, Gates & Topology]
@@ -208,73 +171,58 @@ Fractal Git is strictly architected as 10 focused kernel subsystems with a unidi
                    ▼
               fg-topology
                    │
-[L2: Storage, Native Sections & Resource Pools]
+[L2: Storage, Native Container & Pools]
        ┌───────────┼───────────┐
        ▼           ▼           ▼
    fg-storage  fg-native    fg-pools
        │           │           │
        └───────────┼───────────┘
                    ▼
-[L1: Leaf Plumbing & Kernel Core]
+[L1: Leaf Plumbing & Algorithms]
        ┌───────────┼───────────┐
        ▼           ▼           ▼
    fg-index  fg-algorithms  fg-object
        │           │           │
        └───────────┼───────────┘
                    ▼
-                fg-core
+[L0: Core]       fg-core
 ```
 
 | Crate | Responsibilities | Key Types / Modules |
 | :--- | :--- | :--- |
-| **`fg-core`** | OID, ObjectType, Error, Hash, ElevationAttestation, Trait Contracts | `Oid`, `ObjectType`, `ElevationAttestation`, `FractalError` |
-| **`fg-object`** | Git object binary serialization (Blob / Tree / Commit / Tag) | `GitBlob`, `GitTree`, `GitCommit`, `FileMode` |
-| **`fg-index`** | Lockless virtual tree index, ignores, attributes | `InMemoryIndexTree`, `ConflictStageSlot`, `IgnoreMatcher` |
-| **`fg-algorithms`** | CCD v2 poset pruning, SWAR diff, FastCDC, SpacePlan, 3-Way Merge | `CcdEngine`, `FastCdc`, `SpacePlanner`, `ThreeWayMerge` |
-| **`fg-pools`** | FreeList buffer pools, Direct-Bypass test memory caches, LRU cache | `BufferPool`, `WorktreePool`, `ByteLruCache` |
-| **`fg-storage`** | CAS ODB, Loose ODB, In-Place ODB Engine, Pack Slicing, WAL | `LooseOdb`, `InPlaceOdbEngine`, `RepackEngine` |
-| **`fg-native`** | TAXC sectioned container, 7 native sections, repo layout | `Container`, `RepoDocument`, `SectionTag`, `RepoLayout` |
-| **`fg-topology`** | Fractal refs, HierarchicalHistoryRollup, QuarantineRegistry | `HierarchicalHistoryRollup`, `QuarantineRegistry`, `AuditRecord` |
-| **`fg-transport`** | Smart Protocol v2 (Packet-line), Agent local IPC | `PacketLineReader`, `IpcChannel`, `SmartProtocolHandler` |
-| **`fg-gate`** | TKCV 5D invariants, IKCE mutation canary, ElevationPromotionGateHook | `ElevationPromotionGateHook`, `CanaryEngine`, `AgentCredit` |
+| **`fg-core`** | Multi-hash `Oid`, SM3/HMAC-SM3, error types, quality evidence v1 validator, core traits | `Oid`, `ObjectType`, `ElevationAttestation`, `FractalError`, `quality_validator` |
+| **`fg-object`** | Git object binary serialization & borrowed zero-copy views | `GitBlob`, `GitTree`, `GitCommit`, `GitTreeRef`, `GitCommitRef`, `FileMode` |
+| **`fg-index`** | In-memory staging tree, index entries, conflict slots, config/ignore/attributes | `InMemoryIndexTree`, `IndexEntry`, `ConflictStageSlot`, `RepoConfig`, `IgnoreMatcher` |
+| **`fg-algorithms`** | CCD v2, PathBloom, SWAR/Myers/Histogram diff, FastCDC, Elias-Fano, SpacePlan, 3-Way Merge | `CcdEngine`, `FastCdc`, `SpacePlanner`, `ThreeWayMerge`, `eloc_5d` |
+| **`fg-pools`** | Thread-local reusable byte buffers & byte-budgeted LRU cache | `PageBufferPool`, `PooledBuffer`, `ByteLruCache` |
+| **`fg-storage`** | Loose ODB, windowed Packfile/IDX/MIDX reader, `OdbRouter`, CommitGraph, WAL, Repack, TIPSE | `LooseOdb`, `PackWindowReader`, `OdbRouter`, `WalJournal`, `RepackEngine`, `InPlaceBundleConsumer` |
+| **`fg-native`** | TAXC v2 container (`8` mandatory + `1` optional tags), `ContainerFileLock`, `policy_vault`, `RepoLayout` | `ContainerView`, `ContainerFileLock`, `RepoDocument`, `SectionTag`, `SectionPatch`, `PolicyVaultStore` |
+| **`fg-topology`** | 5-tier branch grammar, `DiskRefStore` (`native_refs`), lineage, leases, quarantine, audit rollup | `DiskRefStore`, `TopologyVerifier`, `DiskBlackboardStore`, `HierarchicalHistoryRollup`, `TrinityManifoldEvaluator` |
+| **`fg-transport`** | Smart Protocol v2 (`pkt-line`) & length-prefixed local IPC | `PacketLineReader`, `IpcCodec`, `SmartProtocolHandler` |
+| **`fg-gate`** | TKCV static verifier, `audit_engine` AST experts, IKCE canary, Bayesian credit, `policy_floor` | `KernelAstVerifier`, `KernelCanaryEngine`, `AgentCreditController`, `ElevationPromotionGateHook` |
 
 ---
 
-## 9. Command Surface Reference
+## 8. Command Surface Highlights (`96` Active Subcommands)
 
-| Command | Synopsis | Verification & Gating Action |
+| Command | Synopsis | Actual Behavior |
 | :--- | :--- | :--- |
-| `taxis init <path>` | Initializes Taxis repository | Establishes `.taxis/`, ODB layout, and telemetry refs |
-| `taxis commit -m <msg>` | Automated pre-review commit | Runs TKCV and IKCE; materializes commit upon gate approval |
-| `taxis bench` | Performance benchmark suite | Runs Level 1~4 benchmarks, persists JSON baseline, and asserts monotonic performance ratchet |
-| `taxis quality trace` | Audits agent telemetry chain | Traverses `refs/fractal/telemetry/*` and validates hash chain |
-| `taxis quality audit` | Runs comprehensive inspection | Evaluates TKCV 5D invariants and micro-mutation kill ratios |
-| `taxis quarantine list` | Lists quarantined candidates | Inspects locked workspaces under `.taxis/quarantine/` |
-| `taxis quarantine resolve` | Resolves or discards quarantine | Unlocks OS ACL and executes clean physical reclamation |
+| `taxis init [--dev\|--release]` | Initialize native repository | Creates `.taxis/repo.txc` (TAXC v2), `.taxis/objects/`, `.taxis/journal/`, and `.taxis-policy.{txp,seal}` (zero `.git` layout files) |
+| `taxis add` / `commit` / `status` / `diff` | Daily staging & committing | Stages into `repo.txc` `INDX`, validates commit message contract, branch/trunk authority policy, and built-in `pipeline_hooks.rs` checks |
+| `taxis worktree add <rel> --mode <virtual\|cow\|sparse>` | Scoped worktree allocation | Registers scope in `repo.txc` `WKTR`, enforces Path Jail and blackboard lease checks; reclaimed via directory removal + `taxis worktree prune` |
+| `taxis verify` | Static verification & receipt output | Runs static checks and emits verification report/receipt; unmeasured mutation metrics remain `null` unless executed |
+| `taxis promotion request\|approve` | Protected trunk promotion | Enforces verified v1 receipt / sealed audit tree and HMAC-SM3 `AuthoritySecret` elevation check |
+| `taxis quality trace\|audit` | Telemetry inspection | Reads `refs/fractal/telemetry/*`, validates HMAC-SHA1 chain continuity, and prints manifold summary |
+| `taxis quarantine list\|show\|restore\|discard` | Quarantine management | Inspects, restores, or discards isolated patches under `.taxis/quarantine/` |
+| `taxis bundle create\|verify\|unbundle` / `clone <bundle>` | Git data-protocol exchange | Exchanges standard Git Bundle v2 streams and initializes pure native `.taxis/` clones |
+| `taxis bench` | Benchmark suite & ratchet | Runs `19` micro-benchmarks (`-m 5 --verify-baseline auto`) or Level 4 E2E harness |
+
+> Retired commands (`git-export`, `git-import`, `init --git-compat`, `var`, `check-attr`, `stripspace`, `am`, `format-patch`, `notes`, `replace`, `rerere`, `sparse-checkout`, `branch migrate`, `maintenance start`) fail closed with non-zero exit codes.
 
 ---
 
-## 10. Single-Threaded E2E Benchmark & Progressive Projection Engine
+## 9. Benchmark Methodology & Scope (`src/bench/`)
 
-Fractal Git integrates a 5-phase End-to-End single-threaded benchmark harness (`src/bench/e2e/`) comparing standard Git eager materialization against Taxis progressive chunked projection on real-world Git workloads:
-
-```
-+---------------------------------------------------------------------------------------------------+
-| Phase 1: Ingestion & Workspace Ready  | In-Place Packfile ingestion + InMemoryIndexTree mount     |
-| Phase 2: Time-To-First-Byte (TTFB)    | On-demand ODB blob retrieval; 100% byte-for-byte parity   |
-| Phase 3: FastCDC Boundary Healing     | 64-bit Gear Hash apply_edits; localized chunk re-indexing |
-| Phase 4: Durability & Writeback       | WalJournal TAXW frame sync + decoupled background CAS put |
-| Phase 5: Resource Footprint           | Peak RSS memory footprint query and TB-REGRESSION ratchet |
-+---------------------------------------------------------------------------------------------------+
-```
-
-### 10.1 Key Empirical Measurements (Single-Threaded Baseline)
-
-- **Workspace Creation Latency**: `20 ms` vs standard Git `272 ms` (**13.6x faster**)
-- **Physical Working Tree Disk Writes**: `0 files / 0 KB` vs standard Git `6 files / 58 KB` (**100.0% physical I/O eliminated**)
-- **Time-To-First-Byte (TTFB)**: `20,677 µs` vs standard Git `281,930 µs` (**13.6x faster**)
-- **FastCDC Localized Edit Chunk Reuse**: `81.8%` untouched chunk reuse with `13 µs` re-chunking latency
-- **Durability Commit Latency**: `2,998 µs` (WAL TAXW frame) vs Git full commit `8,041 µs` (**2.7x faster**)
-- **Peak RSS Footprint**: `6.45 MB` strictly conforming to `FGT-PRF-001`
-
-Detailed specification and reproduction procedures: [`10-single-threaded-e2e-benchmark-and-progressive-projection.md`](10-single-threaded-e2e-benchmark-and-progressive-projection.md).
+1. **Micro-Benchmarks (`taxis bench -m 5 --verify-baseline auto`)**: Measures 19 isolated kernel operators (`canonical_tree_diff_streaming`, `myers_diff_swar_tokens`, `bloom_filter_path_query`, `pack_window_reader_64k_lru`, `odb_router_packed_cold_read`, etc.) with a 15% regression ratchet against `baselines/taxis-perf.<profile>.baseline.json`.
+2. **Real Native CLI Benchmark (5,000 files, Linux `release`)**: See [`docs/README.md`](README.md) for measured end-to-end CLI latencies (`ls-files` `7.62 ms`, `status` `28.12 ms`, `diff --stat` `25.02 ms`, `commit` 1-file `36.45 ms`, `worktree add --mode virtual` `5.23 ms`).
+3. **Single-Threaded E2E Fixture Harness (`src/bench/e2e/`)**: Compares **external `git clone` subprocess physical checkout** against **in-process Taxis bundle ingestion + in-memory sparse index mount (no working-tree file writes)** on a 6-file / 23-object (`58 KB`) deterministic fixture, plus FastCDC `apply_edits` chunk reuse and `WalJournal` + `LooseOdb` durability writes. Because the two sides measure different work (full disk checkout via subprocess vs. in-process memory mount), its ratios must be read strictly within that scope. Detailed specification: [`10-single-threaded-e2e-benchmark-and-progressive-projection.md`](10-single-threaded-e2e-benchmark-and-progressive-projection.md).

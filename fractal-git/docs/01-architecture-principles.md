@@ -1,113 +1,79 @@
-# 01. 分形 Git 架构第一性原理与自相似拓扑规范
+# 01. 分形 Git 架构原则与五层自相似拓扑规范
 
-> **所属模块**：`fractal-git/docs/`  
-> **关联真源指针**：[`../../docs/agent-native-system-blueprint.md`](../../docs/agent-native-system-blueprint.md) §4.2~§4.3、[`../crates/fg-topology/src/verifier.rs`](../crates/fg-topology/src/verifier.rs)
-
----
-
-## 1. 概念正名：为何称为“分形（Fractal）”？
-
-在软件工程中，传统的组织架构多表现为**异构写死的层级树（Hierarchical Tree）**：高层、中层与底层节点的行为契约与数据结构迥然不同，缺乏递归通用性。
-
-而在分形 Git 中，版本控制体系遵循数学意义上的**分形公理（Fractal Axioms）**：
-
-$$\text{FractalNode} = \langle \text{BaselineRef}, \text{DirectBypassZone}, \text{PreReviewZone}, \text{KernelVerifier}, \text{TelemetryChain}, \text{ReclaimRule} \rangle$$
-
-### 1.1 自相似性（Self-Similarity）
-无论是系统级主干、部门级集成分支、任务卡工作树，还是最底层的子智能体探索分支，**每个节点运转着完全同一套状态转移与门禁裁决状态机**：
-1. **相对性原理**：
-   - 父级 Agent 私有工作树相对于它的 SubAgent 而言，是权威的**“集成主树”**；
-   - 但同一个父级工作树相对于其所在的 Cell 而言，它自身又是一个**“子分支”**；
-   - Cell 集成主树相对于内部所有 Agent 而言是**“主干”**，但相对于系统全局 Trunk 而言它又是一个**“子分支”**。
-2. **尺度缩放与无限递归**：
-   当 SubAgent 面临复杂推演时，若需继续派发 Sub-SubAgent（微观变体候选探针评估），整套分形拓扑、Direct-Bypass 快速测试、预审区检验、TKCV 形式化推导与物化回收规则**无须任何特殊分支代码，天然支持向下无限递归展开与向上收敛**。
-
-### 1.2 时间尺度分形（Temporal Fractal）
-分形不仅体现在空间命名空间（`refs/fractal/...`）的拓扑嵌套上，更体现在**生命周期的自相似收缩**上：
-- **微观叶子节点（SubAgent）**：秒级/分钟级生存，完成候选变体评估即被物理销毁；
-- **任务中层节点（Card Worktree）**：小时级生存，绑定单张任务卡生命周期，通过 L2 门禁合入后物理卸载；
-- **部门集成节点（Cell Main）**：迭代周期级生存，作为部门常驻或半常驻汇聚点；
-- **全局根干节点（System Trunk）**：全生命周期永驻，系统权威真源（SSOT）。
+> **所属模块**：`fractal-git/docs/`
+> **关联真源指针**：[`../../docs/agent-native-system-blueprint.md`](../../docs/agent-native-system-blueprint.md) §六、[`../crates/fg-topology/src/verifier.rs`](../crates/fg-topology/src/verifier.rs)、[`../crates/fg-topology/src/branch_grammar/parse.rs`](../crates/fg-topology/src/branch_grammar/parse.rs)
 
 ---
 
-## 2. 核心拓扑隔离律：父级工作树 $\neq$ 部门集成主树
+## 1. 概念说明：为何称为“分形（Fractal）”？
 
-在多智能体协同实践中，最常犯的严重错误是将“父级工作树”与“部门集成主树”混为一谈，导致并发踩踏与越权合入。分形 Git 在数据结构与引用层确立了**物理隔离架构规则**：
+在多智能体协作开发中，如果高层主干、部门集成分支、任务卡分支与子智能体探索分支各自采用不兼容的命名和校验逻辑，规则会在层级间漂移。分形 Git 采用**统一的五层引用文法与逐级收敛门禁模型**：
+
+- **自相似收敛方向**：下级分支只能向直接上级收敛（`SubAgent -> Card -> CellMain -> Integration -> System Trunk`），不允许跨层直推受保护主干；
+- **时间尺度分层**：
+  - **Tier 4 — SubAgent 叶分支**（`cell/<cell>/card/<card>/sub/<agent>`）：短生命周期探索分支，合入父级 Card 或放弃后回收工作树；
+  - **Tier 3 — 规范 Card 分支**（`cell/<cell>/card/<card>/main`，或三段门面 `<type>/<cell>/<desc>`）：单张任务卡的父级私有开发分支；
+  - **Tier 2 — Cell 集成主线**（`cell/<cell>/main`）：单一业务域/子系统的集成汇聚点；
+  - **Tier 1 — 全局集成分支**（`integration` / `refs/fractal/trunk`）：跨 Cell 集成验证点；
+  - **Tier 0 — 系统发布主干**（`main` / `master`）：受保护主干，推进需经过人类授权与可验证证据门禁。
+
+> **关于四段旧卡片名**：历史格式 `cell/<cell>/card/<card>` 会与子分支 `cell/<cell>/card/<card>/sub/<agent>` 在路径前缀上产生目录/文件（D/F）冲突，现行解析器（Rust `branch_grammar/parse.rs` 与 TS `ts/cli/branch-parser.ts`）均已**拒绝**四段卡片名，强制使用带 `/main` 尾叶的五段规范形式或三段门面别名。
+
+---
+
+## 2. 核心拓扑隔离律：父级 Card 分支 $\neq$ 部门集成主树
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
-│   [人类第 2 道关卡·战略发布] 全局系统主树 (System Trunk / Main)        │
+│   [人类第 2 道关卡·发布准入] Tier 0: System Trunk (main / master)      │
 └───────────────────────────────────▲────────────────────────────────────┘
-                                    │ (全量全局门禁 + L3A/总架构师终审)
+                                    │ (人类提权 + 已验证 v1 回执 / 审计树)
 ┌───────────────────────────────────┴────────────────────────────────────┐
-│   [人类第 1 道关卡·战术集成] 部门集成主树 (Cell Integration Main)      │
+│   [跨部门集成] Tier 1: Integration Trunk (integration / fractal/trunk) │
+└───────────────────────────────────▲────────────────────────────────────┘
+                                    │
+┌───────────────────────────────────┴────────────────────────────────────┐
+│   [人类第 1 道关卡·领域集成] Tier 2: Cell Main (cell/<cell>/main)      │
 └───────────────▲───────────────────────────────────────▲────────────────┘
-                │ (L2 单元门禁 + 交叉审查)                │ (L2 单元门禁 + 交叉审查)
+                │                                       │
 ┌───────────────┴──────────────────────┐ ┌──────────────┴──────────────────────┐
-│  父级 Agent-A 私有工作树 (Card-101)  │ │  平权 Agent-B 私有工作树 (Card-102)  │
+│ Tier 3: Card-A (cell/.../card/a/main)│ │ Tier 3: Card-B (cell/.../card/b/main)│
 └──────────────────▲───────────────────┘ └──────────────────▲───────────────────┘
-                   │ (L1 局部门禁 + 父验审)                  │ (L1 局部门禁 + 父验审)
+                   │ (仅允许合入直接父级 Card)               │
 ┌──────────────────┴───────────────────┐ ┌──────────────────┴───────────────────┐
-│     SubAgent-A1 瞬态探索工作树       │ │     SubAgent-B1 瞬态探索工作树       │
+│ Tier 4: SubAgent-A1 (.../sub/a1)     │ │ Tier 4: SubAgent-B1 (.../sub/b1)     │
 └──────────────────────────────────────┘ └──────────────────────────────────────┘
 ```
 
-### 2.1 拓扑合法性状态转移断言
-在 [`../crates/fg-topology/src/verifier.rs`](../crates/fg-topology/src/verifier.rs) 中，以下规则作为内核级的刚性断言执行：
-
-1. **SubAgent 归属单向封闭律**：
-   $$\text{TargetRef}(SubAgent) \equiv refs/fractal/cell/\langle cellId\rangle/card/\langle parentCardId\rangle$$
-   SubAgent 是父级 Agent 派发的瞬态执行端，其变更**严禁跨越父级私有工作树直接合入 Cell Main，更严禁直推 Trunk**。违者直接抛出 `FractalError::TopologyBreach` 熔断拦截。
-2. **平权 Agent 私有互斥律**：
-   同一 Cell 内部的平权 Agent（如 Agent-A 与 Agent-B）各自持有独立的 Card 工作树，互不可写对方的私有分支。
-3. **汇入集成主树之充分必要条件**：
-   父级 Agent 必须在自身私有工作树内消化、吸收并验证完所属 SubAgent 的全部产出，闭环本卡功能后，方可向 `Cell Main` 发起合入申请，接受同级其他平权 Agent 的交叉审查与 L2 拓扑门禁。
+### 2.1 拓扑合法性断言
+在 [`../crates/fg-topology/src/verifier.rs`](../crates/fg-topology/src/verifier.rs) 中执行以下规则：
+1. **SubAgent 归属单向封闭律**：SubAgent 仅允许向其直属父级 Card 分支（`refs/fractal/cell/<cellId>/card/<parentCardId>/main`）合入；尝试跨级直推 `CellMain`、`Integration` 或 `System Trunk` 将返回 `FractalError::TopologyBreach`。
+2. **平权 Agent 私有互斥**：同一 Cell 内的不同 Card 各自持有独立分支与可选黑板路径租约（`DiskBlackboardStore`），防止并发修改冲突路径。
+3. **受保护主干推进门槛**：向 `main` 等受保护主干晋级须经 `taxis promotion`，强制校验签名的质量证据 v1 回执（`.taxis/verify-receipt.json` 或 Sealed Audit Tree）及 HMAC-SM3 `AuthoritySecret` 鉴权。
 
 ---
 
-## 3. 一体两面双载荷贯穿始终
+## 3. 原生存储边界与一体两面提交结构
 
-同一个版本变更在智能体与人类工程师之间存在天然的认知屏障。分形 Git 在 Git Commit 与 Diff 层全面践行**一体两面双载荷机制**：
+### 3.1 澄清：原生 `.taxis/` 仓库与 Git 的兼容边界
+- **本地存储不是 `.git/` 目录**：通过 `taxis init` 或 `taxis clone` 创建的原生仓库仅包含 `.taxis/repo.txc`（TAXC v2 二进制容器）、`.taxis/objects/`、`.taxis/journal/` 与加密策略库 `.taxis-policy.{txp,seal}`，**不包含** `.git`、松散 `HEAD`/`refs/`/`index`/`config`/`hooks/`，因此原生目录不能直接被外部 `git log` 或 VS Code Git 插件当作 `.git/` 仓库打开。
+- **数据协议层逐字节兼容 Git**：Taxis 的对象二进制格式（`blob`/`tree`/`commit`/`tag`，57 项向量与系统 `git` 逐字节一致）、Packfile v2、IDX/MIDX、Bundle v2、`CGPH` commit-graph 与 Smart Protocol v2 均严格遵循 Git 协议。与外部 Git 仓库交互通过 `taxis bundle` 或远程 `fetch`/`push` 完成。
 
-```
-                    ┌───────────────────────────────┐
-                    │  一体两面双载荷分形 Git 体系   │
-                    └──────────────┬────────────────┘
-                                   │
-         ┌─────────────────────────┴─────────────────────────┐
-         ▼                                                   ▼
-┌─────────────────────────────────┐ ┌─────────────────────────────────┐
-│     机器面 (Agent Face)         │ │     人类面 (Human Face)         │
-│  - 纯内存无锁 Tree 结构          │ │  - 完全兼容原生 Git 对象格式   │
-│  - 精确到 AST 符号坐标的指令     │ │  - VS Code UI 双语诊断卡片    │
-│  - LayerVFS CAS 块哈希指纹      │ │  - git log 可读的清晰拓扑图谱 │
-│  - TKCV 五维形式化不变式推导    │ │  - 语义化高对比度状态徽章     │
-│  - IKCE 微变异击杀率验证通过率  │ │  - 密码学防篡改审计可追溯     │
-│  - 高效紧凑序列化，零多余排版      │ │  - 双载荷 Commit 结构结构化显式 │
-└─────────────────────────────────┘ └─────────────────────────────────┘
-```
-
-### 3.1 提交载荷的一体两面
-每个由系统自动生成的 Git Commit 对象，正文均包含两层结构：
-- **人类可读层（Human Readability）**：
-  标准的中文祈使句摘要标题，包含 `[Project: fractal-git]`、`[Why]`、`[Changed]`、`[Verification]`，与原生 Git 工具链（`git log`、VS Code GitLens）完全无缝融合；
-- **机器元数据层（Machine Metadata）**：
-  在 Commit 正文尾部附带结构化的 `Praxis-Agent-Meta` 标记：
-  ```json
+### 3.2 提交载荷的一体两面
+由规范工作流生成的 Commit 对象正文同时面向人类阅读与程序解析：
+- **人类可读层**：结构化中文/英文标题与分区（`[Project]`、`[Why]`、`[Added]`/`[Changed]`/`[Fixed]`、`[Verification]`），经 Git Bundle/Push 同步到外部 Git 仓库后可直接被 `git log` 审阅；
+- **机器元数据层（可选尾部 trailer）**：
+  ```text
   Praxis-Agent-Meta: {"card_id":"card-101","cell_id":"cell-alpha","agent_uid":"agent-42","quality_score":100.0,"gate_status":"approved","timestamp_ms":1700000000000}
   ```
-  供其他协同 Agent、回滚引擎和全息审计账本以 $O(1)$ 时间复杂度极速反序列化。
+  解析器按线性扫描提取 Commit 正文尾部的 trailer 行并反序列化 JSON（复杂度随正文长度线性增长）。
 
 ---
 
-## 4. 人类管理的两道核心战略关卡
+## 4. 自动化检查与人类治理的分工边界
 
-分形 Git 的设计哲学是：**微观层自治，宏观层受控**。
-
-1. **底层机器面（微观放手）**：
-   在 SubAgent $\to$ Parent Card Worktree 阶段，属于每秒发生的高频微观算法变体验证，由 Direct-Bypass 极速测试缓存、TKCV 形式化推导、IKCE 微变异击杀率验证与系统内核全自动流转、自动物化提交、自动物理回收（$<20\text{ms}$ / $<50\text{ms}$），**无需人类在微观细节上耗费任何精力**；
-2. **人类第一道关卡（战术级·领域把关）——部门集成主树**：
-   由 Cell 领域负责人掌舵，通过一体两面的人类卡片审阅部门内各任务卡的整合效果，防范领域逻辑冲突与重复造轮子；
-3. **人类第二道关卡（战略级·发布准入）——全局系统主树**：
-   由系统总架构师与 L3A 决策中枢掌舵，审阅全系统跨部门拓扑波及图与复合质量门禁最终大盘，批准后方可合入 Trunk，确保生产主干永驻健康。
+1. **微观层（自动化静态检查与隔离）**：
+   - 在 SubAgent / Card 阶段，由内置提交信息守卫、TKCV 静态词法/结构检查器、可选 `audit_engine` 多语言 AST 规则集，以及（在配置外部 `MutationRunner` 执行适配器时的）IKCE 变异测试提供快速反馈；未提供实测执行器时显式标注 `unmeasured`，不伪造通过分。
+   - 内存态 `InMemoryIndexTree` 支持无锁树组装；多进程写入 `.taxis/repo.txc` 时通过 `ContainerFileLock`（`.taxis/repo.txc.lock`）串行化原子更新。
+2. **人类第一道关卡（领域集成）**：由领域负责人审阅 Card 合入 `cell/<cell>/main` 的结构影响与跨模块契约。
+3. **人类第二道关卡（系统发布）**：由系统负责人审阅完整测试、静态检查与已签名质量回执，授权推进 `main`。

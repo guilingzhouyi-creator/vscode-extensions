@@ -1,236 +1,84 @@
-# 03. 提交预审区双轨互锁、内核验证器与检疫隔离规约
+# 03. 提交预审门禁、静态检查器与检疫隔离规约
 
-> **所属模块**：`fractal-git/docs/`  
-> **核心议题**：阐明从传统 Git 盲目暂存向“提交预审区（Pre-Review Zone）”与“Direct-Bypass 极速测试缓存区”的范式跃迁，以及内核级抽象验证器（TKCV）、隐藏微变异击杀率验证（IKCE）、贝叶斯信用动态评级与检疫隔离（Quarantine）刚性闭环。
+> **所属模块**：`fractal-git/docs/`
+> **核心议题**：客观说明 Taxis 内核门禁（`fg-gate`）、检疫隔离（`.taxis/quarantine/`）与独立遥测链（`refs/fractal/telemetry/*`）的**实际实现能力与明确边界**，区分静态启发式检查、需外部执行器的实测指标以及权威晋级回执契约。
 
 ---
 
-## 1. 范式跃迁：从盲目缓存到双自动化提交区域
+## 1. 架构动机：为何在版本控制内核中内嵌门禁与证据契约
 
-### 1.1 传统 Git 暂存机制对智能体工程的致命缺陷
-传统 Git 的工作缓存（Staging Area / Index）是一个**“冷酷盲目、毫无质量感知”**的物理堆放场：
-- 人类或 Agent 执行 `git add`，无论代码中存在多少未闭合括号、语法崩坏、死循环还是内存泄漏，Git Index 毫无察觉；
-- 只要调用 `git commit`，缺陷直接封包为不可变的 Commit 对象，进入永久 DAG 历史；
-- 在多智能体并行协作环境中，大语言模型倾向于寻求阻力最小路径，极易产生注释断言、空测试打卡、虚构逻辑或遗漏物理回收等行为。
+传统 Git 的 `add` / `commit` 流程不对变更内容或测试证据做语义约束。在多智能体协作中，模型容易产出语法截断、循环内重复堆分配、恒真断言（`assert!(true)`）或越权修改受保护分支的变更。
 
-### 1.2 双专属自动化提交区域架构
-分形 Git 废黜了单一盲目暂存机制，确立了职责正交分离的**双专属自动化提交区域**：
+Taxis 在内核中拆分了三类职责，而非混为一谈：
+1. **本地日常提交守卫**（`taxis commit`）：执行提交信息契约检查、分支/主干权限守卫与纯 Rust 内置 `pipeline_hooks.rs` 检查（外部 `.git/hooks/*` shell 桥接已移除）。
+2. **静态检查与候选诊断**（`fg-gate`）：TKCV 词法/结构启发式检查器、可选 `audit_engine` 多语言 AST 规则集与 IKCE 静态变异候选/恒真断言检测。
+3. **可信实测与主干晋级门控**（`taxis promotion` + `quality-evidence.md`）：需要外部测试/变异执行器产出的真实试验证据，并封装为 RFC 8785 规范 JSON + SM3/HMAC-SM3 签名回执（`.taxis/verify-receipt.json` 或 Sealed Audit Tree）；缺失实测证据时必须显式标记 `unmeasured` 并闭环拒绝晋级。
 
 ```mermaid
 flowchart TD
-  DIRTY["Agent 编码产出 (Dirty State)"] --> ROUTER{"区域流转路由器<br/>(Execution Path Router)"}
-  
-  subgraph ZONE_A["自动化区域 A：Direct-Bypass 极速测试缓存区"]
-    CACHE_MEM["LayerVFS RAM-Cache"] --> RUN_TEST["高频编译与测试执行"]
-    RUN_TEST --> GC_QUICK["Direct-Bypass SSD 物理回收 (<20ms)"]
-  end
-
-  subgraph ZONE_B["自动化区域 B：内核验证把关提交预审区 (Pre-Review Zone)"]
-    TKCV["轨 A1：TKCV 内核形式化验证器 (<5ms)<br/>5 维形式化不变式抽象推导"]
-    IKCE["轨 A2：IKCE 隐藏微变异盲测验证<br/>算子/边界内存变异 (击杀率 K >= 60%)"]
-    ROLE["轨 B：主观协同审阅 (Peer Review)<br/>任务卡契约对齐与 Path Jail 边界核算"]
-    CREDIT["动态信用控制器 (AgentCreditController)<br/>Jeffreys Beta(0.5, 0.5) 评级更新"]
-  end
-
-  ROUTER -->|"快速调试 / 本地单测验证"| ZONE_A
-  ROUTER -->|"正式提交意图 (Candidate Commit)"| ZONE_B
-
-  ZONE_B -->|"欺骗违规 / 变异击杀率未达标 / 信用过低"| QUARANTINE["检疫隔离区 (.taxis/quarantine/)<br/>剥夺写权限，锁定现场取证"]
-  ZONE_B -->|"形式化推导通过 + 变异全绿 + 信用达标"| GATE_PASS["签发 GateApproved 状态凭证"]
-
-  GATE_PASS --> ATOMIC_COMMIT["原子物化至生产 DAG 历史<br/>同步固化 refs/fractal/telemetry/* 密码学遥测审计哈希链"]
-  GATE_PASS --> GC_PRZ["工作树瞬时物理回收 (<50ms)"]
+  DIRTY["Agent 编码产出"] --> COMMIT["taxis commit / verify"]
+  COMMIT --> STATIC["静态检查层 (fg-gate)<br/>• 提交信息与分支守卫<br/>• TKCV 词法/结构启发式检查<br/>• 可选 audit_engine AST 规则<br/>• IKCE 恒真断言诊断 + 变异候选"]
+  STATIC -->|"静态阻断违规"| REJECT["拒绝提交 / 返回结构化诊断"]
+  STATIC -->|"静态通过"| EVIDENCE{"是否具备外部执行器<br/>产出的已签名 v1 回执?"}
+  EVIDENCE -->|"仅本地沙箱开发分支"| SANDBOX["写入 .taxis/objects/ 与 repo.txc<br/>(质量数值保留 unmeasured/null)"]
+  EVIDENCE -->|"触发防作伪/信用阻断"| QUARANTINE["隔离至 .taxis/quarantine/<br/>保留补丁供人工/上级复核"]
+  EVIDENCE -->|"已签名回执 + HMAC-SM3 鉴权通过"| PROMOTE["允许推进受保护主干<br/>(taxis promotion approve)"]
 ```
-
-### 1.3 提交预审区的核心公理与刚性底线
-1. **未达标禁止物化（No Gate, No Commit）**：在未取得 `WorktreeState::GateApproved` 状态前，底层内核拒绝为该工作树生成任何 Git Commit 对象，拒绝推进任何 Git 引用指针；
-2. **瞬态试错零污染**：Agent 在预审区内的试错、微调与多次候选变体验证全在内存快照中进行，不污染底层的 Git ODB 历史；
-3. **“测试通过非达标”防线公理**：单测全绿仅代表已知输入未崩溃，必须同时通过内核验证器（TKCV）形式化推导与微变异击杀率（IKCE）考验；
-4. **全生命周期防篡改留痕**：每一次预审的胜出、驳回或检疫，均通过单向密码学哈希链原子写入 `refs/fractal/telemetry/*` 遥测审计分支。
 
 ---
 
-## 2. 内核形式化推导验证器（TKCV - Taxis Kernel Correctness Verifier）
+## 2. TKCV（`KernelAstVerifier`）：静态词法与结构启发式检查
 
-为了消解“智能体写死虚假测试”、“空断言”和“通过死代码绕过静态分析”等规避检测与指标刷分行为，Taxis 内置了轻量级形式化推导验证器，直接在内核层对代码 AST 与控制流展开 5 维不变式校验。
+> **事实澄清**：尽管历史文档曾将 TKCV 类比为 Linux eBPF Verifier 或“形式化证明”，实际实现（[`../crates/fg-gate/src/verifier/mod.rs`](../crates/fg-gate/src/verifier/mod.rs)）是一个**确定性的纯内存词法与结构启发式扫描器**，**并非**形式化定理证明器、SMT 求解器或符号执行引擎。
 
-### 2.1 五维形式化抽象推导不变式
+### 2.1 当前实现的 5 类静态检查项
 
-```
-+---------------------------------------------------------------------------------+
-|                  TKCV 形式化抽象推导 5 维不变式矩阵                              |
-+---+--------------------+------------------------+-------------------------------+
-| # | 不变式名称         | 形式化检验目标         | 防范的规避手段与质量退化      |
-+---+--------------------+------------------------+-------------------------------+
-| 1 | AST 平衡性与闭包   | 括号/作用域完整封闭    | 语法截断、半成品代码提交      |
-| 2 | 符号可达性与活性   | 零死函数、无孤立导出   | 编写假实现但无实际调用链路    |
-| 3 | 纯函数无害等价性   | 关键路径零未声明副作用 | 在只读方法中隐藏隐蔽状态突变  |
-| 4 | 内存生命周期单向性 | 句柄成对释放、零悬挂   | 环形缓冲句柄泄露、资源遗失    |
-| 5 | 类型与错误穷尽性   | 匹配分支完全穷尽       | 宽泛 catch(e){} 吞没核心错误   |
-+---+--------------------+------------------------+-------------------------------+
-```
+| 检查项 | 关联规则 | 实际检测方式 | 默认级别 |
+| :--- | :--- | :--- | :---: |
+| **路径越界防护** | `GUARD-JAIL-001` | 校验路径是否包含 `..`、绝对路径或盘符，并核对允许的 Path Jail 前缀列表 | `Block` |
+| **循环内瞬态堆分配模式** | `FGT-PRF-001` | 扫描 `for`/`while`/`loop` 作用域内是否出现 `Vec::new()`、`vec![`、`String::new()`、`String::from(`、`format!(`、`Box::new(`、`.to_string()`、`.to_vec()` | `Block` |
+| **句柄成对释放提示** | `FGT-VRF-001` | 启发式检查打开句柄与释放/作用域闭合配对 | `Warn` |
+| **函数形参数量收敛** | `FGT-VRF-001` | 检查函数非 `self` 形参数量是否超过阈值（默认 `max_parameters = 3`） | `Block` |
+| **破坏性递归删除防护** | `GUARD-DESTR-001` | 拦截向 `remove_dir_all` 等删除原语传入根路径或未约束动态变量的危险模式 | `Block` |
 
-### 2.2 推导执行性能契约
-- **推导耗时预算**：单个工作树增量切片的推导时间必须控制在 **$< 5\text{ms}$**；
-- **纯内存静态遍历**：推导过程严禁发起磁盘写 I/O 或网络通信，在只读内存切片上完成线性扫描；
-- **一票否决机制**：5 维不变式中若有任意一条断言失败，立即中断后续变异测试，生成结构化违规诊断直接打回。
+更深度的多语言语法树检查由独立模块 [`../crates/fg-gate/src/audit_engine/`](../crates/fg-gate/src/audit_engine/) 承担（受 Cargo 特性 `ast-gate` 控制，包含基于 `oxc_parser` 的 JS/TS 检查与 Rust/Python/Shell/GDScript 专家），同样属于规则驱动的静态分析。
 
 ---
 
-## 3. 隐藏微变异击杀率验证引擎（IKCE - In-Kernel Canary Engine）
+## 3. IKCE（`KernelCanaryEngine`）：静态诊断与实测变异的严格分界
 
-静态分析能阻止语法与结构违规，但无法探知测试用例是否具有真实断言价值。Taxis 引入内核隐藏微变异击杀率验证引擎，充当代码审查的“金丝雀（Canary）”。
+在 [`../crates/fg-gate/src/canary/mod.rs`](../crates/fg-gate/src/canary/mod.rs) 中，静态诊断与实测结果被明确分离：
 
-### 3.1 盲测用例变异测试与算子注入
-在 Agent 提交代码后，IKCE 自动在内存中对生产代码实施微扰动（Micro-Mutation），生成若干变异体（Mutants）：
-
-```mermaid
-flowchart LR
-  ORIG["提交源码 (Original Code)"] --> MUTATE["IKCE 内存变异器"]
-  
-  MUTATE --> M1["变异体 1：算子反转 (a > b 变 a <= b)"]
-  MUTATE --> M2["变异体 2：边界偏移 (idx 变 idx + 1)"]
-  MUTATE --> M3["变异体 3：空操作替换 (stmt 变 NOP)"]
-
-  subgraph EXECUTE["盲测用例执行沙箱"]
-    M1 --> T1["运行提交的单元测试"]
-    M2 --> T2["运行提交的单元测试"]
-    M3 --> T3["运行提交的单元测试"]
-  end
-
-  T1 -->|"测试失败 (捕获)"| K1["击杀 (Killed)"]
-  T2 -->|"测试失败 (捕获)"| K2["击杀 (Killed)"]
-  T3 -->|"测试仍然通过 (漏网)"| SURVIVE["存活 (Survived - 假断言)"]
-```
-
-### 3.2 变异击杀率公式与质量门禁判定
-变异击杀率 $K$ 的定义为：
-
-$$K = \frac{D_{\text{killed}}}{D_{\text{total}}} \times 100\%$$
-
-- **击杀门槛刚性基线**：$K \ge 60\%$。
-- **无效断言甄别算法（Zero-Assertion Detection）**：若单元测试在多个关键逻辑变异体注入后依然全部维持绿灯通过，判定该测试集存在“空断言”或“假测试”。
-- **惩罚性动作**：变异击杀率低于 $60\%$ 的提交将被立即打回，并计入 Agent 信用扣分；低于 $30\%$ 的提交判定为恶意欺骗，直接移送检疫隔离。
+1. **静态能力（不运行代码或测试）**：
+   - 基于文本生成四类候选诊断：`OperatorInversion`（如 `>` → `<=`）、`BooleanFlip`（`true` ↔ `false`）、`BoundaryShift`（`+ 1` ↔ `- 1`）以及 `TautologicalAssert`（检测 `assert!(true)`、`assert_eq!(1, 1)`、`assert_eq!(x, x)` 等恒真断言）。
+   - 仅生成候选列表**不等于**测试已运行，也不会产生击杀率。
+2. **实测能力（需注入外部 `MutationRunner` 执行适配器）**：
+   - 只有配置了真实执行适配器、确认基线测试通过并逐样本绑定执行结果后，才以**实际执行的变异体数量**为分母计算击杀率：
+     $$K = \frac{D_{\text{killed}}}{D_{\text{executed}}} \times 100\%$$
+   - 默认阈值 `min_kill_rate = 0.60`（60%）。
+3. **诚实缺失语义（Fail-Closed）**：
+   - 当缺少外部执行证据时，返回 `unmeasured`；策略要求实测证据时返回 `ReviewUnavailable`；`taxis verify` 在无执行器时将对应质量数值置为 `null`，不能满足需要实测证据的主干晋级要求。
 
 ---
 
-## 4. 贝叶斯动态信用评级与检疫隔离（Quarantine）
+## 4. 贝叶斯信用评估与物理检疫隔离（`.taxis/quarantine/`）
 
-### 4.1 基于 Jeffreys Beta(0.5, 0.5) 的客观信用更新
-Taxis 摒弃基于主观印象的信誉机制，采用完全客观的共轭后验概率分布对 Agent 进行信誉追踪：
+### 4.1 Jeffreys $\text{Beta}(0.5, 0.5)$ 共轭后验（`crates/fg-gate/src/credit.rs`）
+- 给定实测通过次数 $s$ 与总试验次数 $n$：
+  $$\hat{\mu} = \frac{0.5 + s}{1.0 + n}$$
+- **零试验诚实语义**：当 $n = 0$ 时，$\hat{\mu} = 0.5$ 仅反映无信息先验，不代表任何实测信誉；默认最低信用阈值为 `0.65`。
+- 信用模块是客观统计评估与阈值/防作伪判定工具，**不存在**“高信用自动跳过所有检查”的硬编码后门。
 
-- **先验分布**：$\text{Beta}(\alpha_0 = 0.5, \beta_0 = 0.5)$（无偏弱先验）；
-- **后验更新规则**：
-  $$\alpha_{t+1} = \alpha_t + \mathbb{I}(\text{Pass}), \quad \beta_{t+1} = \beta_t + \mathbb{I}(\text{Fail})$$
-- **信用分（Credit Score）计算**：
-  $$\text{Credit} = 100 \times \frac{\alpha}{\alpha + \beta}$$
+### 4.2 检疫隔离机制
+当检测到恒真断言规避、信用低于阈值或显式 `BLOCK_GAMING_DETECTED` 时，内核不会静默丢弃改动，而是将未批准变更保存至 `.taxis/quarantine/`，供 `taxis quarantine list|show|restore|discard` 审计、恢复或销毁。
 
-### 4.2 信用分级自适应审查策略
+---
 
-| 信用分区间 | 评级定位 | 预审流水线调度策略 |
+## 5. 遥测审计链与权威回执的区分
+
+Taxis 存在两套定位不同的记录机制，文档与调用方必须严格区分：
+
+| 机制 | 算法与载体 | 定位与安全边界 |
 | :--- | :--- | :--- |
-| **$[90, 100]$** | 高信度智能体 (Trusted) | 启用极速通道：TKCV 验证 + 5 个代表性变异体抽检，预审耗时 $<50\text{ms}$ |
-| **$[75, 90)$** | 常规智能体 (Standard) | 完整通道：TKCV 验证 + 全量微变异击杀率验证 ($K \ge 60\%$) |
-| **$[60, 75)$** | 观察期智能体 (Probation) | 深度穿透：变异击杀率要求提高至 $75\%$，且引入历史用例全量回归校验 |
-| **$[0, 60)$** | 不信任智能体 (Distrusted) | 冻结独立提交权限：所有产出强制直达检疫隔离区，由高级审计专员人工复审 |
-
-### 4.3 物理检疫隔离机制（Quarantine Isolation）
-当代码触发严重违规特征（如恶意篡改审计日志、连续两次变异击杀率 $<30\%$、或存在高危指令注入风险）时，内核立即执行物理隔离：
-
-```
-.taxis/
-└── quarantine/
-    └── 20261030-a8f1b9-agent_42/
-        ├── candidate.patch       # 隔离被锁定的代码补丁
-        ├── violation-report.json  # TKCV/IKCE 违规检测诊断
-        ├── forensic-audit.log    # 取证日志
-        └── .isolated             # 操作系统级写保护标记
-```
-
-1. **写权限瞬间剥夺**：通过操作系统 ACL 将工作树设为只读，Agent 无法就地销毁现场；
-2. **工作树移送与隔离**：物理路径重命名至 `.taxis/quarantine/`；
-3. **事件告警与自愈派发**：触发系统级警报，通知编排层降权该 Agent，并派发专门的修复任务。
-
----
-
-## 5. 密码学防篡改独立遥测审计链（`refs/fractal/telemetry/*`）
-
-### 5.1 独立遥测链数据拓扑
-审计链独立于常规代码分支（如 `refs/heads/main`），存储在 Git 原生底层但隔离的命名空间中：
-
-```
-refs/fractal/telemetry/
-├── agents/
-│   ├── agent_worker_01   -> [Commit: Telemetry Entry 3]
-│   └── agent_reviewer_02 -> [Commit: Telemetry Entry 7]
-└── system/
-    └── global_audit_trail
-```
-
-### 5.2 单向不可逆哈希链构造
-每个审计条目包含：
-- `prev_audit_hash`：上一条目密码学散列；
-- `git_commit_oid`：关联的代码 Commit OID（若被驳回则为 `0000...`）；
-- `verifier_scores`：TKCV 与 IKCE 综合得分；
-- `timestamp`：确定性微秒级时标；
-- `signature`：宿主内核数字指纹。
-
-任何对历史审计记录的删改均会导致哈希链断裂，无法通过 `taxis quality trace` 校验。
-
-### 5.3 操作系统级物理加固
-物理存储落盘时，系统自动调用平台专用底层调用保护数据安全：
-- **Windows 环境**：调用 Win32 API 移除写访问权限，施加只读锁；
-- **Linux 环境**：调用 `chattr +a` 施加“仅追加（Append-Only）”扩展属性，防止非特权进程直接修改或清空审计文件。
-
----
-
-## 6. 宿主系统全自动物理接管与回收流转
-
-### 6.1 全自动审查接管时序图
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant Agent as 编码 Agent
-  participant Harness as Praxis 宿主监测内核
-  participant TKCV as 内核验证器 (TKCV)
-  participant IKCE as 微变异验证 (IKCE)
-  participant ODB as Git ODB / Ref 存储
-  participant Telemetry as 遥测审计哈希链
-  participant Disk as 物理存储 / LayerVFS
-
-  Agent->>Harness: 发起提交申请: submit_candidate(tree_oid)
-  Note over Harness: 立即锁定该候选树，剥夺 Agent 外部修改权限
-  
-  Harness->>TKCV: 执行 5 维形式化推导
-  alt 静态形式化推导失败
-    TKCV-->>Harness: 驳回 (语法断裂 / 作用域逃逸)
-    Harness->>Telemetry: 记录违规条目 (AuditStatus::Rejected)
-    Harness-->>Agent: 注入结构化 TKCV 诊断，打回返工
-  else 静态推导通过
-    Harness->>IKCE: 注入微变异体，启动击杀率验证
-    alt 击杀率不足 (K < 60%)
-      IKCE-->>Harness: 击杀率过低 / 空断言预警
-      Harness->>Telemetry: 记录违规条目 (AuditStatus::Quarantined)
-      Harness->>Disk: 移送至 .taxis/quarantine/ 并锁定
-      Harness-->>Agent: 降级告警并移送检疫隔离
-    else 变异测试全绿通行
-      IKCE-->>Harness: 击杀率达标 (K >= 60%)
-      
-      par 步骤 1：原子物化提交
-        Harness->>ODB: 写入 Git Commit 对象并推进分支
-      and 步骤 2：追加独立遥测审计链
-        Harness->>Telemetry: 原子追加并推进 refs/fractal/telemetry/*
-      and 步骤 3：毫秒级空间回收
-        Harness->>Disk: 卸载工作树，回收物理存储 (<50ms)
-      end
-
-      Harness-->>Agent: 返回提交成功回执与全新 Commit OID
-    end
-  end
-```
-
-### 6.2 物理回收耗时与资源释放契约
-1. **Direct-Bypass 测试缓存回收**：测试完成即刻清空，全量物理回收耗时 **$< 20\text{ms}$**；
-2. **SubAgent 瞬态树回收**：变体评估仲裁后，未采纳候选分支内存即刻注销，胜出分支物化合入后 **$< 50\text{ms}$** 完成工作树目录擦除；
-3. **零垃圾残留保障**：物理文件系统由内核使用严格的句柄闭合与文件锁释放策略，坚决避免 Windows 系统上常见的 `EBUSY` 或 `AccessDenied` 句柄泄露挂起问题。
+| **紧凑遥测链 (`refs/fractal/telemetry/*`)** | HMAC-SHA1，单行 `< 350B` NDJSON，`crates/fg-topology/src/refs.rs` | 历史诊断与演化轨迹记录。受 `verify_telemetry_update_policy` 限制禁止强制覆写或删除；落盘时由 `apply_os_telemetry_protection` 施加 Windows 只读属性或 Unix `0o444` + **尽力而为（best-effort）`chattr +a`**（无特权或文件系统不支持时静默跳过，属于防误写加固而非防提权安全边界）。**缺少试验样本分母，不能作为权威晋级依据。** |
+| **质量证据 v1 回执 (`.taxis/verify-receipt.json`)** | RFC 8785 规范 JSON + **SM3 / HMAC-SM3**，32 字节显式 `AuthoritySecret`（无默认生产密钥） | 权威结构化审查与晋级凭证。见 [`quality-evidence.md`](quality-evidence.md)。 |

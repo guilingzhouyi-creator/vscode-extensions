@@ -1,100 +1,54 @@
-# 02. Git 现代生态与实验性路线调查与经验吸纳
+# 02. Git 现代生态调查与设计借鉴说明
 
-> **所属模块**：`fractal-git/docs/`  
-> **核心议题**：评估 Rust 现代 Git 库（`gix`、`jj`）与智能体工作树项目（`plasma-ai/fractal`）的技术得失，明确分形 Git 的取舍与超越策略。
-
----
-
-## 1. 对 Gitoxide (`gix`) 的技术审视：管道层吸纳与瓷器层抛弃
-
-`gitoxide`（简称 `gix`）是目前纯 Rust 生态中成熟完备的开源 Git 核心库，已被 Cargo 官方采纳为底层依赖抓取引擎。分形 Git 对其采取**“严格分层取舍”**策略：
-
-```
-                    ┌───────────────────────────────────┐
-                    │      Gitoxide (gix) 架构全景      │
-                    └─────────────────┬─────────────────┘
-                                      │
-         ┌────────────────────────────┴────────────────────────────┐
-         ▼                                                         ▼
-┌──────────────────────────────────────┐  ┌──────────────────────────────────────┐
-│  高层瓷器层 (Porcelain) ──【显式解耦】 │  │  底层管道层 (Plumbing) ──【深度吸纳】 │
-│  - gix-worktree: 单工作区物理绑定     │  │  - gix-object: 二进制对象极速编解码  │
-│  - gix-index: 传统串行 index.lock    │  │  - gix-odb: 松散/打包对象内容寻址    │
-│  - 缺陷: 继承面向人类的单线程锁争用  │  │  - gix-hash: SHA-1 / SHA-256 硬件加速│
-│  - 缺陷: 多 Agent 频繁操作引发崩溃   │  │  - 优势: 纯数学无状态算子, 零锁开销  │
-└──────────────────────────────────────┘  └──────────────────────────────────────┘
-```
-
-### 1.1 吸收的已证明优势
-- **纯粹的 Plumbing 对象算法**：`gix-object` 提供了最优雅且内存安全的 Blob/Tree/Commit 二进制序列化与解析能力；
-- **极速内容寻址 ODB**：`gix-odb` 支持 `memmap2` 零拷贝读取 Git loose/pack 对象，无额外堆分配，性能超越传统 C 原生 Git；
-- **跨平台二进制兼容性**：写入的对象严格满足 Git 官方规范，外部标准客户端无缝识别。
-
-### 1.2 抛弃的传统人类假设与弊端
-- **摒弃 `gix-index`**：原生 Git 依赖单个 `.git/index` 记录状态。在数十个 Agent 并发运行时，`index.lock` 会造成严重的文件锁争用；分形 Git 移除物理磁盘索引，改用内存无锁树；
-- **摒弃 `gix-worktree`**：传统工作树机制依赖全量物理文件检出，在大型工程中极易引发 I/O 悬崖。
+> **所属模块**：`fractal-git/docs/`
+> **核心议题**：客观说明 Taxis (`fractal-git`) 对 `gitoxide`、`Jujutsu (jj)`、`plasma-ai/fractal` 与 `hatchzip` 的设计借鉴与实现差异，澄清哪些属于架构参考、哪些属于独立实现。
 
 ---
 
-## 2. 对 Jujutsu (`jj`) 的深度解剖：架构优势与 Agent 场景下的设计考量
+## 1. 与 `gitoxide` (`gix`) 的关系澄清：仅借鉴分层设计，无依赖关系
 
-Google 主导的 `jj`（Jujutsu）是目前开源界具有代表性的现代版本控制系统之一。分形 Git 吸收其理念精髓，同时深入规避其在 Agent 场景下的致命设计错配：
+> **事实澄清**：`fractal-git` 的 `Cargo.toml` 中**不包含任何 `gix-*` 依赖**。早期规划文档曾讨论引入 `gix-object` / `gix-odb`，但最终落地采用的是**完全独立的 10-crate 纯 Rust 自研实现**（依赖基础原语 `sha1`、`sha2`、`flate2`/`zlib-rs`、`parking_lot` 等）。
 
-### 2.1 吸纳的已证明优势
-1. **工作树即快照（Working Copy as Commit）**：消除了人类频繁遗漏 `git add` 的心智负担，任何受控状态在内存中即刻具有确定性哈希；
-2. **冲突作为一等公民（First-Class Conflicts）**：合并冲突不会强行中断执行流，而是记录为带有冲突标记的拓扑节点，允许异步延迟化解；
-3. **原生 Git 存储兼容**：直接基于 `.git/` 运行，无需自造私有存储孤岛。
-
-### 2.2 暴露的 Agent 场景致命错配（The AI Agent Mismatch）
-社区在尝试使用 `jj-lib` 构建 Agent 版本控制（如 `agentjj`）时，遭遇了三大架构局限：
-
-```mermaid
-flowchart LR
-  subgraph JJ_FAILURES["Jujutsu (jj) 在 Agent 场景下的三大失效点"]
-    F1["1. 提交吞噬 (Commit Absorption)<br/>工作区自动吸纳变动，导致 Agent 多步探索 (实现->测试->文档) 被强制合并压平成单一大 Commit，摧毁细粒度回滚能力"]
-    F2["2. 单写者限制 (Single-Writer Lock)<br/>单个 workspace 强制单进程写入，多 SubAgent 并发探索变体时直接引发数据踩踏与操作互斥"]
-    F3["3. 混部状态延迟 (Colocated Desync)<br/>与原有 Git 混部时存在索引刷新时差，导致依赖原生 git 命令的工具频繁发生递归报错"]
-  end
-```
-
-> **分形 Git 的破解之道**：  
-> 我们保留显式的**步次断点（Explicit Step Checkpoints）**，配合自相似多层工作树隔离（每个 SubAgent 独享独立内存树），从根本上避免提交被自动吞噬，同时保障多写并发安全。
+我们从 `gitoxide` 借鉴的核心工程经验是**分层解耦思想**：
+- 将底层对象编解码（`fg-object`）、纯算法（`fg-algorithms`）、缓冲池（`fg-pools`）、存储引擎（`fg-storage`）与上层拓扑/传输/门禁拆分为单向无环（DAG）子系统；
+- 剥离传统 Git 单文件 `.git/index` DIRC 耦合：目前 Taxis 已移除 `fg-index` 中的 DIRC 编解码器，暂存区统一以原生 TAXC v2 `INDX` 节存储在 `.taxis/repo.txc` 中，并保留纯内存 `InMemoryIndexTree` 供无文件锁树组装使用。
 
 ---
 
-## 3. 对 `plasma-ai/fractal` 的对比与超越
+## 2. 对 Jujutsu (`jj`) 的分析与差异取舍
 
-GitHub 上的开源项目 `plasma-ai/fractal` 敏锐地提出了“将代码库看作由 Git Worktrees 构成的递归树”的宏观概念，但其底层技术路线存在重大工程架构缺陷：
+`jj`（Jujutsu）在现代版本控制领域验证了多项有价值的理念，包括工作副本快照化、将冲突结构化表示（First-Class Conflicts）以及操作日志（Operation Log）。
 
-| 关键架构维度 | `plasma-ai/fractal` (当前开源方案) | `fractal-git` (本项目架构) | 技术机制差异 |
-| :--- | :--- | :--- | :--- |
-| **底层实现栈** | **纯 Python 脚本**（封装原生 `git` CLI） | **Rust 原生内核**（gix plumbing）+ TS 编排 | Python 子进程开销较大；Rust 微秒级操作，高并发解耦锁争用 |
-| **工作区物理机制** | **原生物理 `git worktree add`**<br/>在磁盘真实全量拷贝目录与文件 | **LayerVFS 内存虚拟树 + 稀疏按需投影** | 多工作树并发时全量物理复制导致磁盘占用线性增长；采用内存虚拟树与稀疏按需投影，规避全量物理拷贝 |
-| **索引与阶段机制** | 原生 Git Index 索引区（易发生锁冲突） | **无锁内存虚拟索引（InMemoryTreeBuilder）** | 独立内存树实例解耦集中式锁，消除 `index.lock` 文件锁争用 |
-| **质量与安全防线** | **依赖模型自身检查 diff**<br/>（易被幻觉误导，无客观门禁） | **内核验证把关（TKCV 5维推导 <5ms）+ IKCE 隐藏微变异击杀率验证（击杀率 K >= 60%）+ 密码学遥测审计哈希链** | 引入客观形式化推导与微变异击杀率验证，提供确定性自动化门禁 |
-| **全生命周期回收** | Python 脆弱的 `rm -rf` 脚本 | **Praxis 底层宿主毫秒级物理卸载与 DAG 保全** | 物理磁盘无多余残留，Git DAG 拓扑全息留存 |
+### 2.1 在多 Agent 协作场景中需权衡的工程问题
+1. **隐式自动吸纳 vs. 显式步次提交**：自动将工作区改动吸纳进当前变更对人类交互友好，但多步骤 Agent 探索（实现 → 测试 → 清理）通常需要显式的提交边界与可追溯的门禁检验点；
+2. **单工作区串行写 vs. 多工作树/范围隔离**：并发运行的多个 SubAgent 需要独立的路径范围（Path Jail / 黑板租约）与独立分支/工作树；
+3. **与 `.git/` 混部（Colocated）的状态同步复杂度**：在同一目录同时维护 `.git/` 与私有状态容易带来索引与引用同步边界问题。
 
----
-
-## 4. 对 HatchZip (`xevrion/hatchzip`) 的技术审视与原位存储升华
-
-`xevrion/hatchzip` 证明了逆向就地解压（In-Place Extraction）的可行性：通过逆向物理偏移提取 ZIP 成员并阶段性截断文件尾部，或利用稀疏文件（Sparse File Hole Punching）释放 TAR 块，从而打破传统解压 $S_{\text{archive}} + S_{\text{extracted}}$ 的双倍空间悬崖。分形 Git 评估其机制并完成系统级升华：
-
-| 架构维度 | `xevrion/hatchzip` (桌面工具) | Taxis In-Place ODB Engine (原位存储引擎) | 机制差异与功能扩展 |
-| :--- | :--- | :--- | :--- |
-| **应用定位** | 独立 C/Go 桌面解压程序 | **版本控制内核原位存储子系统** | 深度集成于 Git ODB 管道与 Bundle 传输流 |
-| **容量预审** | 仅做简单静态剩余空间判断 | **SpacePlan 离散事件水位时序推演** | 基于 `i128` 宽整型模拟全流程槽位水位，空间不足提前熔断 |
-| **崩溃一致性** | 进程崩溃或强杀后文件损坏 | **事务预写日志（InPlaceJournal）** | 每一批次必须经落盘与 fsync 屏障后方可截断尾部 |
-| **中止可逆性** | 截断后无法回滚，归档永久报废 | **逆向重构自愈器（ArchiveRestorer）** | 中止时自动合成 Central Directory & EOCD，残包保持合规有效 |
-| **对象库直通** | 仅能物化至普通工作区目录 | **直通 CAS ODB (`--to-odb`)** | 解压数据直接写入松散对象并生成 Commit，直接跳过工作区落盘 |
-| **仓库 GC 联动** | 无 | **分片包递进轮转 (`repack --low-disk`)** | 分片打包校验后即刻销毁 loose 冗余，消除低磁盘 GC 死锁 |
+### 2.2 Taxis 的架构取舍
+- **原生 `.taxis/` 独立布局**：Taxis 放弃 `.git/` 混部与仓库互转（`git-export`/`git-import` 已移除），本地状态统一收敛于 `.taxis/repo.txc`（TAXC v2 容器，含 `OPLG` 操作日志节与 `CONF`/`HEAD`/`REFS`/`INDX`/`PROM`/`WKTR`）+ `.taxis/objects/`；
+- **仅在数据协议层与 Git 互通**：通过标准 Git Bundle v2、Packfile v2 与 Smart Protocol v2 (`fetch`/`push`) 与外部 Git 仓库交换对象，消除本地目录双写漂移；
+- **显式提交门禁**：保留显式 `taxis add` / `taxis commit` 及分支拓扑守卫，避免跨步骤隐式合并。
 
 ---
 
-## 5. 总结：分形 Git 的系统架构集成
+## 3. 与 `plasma-ai/fractal` 的设计对比
 
-分形 Git 是站在现代版本控制、多智能体系统与原位存储技术基础上的系统架构集成：
-1. **汲取 `gix` 之长**：以 Rust 为内核，直接使用其最底层的无锁二进制对象与 ODB 算子；
-2. **避开 `jj` 之短**：确立确定性的步次状态机，严防提交吞噬，实现多 Agent 无锁并发；
-3. **超越 `plasma-ai` 之表**：将“分形工作树”从浅层的 Python 脚本封装，跃升为**“LayerVFS 虚拟存储 + Auto 形式化免疫系统 + 原生 Git 拓扑物化”**的系统级底层工程；
-4. **内化 `hatchzip` 之道**：将原位就地解压升华为具备崩溃事务一致性（WAL）、可逆重构与 CAS ODB 直通的原位存储引擎（In-Place ODB Engine）。
+`plasma-ai/fractal` 提出了用递归工作树组织多 Agent 任务的思路。二者在实现形态上的客观差异如下：
+
+| 维度 | `plasma-ai/fractal` | `fractal-git` (Taxis 当前实现) |
+| :--- | :--- | :--- |
+| **实现语言与形态** | Python 脚本封装外部 `git` CLI | 独立 10-crate 纯 Rust 单二进制（`taxis`）+ TypeScript 编排与 schema 校验模块 |
+| **工作树机制** | 调用系统 `git worktree add` 执行完整物理检出 | 支持 `taxis worktree add <rel> --mode <virtual\|cow\|sparse> --scope <prefix>`，元数据登记于 `repo.txc` `WKTR` 节，结合 Path Jail 与黑板路径租约防冲突 |
+| **索引与并发锁模型** | 依赖系统 `.git/index` 与 `.git/index.lock` | 内存态 `InMemoryIndexTree` 支持无锁树组装；对象写入 `.taxis/objects/` 为内容寻址原子重命名；多进程更新 `.taxis/repo.txc` 经 `ContainerFileLock`（`.taxis/repo.txc.lock`）串行原子提交 |
+| **质量与安全把关** | 依赖外部检查或模型自检 | 内置提交信息契约、五层分支文法守卫、TKCV 静态词法/结构检查、可选 `audit_engine` 多语言 AST 检查、IKCE 静态变异候选与外部执行器契约、v1 SM3/HMAC-SM3 回执校验与 `.taxis/quarantine/` 隔离 |
+
+---
+
+## 4. 对 HatchZip (`xevrion/hatchzip`) 的借鉴与 TIPSE 实现
+
+`xevrion/hatchzip` 验证了在磁盘空间受限时通过逆向提取与文件尾部截断（或稀疏打洞）降低解压峰值空间的思路，使峰值磁盘占用从 $S_{\text{archive}} + S_{\text{extracted}}$ 降至约 $\max(S_{\text{archive}}, S_{\text{extracted}}) + \Delta_{\text{batch}}$。
+
+Taxis 在 `fg-algorithms::space_plan` 与 `fg-storage::in_place`（TIPSE）中实现了对应内核子系统：
+- **事前水位仿真（`SpacePlan`）**：基于 `i128` 宽整型模拟最低可用空间波谷，默认保留 100 MiB 安全余量，不足时在落盘前返回 `FractalError::InsufficientDiskSpace`；
+- **崩溃日志与可逆恢复**：`InPlaceJournal` 在每次尾部截断前记录并 `fsync` 已提取成员；中止时 `ArchiveRestorer` 可重建剩余 ZIP 的 Central Directory 与 EOCD；
+- **ODB 集成**：`taxis unarchive --to-odb` 支持直接写入 `.taxis/objects/`，`taxis bundle unbundle --in-place` 支持在尾部校验与 `repo.txc` 引用更新完成后截断源 Bundle，`taxis repack --low-disk` 支持按分片上限（默认 64 MiB）递进打包并清理已入包松散对象。

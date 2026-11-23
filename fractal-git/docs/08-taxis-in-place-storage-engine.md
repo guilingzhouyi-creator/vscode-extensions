@@ -117,7 +117,7 @@ taxis bundle unbundle repo.bundle
 taxis bundle unbundle repo.bundle --in-place
 ```
 
-引用更新采用旧值比对（CAS）加锁文件写入；源件截断严格排在 refs 推进与尾部校验之后，因此失败不会产生「refs 已推进而 pack 未落盘」的半状态。
+在原生 `.taxis/` 仓库中，引用更新在持有 `ContainerFileLock`（`.taxis/repo.txc.lock`）的情况下通过原子替换 `.taxis/repo.txc` 完成（仅当目标目录为外部普通 `.git` 目录时才回退至松散引用锁文件）；源件截断严格排在 refs 推进与尾部校验之后，因此失败不会产生「refs 已推进而 pack 未落盘」的半状态。
 
 ### 3. `taxis repack --low-disk`
 ```bash
