@@ -40,6 +40,37 @@ pub struct DiagnosticRecord {
     pub attributes: Option<serde_json::Value>,
 }
 
+/// Zero-clone borrowed diagnostic record serialized as JSONL without per-field `String` allocations.
+#[derive(Debug, serde::Serialize)]
+pub struct BorrowedDiagnosticRecord<'a> {
+    /// RFC 3339 / ISO 8601 UTC timestamp with microsecond precision.
+    pub timestamp: &'a str,
+    /// Canonical uppercase log level ("TRACE", "DEBUG", "INFO", "WARN", "ERROR").
+    pub level: &'a str,
+    /// Originating subsystem / target path.
+    pub target: &'a str,
+    /// Optional semantic event identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<&'a str>,
+    /// Unique correlation trace identifier.
+    pub trace_id: &'a str,
+    /// Operating system process identifier.
+    pub pid: u32,
+    /// Product edition.
+    pub edition: &'a str,
+    /// Active CLI subcommand if registered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subcommand: Option<&'a str>,
+    /// Sanitized human message.
+    pub message: &'a str,
+    /// Extracted governance rule ID if present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<&'a str>,
+    /// Optional structured attribute payload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<&'a serde_json::Value>,
+}
+
 static TRACE_ID: OnceLock<String> = OnceLock::new();
 
 /// Returns the stable correlation trace ID for this process.

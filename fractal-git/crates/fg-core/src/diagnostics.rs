@@ -15,8 +15,9 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
+use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use crate::constants::Edition;
@@ -71,7 +72,21 @@ impl LogLevel {
         }
     }
 
+    /// Canonical uppercase name without heap allocation.
+    #[inline]
+    pub const fn as_upper_str(self) -> &'static str {
+        match self {
+            Self::Trace => "TRACE",
+            Self::Debug => "DEBUG",
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+            Self::Off => "OFF",
+        }
+    }
+
     /// Numeric rank used by the atomic threshold.
+    #[inline(always)]
     const fn rank(self) -> u8 {
         self as u8
     }
@@ -118,6 +133,7 @@ impl Threshold {
     }
 
     /// Reports whether a record at `level` would be admitted.
+    #[inline(always)]
     #[must_use]
     pub const fn admits(self, level: LogLevel) -> bool {
         level.rank() >= self.level.rank()
@@ -131,6 +147,8 @@ impl Default for Threshold {
 }
 /// Process-wide severity threshold.
 static THRESHOLD: AtomicU8 = AtomicU8::new(LogLevel::Warn as u8);
+/// Tracks whether a file sink has been installed so non-diagnostic callers skip locking `FILE_SINK`.
+static HAS_FILE_SINK: AtomicBool = AtomicBool::new(false);
 
 /// Sets the process-wide threshold, returning the previous value.
 pub fn set_level(level: LogLevel) -> LogLevel {
@@ -139,11 +157,13 @@ pub fn set_level(level: LogLevel) -> LogLevel {
 }
 
 /// Returns the current threshold.
+#[inline(always)]
 pub fn level() -> LogLevel {
     LogLevel::from_rank(THRESHOLD.load(Ordering::Relaxed))
 }
 
 /// Returns the process-wide threshold as a value.
+#[inline(always)]
 pub fn current_threshold() -> Threshold {
     Threshold::at(level())
 }
@@ -193,8 +213,9 @@ pub fn is_diagnostic_mode() -> bool {
 }
 
 /// Whether a record at `level` would be emitted, checked before any formatting happens.
+#[inline(always)]
 pub fn enabled(level: LogLevel) -> bool {
-    current_threshold().admits(level)
+    level.rank() >= THRESHOLD.load(Ordering::Relaxed)
 }
 
 static FILE_SINK: Mutex<Option<RotatingLogSink>> = Mutex::new(None);
@@ -209,6 +230,7 @@ pub fn set_file_sink(
     let sink = RotatingLogSink::open(path, max_bytes, max_backups)?;
     if let Ok(mut guard) = FILE_SINK.lock() {
         *guard = Some(sink);
+        HAS_FILE_SINK.store(true, Ordering::Release);
     }
     Ok(())
 }
@@ -233,6 +255,33 @@ pub fn emit(level: LogLevel, target: &str, message: &str) {
     emit_with(current_threshold(), level, target, message);
 }
 
+/// Writes one diagnostic record using lazy [`std::fmt::Arguments`], avoiding formatting when filtered.
+pub fn emit_args(level: LogLevel, target: &str, args: std::fmt::Arguments<'_>) {
+    emit_with_args(current_threshold(), level, target, args);
+}
+
+/// Writes one diagnostic record from lazy arguments, honouring an explicit threshold.
+pub fn emit_with_args(
+    threshold: Threshold,
+    level: LogLevel,
+    target: &str,
+    args: std::fmt::Arguments<'_>,
+) {
+    if !threshold.admits(level) {
+        return;
+    }
+    let to_stderr = level >= LogLevel::Warn || is_diagnostic_mode();
+    let has_sink = HAS_FILE_SINK.load(Ordering::Acquire);
+    if !has_sink && !to_stderr {
+        return;
+    }
+    let formatted: Cow<'_, str> = match args.as_str() {
+        Some(literal) => Cow::Borrowed(literal),
+        None => Cow::Owned(std::fmt::format(args)),
+    };
+    dispatch_emit(level, target, formatted.as_ref(), has_sink, to_stderr);
+}
+
 /// Writes one diagnostic record, honouring an explicit threshold instead of the process one.
 ///
 /// Provided so a caller whose verbosity is not the process's can be tested without configuring a
@@ -243,42 +292,57 @@ pub fn emit_with(threshold: Threshold, level: LogLevel, target: &str, message: &
     if !threshold.admits(level) {
         return;
     }
-
-    let to_stderr = is_diagnostic_mode() || level >= LogLevel::Warn;
-    let mut guard = FILE_SINK.lock().ok();
-    let has_sink = guard.as_ref().is_some_and(|g| g.is_some());
+    let to_stderr = level >= LogLevel::Warn || is_diagnostic_mode();
+    let has_sink = HAS_FILE_SINK.load(Ordering::Acquire);
     if !has_sink && !to_stderr {
         return;
     }
+    dispatch_emit(level, target, message, has_sink, to_stderr);
+}
 
+fn dispatch_emit(level: LogLevel, target: &str, message: &str, has_sink: bool, to_stderr: bool) {
     let clean = sanitize_sensitive_tokens(message);
     let (rule_id, _) = split_rule_id(&clean);
 
-    if let Some(ref mut locked) = guard {
-        if let Some(ref mut sink) = **locked {
-            let record = DiagnosticRecord {
-                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-                level: level.as_str().to_ascii_uppercase(),
-                target: target.to_string(),
-                event: None,
-                trace_id: trace_id().to_string(),
-                pid: std::process::id(),
-                edition: Edition::CURRENT.as_str().to_string(),
-                subcommand: active_subcommand(),
-                message: clean.clone(),
-                rule_id: rule_id.map(str::to_string),
-                attributes: None,
-            };
-            if let Ok(json_line) = serde_json::to_string(&record) {
-                let _ = sink.append_line(&json_line);
-            }
-        }
+    if has_sink {
+        write_record_to_sink(level, target, None, &clean, rule_id, None);
     }
-    drop(guard);
 
     if to_stderr {
         eprintln!("taxis[{}] {target}: {clean}", level.as_str());
     }
+}
+
+fn write_record_to_sink(
+    level: LogLevel,
+    target: &str,
+    event: Option<&str>,
+    clean_message: &str,
+    rule_id: Option<&str>,
+    attributes: Option<&serde_json::Value>,
+) {
+    let Ok(mut guard) = FILE_SINK.lock() else {
+        return;
+    };
+    let Some(ref mut sink) = *guard else {
+        return;
+    };
+    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let subcommand = active_subcommand();
+    let record = BorrowedDiagnosticRecord {
+        timestamp: &timestamp,
+        level: level.as_upper_str(),
+        target,
+        event,
+        trace_id: trace_id(),
+        pid: std::process::id(),
+        edition: Edition::CURRENT.as_str(),
+        subcommand: subcommand.as_deref(),
+        message: clean_message,
+        rule_id,
+        attributes,
+    };
+    let _ = sink.append_serialized(&record);
 }
 
 /// Records an explicit structured audit event to the file sink and terminal (if diagnostic mode is active).
@@ -299,8 +363,7 @@ pub fn record_event(
     attributes: Option<serde_json::Value>,
 ) {
     let to_stderr = is_diagnostic_mode();
-    let mut guard = FILE_SINK.lock().ok();
-    let has_sink = guard.as_ref().is_some_and(|g| g.is_some());
+    let has_sink = HAS_FILE_SINK.load(Ordering::Acquire);
     if !has_sink && !to_stderr {
         return;
     }
@@ -308,27 +371,16 @@ pub fn record_event(
     let clean = sanitize_sensitive_tokens(message);
     let effective_rule = rule_id.or_else(|| split_rule_id(&clean).0);
 
-    if let Some(ref mut locked) = guard {
-        if let Some(ref mut sink) = **locked {
-            let record = DiagnosticRecord {
-                timestamp: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
-                level: level.as_str().to_ascii_uppercase(),
-                target: target.to_string(),
-                event: Some(event.to_string()),
-                trace_id: trace_id().to_string(),
-                pid: std::process::id(),
-                edition: Edition::CURRENT.as_str().to_string(),
-                subcommand: active_subcommand(),
-                message: clean.clone(),
-                rule_id: effective_rule.map(str::to_string),
-                attributes,
-            };
-            if let Ok(json_line) = serde_json::to_string(&record) {
-                let _ = sink.append_line(&json_line);
-            }
-        }
+    if has_sink {
+        write_record_to_sink(
+            level,
+            target,
+            Some(event),
+            &clean,
+            effective_rule,
+            attributes.as_ref(),
+        );
     }
-    drop(guard);
 
     if to_stderr {
         if let Some(r) = effective_rule {
@@ -347,10 +399,10 @@ pub fn record_event(
 macro_rules! diag_trace {
     ($target:expr, $($arg:tt)*) => {
         if $crate::diagnostics::enabled($crate::diagnostics::LogLevel::Trace) {
-            $crate::diagnostics::emit(
+            $crate::diagnostics::emit_args(
                 $crate::diagnostics::LogLevel::Trace,
                 $target,
-                &format!($($arg)*),
+                format_args!($($arg)*),
             );
         }
     };
@@ -361,10 +413,10 @@ macro_rules! diag_trace {
 macro_rules! diag_debug {
     ($target:expr, $($arg:tt)*) => {
         if $crate::diagnostics::enabled($crate::diagnostics::LogLevel::Debug) {
-            $crate::diagnostics::emit(
+            $crate::diagnostics::emit_args(
                 $crate::diagnostics::LogLevel::Debug,
                 $target,
-                &format!($($arg)*),
+                format_args!($($arg)*),
             );
         }
     };
@@ -375,10 +427,10 @@ macro_rules! diag_debug {
 macro_rules! diag_info {
     ($target:expr, $($arg:tt)*) => {
         if $crate::diagnostics::enabled($crate::diagnostics::LogLevel::Info) {
-            $crate::diagnostics::emit(
+            $crate::diagnostics::emit_args(
                 $crate::diagnostics::LogLevel::Info,
                 $target,
-                &format!($($arg)*),
+                format_args!($($arg)*),
             );
         }
     };
@@ -389,10 +441,10 @@ macro_rules! diag_info {
 macro_rules! diag_warn {
     ($target:expr, $($arg:tt)*) => {
         if $crate::diagnostics::enabled($crate::diagnostics::LogLevel::Warn) {
-            $crate::diagnostics::emit(
+            $crate::diagnostics::emit_args(
                 $crate::diagnostics::LogLevel::Warn,
                 $target,
-                &format!($($arg)*),
+                format_args!($($arg)*),
             );
         }
     };
@@ -403,10 +455,10 @@ macro_rules! diag_warn {
 macro_rules! diag_error {
     ($target:expr, $($arg:tt)*) => {
         if $crate::diagnostics::enabled($crate::diagnostics::LogLevel::Error) {
-            $crate::diagnostics::emit(
+            $crate::diagnostics::emit_args(
                 $crate::diagnostics::LogLevel::Error,
                 $target,
-                &format!($($arg)*),
+                format_args!($($arg)*),
             );
         }
     };
@@ -487,5 +539,84 @@ mod tests {
         assert_eq!(current_threshold(), Threshold::at(LogLevel::Debug));
         assert!(enabled(LogLevel::Debug));
         set_level(previous);
+    }
+
+    #[test]
+    fn filtered_log_level_skips_formatting_and_sink_writes() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        struct Probe<'a>(&'a AtomicUsize);
+        impl std::fmt::Display for Probe<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fetch_add(1, AtomicOrdering::Relaxed);
+                f.write_str("probe-payload")
+            }
+        }
+
+        let format_calls = AtomicUsize::new(0);
+        let probe = Probe(&format_calls);
+        emit_with_args(
+            Threshold::at(LogLevel::Warn),
+            LogLevel::Debug,
+            "probe_target",
+            format_args!("value={probe}"),
+        );
+        assert_eq!(format_calls.load(AtomicOrdering::Relaxed), 0);
+
+        let _guard = threshold_guard();
+        let prev = set_level(LogLevel::Warn);
+        crate::diag_trace!("probe_target", "trace={probe}");
+        crate::diag_debug!("probe_target", "debug={probe}");
+        crate::diag_info!("probe_target", "info={probe}");
+        assert_eq!(format_calls.load(AtomicOrdering::Relaxed), 0);
+
+        set_level(LogLevel::Debug);
+        assert!(enabled(LogLevel::Debug));
+        // Still skips formatting when no file sink is installed and non-diagnostic if Info under Info,
+        // or emits when admitted under Debug (is_diagnostic_mode() is true at Debug).
+        emit_with_args(
+            Threshold::at(LogLevel::Debug),
+            LogLevel::Debug,
+            "probe_target",
+            format_args!("value={probe}"),
+        );
+        assert_eq!(format_calls.load(AtomicOrdering::Relaxed), 1);
+        set_level(prev);
+    }
+
+    #[test]
+    fn borrowed_record_serializes_to_diagnostic_record_schema() {
+        let base = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("target")
+            .join("test_tmp")
+            .join("fg-diag-test");
+        let _ = std::fs::create_dir_all(&base);
+        let log_path = base.join(format!("diag_schema_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&log_path);
+
+        let mut sink = RotatingLogSink::open(log_path.clone(), Some(4096), Some(1)).expect("sink");
+        let attrs = serde_json::json!({ "k": 42 });
+        let rec = BorrowedDiagnosticRecord {
+            timestamp: "2026-11-23T00:00:00.000000Z",
+            level: LogLevel::Warn.as_upper_str(),
+            target: "fg_core::test",
+            event: Some("unit_probe"),
+            trace_id: "tx-unit-1",
+            pid: 99,
+            edition: "engineering",
+            subcommand: Some("status"),
+            message: "FGT-COR-001 probe",
+            rule_id: Some("FGT-COR-001"),
+            attributes: Some(&attrs),
+        };
+        sink.append_serialized(&rec).expect("append serialized");
+
+        let line = std::fs::read_to_string(&log_path).expect("read jsonl");
+        let parsed: DiagnosticRecord = serde_json::from_str(line.trim()).expect("deserialize");
+        assert_eq!(parsed.level, "WARN");
+        assert_eq!(parsed.rule_id.as_deref(), Some("FGT-COR-001"));
+        assert_eq!(parsed.event.as_deref(), Some("unit_probe"));
+        let _ = std::fs::remove_file(&log_path);
     }
 }

@@ -7,6 +7,7 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
+use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ pub struct RotatingLogSink {
     max_backups: usize,
     current_size: u64,
     writer: Option<BufWriter<File>>,
+    line_buf: Vec<u8>,
 }
 
 impl RotatingLogSink {
@@ -44,6 +46,7 @@ impl RotatingLogSink {
             max_backups: max_backups.unwrap_or(DEFAULT_MAX_BACKUPS),
             current_size,
             writer: None,
+            line_buf: Vec::with_capacity(256),
         })
     }
 
@@ -57,31 +60,53 @@ impl RotatingLogSink {
             let _ = active.flush();
         }
 
-        let base_str = self.file_path.to_string_lossy().to_string();
+        let base_str = self.file_path.to_string_lossy();
+        let mut current_name = String::with_capacity(base_str.len() + 16);
+        let mut next_name = String::with_capacity(base_str.len() + 16);
         for idx in (1..=self.max_backups).rev() {
-            let current = PathBuf::from(format!("{base_str}.{idx}"));
+            current_name.clear();
+            let _ = write!(current_name, "{base_str}.{idx}");
+            let current = PathBuf::from(&current_name);
             if idx == self.max_backups {
                 if current.is_file() {
                     let _ = fs::remove_file(&current);
                 }
-            } else {
-                let next = PathBuf::from(format!("{base_str}.{}", idx + 1));
-                if current.is_file() {
-                    let _ = fs::rename(&current, &next);
-                }
+            } else if current.is_file() {
+                next_name.clear();
+                let _ = write!(next_name, "{base_str}.{}", idx + 1);
+                let _ = fs::rename(&current, PathBuf::from(&next_name));
             }
         }
-        let backup_1 = PathBuf::from(format!("{base_str}.1"));
+        current_name.clear();
+        let _ = write!(current_name, "{base_str}.1");
         if self.file_path.is_file() {
-            let _ = fs::rename(&self.file_path, &backup_1);
+            let _ = fs::rename(&self.file_path, PathBuf::from(&current_name));
         }
         self.current_size = 0;
         Ok(())
     }
 
+    /// Appends one serialized record as a JSONL line using the sink's reusable byte buffer.
+    pub fn append_serialized<T: serde::Serialize>(
+        &mut self,
+        record: &T,
+    ) -> Result<(), std::io::Error> {
+        self.line_buf.clear();
+        serde_json::to_writer(&mut self.line_buf, record).map_err(std::io::Error::other)?;
+        self.line_buf.push(b'\n');
+        self.write_framed_line()
+    }
+
     /// Appends one line to the log file through the persistent buffered handle.
     pub fn append_line(&mut self, line: &str) -> Result<(), std::io::Error> {
-        let line_bytes_len = line.len() + 1;
+        self.line_buf.clear();
+        self.line_buf.extend_from_slice(line.as_bytes());
+        self.line_buf.push(b'\n');
+        self.write_framed_line()
+    }
+
+    fn write_framed_line(&mut self) -> Result<(), std::io::Error> {
+        let line_bytes_len = self.line_buf.len();
         let _ = self.rotate_if_needed(line_bytes_len);
 
         if self.writer.is_none() {
@@ -93,8 +118,7 @@ impl RotatingLogSink {
         }
 
         if let Some(ref mut writer) = self.writer {
-            writer.write_all(line.as_bytes())?;
-            writer.write_all(b"\n")?;
+            writer.write_all(&self.line_buf)?;
             writer.flush()?;
             self.current_size += line_bytes_len as u64;
         }
