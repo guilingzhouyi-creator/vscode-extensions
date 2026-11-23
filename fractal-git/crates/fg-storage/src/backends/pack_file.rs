@@ -23,6 +23,7 @@
 //!
 //! Domain Governance Rules: FGT-STO-001 (pack reader and delta chain recursion guard), FGT-COR-001, FGT-PRF-001.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,12 +33,12 @@ use flate2::Crc;
 
 use fg_core::decode_git_offset_varint;
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, ObjectKind, Oid};
+use fg_core::models::{compute_object_oid, FastOidMap, ObjectKind, Oid};
 use fg_pools::ByteLruCache;
 
 use crate::backends::pack_inflate_cache::{
     corrupt_pack, inflate_pack_stream, new_delta_cache, with_pack_scratch, CachedDeltaEntry,
-    InflateScratch, INDEX_CACHE_BUDGET_BYTES, MAX_CACHED_DELTA_BASE_BYTES,
+    IndexDeltaSource, InflateScratch, INDEX_CACHE_BUDGET_BYTES, MAX_CACHED_DELTA_BASE_BYTES,
 };
 use crate::backends::pack_window::{PackWindowReader, DEFAULT_PACK_WINDOW_SIZE};
 use crate::backends::pack_writer::PackEntryMeta;
@@ -408,6 +409,15 @@ impl PackFile {
         &self,
         resolver: &dyn DeltaBaseSource,
     ) -> FractalResult<(Oid, Vec<PackEntryMeta>)> {
+        self.index_objects_with_cache_budget(resolver, INDEX_CACHE_BUDGET_BYTES)
+    }
+
+    /// Scans and indexes every object in the packfile using an explicit base-cache byte budget.
+    pub(crate) fn index_objects_with_cache_budget(
+        &self,
+        resolver: &dyn DeltaBaseSource,
+        cache_budget_bytes: usize,
+    ) -> FractalResult<(Oid, Vec<PackEntryMeta>)> {
         let trailer_start = self.buffer.len().saturating_sub(PACK_TRAILER_LEN);
         let mut pack_sha_bytes = [0u8; 20];
         self.buffer
@@ -417,21 +427,30 @@ impl PackFile {
         let pack_cap = (self.buffer.len() / 2).min(MAX_INDEX_PREALLOC_ENTRIES);
         let capacity = (self.object_count as usize).min(pack_cap);
         let mut entries = Vec::with_capacity(capacity);
-        let by_offset = ByteLruCache::new(INDEX_CACHE_BUDGET_BYTES);
-        let by_oid = ByteLruCache::new(INDEX_CACHE_BUDGET_BYTES);
+        let by_offset = ByteLruCache::new(cache_budget_bytes);
+        let by_oid = ByteLruCache::new(cache_budget_bytes);
+        let mut oid_to_offset: FastOidMap<u64> =
+            HashMap::with_capacity_and_hasher(capacity, Default::default());
         let mut scratch = InflateScratch::new();
         let mut crc_scratch = vec![0u8; 64 * 1024];
         let mut cursor = PACK_HEADER_LEN;
 
         for _ in 0..self.object_count {
             let start_offset = cursor as u64;
-            let (kind, payload, end_offset) =
-                self.decode_indexed_entry(cursor, resolver, &by_offset, &by_oid, &mut scratch)?;
+            let (kind, payload, end_offset) = self.decode_indexed_entry(
+                cursor,
+                resolver,
+                &by_offset,
+                &by_oid,
+                &oid_to_offset,
+                &mut scratch,
+            )?;
             let oid = compute_object_oid(kind, payload.as_ref());
             let crc = self
                 .buffer
                 .crc32_range(cursor, end_offset - cursor, &mut crc_scratch)?;
 
+            oid_to_offset.insert(oid, start_offset);
             let footprint = payload.len().max(1);
             by_offset.insert(start_offset, (kind, Arc::clone(&payload)), footprint);
             by_oid.insert(oid, (kind, payload), footprint);
@@ -453,6 +472,7 @@ impl PackFile {
         resolver: &dyn DeltaBaseSource,
         by_offset: &ByteLruCache<u64, (ObjectKind, Arc<[u8]>)>,
         by_oid: &ByteLruCache<Oid, (ObjectKind, Arc<[u8]>)>,
+        oid_to_offset: &FastOidMap<u64>,
         scratch: &mut InflateScratch,
     ) -> FractalResult<(ObjectKind, Arc<[u8]>, usize)> {
         let start_offset = cursor as u64;
@@ -464,11 +484,14 @@ impl PackFile {
                 let (base_offset, next) = self.decode_ofs_offset(post_header, start_offset)?;
                 let hit = by_offset.get(&base_offset);
                 let fb = if hit.is_none() {
-                    Some(self.read_at_with_depth(
-                        base_offset,
+                    let index_resolver = IndexDeltaSource {
+                        pack: self,
                         resolver,
-                        MAX_CHAIN_DEPTH.saturating_sub(1),
-                    )?)
+                        by_oid,
+                        oid_to_offset,
+                    };
+                    let mut budget = MAX_CHAIN_DEPTH.saturating_sub(1);
+                    Some(self.read_at_depth(base_offset, &index_resolver, &mut budget, true)?)
                 } else {
                     None
                 };
@@ -478,9 +501,20 @@ impl PackFile {
                 let base_oid = self.read_base_oid(post_header, start_offset)?;
                 let hit = by_oid.get(&base_oid);
                 let fb = if hit.is_none() {
-                    let (kind, payload) = resolver
-                        .read_base_with_depth(&base_oid, MAX_CHAIN_DEPTH.saturating_sub(1))?;
-                    Some(PackedObject { kind, payload })
+                    if let Some(&base_offset) = oid_to_offset.get(&base_oid) {
+                        let index_resolver = IndexDeltaSource {
+                            pack: self,
+                            resolver,
+                            by_oid,
+                            oid_to_offset,
+                        };
+                        let mut budget = MAX_CHAIN_DEPTH.saturating_sub(1);
+                        Some(self.read_at_depth(base_offset, &index_resolver, &mut budget, true)?)
+                    } else {
+                        let (kind, payload) = resolver
+                            .read_base_with_depth(&base_oid, MAX_CHAIN_DEPTH.saturating_sub(1))?;
+                        Some(PackedObject { kind, payload })
+                    }
                 } else {
                     None
                 };
@@ -522,7 +556,7 @@ impl PackFile {
     }
 
     /// Reads one object, decrementing the shared chain budget for every delta followed.
-    fn read_at_depth(
+    pub(crate) fn read_at_depth(
         &self,
         offset: u64,
         resolver: &dyn DeltaBaseSource,
@@ -752,246 +786,5 @@ fn reconstruct(base: PackedObject, delta: &[u8], offset: u64) -> FractalResult<P
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{decode_ofs_offset, PackBuffer, PackFile, PackedObject, MAX_CHAIN_DEPTH};
-    use crate::backends::pack_file::DeltaBaseSource;
-    use fg_core::error::FractalResult;
-    use fg_core::models::{ObjectKind, Oid};
-    use flate2::write::ZlibEncoder;
-    use flate2::Compression;
-    use std::io::Write;
-    use std::path::PathBuf;
-
-    /// Collects zlib-compressed `payload` into `out`.
-    fn deflate_into(out: &mut Vec<u8>, payload: &[u8]) {
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(payload).expect("write payload");
-        out.extend_from_slice(&encoder.finish().expect("finish"));
-    }
-
-    /// Writes a one-byte type/size header; sizes below 16 fit in the low nibble.
-    fn header_into(out: &mut Vec<u8>, type_code: u8, size: usize) {
-        assert!(size < 16, "this helper only encodes sizes below 16");
-        out.push((type_code << 4) | size as u8);
-    }
-
-    /// Builds a pack holding one base blob and one `OFS_DELTA` derived from it.
-    ///
-    /// Returns the pack, the base object's offset, and the delta object's offset.
-    fn pack_with_ofs_delta() -> (PackFile, u64, u64) {
-        const PACK_HEADER: usize = 12;
-        let base_payload = b"hello world\n";
-        let mut body = Vec::new();
-        header_into(&mut body, 3, base_payload.len());
-        deflate_into(&mut body, base_payload);
-
-        // Copy base[0..6] then insert "there\n": 12 bytes out of a 12-byte base.
-        let delta_stream: [u8; 12] = [
-            12, 12, // base size, target size
-            0x91, 0x00, 0x06, // copy offset 0, length 6
-            0x06, b't', b'h', b'e', b'r', b'e', b'\n', // insert 6 literal bytes
-        ];
-        let delta_offset = PACK_HEADER + body.len();
-        let distance = delta_offset - PACK_HEADER;
-        header_into(&mut body, 6, delta_stream.len());
-        body.push(distance as u8);
-        deflate_into(&mut body, &delta_stream);
-
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"PACK");
-        bytes.extend_from_slice(&2u32.to_be_bytes());
-        bytes.extend_from_slice(&2u32.to_be_bytes());
-        bytes.extend_from_slice(&body);
-        bytes.extend_from_slice(&[0u8; 20]);
-        let pack = PackFile::parse(PathBuf::from("sample.pack"), bytes).expect("parse");
-        (pack, PACK_HEADER as u64, delta_offset as u64)
-    }
-
-    struct NoBase;
-    impl DeltaBaseSource for NoBase {
-        fn read_base(&self, _oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
-            Err(fg_core::error::FractalError::CorruptStore(
-                "no base".to_string(),
-            ))
-        }
-    }
-
-    #[test]
-    fn reads_a_plain_blob() {
-        let (pack, base_offset, _) = pack_with_ofs_delta();
-        let object = pack.read_at(base_offset, &NoBase).expect("read base");
-        assert_eq!(object.kind, ObjectKind::Blob);
-        assert_eq!(object.payload, b"hello world\n");
-    }
-
-    #[test]
-    fn follows_an_ofs_delta_to_its_base() {
-        let (pack, base_offset, delta_offset) = pack_with_ofs_delta();
-        let object = pack.read_at(delta_offset, &NoBase).expect("read delta");
-        assert_eq!(object.kind, ObjectKind::Blob);
-        assert_eq!(object.payload, b"hello there\n");
-
-        let (_, indexed) = pack.index_objects(&NoBase).expect("index pack once");
-        assert_eq!(indexed.len(), 2);
-        assert_eq!(indexed[0].offset, base_offset);
-        assert_eq!(indexed[1].offset, delta_offset);
-        assert_eq!(
-            indexed[0].oid,
-            fg_core::models::compute_object_oid(ObjectKind::Blob, b"hello world\n")
-        );
-        assert_eq!(
-            indexed[1].oid,
-            fg_core::models::compute_object_oid(ObjectKind::Blob, b"hello there\n")
-        );
-    }
-
-    #[test]
-    fn rejects_a_ref_delta_without_a_resolvable_base() {
-        let mut body = Vec::new();
-        header_into(&mut body, 7, 4);
-        body.extend_from_slice(&[0x11u8; 20]);
-        deflate_into(&mut body, &[0u8, 0u8]);
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"PACK");
-        bytes.extend_from_slice(&2u32.to_be_bytes());
-        bytes.extend_from_slice(&1u32.to_be_bytes());
-        bytes.extend_from_slice(&body);
-        bytes.extend_from_slice(&[0u8; 20]);
-        let pack = PackFile::parse(PathBuf::from("ref.pack"), bytes).expect("parse");
-        assert!(pack.read_at(12, &NoBase).is_err());
-    }
-
-    #[test]
-    fn rejects_a_pack_with_the_wrong_magic() {
-        let mut bytes = vec![0u8; 64];
-        bytes[..4].copy_from_slice(b"NOPE");
-        assert!(PackFile::parse(PathBuf::from("bad.pack"), bytes).is_err());
-    }
-
-    #[test]
-    fn rejects_an_offset_inside_the_header() {
-        let (pack, _, _) = pack_with_ofs_delta();
-        assert!(pack.read_at(0, &NoBase).is_err());
-    }
-
-    #[test]
-    fn decodes_a_single_byte_offset() {
-        // No continuation bit: the distance is the low seven bits, here 5.
-        let bytes = [0x05u8];
-        let (base, cursor) = decode_ofs_offset(&bytes, 0, 1000).expect("decode");
-        assert_eq!(base, 995);
-        assert_eq!(cursor, 1);
-    }
-
-    #[test]
-    fn decodes_a_two_byte_offset() {
-        // 0x80 then 0x00 => ((0+1) << 7) | 0 = 128.
-        let bytes = [0x80u8, 0x00u8];
-        let (base, cursor) = decode_ofs_offset(&bytes, 0, 500).expect("decode");
-        assert_eq!(base, 372);
-        assert_eq!(cursor, 2);
-    }
-
-    #[test]
-    fn rejects_an_offset_that_points_before_the_pack() {
-        let bytes = [0xffu8, 0x7fu8];
-        assert!(decode_ofs_offset(&bytes, 0, 10).is_err());
-    }
-
-    #[test]
-    fn exposes_the_chain_ceiling() {
-        assert_eq!(MAX_CHAIN_DEPTH, 64);
-    }
-
-    #[test]
-    fn a_packed_object_compares_by_value() {
-        let left = PackedObject {
-            kind: ObjectKind::Blob,
-            payload: b"x".to_vec(),
-        };
-        assert_eq!(left.clone(), left);
-    }
-
-    #[test]
-    fn test_windowed_pack_reading_and_parity() {
-        let (pack_mem, base_offset, delta_offset) = pack_with_ofs_delta();
-        assert!(!pack_mem.is_windowed());
-
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let pack_path = temp_dir.path().join("window_test.pack");
-        if let PackBuffer::Memory(ref bytes) = pack_mem.buffer {
-            std::fs::write(&pack_path, bytes).expect("write pack");
-        }
-
-        let pack_win = PackFile::load_windowed(&pack_path, 64).expect("load windowed");
-        assert!(pack_win.is_windowed());
-        assert_eq!(pack_win.object_count(), pack_mem.object_count());
-
-        let base_obj_mem = pack_mem
-            .read_at(base_offset, &NoBase)
-            .expect("read mem base");
-        let base_obj_win = pack_win
-            .read_at(base_offset, &NoBase)
-            .expect("read win base");
-        assert_eq!(base_obj_win, base_obj_mem);
-
-        let delta_obj_mem = pack_mem
-            .read_at(delta_offset, &NoBase)
-            .expect("read mem delta");
-        let delta_obj_win = pack_win
-            .read_at(delta_offset, &NoBase)
-            .expect("read win delta");
-        assert_eq!(delta_obj_win, delta_obj_mem);
-    }
-
-    #[test]
-    fn test_pack_buffer_read_slice_overflow_and_bounds() {
-        let buf = PackBuffer::Memory(vec![10, 20, 30, 40]);
-        assert_eq!(buf.len(), 4);
-        assert_eq!(buf.get_byte(0).unwrap(), 10);
-        assert_eq!(buf.get_byte(3).unwrap(), 40);
-        assert!(buf.get_byte(4).is_err());
-        assert!(buf.read_slice(usize::MAX, 1).is_err());
-        assert!(buf.read_slice(2, usize::MAX).is_err());
-        assert!(buf.read_slice(0, 5).is_err());
-        let slice = buf.read_slice(1, 2).expect("valid slice");
-        assert_eq!(slice, vec![20, 30]);
-    }
-
-    #[test]
-    fn rejects_overlong_header_varint_continuation_bytes() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"PACK");
-        bytes.extend_from_slice(&2u32.to_be_bytes());
-        bytes.extend_from_slice(&1u32.to_be_bytes());
-        // Type 3 (blob) with 10 continuation bytes -> exceeds usize::BITS shift.
-        bytes.push(0xb0);
-        bytes.extend_from_slice(&[0x80u8; 9]);
-        bytes.push(0x01);
-        bytes.extend_from_slice(&[0u8; 20]);
-
-        let pack = PackFile::parse(PathBuf::from("overlong_varint.pack"), bytes).expect("parse");
-        let err = pack
-            .read_at(12, &NoBase)
-            .expect_err("overlong varint must fail");
-        assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
-    }
-
-    #[test]
-    fn rejects_forged_declared_size_and_object_count_without_oom() {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"PACK");
-        bytes.extend_from_slice(&2u32.to_be_bytes());
-        bytes.extend_from_slice(&u32::MAX.to_be_bytes());
-        // Blob header declaring ~64 GiB payload (8 continuation bytes), followed by empty zlib.
-        bytes.push(0xb0);
-        bytes.extend_from_slice(&[0x80u8; 7]);
-        bytes.push(0x04);
-        deflate_into(&mut bytes, b"tiny");
-        bytes.extend_from_slice(&[0u8; 20]);
-
-        let pack = PackFile::parse(PathBuf::from("forged_oom.pack"), bytes).expect("parse");
-        assert!(pack.read_at(12, &NoBase).is_err());
-        assert!(pack.index_objects(&NoBase).is_err());
-    }
-}
+#[path = "pack_file_tests.rs"]
+mod tests;

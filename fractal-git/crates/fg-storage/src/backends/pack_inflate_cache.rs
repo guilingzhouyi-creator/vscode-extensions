@@ -16,10 +16,10 @@ use std::sync::Arc;
 use flate2::{Decompress, FlushDecompress, Status};
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::ObjectKind;
+use fg_core::models::{FastOidMap, ObjectKind, Oid};
 use fg_pools::ByteLruCache;
 
-use crate::backends::pack_file::PackBuffer;
+use crate::backends::pack_file::{DeltaBaseSource, PackBuffer, PackFile, MAX_CHAIN_DEPTH};
 
 /// Ceiling on initial `Vec::with_capacity` preallocation from untrusted pack headers.
 pub(crate) const MAX_PREALLOC_BYTES: usize = 64 * 1024;
@@ -155,6 +155,38 @@ pub(crate) fn inflate_pack_stream(
         return Err(corrupt_pack(path, offset, "inflated length mismatch"));
     }
     Ok(decomp.total_in() as usize)
+}
+
+/// Resolves evicted intra-pack `REF_DELTA` bases via indexed offset before hitting external stores.
+pub(crate) struct IndexDeltaSource<'a> {
+    pub(crate) pack: &'a PackFile,
+    pub(crate) resolver: &'a dyn DeltaBaseSource,
+    pub(crate) by_oid: &'a ByteLruCache<Oid, (ObjectKind, Arc<[u8]>)>,
+    pub(crate) oid_to_offset: &'a FastOidMap<u64>,
+}
+
+impl DeltaBaseSource for IndexDeltaSource<'_> {
+    fn read_base(&self, oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        self.read_base_with_depth(oid, MAX_CHAIN_DEPTH)
+    }
+
+    fn read_base_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Vec<u8>)> {
+        if let Some((kind, payload)) = self.by_oid.get(oid) {
+            return Ok((kind, payload.as_ref().to_vec()));
+        }
+        if let Some(&base_offset) = self.oid_to_offset.get(oid) {
+            let mut budget = remaining_depth;
+            let base = self
+                .pack
+                .read_at_depth(base_offset, self, &mut budget, true)?;
+            return Ok((base.kind, base.payload));
+        }
+        self.resolver.read_base_with_depth(oid, remaining_depth)
+    }
 }
 
 #[cold]
