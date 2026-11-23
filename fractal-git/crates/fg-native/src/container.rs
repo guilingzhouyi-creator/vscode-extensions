@@ -23,10 +23,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+pub use crate::container_lock::ContainerFileLock;
+
 use crate::checksum::crc32c;
 use crate::constants::{
-    FLAG_READ_ONLY, HEADER_LEN, MAX_SECTION_COUNT, MIN_CONTAINER_LEN, SECTION_ALIGNMENT,
-    SECTION_ENTRY_LEN, TAXC_FORMAT_VERSION, TAXC_MAGIC, TAXC_MAGIC_WORD, TRAILER_LEN,
+    FLAG_READ_ONLY, FLAG_ZLIB_SECTIONS, HEADER_LEN, MAX_SECTION_COUNT, MAX_SECTION_PAYLOAD_LEN,
+    MIN_CONTAINER_LEN, SECTION_ALIGNMENT, SECTION_ENTRY_LEN, TAXC_FORMAT_VERSION, TAXC_MAGIC,
+    TAXC_MAGIC_WORD, TRAILER_LEN,
 };
 use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
@@ -93,7 +96,9 @@ impl<'a> ContainerView<'a> {
         let header = Self::decode_header(bytes)?;
         Self::check_body_length(bytes, &header)?;
         Self::check_table_crc(bytes, &header)?;
+        Self::check_header_flags(&header)?;
         let entries = Self::decode_section_table(bytes, &header)?;
+        Self::check_section_layout(bytes, &header, &entries)?;
         Self::check_mandatory_sections(&entries)?;
 
         Ok(Self {
@@ -398,12 +403,37 @@ impl<'a> ContainerView<'a> {
         })
     }
 
-    /// Enforces per-section bounds, alignment, and non-zero padding.
+    /// Rejects compressed container flags fail-closed after the header CRC has been verified.
+    fn check_header_flags(header: &ContainerHeader) -> NativeResult<()> {
+        if header.flags & FLAG_ZLIB_SECTIONS != 0 {
+            return Err(NativeError::UnsupportedFlags {
+                context: "container header",
+                flags: u32::from(header.flags),
+            });
+        }
+        Ok(())
+    }
+
+    /// Enforces per-section flags, bounded payload cap, bounds, and alignment.
     fn check_entry_bounds(
         bytes: &[u8],
         header: &ContainerHeader,
         entry: &SectionEntry,
     ) -> NativeResult<()> {
+        if entry.is_zlib() {
+            return Err(NativeError::UnsupportedFlags {
+                context: "section entry",
+                flags: entry.flags,
+            });
+        }
+        if entry.length > MAX_SECTION_PAYLOAD_LEN {
+            return Err(NativeError::SectionPayloadExceeded {
+                tag: entry.tag.as_str(),
+                length: entry.length,
+                ceiling: MAX_SECTION_PAYLOAD_LEN,
+            });
+        }
+
         let body_end = (bytes.len() as u64).saturating_sub(TRAILER_LEN as u64);
         let table_end = (HEADER_LEN as u64)
             .saturating_add(u64::from(header.section_count) * SECTION_ENTRY_LEN as u64);
@@ -436,6 +466,71 @@ impl<'a> ContainerView<'a> {
             });
         }
         Ok(())
+    }
+
+    /// Validates non-overlapping sorted section intervals and zero-filled alignment padding.
+    fn check_section_layout(
+        bytes: &[u8],
+        header: &ContainerHeader,
+        entries: &BTreeMap<SectionTag, SectionEntry>,
+    ) -> NativeResult<()> {
+        let table_len = usize::try_from(header.section_count)
+            .ok()
+            .and_then(|cnt| cnt.checked_mul(SECTION_ENTRY_LEN))
+            .ok_or(NativeError::IntegerOverflow {
+                context: "section table length",
+            })?;
+        let table_end = HEADER_LEN
+            .checked_add(table_len)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "section table end",
+            })?;
+        let body_end = bytes
+            .len()
+            .checked_sub(TRAILER_LEN)
+            .ok_or(NativeError::FileTooShort {
+                actual: bytes.len(),
+                minimum: MIN_CONTAINER_LEN,
+            })?;
+
+        let mut spans: Vec<(u64, u64, SectionTag)> = Vec::with_capacity(entries.len());
+        for entry in entries.values() {
+            let end =
+                entry
+                    .offset
+                    .checked_add(entry.length)
+                    .ok_or(NativeError::IntegerOverflow {
+                        context: "section interval end",
+                    })?;
+            spans.push((entry.offset, end, entry.tag));
+        }
+        spans.sort_unstable_by_key(|span| (span.0, span.1));
+
+        let mut cursor = u64::try_from(table_end).map_err(|_| NativeError::IntegerOverflow {
+            context: "table end u64",
+        })?;
+        for (start, end, tag) in spans {
+            if start < cursor {
+                return Err(NativeError::SectionOverlap {
+                    tag: tag.as_str(),
+                    offset: start,
+                    previous_end: cursor,
+                });
+            }
+            let gap_start = usize::try_from(cursor).map_err(|_| NativeError::IntegerOverflow {
+                context: "padding start",
+            })?;
+            let gap_end = usize::try_from(start).map_err(|_| NativeError::IntegerOverflow {
+                context: "padding end",
+            })?;
+            check_zero_padding(bytes, gap_start, gap_end)?;
+            cursor = end;
+        }
+
+        let tail_start = usize::try_from(cursor).map_err(|_| NativeError::IntegerOverflow {
+            context: "trailing padding start",
+        })?;
+        check_zero_padding(bytes, tail_start, body_end)
     }
 
     /// Step 7: every mandatory section must be present.
@@ -516,82 +611,169 @@ impl ContainerBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`NativeError::TooManySections`] when adding a new tag would exceed the ceiling.
+    /// Returns [`NativeError::TooManySections`] when adding a new tag would exceed the ceiling, or
+    /// [`NativeError::SectionPayloadExceeded`] when the payload exceeds [`MAX_SECTION_PAYLOAD_LEN`].
     pub fn add_section(&mut self, tag: SectionTag, payload: Vec<u8>) -> NativeResult<()> {
-        if !self.sections.contains_key(&tag) && self.sections.len() as u32 >= MAX_SECTION_COUNT {
+        if !self.sections.contains_key(&tag)
+            && u32::try_from(self.sections.len()).map_or(true, |n| n >= MAX_SECTION_COUNT)
+        {
             return Err(NativeError::TooManySections {
-                requested: self.sections.len() + 1,
+                requested: self.sections.len().saturating_add(1),
                 ceiling: MAX_SECTION_COUNT as usize,
+            });
+        }
+        let len_u64 = u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
+            context: "section payload length",
+        })?;
+        if len_u64 > MAX_SECTION_PAYLOAD_LEN {
+            return Err(NativeError::SectionPayloadExceeded {
+                tag: tag.as_str(),
+                length: len_u64,
+                ceiling: MAX_SECTION_PAYLOAD_LEN,
             });
         }
         self.sections.insert(tag, payload);
         Ok(())
     }
 
-    /// Serializes the container to a byte vector.
+    /// Serializes the container to a byte vector using checked arithmetic.
     ///
-    /// Layout: header, sorted section table, 8-byte-aligned payloads, trailer.
+    /// # Errors
     ///
-    /// `body_len` is measured to the end of the last payload, not to the next alignment boundary:
-    /// trailing padding after the final section is never emitted, so counting it would make the
-    /// declared length disagree with the real file size on every write.
-    pub fn build(&self) -> Vec<u8> {
+    /// Returns [`NativeError::TooManySections`], [`NativeError::UnsupportedFlags`],
+    /// [`NativeError::SectionPayloadExceeded`], or [`NativeError::IntegerOverflow`].
+    pub fn try_build(&self) -> NativeResult<Vec<u8>> {
+        if self.flags & FLAG_ZLIB_SECTIONS != 0 {
+            return Err(NativeError::UnsupportedFlags {
+                context: "container header",
+                flags: u32::from(self.flags),
+            });
+        }
         let section_count = self.sections.len();
-        let table_end = HEADER_LEN + section_count * SECTION_ENTRY_LEN;
+        let section_count_u32 =
+            u32::try_from(section_count).map_err(|_| NativeError::TooManySections {
+                requested: section_count,
+                ceiling: MAX_SECTION_COUNT as usize,
+            })?;
+        let table_len =
+            section_count
+                .checked_mul(SECTION_ENTRY_LEN)
+                .ok_or(NativeError::IntegerOverflow {
+                    context: "section table byte length",
+                })?;
+        let table_end = HEADER_LEN
+            .checked_add(table_len)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "section table end offset",
+            })?;
+        let table_end_u64 = u64::try_from(table_end).map_err(|_| NativeError::IntegerOverflow {
+            context: "section table end u64",
+        })?;
 
         let mut payload_offsets = Vec::with_capacity(section_count);
-        let mut cursor = align_up(table_end as u64);
+        let mut cursor = align_up_checked(table_end_u64)?;
         let mut payload_end = cursor;
-        for payload in self.sections.values() {
+        for (tag, payload) in &self.sections {
+            let payload_len =
+                u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
+                    context: "section payload u64 length",
+                })?;
+            if payload_len > MAX_SECTION_PAYLOAD_LEN {
+                return Err(NativeError::SectionPayloadExceeded {
+                    tag: tag.as_str(),
+                    length: payload_len,
+                    ceiling: MAX_SECTION_PAYLOAD_LEN,
+                });
+            }
             payload_offsets.push(cursor);
-            payload_end = cursor + payload.len() as u64;
-            cursor = align_up(payload_end);
+            payload_end = cursor
+                .checked_add(payload_len)
+                .ok_or(NativeError::IntegerOverflow {
+                    context: "section payload end offset",
+                })?;
+            cursor = align_up_checked(payload_end)?;
         }
-        let body_len = payload_end - table_end as u64;
+        let body_len =
+            payload_end
+                .checked_sub(table_end_u64)
+                .ok_or(NativeError::IntegerOverflow {
+                    context: "container body length",
+                })?;
+        let trailer_u64 = u64::try_from(TRAILER_LEN).map_err(|_| NativeError::IntegerOverflow {
+            context: "trailer length",
+        })?;
+        let total_len_u64 =
+            payload_end
+                .checked_add(trailer_u64)
+                .ok_or(NativeError::IntegerOverflow {
+                    context: "container total length",
+                })?;
+        let total_len =
+            usize::try_from(total_len_u64).map_err(|_| NativeError::IntegerOverflow {
+                context: "container total usize length",
+            })?;
 
-        let mut output = Vec::with_capacity(payload_end as usize + TRAILER_LEN);
-
-        // Header.
+        let mut output = Vec::with_capacity(total_len);
         output.extend_from_slice(&TAXC_MAGIC);
         output.extend_from_slice(&TAXC_FORMAT_VERSION.to_le_bytes());
         output.extend_from_slice(&self.flags.to_le_bytes());
-        output.extend_from_slice(&(section_count as u32).to_le_bytes());
+        output.extend_from_slice(&section_count_u32.to_le_bytes());
         output.extend_from_slice(&body_len.to_le_bytes());
         output.extend_from_slice(&0u32.to_le_bytes());
 
-        // Section table.
         for ((tag, payload), offset) in self.sections.iter().zip(payload_offsets.iter()) {
+            let len_u64 =
+                u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
+                    context: "section table entry length",
+                })?;
             output.extend_from_slice(&tag.as_bytes());
             output.extend_from_slice(&offset.to_le_bytes());
-            output.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            output.extend_from_slice(&len_u64.to_le_bytes());
             output.extend_from_slice(&crc32c(payload).to_le_bytes());
             output.extend_from_slice(&0u32.to_le_bytes());
         }
 
-        // Payloads with zero padding to the next alignment boundary.
         for (payload, offset) in self.sections.values().zip(payload_offsets.iter()) {
-            let current = output.len() as u64;
-            let pad = offset.saturating_sub(current);
-            output.resize(output.len() + pad as usize, 0);
+            let current =
+                u64::try_from(output.len()).map_err(|_| NativeError::IntegerOverflow {
+                    context: "current output offset",
+                })?;
+            let pad_u64 = offset
+                .checked_sub(current)
+                .ok_or(NativeError::IntegerOverflow {
+                    context: "section alignment padding",
+                })?;
+            let pad = usize::try_from(pad_u64).map_err(|_| NativeError::IntegerOverflow {
+                context: "section padding usize",
+            })?;
+            let padded_len = output
+                .len()
+                .checked_add(pad)
+                .ok_or(NativeError::IntegerOverflow {
+                    context: "padded output length",
+                })?;
+            output.resize(padded_len, 0);
             output.extend_from_slice(payload);
         }
 
-        // Trailer: table CRC over header plus table, then trailing magic.
         let table_crc = crc32c(&output[..table_end]);
         output.extend_from_slice(&table_crc.to_le_bytes());
         output.extend_from_slice(&TAXC_MAGIC);
+        Ok(output)
+    }
 
-        output
+    /// Serializes the container to a byte vector.
+    ///
+    /// Prefer [`Self::try_build`] for fallible error reporting on overflow.
+    pub fn build(&self) -> Vec<u8> {
+        self.try_build().unwrap_or_default()
     }
 
     /// Serializes and writes the container atomically to `path` with cross-process transaction locking.
     ///
-    /// Acquires an exclusive advisory lock on `<path>.lock`, writes to a process-unique temporary
-    /// file, then renames onto `path` with transient retry recovery.
-    ///
     /// # Errors
     ///
-    /// Propagates [`NativeError::Io`] from the lock acquisition, staging write, or rename.
+    /// Propagates [`NativeError`] from lock acquisition, build validation, staging write, or rename.
     pub fn write_atomic(&self, path: &Path) -> NativeResult<()> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -609,264 +791,48 @@ impl ContainerBuilder {
     ///
     /// # Errors
     ///
-    /// Propagates [`NativeError::Io`] from the staging write or atomic rename.
+    /// Propagates [`NativeError`] from build validation, staging write, or atomic rename.
     pub fn write_atomic_with_lock(
         &self,
         path: &Path,
         _lock: &ContainerFileLock,
     ) -> NativeResult<()> {
-        let bytes = self.build();
+        let bytes = self.try_build()?;
         fg_core::write_file_atomic(path, &bytes, true)?;
         Ok(())
     }
 }
 
-/// Properly aligned Win32 `OVERLAPPED` ABI structure required by `LockFileEx` on 64-bit Windows.
-#[cfg(windows)]
-#[repr(C)]
-struct Win32Overlapped {
-    internal: usize,
-    internal_high: usize,
-    offset: u32,
-    offset_high: u32,
-    event: *mut core::ffi::c_void,
-}
-
-/// Cross-process advisory lock ensuring atomic concurrent access to repository container files.
-#[cfg(windows)]
-pub struct ContainerFileLock {
-    handle: *mut core::ffi::c_void,
-}
-
-#[cfg(windows)]
-impl ContainerFileLock {
-    /// Acquires an exclusive advisory file lock on `path` within `timeout_ms`.
-    pub fn acquire(path: &Path, timeout_ms: u64) -> NativeResult<Self> {
-        use std::os::windows::ffi::OsStrExt;
-
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn CreateFileW(
-                lpFileName: *const u16,
-                dwDesiredAccess: u32,
-                dwShareMode: u32,
-                lpSecurityAttributes: *const core::ffi::c_void,
-                dwCreationDisposition: u32,
-                dwFlagsAndAttributes: u32,
-                hTemplateFile: *mut core::ffi::c_void,
-            ) -> *mut core::ffi::c_void;
-            fn LockFileEx(
-                hFile: *mut core::ffi::c_void,
-                dwFlags: u32,
-                dwReserved: u32,
-                nNumberOfBytesToLockLow: u32,
-                nNumberOfBytesToLockHigh: u32,
-                lpOverlapped: *mut Win32Overlapped,
-            ) -> i32;
-            fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
-        }
-
-        const GENERIC_READ: u32 = 0x8000_0000;
-        const GENERIC_WRITE: u32 = 0x4000_0000;
-        const FILE_SHARE_READ: u32 = 0x0000_0001;
-        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-        const OPEN_ALWAYS: u32 = 4;
-        const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
-        const INVALID_HANDLE_VALUE: *mut core::ffi::c_void = -1isize as *mut core::ffi::c_void;
-        const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
-        const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
-
-        let mut wide_path: Vec<u16> = path.as_os_str().encode_wide().collect();
-        wide_path.push(0);
-
-        // SAFETY:
-        // - Preconditions: `wide_path` is a valid NUL-terminated UTF-16 buffer on the stack.
-        // - Invariants: Optional security/template pointers are null; Win32 does not retain `wide_path`.
-        // - Postconditions: Returns either `INVALID_HANDLE_VALUE` or a valid open kernel file handle.
-        let handle = unsafe {
-            CreateFileW(
-                wide_path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
-                OPEN_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                std::ptr::null_mut(),
-            )
-        };
-
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(NativeError::Io(std::io::Error::last_os_error()));
-        }
-
-        let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut sleep_ms = 5u64;
-
-        loop {
-            let mut overlapped = Win32Overlapped {
-                internal: 0,
-                internal_high: 0,
-                offset: 0,
-                offset_high: 0,
-                event: std::ptr::null_mut(),
-            };
-            // SAFETY:
-            // - Preconditions: `handle` is an open file handle; `overlapped` is `#[repr(C)]` pointer-aligned and zeroed.
-            // - Invariants: Synchronous `LOCKFILE_FAIL_IMMEDIATELY` completes before `overlapped` leaves scope.
-            // - Postconditions: Non-zero return indicates byte 0 is exclusively locked by `handle`.
-            let locked = unsafe {
-                LockFileEx(
-                    handle,
-                    LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                    0,
-                    1,
-                    0,
-                    &mut overlapped,
-                )
-            };
-
-            if locked != 0 {
-                return Ok(Self { handle });
-            }
-
-            if start.elapsed() >= timeout {
-                break;
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-            sleep_ms = (sleep_ms * 2).min(100);
-        }
-
-        // SAFETY:
-        // - Preconditions: `handle` was opened above and is not wrapped in `ContainerFileLock`.
-        // - Invariants: Closed exactly once on the error exit path.
-        // - Postconditions: Kernel handle is released with zero descriptor leak.
-        unsafe { CloseHandle(handle) };
-        Err(NativeError::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out waiting for container lock on '{}'",
-                path.display()
-            ),
-        )))
+/// Verifies every byte in `bytes[start..end]` is zero.
+fn check_zero_padding(bytes: &[u8], start: usize, end: usize) -> NativeResult<()> {
+    if start >= end {
+        return Ok(());
     }
-}
-
-#[cfg(windows)]
-impl Drop for ContainerFileLock {
-    fn drop(&mut self) {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn UnlockFile(
-                hFile: *mut core::ffi::c_void,
-                dwFileOffsetLow: u32,
-                dwFileOffsetHigh: u32,
-                nNumberOfBytesToUnlockLow: u32,
-                nNumberOfBytesToUnlockHigh: u32,
-            ) -> i32;
-            fn CloseHandle(hObject: *mut core::ffi::c_void) -> i32;
-        }
-
-        // SAFETY:
-        // - Preconditions: `self.handle` is a live kernel file handle holding the 1-byte lock at offset 0.
-        // - Invariants: `Drop` executes once at end of `ContainerFileLock` lifetime.
-        // - Postconditions: Byte lock is released and kernel handle is closed.
-        unsafe {
-            UnlockFile(self.handle, 0, 0, 1, 0);
-            CloseHandle(self.handle);
-        }
+    let slice = bytes.get(start..end).ok_or(NativeError::FileTooShort {
+        actual: bytes.len(),
+        minimum: end,
+    })?;
+    if let Some((rel, &found)) = slice.iter().enumerate().find(|(_, &byte)| byte != 0) {
+        return Err(NativeError::NonZeroPadding {
+            offset: start + rel,
+            found,
+        });
     }
+    Ok(())
 }
 
-/// Cross-process advisory lock ensuring atomic concurrent access to repository container files.
-#[cfg(not(windows))]
-pub struct ContainerFileLock {
-    file: std::fs::File,
-}
-
-#[cfg(not(windows))]
-impl ContainerFileLock {
-    /// Acquires an exclusive advisory file lock on `path` within `timeout_ms`.
-    pub fn acquire(path: &Path, timeout_ms: u64) -> NativeResult<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::os::unix::io::AsRawFd;
-
-        extern "C" {
-            fn flock(fd: i32, operation: i32) -> i32;
-        }
-
-        const LOCK_EX: i32 = 2;
-        const LOCK_NB: i32 = 4;
-
-        // Lock-file rendezvous: contents are irrelevant and a peer may hold the inode, so no truncation.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o644)
-            .open(path)?;
-
-        let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut sleep_ms = 5u64;
-
-        loop {
-            // SAFETY:
-            // - Preconditions: `file` is a valid open `std::fs::File` whose raw fd is owned for the call duration.
-            // - Invariants: `LOCK_EX | LOCK_NB` requests a non-blocking advisory lock without mutating file state.
-            // - Postconditions: Return value `0` guarantees exclusive advisory lock acquisition on `file`.
-            let lock_status = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
-            if lock_status == 0 {
-                return Ok(Self { file });
-            }
-
-            if start.elapsed() >= timeout {
-                break;
-            }
-
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-            sleep_ms = (sleep_ms * 2).min(100);
-        }
-
-        Err(NativeError::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out waiting for container lock on '{}'",
-                path.display()
-            ),
-        )))
-    }
-}
-
-#[cfg(not(windows))]
-impl Drop for ContainerFileLock {
-    fn drop(&mut self) {
-        use std::os::unix::io::AsRawFd;
-
-        extern "C" {
-            fn flock(fd: i32, operation: i32) -> i32;
-        }
-
-        const LOCK_UN: i32 = 8;
-        // SAFETY:
-        // - Preconditions: `self.file` is a live open file descriptor holding the advisory lock.
-        // - Invariants: `Drop` runs at most once before `self.file` is closed.
-        // - Postconditions: Advisory lock on the descriptor is released.
-        unsafe {
-            flock(self.file.as_raw_fd(), LOCK_UN);
-        }
-    }
-}
-
-/// Rounds `value` up to the next multiple of the section alignment.
-const fn align_up(value: u64) -> u64 {
+/// Rounds `value` up to the next multiple of the section alignment without wrapping.
+const fn align_up_checked(value: u64) -> NativeResult<u64> {
     let remainder = value % SECTION_ALIGNMENT;
     if remainder == 0 {
-        value
+        Ok(value)
     } else {
-        value + (SECTION_ALIGNMENT - remainder)
+        match value.checked_add(SECTION_ALIGNMENT - remainder) {
+            Some(aligned) => Ok(aligned),
+            None => Err(NativeError::IntegerOverflow {
+                context: "section alignment",
+            }),
+        }
     }
 }
 
