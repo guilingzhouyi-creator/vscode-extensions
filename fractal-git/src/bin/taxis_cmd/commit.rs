@@ -13,7 +13,6 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
-use std::fs;
 use std::path::Path;
 
 use fg_core::models::{current_unix_seconds, BranchEnforcementTier, FileMode, Oid};
@@ -22,8 +21,8 @@ use fg_storage::commit_materializer::write_commit_objects_with_parents;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
 use fractal_git::{
-    ActorIdentity, CommitMaterializationRequest, CommitMessageGuard, DiskRefStore, FractalRef,
-    GitSignature, LooseOdb, PolicyFloor, PreReceiveGuard, TaxisPolicy, ValidatedCommitWitness,
+    ActorIdentity, CommitMaterializationRequest, DiskRefStore, FractalRef, GitSignature, LooseOdb,
+    PolicyFloor, PreReceiveGuard, TaxisPolicy,
 };
 
 use super::commit_amend::{load_amend_state, materialize_amend_commit, AmendState};
@@ -33,7 +32,7 @@ use super::commit_flags::{
 };
 use super::commit_identity::{
     engineering_default_target, human_email, persist_commit_bypass_audit_ref, record_bypass_audit,
-    resolve_bypass_grant, resolve_commit_policy, unvalidated_witness,
+    resolve_bypass_grant, resolve_commit_policy, unvalidated_witness, verify_commit_governance,
 };
 pub(crate) use super::commit_identity::{is_protected_trunk, resolve_actor_identity};
 #[cfg(feature = "archive")]
@@ -138,6 +137,13 @@ pub fn handle_commit(ctx: &CliContext) {
     }
 
     let bypass = resolve_bypass_grant(&ctx.args, git_native_default, &message);
+    if bypass.is_some() && strict_vault && verify_human_authority(&ctx.git_dir, token_arg).is_err()
+    {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            "--bypass-message-guard is forbidden under Strict policy vault without verified human authority",
+        );
+    }
     let initial_witness = if bypass.is_none() {
         let initial = verify_commit_governance(&message, &policy, &staged_files, &work_root);
         fg_core::diag_debug!(
@@ -150,6 +156,34 @@ pub fn handle_commit(ctx: &CliContext) {
     } else {
         None
     };
+
+    let declared_add = find_all_arg_values(&ctx.args, &["--add"]);
+    let allow_empty = ctx.args.iter().any(|arg| arg == "--allow-empty");
+    if !allow_empty || !declared_add.is_empty() {
+        let staged_refs: Vec<&str> = staged_files.iter().map(String::as_str).collect();
+        super::blackboard::assert_blackboard_paths_permitted(&ctx.git_dir, &staged_refs);
+    }
+
+    let diff_bounds_input = if flags.no_verify {
+        None
+    } else {
+        match super::gate_slice::build_staged_diff_bounds_input(
+            ctx,
+            &declared_add,
+            strict_vault && bypass.is_none(),
+        ) {
+            Ok(input_opt) => input_opt,
+            Err(bounds_err) => reject(
+                CliTag::COMMIT_GOVERNANCE_FAIL,
+                format!("DiffBounds slice inspection failed: {bounds_err}"),
+            ),
+        }
+    };
+    let audited_turnover = diff_bounds_input
+        .as_ref()
+        .filter(|_| !git_native_default)
+        .map(|input| input.batch_totals.total_net_turnover);
+
     let pipeline_ctx = fg_gate::HookContext {
         tier: fg_gate::HookTier::SubToCard,
         source_ref: &source_ref,
@@ -163,7 +197,10 @@ pub fn handle_commit(ctx: &CliContext) {
             Some(&message)
         },
     };
-    super::pipeline_hooks::assert_pipeline_context_approved(&pipeline_ctx);
+    super::pipeline_hooks::assert_pipeline_context_approved_with_bounds(
+        &pipeline_ctx,
+        diff_bounds_input,
+    );
 
     let final_message = message;
     let witness = match &bypass {
@@ -182,6 +219,27 @@ pub fn handle_commit(ctx: &CliContext) {
         witness.scope
     );
     let affected_projects = verify_project_lease_authorization_cached(&ctx.git_dir, &staged_files);
+
+    let fast_ctx = DaemonFastCommitCtx {
+        flags: &flags,
+        has_bypass: bypass.is_some(),
+        repo_view: repo_view.as_ref(),
+        target_ref: &target_ref,
+        final_message: &final_message,
+        human_author: human_author.as_deref(),
+        agent_id,
+        cell_id,
+        git_native_default,
+        policy: &policy,
+        actor: &actor,
+        witness: &witness,
+        staged_files: &staged_files,
+        affected_projects: &affected_projects,
+        audited_turnover,
+    };
+    if try_commit_via_daemon_fast_path(ctx, &fast_ctx) {
+        return;
+    }
 
     let tx_id = format!("tx-{}-{}", agent_id, current_unix_seconds());
     let wal = open_and_begin_commit_wal(&ctx.git_dir, &tx_id);
@@ -237,6 +295,13 @@ pub fn handle_commit(ctx: &CliContext) {
     record_commit_in_operation_graph(ctx, &materialized.commit_oid, &target_ref, &actor, &witness);
     record_block_provenance(ctx, &materialized, &staged_files, agent_id, cell_id);
     touch_affected_project_ids(&ctx.git_dir, &affected_projects);
+    if let Some(turnover) = audited_turnover {
+        super::gate_slice::append_admission_ledger_sample(
+            &work_root,
+            &materialized.commit_oid,
+            turnover,
+        );
+    }
     super::daemon::daemon_transport::notify_daemon_async_audit(
         &ctx.git_dir,
         Some(&target_ref.to_git_ref()),
@@ -539,87 +604,6 @@ fn resolve_active_head_ref(git_dir: &Path) -> Option<String> {
         .flatten()
 }
 
-/// Verifies commit message against policy constraints, exiting on failure.
-fn verify_commit_governance(
-    message: &str,
-    policy: &TaxisPolicy,
-    staged_files: &[String],
-    work_root: &Path,
-) -> ValidatedCommitWitness {
-    // Declaration anchoring compares the verification text against the symbols the staged files
-    // actually declare, so the candidates are collected here where the working tree is reachable.
-    let candidates = collect_staged_symbols(staged_files, work_root);
-    match CommitMessageGuard::parse_and_verify_with_symbols(
-        message,
-        policy,
-        Some(staged_files),
-        &candidates,
-    ) {
-        Ok(commit_witness) => commit_witness,
-        Err(gov_err) => {
-            fg_core::diag_debug!(
-                "governance",
-                "commit governance rejection under policy '{}': {:?}",
-                policy.name,
-                gov_err
-            );
-            let is_diag = fg_core::diagnostics::is_diagnostic_mode();
-            let display_msg = gov_err.user_display(is_diag);
-            if is_diag {
-                reject(
-                    CliTag::COMMIT_GOVERNANCE_FAIL,
-                    format!(
-                        "Commit message rejected by Taxis policy '{}':\n{}",
-                        policy.name, display_msg
-                    ),
-                );
-            } else {
-                reject(
-                    CliTag::ERROR,
-                    format!("commit message rejected:\n{display_msg}"),
-                );
-            }
-        }
-    }
-}
-
-/// Collects declaration symbols from the staged files that are readable as text.
-///
-/// A binary or unreadable file simply contributes nothing; the anchor check then sees whatever the
-/// rest of the change introduced. It never fails on a read: a message complaint is the actionable
-/// signal, an I/O error mid-gate is not.
-fn collect_staged_symbols(
-    staged_files: &[String],
-    work_root: &Path,
-) -> Vec<fg_gate::commit_guard::declaration::CandidateSymbol> {
-    let mut candidates = Vec::new();
-    for path in staged_files {
-        let lower = path.to_lowercase();
-        let is_source = [".rs", ".ts", ".gd", ".js"]
-            .iter()
-            .any(|extension| lower.ends_with(extension));
-        if !is_source {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(work_root.join(path)) else {
-            continue;
-        };
-        let lines: Vec<&str> = content.lines().collect();
-        for symbol in
-            fg_gate::commit_guard::declaration::extract_candidate_symbols_from_lines(&lines)
-        {
-            if !candidates.iter().any(
-                |existing: &fg_gate::commit_guard::declaration::CandidateSymbol| {
-                    existing.name == symbol.name
-                },
-            ) {
-                candidates.push(symbol);
-            }
-        }
-    }
-    candidates
-}
-
 /// Materializes blobs, trees, the commit object, and the advanced reference.
 fn materialize_staged_files(
     ctx: &CliContext,
@@ -651,25 +635,7 @@ fn materialize_staged_files(
         }
     };
     let committer = if git_native_default {
-        if let Some(view) = repo_view {
-            super::index_plumbing::resolve_git_signature(
-                view,
-                "GIT_COMMITTER_NAME",
-                "GIT_COMMITTER_EMAIL",
-                "GIT_COMMITTER_DATE",
-            )
-        } else {
-            super::repo_view::RepoView::open(ctx)
-                .map(|view| {
-                    super::index_plumbing::resolve_git_signature(
-                        &view,
-                        "GIT_COMMITTER_NAME",
-                        "GIT_COMMITTER_EMAIL",
-                        "GIT_COMMITTER_DATE",
-                    )
-                })
-                .unwrap_or_else(|_| author.clone())
-        }
+        resolve_commit_committer(ctx, true, human_author, agent_id, cell_id, repo_view)
     } else {
         author.clone()
     };
@@ -761,63 +727,4 @@ fn materialize_staged_files(
     }
     clear_merge_state(&ctx.git_dir, !merge_heads.is_empty());
     materialized
-}
-
-/// Resolves the committer signature used for commit headers and `--signoff`.
-fn resolve_commit_committer(
-    ctx: &CliContext,
-    git_native_default: bool,
-    human_author: Option<&str>,
-    agent_id: &str,
-    cell_id: &str,
-    repo_view: Option<&super::repo_view::RepoView>,
-) -> GitSignature {
-    let timestamp_sec = chrono::Utc::now().timestamp();
-    if git_native_default {
-        if let Some(view) = repo_view {
-            return super::index_plumbing::resolve_git_signature(
-                view,
-                "GIT_COMMITTER_NAME",
-                "GIT_COMMITTER_EMAIL",
-                "GIT_COMMITTER_DATE",
-            );
-        }
-        if let Ok(view) = super::repo_view::RepoView::open(ctx) {
-            return super::index_plumbing::resolve_git_signature(
-                &view,
-                "GIT_COMMITTER_NAME",
-                "GIT_COMMITTER_EMAIL",
-                "GIT_COMMITTER_DATE",
-            );
-        }
-        return resolve_git_native_signature(ctx, repo_view);
-    }
-    match human_author {
-        Some(human_name) => GitSignature::new(human_name, human_email(human_name), timestamp_sec),
-        None => GitSignature::for_agent(agent_id, cell_id, timestamp_sec),
-    }
-}
-
-/// Resolves author signature from Git environment variables or `.git/config`.
-fn resolve_git_native_signature(
-    ctx: &CliContext,
-    repo_view: Option<&super::repo_view::RepoView>,
-) -> GitSignature {
-    if let Some(view) = repo_view {
-        return super::index_plumbing::resolve_git_signature(
-            view,
-            "GIT_AUTHOR_NAME",
-            "GIT_AUTHOR_EMAIL",
-            "GIT_AUTHOR_DATE",
-        );
-    }
-    if let Ok(view) = super::repo_view::RepoView::open(ctx) {
-        return super::index_plumbing::resolve_git_signature(
-            &view,
-            "GIT_AUTHOR_NAME",
-            "GIT_AUTHOR_EMAIL",
-            "GIT_AUTHOR_DATE",
-        );
-    }
-    GitSignature::new("Taxis User", "taxis@local", current_unix_seconds())
 }

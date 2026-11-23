@@ -81,8 +81,11 @@ pub(crate) fn validate_branch_fork(
     let bypass_ctx = if opts.bypass_branch_guard {
         Some(fg_gate::BranchBypassContext {
             reason: opts.bypass_reason.clone().unwrap_or_default(),
-            human_authorized: fg_gate::authority::verify_human_authority(view.git_dir(), None)
-                .is_ok(),
+            human_authorized: fg_gate::authority::verify_human_authority(
+                view.git_dir(),
+                opts.auth_token.as_deref(),
+            )
+            .is_ok(),
         })
     } else {
         None
@@ -109,7 +112,9 @@ pub(crate) fn validate_branch_fork(
     }
 
     if opts.force_create {
-        let human_auth = fg_gate::authority::verify_human_authority(view.git_dir(), None).is_ok();
+        let human_auth =
+            fg_gate::authority::verify_human_authority(view.git_dir(), opts.auth_token.as_deref())
+                .is_ok();
         if let Err(reset_err) =
             fg_gate::BranchGuard::check_force_branch_reset(&floor, new_branch, human_auth)
         {
@@ -238,6 +243,7 @@ pub(crate) fn parse_switch_options(args: &[String]) -> CheckoutOptions {
     let mut facade_type: Option<String> = None;
     let mut bypass_branch_guard = false;
     let mut bypass_reason: Option<String> = None;
+    let mut auth_token: Option<String> = None;
     let mut force_create = false;
     let mut detach = false;
     let mut force = false;
@@ -293,6 +299,13 @@ pub(crate) fn parse_switch_options(args: &[String]) -> CheckoutOptions {
             }
             "--bypass-reason" | "--reason" => {
                 bypass_reason = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+            }
+            "--token" => {
+                auth_token = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+            }
+            _ if arg.starts_with("--token=") => {
+                auth_token = Some(arg["--token=".len()..].to_owned());
+                cursor += 1;
             }
             "-c" | "--create" => {
                 new_branch = Some(take_flag_value(args, &mut cursor, arg));
@@ -351,6 +364,7 @@ pub(crate) fn parse_switch_options(args: &[String]) -> CheckoutOptions {
         facade_type,
         bypass_branch_guard,
         bypass_reason,
+        auth_token,
     }
 }
 

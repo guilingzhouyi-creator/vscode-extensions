@@ -7,6 +7,7 @@
 //! Exit Semantics & Design Rationale: Fail-closed in-process Rust evaluation eliminates shell
 //!   startup latency, OS-dependent shell fragility, and external hook script execution.
 
+use fg_gate::hook::DiffBoundsHookInput;
 use fractal_git::constants::cli::CliTag;
 #[cfg(feature = "archive")]
 use fractal_git::{ActorIdentity, HookTier, TaxisPolicy};
@@ -38,9 +39,19 @@ pub fn assert_pipeline_approved(
 
 /// Evaluates the Fractal hook pipeline for an already-constructed hook context.
 pub fn assert_pipeline_context_approved(context: &HookContext<'_>) {
-    if let Err(pipeline_error) =
-        HookPipeline::with_defaults().assert_tier_approved(context.tier, context)
-    {
+    assert_pipeline_context_approved_with_bounds(context, None);
+}
+
+/// Evaluates the Fractal hook pipeline with an optional precomputed differential bounds snapshot.
+pub fn assert_pipeline_context_approved_with_bounds(
+    context: &HookContext<'_>,
+    diff_bounds: Option<DiffBoundsHookInput>,
+) {
+    let pipeline = match diff_bounds {
+        Some(bounds_input) => HookPipeline::with_diff_bounds(bounds_input),
+        None => HookPipeline::with_defaults(),
+    };
+    if let Err(pipeline_error) = pipeline.assert_tier_approved(context.tier, context) {
         fg_core::diag_debug!(
             "governance",
             "pipeline hook rejected commit: {:?}",

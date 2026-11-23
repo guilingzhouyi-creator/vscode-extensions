@@ -20,10 +20,10 @@ use std::path::PathBuf;
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod taxis_cmd;
-use taxis_cmd::common::{find_arg_value, print_json, reject, CliContext};
+use taxis_cmd::common::{configure_output_mode, find_arg_value, print_json, reject, CliContext};
 
 use fg_core::models::current_unix_seconds;
-use fg_gate::authority::resolve_authority_secret;
+use fg_gate::authority::{resolve_authority_secret, verify_human_authority};
 use fractal_git::constants::cli::CliTag;
 use taxis_cmd::dispatch::{dispatch_command, resolve_canonical_subcommand};
 
@@ -216,16 +216,27 @@ fn resolve_effective_repo_dir(explicit: Option<PathBuf>) -> PathBuf {
     }
 }
 
-/// Parses global CLI flags (--json, --git-dir) and separates subcommand arguments.
-fn parse_cli_args(raw_args: &[String]) -> (PathBuf, bool, Vec<String>) {
+/// Parses global CLI flags (--json, --compact, --git-dir) and separates subcommand arguments.
+fn parse_cli_args(raw_args: &[String]) -> (PathBuf, bool, bool, Vec<String>) {
     let mut explicit_git_dir: Option<PathBuf> = None;
-    let mut json_mode = false;
+    let mut json_mode = env::var("TAXIS_FORMAT")
+        .ok()
+        .is_some_and(|v| v.eq_ignore_ascii_case("json"))
+        || env::var("TAXIS_JSON")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let mut compact_mode = env::var("TAXIS_COMPACT")
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let mut filtered_args = Vec::new();
 
     let mut arg_cursor = 0;
     while arg_cursor < raw_args.len() {
         if raw_args[arg_cursor] == "--json" {
             json_mode = true;
+            arg_cursor += 1;
+        } else if raw_args[arg_cursor] == "--compact" {
+            compact_mode = true;
             arg_cursor += 1;
         } else if raw_args[arg_cursor] == "--git-dir" && arg_cursor + 1 < raw_args.len() {
             explicit_git_dir = Some(PathBuf::from(&raw_args[arg_cursor + 1]));
@@ -246,7 +257,7 @@ fn parse_cli_args(raw_args: &[String]) -> (PathBuf, bool, Vec<String>) {
         }
     }
     let git_dir = resolve_effective_repo_dir(explicit_git_dir);
-    (git_dir, json_mode, filtered_args)
+    (git_dir, json_mode, compact_mode, filtered_args)
 }
 
 /// Normalizes subcommand aliases to their canonical command name.
@@ -277,12 +288,13 @@ fn handle_authority(ctx: &CliContext) {
 
 /// Mints one authority token for a named human subject.
 fn issue_authority(ctx: &CliContext) {
-    let secret = resolve_authority_secret(&ctx.git_dir).unwrap_or_else(|secret_err| {
-        reject(
-            CliTag::AUTHORITY_BREACH,
-            format!("authority secret unavailable: {secret_err}"),
-        )
-    });
+    let secret = verify_human_authority(&ctx.git_dir, find_arg_value(&ctx.args, &["--token"]))
+        .unwrap_or_else(|secret_err| {
+            reject(
+                CliTag::AUTHORITY_BREACH,
+                format!("authority verification failed: {secret_err}"),
+            )
+        });
     let subject = find_arg_value(&ctx.args, &["--subject"])
         .unwrap_or_else(|| reject(CliTag::ERROR, "authority issue requires --subject <name>"));
     let ttl_secs = match find_arg_value(&ctx.args, &["--ttl"])
@@ -310,7 +322,7 @@ fn issue_authority(ctx: &CliContext) {
             "token": token,
             "subject": subject,
             "issued_at": now_secs,
-            "expires_at": now_secs + (ttl_secs as i64),
+            "expires_at": now_secs.saturating_add(i64::try_from(ttl_secs).unwrap_or(i64::MAX)),
         }));
         return;
     }
@@ -378,7 +390,8 @@ fn main() {
         fg_core::diagnostics::level()
     );
 
-    let (git_dir, json_mode, filtered_args) = parse_cli_args(&raw_args);
+    let (git_dir, json_mode, compact_mode, filtered_args) = parse_cli_args(&raw_args);
+    configure_output_mode(json_mode, compact_mode);
     if filtered_args.is_empty() {
         print_help();
         return;

@@ -14,7 +14,7 @@ use fg_topology::lineage::{LineageEventKind, LineageLedger, LineageRecordParams}
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, FractalRef, Oid};
 
-use super::common::{reject, CliContext};
+use super::common::{find_arg_value, reject, CliContext};
 use super::fractal_context::{
     derive_cascade_short_branch, extract_ref_coordinates, parse_branch_bypass,
     strip_branch_prefixes,
@@ -112,12 +112,13 @@ pub(super) fn assert_branch_vault_healthy(git_dir: &Path) {
     }
 }
 
-pub(super) fn guard_branch_delete(git_dir: &Path, name: &str, force: bool) {
+pub(super) fn guard_branch_delete(git_dir: &Path, name: &str, force: bool, args: &[String]) {
     let floor = BranchGovernanceFloor::resolve(git_dir);
     if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
-    let human_authorized = verify_human_authority(git_dir, None).is_ok();
+    let token_arg = find_arg_value(args, &["--token"]);
+    let human_authorized = verify_human_authority(git_dir, token_arg).is_ok();
     if let Err(err) = BranchGuard::check_branch_delete(&floor, name, force, human_authorized) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }

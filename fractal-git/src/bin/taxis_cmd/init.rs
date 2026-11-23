@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::constants::branch::BRANCH_GOVERNANCE_ENV;
 use fg_core::models::{BranchEnforcementTier, ConflictPresentationMode, EnforcementTier};
+use fg_gate::authority::{AuthoritySecret, AUTHORITY_SECRET_ENV};
 use fg_native::{LayoutMode, RepoDocument, RepoLayout};
 
 use super::common::{print_json, reject, CliContext};
@@ -33,6 +34,7 @@ struct InitRequest {
     branch_floor: BranchEnforcementTier,
     commit_floor: EnforcementTier,
     lock_policy: bool,
+    authority_secret: Option<String>,
     home_root: Option<PathBuf>,
 }
 
@@ -48,6 +50,7 @@ pub fn print_init_help() {
            --branch-policy <tier>      Set branch governance tier: strict, advisory, or native\n\
            --commit-policy <tier>      Set commit governance tier: strict, conventional, or native\n\
            --lock-policy               Seal vault with authority lock enabled\n\
+           --authority-secret <hex>    Validate and pin core.authoritysecret into repository config\n\
            --conflict-mode <mode>      Set conflict mode: agent-algebraic, git-compat, or diff3\n\
            --workspace <dir>           Specify workspace root directory (default: current directory)\n\
            --home <dir>                Specify home directory for release stores\n\
@@ -88,6 +91,11 @@ pub fn handle_init(ctx: &CliContext) {
     let _ = document
         .conf
         .set("conflict", None, "mode", request.conflict_mode.as_str());
+    if let Some(ref secret_raw) = request.authority_secret {
+        let _ = document
+            .conf
+            .set("core", None, "authoritysecret", secret_raw);
+    }
 
     let layout = if request.release {
         match release_layout(&request, &document) {
@@ -133,6 +141,7 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
     let mut branch_floor: Option<BranchEnforcementTier> = None;
     let mut commit_floor: Option<EnforcementTier> = None;
     let mut lock_policy = false;
+    let mut authority_secret_flag: Option<String> = None;
     let mut workspace_root: Option<PathBuf> = None;
     let mut home_root: Option<PathBuf> = None;
 
@@ -147,6 +156,16 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
                 commit_floor = Some(EnforcementTier::Strict);
             }
             "--lock-policy" => lock_policy = true,
+            "--authority-secret" => {
+                let value = ctx.args.get(argument_cursor + 1).ok_or_else(|| {
+                    "--authority-secret requires a 64-character hex secret".to_owned()
+                })?;
+                authority_secret_flag = Some(value.clone());
+                argument_cursor += 1;
+            }
+            other if other.starts_with("--authority-secret=") => {
+                authority_secret_flag = Some(other["--authority-secret=".len()..].to_owned());
+            }
             "--no-hide" => {}
             "--branch-policy" | "--branch-tier" => {
                 let value = ctx.args.get(argument_cursor + 1).ok_or_else(|| {
@@ -221,6 +240,23 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
         }
     }
 
+    let authority_secret = if let Some(raw_flag) = authority_secret_flag {
+        let trimmed = raw_flag.trim();
+        AuthoritySecret::from_hex(trimmed).map_err(|err| err.to_string())?;
+        Some(trimmed.to_owned())
+    } else if let Ok(env_raw) = std::env::var(AUTHORITY_SECRET_ENV) {
+        let trimmed = env_raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            AuthoritySecret::from_env_or_config(Some(trimmed), None)
+                .map_err(|err| err.to_string())?;
+            Some(trimmed.to_owned())
+        }
+    } else {
+        None
+    };
+
     Ok(InitRequest {
         workspace_root: resolved_root,
         release,
@@ -228,6 +264,7 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
         branch_floor: effective_branch_floor,
         commit_floor: commit_floor.unwrap_or(EnforcementTier::Strict),
         lock_policy,
+        authority_secret,
         home_root,
     })
 }

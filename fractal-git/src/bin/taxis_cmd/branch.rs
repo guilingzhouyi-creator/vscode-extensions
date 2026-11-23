@@ -181,6 +181,13 @@ fn parse_branch_options(args: &[String]) -> BranchOptions {
             "--bypass-reason" | "--reason" if cursor + 1 < args.len() => {
                 cursor += 1;
             }
+            "--token" => {
+                if cursor + 1 >= args.len() {
+                    fail_usage("token required for --token");
+                }
+                cursor += 1;
+            }
+            other if other.starts_with("--token=") => {}
             other if !other.starts_with('-') => {
                 positional.push(other);
             }
@@ -332,7 +339,7 @@ fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
         _ => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
     };
 
-    guard_branch_delete(git_dir, name, force);
+    guard_branch_delete(git_dir, name, force, &ctx.args);
 
     // Git refuses to drop a branch whose commits no other reference reaches unless it is forced.
     if !force && !is_branch_merged_into_head(view, &existing_oid) {

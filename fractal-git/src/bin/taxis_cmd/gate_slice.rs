@@ -4,8 +4,8 @@
 //! Domain Governance Rules: FGT-GAT-001, FGT-PRF-001.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
@@ -14,6 +14,7 @@ use fg_gate::diff_bounds::{
     CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, DocBackfillMetrics,
     SingleFile5dBounds, DELETION_TURNOVER_WEIGHT, MAX_FILE_DEL_5D_ELOC, WITNESS_COVERAGE_RATIO,
 };
+use fg_gate::hook::DiffBoundsHookInput;
 use fg_native::RepoDocument;
 use fg_object::borrowed::GitCommitRef;
 
@@ -98,9 +99,125 @@ pub(super) fn evaluate_slice_from_context(
         if source_is_cli { "cli" } else { "index" }
     );
 
-    mark_verified_whole_file_retirements(&mut slice_entries, &repo_view, &index_map);
+    let bounds_input = assemble_diff_bounds_input(
+        &repo_view,
+        &work_root,
+        head_oid_opt,
+        &head_tree,
+        &index_map,
+        &mut slice_entries,
+        true,
+    );
 
-    let batch_totals = compute_batch_totals(&slice_entries);
+    let mut governor_inputs = Vec::with_capacity(bounds_input.staged_files.len());
+    for (path, bounds, has_witness) in &bounds_input.staged_files {
+        governor_inputs.push((path.as_str(), *bounds, *has_witness));
+    }
+
+    let governance_verdict: DiffBoundsVerdict = DiffBoundsGovernor::evaluate_with_witnesses(
+        &governor_inputs,
+        &bounds_input.batch_totals,
+        &bounds_input.recent_samples,
+    );
+
+    Ok(Some(GateSliceEvaluation {
+        verdict: governance_verdict,
+        batch_totals: bounds_input.batch_totals,
+        audited_file_count: slice_entries.len(),
+    }))
+}
+
+/// Computes a reusable [`DiffBoundsHookInput`] snapshot from staged Index (and optional `--add`
+/// worktree paths) against `HEAD`, returning `Ok(None)` when no auditable code files changed.
+pub(super) fn build_staged_diff_bounds_input(
+    ctx: &CliContext,
+    declared_add_files: &[&str],
+    enforce_admission_floor: bool,
+) -> Result<Option<DiffBoundsHookInput>, String> {
+    if !ctx.git_dir.is_dir() {
+        return Ok(None);
+    }
+    let repo_view =
+        RepoView::open(ctx).map_err(|err| format!("failed to open repository: {err}"))?;
+    let work_root = repo_view.work_root().to_path_buf();
+    let (head_oid_opt, head_tree) = load_head_tree(&repo_view)?;
+    let index_map = load_active_index_map(repo_view.git_dir())?;
+    let mut slice_entries = collect_staged_slice_entries(&head_tree, &index_map, &repo_view)?;
+
+    if !declared_add_files.is_empty() {
+        let mut seen = BTreeSet::new();
+        for raw_path in declared_add_files {
+            let norm = normalize_cli_path(raw_path, &work_root);
+            if norm.is_empty() || !is_auditable_code_file(&norm) || !seen.insert(norm.clone()) {
+                continue;
+            }
+            fg_core::validate_repo_relative_path(&norm)
+                .map_err(|err| format!("unsafe commit --add path '{raw_path}': {err}"))?;
+            slice_entries.retain(|existing| existing.path != norm);
+            if let Some(evaluated) =
+                evaluate_cli_target(norm, false, &work_root, &repo_view, &head_tree, &index_map)?
+            {
+                slice_entries.push(evaluated);
+            }
+        }
+    }
+
+    if slice_entries.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(assemble_diff_bounds_input(
+        &repo_view,
+        &work_root,
+        head_oid_opt,
+        &head_tree,
+        &index_map,
+        &mut slice_entries,
+        enforce_admission_floor,
+    )))
+}
+
+/// Appends one committed slice turnover sample to `.taxis/telemetry/admission_ledger.ndjson`.
+pub(super) fn append_admission_ledger_sample(work_root: &Path, commit_oid: &Oid, turnover: f64) {
+    if !turnover.is_finite() {
+        return;
+    }
+    let ledger_path = work_root.join(".taxis/telemetry/admission_ledger.ndjson");
+    let Some(parent) = ledger_path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let record = serde_json::json!({
+        "commit_oid": commit_oid.to_hex(),
+        "turnover": turnover,
+        "passed": true,
+    });
+    let Ok(serialized) = serde_json::to_string(&record) else {
+        return;
+    };
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&ledger_path)
+    {
+        let _ = writeln!(file, "{serialized}");
+    }
+}
+
+fn assemble_diff_bounds_input(
+    repo_view: &RepoView,
+    work_root: &Path,
+    head_oid_opt: Option<Oid>,
+    head_tree: &BTreeMap<String, TreeEntry>,
+    index_map: &BTreeMap<String, (Oid, FileMode)>,
+    slice_entries: &mut [EvaluatedSliceEntry],
+    enforce_admission_floor: bool,
+) -> DiffBoundsHookInput {
+    mark_verified_whole_file_retirements(slice_entries, repo_view, index_map);
+
+    let batch_totals = compute_batch_totals(slice_entries);
     let needs_head_witness = slice_entries.iter().any(|entry| {
         !entry.bounds.is_exempt_whole_file_retirement()
             && entry.bounds.effective_lines_deleted > MAX_FILE_DEL_5D_ELOC
@@ -108,33 +225,28 @@ pub(super) fn evaluate_slice_from_context(
                 < entry.bounds.effective_lines_deleted * WITNESS_COVERAGE_RATIO
     });
     let head_add_eloc = if needs_head_witness {
-        compute_previous_head_add_eloc(&repo_view, head_oid_opt, &head_tree)
+        compute_previous_head_add_eloc(repo_view, head_oid_opt, head_tree)
     } else {
         0.0
     };
     let witness_flags = build_witness_flags(
-        &slice_entries,
+        slice_entries,
         batch_totals.total_effective_lines_added,
         head_add_eloc,
     );
-    let recent_samples = load_dual_ledger_samples(repo_view.git_dir(), &work_root);
+    let recent_samples = load_dual_ledger_samples(repo_view.git_dir(), work_root);
 
-    let mut governor_inputs = Vec::with_capacity(slice_entries.len());
+    let mut staged_files = Vec::with_capacity(slice_entries.len());
     for (entry, &has_witness) in slice_entries.iter().zip(witness_flags.iter()) {
-        governor_inputs.push((entry.path.as_str(), entry.bounds, has_witness));
+        staged_files.push((entry.path.clone(), entry.bounds, has_witness));
     }
 
-    let governance_verdict: DiffBoundsVerdict = DiffBoundsGovernor::evaluate_with_witnesses(
-        &governor_inputs,
-        &batch_totals,
-        &recent_samples,
-    );
-
-    Ok(Some(GateSliceEvaluation {
-        verdict: governance_verdict,
+    DiffBoundsHookInput {
+        staged_files,
         batch_totals,
-        audited_file_count: slice_entries.len(),
-    }))
+        recent_samples,
+        enforce_admission_floor,
+    }
 }
 
 /// Emits a structured fail-closed error and exits non-zero when repository state is unreadable.

@@ -83,18 +83,28 @@ pub fn print_merge_base_help() {
 pub fn handle_update_ref(ctx: &CliContext) {
     let mut delete = false;
     let mut positional: Vec<String> = Vec::new();
-    for argument in &ctx.args {
-        match argument.as_str() {
+    let mut cursor = 0;
+    while cursor < ctx.args.len() {
+        let argument = ctx.args[cursor].as_str();
+        match argument {
             "-h" | "--help" => {
                 print_update_ref_help();
                 return;
             }
             "-d" | "--delete" => delete = true,
+            "--token" => {
+                let Some(_) = ctx.args.get(cursor + 1) else {
+                    fail_usage("update-ref: --token requires a value");
+                };
+                cursor += 1;
+            }
+            other if other.starts_with("--token=") => {}
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("update-ref: unknown option '{other}'"));
             }
             other => positional.push(other.to_string()),
         }
+        cursor += 1;
     }
 
     let Some(ref_name) = positional.first() else {
@@ -303,6 +313,13 @@ fn parse_symbolic_ref_args(args: &[String]) -> Option<SymbolicRefOptions> {
             "--short" => opts.short = true,
             "-d" | "--delete" => opts.delete = true,
             "-m" if cursor + 1 < args.len() => cursor += 1,
+            "--token" => {
+                if cursor + 1 >= args.len() {
+                    fail_usage("symbolic-ref: --token requires a value");
+                }
+                cursor += 1;
+            }
+            other if other.starts_with("--token=") => {}
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("symbolic-ref: unknown option '{other}'"));
             }

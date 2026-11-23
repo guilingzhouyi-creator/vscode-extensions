@@ -31,7 +31,7 @@ pub(crate) use super::checkout_refs::update_references;
 use super::checkout_refs::{
     print_checkout_verdict, sync_container_index_and_refs, write_references_with_hooks,
 };
-use super::common::{fail_io, fail_usage, reject, CliContext};
+use super::common::{fail_io, fail_usage, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 use super::status::collect_status;
 use super::switch::{
@@ -56,6 +56,7 @@ pub(crate) struct CheckoutOptions {
     pub(crate) facade_type: Option<String>,
     pub(crate) bypass_branch_guard: bool,
     pub(crate) bypass_reason: Option<String>,
+    pub(crate) auth_token: Option<String>,
 }
 
 /// Dispatches the `checkout` command: resolves targets, materializes worktrees, and updates HEAD.
@@ -81,6 +82,15 @@ pub fn handle_checkout(ctx: &CliContext) {
                 None
             };
             handle_path_restore(&view, tree_spec, &paths);
+            if ctx.json_mode {
+                print_json(&serde_json::json!({
+                    "engine": "taxis",
+                    "ok": true,
+                    "operation": "checkout-paths",
+                    "tree": tree_spec,
+                    "paths": paths,
+                }));
+            }
             return;
         }
     }
@@ -134,6 +144,16 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
                     {
                         fail_io("update HEAD reference", err);
                     }
+                    if ctx.json_mode {
+                        print_json(&serde_json::json!({
+                            "engine": "taxis",
+                            "ok": true,
+                            "operation": if opts.is_switch { "switch" } else { "checkout" },
+                            "branch": new_b,
+                            "initial_empty": true,
+                        }));
+                        return;
+                    }
                     if !opts.quiet {
                         eprintln!("Switched to a new branch '{new_b}'");
                     }
@@ -177,6 +197,13 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     {
         reject(CliTag::ERROR, detail);
     }
+    let mutated_paths: Vec<&str> = current_files
+        .keys()
+        .filter(|path| !new_files.contains_key(*path))
+        .chain(new_files.keys().filter(|path| !carried.contains(*path)))
+        .map(String::as_str)
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &mutated_paths);
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
@@ -198,6 +225,17 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
         .object(&target_commit)
         .ok()
         .and_then(|object| commit_subject(&object.payload));
+    if ctx.json_mode {
+        print_json(&serde_json::json!({
+            "engine": "taxis",
+            "ok": true,
+            "operation": if opts.is_switch { "switch" } else { "checkout" },
+            "branch": effective_branch,
+            "commit_oid": target_commit.to_hex(),
+            "subject": target_subject,
+        }));
+        return;
+    }
     if !opts.quiet {
         print_checkout_verdict(
             &opts,
@@ -234,6 +272,7 @@ pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
     let mut facade_type: Option<String> = None;
     let mut bypass_branch_guard = false;
     let mut bypass_reason: Option<String> = None;
+    let mut auth_token: Option<String> = None;
     let mut force_create = false;
     let mut detach = false;
     let mut force = false;
@@ -271,6 +310,13 @@ pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
             }
             "--bypass-reason" | "--reason" => {
                 bypass_reason = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+            }
+            "--token" => {
+                auth_token = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+            }
+            _ if arg.starts_with("--token=") => {
+                auth_token = Some(arg["--token=".len()..].to_owned());
+                cursor += 1;
             }
             "-b" => {
                 new_branch = Some(take_flag_value(args, &mut cursor, arg));
@@ -319,6 +365,7 @@ pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
         facade_type,
         bypass_branch_guard,
         bypass_reason,
+        auth_token,
     }
 }
 
@@ -676,6 +723,7 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
     };
 
     let index = load_index_entries(view.git_dir());
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), paths);
 
     for path in paths {
         let oid = if tree_spec.is_some() {
