@@ -9,8 +9,6 @@
 use fg_core::models::BranchEnforcementTier;
 use fg_gate::authority::verify_human_authority;
 use fg_gate::{BranchGovernanceFloor, BranchGuard};
-use fg_native::sections::refs::RefsSection;
-use fg_native::RepoDocument;
 use fg_topology::lineage::{LineageEventKind, LineageLedger, LineageRecordParams};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::HeadState;
@@ -97,32 +95,6 @@ pub(super) fn reclaim_branch(ctx: &CliContext, req: &ReclaimBranchRequest<'_>) {
             CliTag::ERROR,
             format!("delete reclaimed branch '{short_branch}': {del_err}"),
         );
-    }
-
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.is_file() {
-        let mut doc = match RepoDocument::load(&container_path) {
-            Ok(doc) => doc,
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("load container '{}': {err}", container_path.display()),
-            ),
-        };
-        let mut new_refs = RefsSection::new();
-        for record in doc.refs.records() {
-            if record.name != full_ref {
-                if let Err(err) = new_refs.upsert(record.clone()) {
-                    reject(CliTag::ERROR, format!("update container ref record: {err}"));
-                }
-            }
-        }
-        doc.refs = new_refs;
-        if let Err(err) = doc.save_atomic(&container_path) {
-            reject(
-                CliTag::ERROR,
-                format!("save container '{}': {err}", container_path.display()),
-            );
-        }
     }
 
     let parsed = FractalRef::parse(&short_branch);

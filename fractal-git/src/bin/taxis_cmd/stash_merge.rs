@@ -160,7 +160,7 @@ pub(crate) fn apply_clean_stash_to_worktree(
     view: &RepoView,
     head_files: &BTreeMap<String, TreeEntry>,
     merged_files: &BTreeMap<String, TreeEntry>,
-) {
+) -> Vec<IndexEntry> {
     let deleted_by_stash: BTreeMap<String, TreeEntry> = head_files
         .iter()
         .filter(|(p, _)| !merged_files.contains_key(*p))
@@ -211,8 +211,7 @@ pub(crate) fn apply_clean_stash_to_worktree(
         }
     }
 
-    let final_entries: Vec<IndexEntry> = next_index.into_values().collect();
-    update_dirc_index(view.git_dir(), &final_entries);
+    next_index.into_values().collect()
 }
 
 /// Writes conflict markers and multi-stage index entries when `stash pop`/`apply` conflicts, leaving the stash entry intact.

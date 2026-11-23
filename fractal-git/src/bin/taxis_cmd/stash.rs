@@ -22,6 +22,7 @@ use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{FileMode, GitSignature};
 use fg_core::traits::OdbStore;
 use fg_index::InMemoryIndexTree;
+use fg_native::MutationOutcome;
 use fg_object::GitCommit;
 use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree};
 use fg_storage::LooseOdb;
@@ -30,17 +31,19 @@ use fractal_git::constants::cli::CliTag;
 use super::checkout::{materialize_files, remove_stale_files, update_dirc_index};
 use super::commit_walk::parse_commit_record;
 use super::common::{fail_io, fail_usage, print_json, reject, CliContext};
+use super::container_transaction::run_container_txn;
 use super::repo_view::RepoView;
 use super::stash_merge::{
     apply_clean_stash_to_worktree, merge_stash_trees, preflight_worktree_paths,
     reject_if_local_changes_collide, write_conflicted_stash_state, StashConflictTrees,
 };
 use super::stash_stack::{
-    handle_stash_clear, handle_stash_drop, handle_stash_list, parse_stash_slot_arg,
-    read_stash_stack, remove_stash_slot,
+    handle_stash_clear, handle_stash_drop, handle_stash_list, mutate_stash_in_txn,
+    parse_stash_slot_arg, read_stash_stack, remove_stash_slot,
 };
 use super::status::collect_status;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff};
+use super::workflow_state::has_native_container;
 
 /// Dispatches the `stash` command.
 pub fn handle_stash(ctx: &CliContext) {
@@ -223,14 +226,6 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
         stash_msg
     );
 
-    // Update refs/stash and push onto the multi-slot stash stack.
-    super::stash_stack::push_stash_slot(view.git_dir(), stash_commit_oid, &stash_msg);
-    fg_core::diag_debug!(
-        "stash",
-        "advanced refs/stash to {}",
-        stash_commit_oid.to_hex()
-    );
-
     // Hard reset worktree to HEAD, deleting any newly staged/added files included in the stash.
     let mut target_files = BTreeMap::new();
     let _ = flatten_tree_for_diff(view, &head_rec.tree, "", &mut target_files);
@@ -239,7 +234,33 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
 
     remove_stale_files(view.work_root(), &stashed_worktree, &target_files);
     let index_entries = materialize_files(view, &target_files);
-    update_dirc_index(view.git_dir(), &index_entries);
+    if has_native_container(view.git_dir()) {
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let mut entries = super::stash_stack::parse_stash_entries_from_conf(txn.conf()?);
+            entries.insert(0, (stash_commit_oid, stash_msg.clone()));
+            let refs_arg: Vec<(fg_core::models::Oid, &str)> = entries
+                .iter()
+                .map(|(entry_oid, msg)| (*entry_oid, msg.as_str()))
+                .collect();
+            let outcome = mutate_stash_in_txn(txn, Some(&refs_arg), Some(&index_entries));
+            Ok(match outcome {
+                Ok(true) => MutationOutcome::Commit(Ok(())),
+                Ok(false) => MutationOutcome::Unchanged(Ok(())),
+                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("push stash slot and update index", err);
+        }
+    } else {
+        // Update refs/stash and push onto the multi-slot stash stack.
+        super::stash_stack::push_stash_slot(view.git_dir(), stash_commit_oid, &stash_msg);
+        update_dirc_index(view.git_dir(), &index_entries);
+    }
+    fg_core::diag_debug!(
+        "stash",
+        "advanced refs/stash to {}",
+        stash_commit_oid.to_hex()
+    );
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -332,10 +353,38 @@ fn handle_stash_pop(view: &RepoView, drop_after: bool, ctx: &CliContext, args: &
         reject(CliTag::ERROR, detail);
     }
 
-    apply_clean_stash_to_worktree(view, &head_files, &merged_files);
-
-    if drop_after {
-        remove_stash_slot(view.git_dir(), stack, slot_index);
+    let index_entries = apply_clean_stash_to_worktree(view, &head_files, &merged_files);
+    if has_native_container(view.git_dir()) {
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let mut entries;
+            let stack_slice;
+            let stack_opt = if drop_after {
+                entries = super::stash_stack::parse_stash_entries_from_conf(txn.conf()?);
+                if slot_index < entries.len() {
+                    entries.remove(slot_index);
+                }
+                stack_slice = entries
+                    .iter()
+                    .map(|(entry_oid, msg)| (*entry_oid, msg.as_str()))
+                    .collect::<Vec<_>>();
+                Some(stack_slice.as_slice())
+            } else {
+                None
+            };
+            let outcome = mutate_stash_in_txn(txn, stack_opt, Some(&index_entries));
+            Ok(match outcome {
+                Ok(true) => MutationOutcome::Commit(Ok(())),
+                Ok(false) => MutationOutcome::Unchanged(Ok(())),
+                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("apply stash and update container", err);
+        }
+    } else {
+        update_dirc_index(view.git_dir(), &index_entries);
+        if drop_after {
+            remove_stash_slot(view.git_dir(), stack, slot_index);
+        }
     }
 
     if ctx.json_mode {

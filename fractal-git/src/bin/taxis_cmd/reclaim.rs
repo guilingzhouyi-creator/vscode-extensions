@@ -12,10 +12,11 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fg_native::RepoDocument;
+use fg_native::{MutationOutcome, RepoDocument};
 
 use super::common::{fail_io, find_arg_value, print_json, CliContext};
 use super::reclaim_branch::{reclaim_branch, ReclaimBranchRequest};
@@ -85,7 +86,7 @@ pub fn handle_reclaim(ctx: &CliContext) {
         report_reclaim(ctx, 0, &[], 0);
         return;
     }
-    let mut document = match RepoDocument::load(&container_path) {
+    let initial_wktr = match RepoDocument::load_wktr_section(&container_path) {
         Ok(loaded) => loaded,
         Err(load_err) => fail_io(
             format!("load repository container '{}'", container_path.display()),
@@ -93,12 +94,12 @@ pub fn handle_reclaim(ctx: &CliContext) {
         ),
     };
 
-    let registered: Vec<fg_native::WorktreeRecord> = document.wktr.records().to_vec();
+    let registered: Vec<fg_native::WorktreeRecord> = initial_wktr.records().to_vec();
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
     let trash_dir = ctx.git_dir.join("trash");
     let mut reclaimed = 0usize;
     let mut failed: Vec<String> = Vec::new();
-    let mut survivors: Vec<fg_native::WorktreeRecord> = Vec::new();
+    let mut reclaimed_paths: BTreeSet<String> = BTreeSet::new();
     let mut trashed_paths: Vec<PathBuf> = Vec::new();
 
     for record in registered {
@@ -109,46 +110,63 @@ pub fn handle_reclaim(ctx: &CliContext) {
             Ok(validated) => validated,
             Err(reason) => {
                 push_failure_entry(&mut failed, &record.path, &reason);
-                survivors.push(record);
                 continue;
             }
         };
         match move_target_to_trash(&target, &trash_dir) {
             Ok(ReclaimMoveOutcome::MovedToTrash(trashed)) => {
                 trashed_paths.push(trashed);
+                reclaimed_paths.insert(record.path);
                 reclaimed += 1;
             }
             Ok(ReclaimMoveOutcome::AlreadyAbsent | ReclaimMoveOutcome::RemovedDirectly) => {
+                reclaimed_paths.insert(record.path);
                 reclaimed += 1;
             }
             Err(remove_err) => {
                 push_failure_entry(&mut failed, &record.path, &remove_err.to_string());
-                survivors.push(record);
             }
         }
     }
 
-    document.wktr = fg_native::WktrSection::new();
-    for survivor in survivors.iter() {
-        if let Err(upsert_err) = document.wktr.upsert(survivor.clone()) {
-            fail_io("rewrite worktree registry", upsert_err);
+    let retained = match RepoDocument::mutate_sections_atomic(&container_path, |txn| {
+        let has_reclaimed = txn
+            .wktr()?
+            .records()
+            .iter()
+            .any(|rec| rec.path.is_empty() || reclaimed_paths.contains(&rec.path));
+        if !has_reclaimed {
+            return Ok(MutationOutcome::Unchanged(txn.wktr()?.records().len()));
         }
-    }
-    if let Err(save_err) = document.save_atomic(&container_path) {
-        fail_io(
+        let survivors: Vec<fg_native::WorktreeRecord> = txn
+            .wktr()?
+            .records()
+            .iter()
+            .filter(|rec| !rec.path.is_empty() && !reclaimed_paths.contains(&rec.path))
+            .cloned()
+            .collect();
+        let kept = survivors.len();
+        let mut next_wktr = fg_native::WktrSection::new();
+        survivors
+            .into_iter()
+            .try_for_each(|survivor| next_wktr.upsert(survivor))?;
+        *txn.wktr_mut()? = next_wktr;
+        Ok(MutationOutcome::Commit(kept))
+    }) {
+        Ok(kept) => kept,
+        Err(save_err) => fail_io(
             format!(
                 "publish repository container '{}'",
                 container_path.display()
             ),
             save_err,
-        );
-    }
+        ),
+    };
 
     for trashed in trashed_paths {
         let _ = std::fs::remove_dir_all(&trashed);
     }
 
-    let retained = survivors.len();
     report_reclaim(ctx, reclaimed, &failed, retained);
     if !failed.is_empty() {
         std::process::exit(1);

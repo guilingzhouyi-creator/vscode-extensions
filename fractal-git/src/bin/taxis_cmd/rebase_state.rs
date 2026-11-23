@@ -26,12 +26,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fg_core::models::{GitSignature, Oid, RebaseItem, RebasePlan};
+use fg_index::IndexEntry;
+use fg_native::sections::refs::RefRecord;
+use fg_native::{MutationOutcome, RepoDocument};
 use fractal_git::constants::cli::CliTag;
 use serde::{Deserialize, Serialize};
 
+use super::checkout_refs::compat_cell_ref_for_branch;
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext, EXIT_REJECTED};
-use super::rebase::{project_worktree, record_rebase_op, ReplaySession};
+use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::rebase::{
+    materialize_rebase_worktree, project_worktree, record_rebase_lineage, record_rebase_op,
+    ReplaySession,
+};
 use super::repo_view::RepoView;
+use super::workflow_state::has_native_container;
 
 /// Directory under the git directory that carries an in-progress rebase.
 const REBASE_STATE_DIR: &str = "rebase-merge";
@@ -94,8 +103,45 @@ pub(crate) fn rebase_state_dir(git_dir: &Path) -> PathBuf {
     git_dir.join(REBASE_STATE_DIR)
 }
 
-/// Writes the Git-shaped state files and the authoritative resume record.
+/// Persists initial `ORIG_HEAD` and rebase state atomically before replay begins.
+pub(crate) fn persist_initial_rebase_state(git_dir: &Path, orig_head: Oid, state: &RebaseState) {
+    if has_native_container(git_dir) {
+        let state_bytes = match serde_json::to_vec(state) {
+            Ok(bytes) => bytes,
+            Err(err) => fail_io("encode rebase state", err),
+        };
+        if let Err(err) = run_container_txn(git_dir, |txn| {
+            txn.refs_mut()?.upsert(RefRecord {
+                name: "ORIG_HEAD".to_owned(),
+                oid: orig_head,
+                peeled: None,
+            })?;
+            txn.wkfl_mut()?.rebase_state = Some(state_bytes);
+            Ok(MutationOutcome::Commit(Ok(())))
+        }) {
+            fail_io("persist initial rebase state", err);
+        }
+        return;
+    }
+    write_orig_head(git_dir, orig_head);
+    persist_state(git_dir, state);
+}
+
+/// Writes the authoritative resume record into `WKFL` (TAXC) or `rebase-merge/` (non-TAXC).
 pub(crate) fn persist_state(git_dir: &Path, state: &RebaseState) {
+    if has_native_container(git_dir) {
+        let state_bytes = match serde_json::to_vec(state) {
+            Ok(bytes) => bytes,
+            Err(err) => fail_io("encode rebase state", err),
+        };
+        if let Err(err) = run_container_txn(git_dir, |txn| {
+            txn.wkfl_mut()?.rebase_state = Some(state_bytes);
+            Ok(MutationOutcome::Commit(Ok(())))
+        }) {
+            fail_io("persist rebase state in WKFL", err);
+        }
+        return;
+    }
     let dir = rebase_state_dir(git_dir);
     if let Err(err) = fs::create_dir_all(&dir) {
         fail_io("create rebase state directory", err);
@@ -137,8 +183,19 @@ fn write_state_file(path: &Path, content: &str) {
     }
 }
 
-/// Reads the authoritative resume record, distinguishing absence from corruption.
+/// Reads the authoritative resume record from `WKFL` (TAXC) or `rebase-merge/`, distinguishing absence from corruption.
 fn load_rebase_state(git_dir: &Path) -> Result<Option<RebaseState>, String> {
+    if has_native_container(git_dir) {
+        let container = fg_native::container_path(git_dir);
+        let wkfl = RepoDocument::load_wkfl_section(&container)
+            .map_err(|err| format!("read WKFL rebase state: {err}"))?;
+        return match wkfl.rebase_state {
+            Some(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|err| format!("parse WKFL rebase state: {err}")),
+            None => Ok(None),
+        };
+    }
     let dir = rebase_state_dir(git_dir);
     if !dir.is_dir() {
         return Ok(None);
@@ -151,8 +208,20 @@ fn load_rebase_state(git_dir: &Path) -> Result<Option<RebaseState>, String> {
         .map_err(|err| format!("parse '{}': {err}", path.display()))
 }
 
-/// Removes the rebase state directory after a completion or abort.
+/// Removes persisted rebase state after completion or abort.
 fn clear_state(git_dir: &Path) {
+    if has_native_container(git_dir) {
+        let _ = run_container_txn(git_dir, |txn| {
+            let has_rebase =
+                txn.wkfl()?.rebase_state.is_some() || txn.wkfl()?.rebase_head.is_some();
+            if !has_rebase {
+                return Ok(MutationOutcome::Unchanged(Ok(())));
+            }
+            txn.wkfl_mut()?.clear_rebase();
+            Ok(MutationOutcome::Commit(Ok(())))
+        });
+        return;
+    }
     let dir = rebase_state_dir(git_dir);
     if let Err(err) = fs::remove_dir_all(&dir) {
         if dir.exists() {
@@ -301,15 +370,45 @@ pub(crate) fn handle_rebase_abort(ctx: &CliContext) {
         Ok(Some((_, oid))) => oid,
         _ => state.current_tip,
     };
-    project_worktree(
-        &view,
-        from_commit,
-        state.orig_head,
-        state.head_name.as_deref(),
-    );
-    write_orig_head(view.git_dir(), state.orig_head);
-    let _ = fs::remove_file(view.git_dir().join("REBASE_HEAD"));
-    clear_state(view.git_dir());
+    if has_native_container(view.git_dir()) {
+        let index_entries: Vec<IndexEntry> =
+            materialize_rebase_worktree(&view, from_commit, state.orig_head);
+        let compat_cell = state
+            .head_name
+            .as_deref()
+            .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let outcome = apply_checkout_in_txn(
+                txn,
+                compat_cell.as_deref(),
+                state.orig_head,
+                state.head_name.as_deref(),
+                Some(&index_entries),
+            );
+            if let Err(detail) = outcome {
+                return Ok(MutationOutcome::Unchanged(Err(detail)));
+            }
+            txn.refs_mut()?.upsert(RefRecord {
+                name: "ORIG_HEAD".to_owned(),
+                oid: state.orig_head,
+                peeled: None,
+            })?;
+            txn.wkfl_mut()?.clear_rebase();
+            Ok(MutationOutcome::Commit(Ok(())))
+        }) {
+            fail_io("abort rebase container transaction", err);
+        }
+    } else {
+        project_worktree(
+            &view,
+            from_commit,
+            state.orig_head,
+            state.head_name.as_deref(),
+        );
+        write_orig_head(view.git_dir(), state.orig_head);
+        let _ = fs::remove_file(view.git_dir().join("REBASE_HEAD"));
+        clear_state(view.git_dir());
+    }
     println!("Rebase aborted.");
 }
 
@@ -324,19 +423,55 @@ pub(crate) fn conclude_rebase(
     match outcome {
         ReplayOutcome::Completed => {
             let _ = rewritten_pairs;
-            project_worktree(
-                view,
-                context.from_commit,
-                state.current_tip,
-                context.branch.as_deref(),
-            );
-            record_rebase_op(
-                view,
-                state.current_tip,
-                &context.upstream_label,
-                context.branch.as_deref(),
-            );
-            clear_state(view.git_dir());
+            if has_native_container(view.git_dir()) {
+                let index_entries =
+                    materialize_rebase_worktree(view, context.from_commit, state.current_tip);
+                let compat_cell = context
+                    .branch
+                    .as_deref()
+                    .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+                let desc = format!("rebase onto {}", context.upstream_label);
+                let new_tip = state.current_tip;
+                if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+                    let outcome = apply_checkout_in_txn(
+                        txn,
+                        compat_cell.as_deref(),
+                        new_tip,
+                        context.branch.as_deref(),
+                        Some(&index_entries),
+                    )
+                    .and_then(|()| {
+                        record_op_in_txn(txn, new_tip, "operator", "rebase", desc).map(|_| ())
+                    });
+                    if let Err(detail) = outcome {
+                        return Ok(MutationOutcome::Unchanged(Err(detail)));
+                    }
+                    txn.wkfl_mut()?.clear_rebase();
+                    Ok(MutationOutcome::Commit(Ok(())))
+                }) {
+                    fail_io("conclude rebase container transaction", err);
+                }
+                record_rebase_lineage(
+                    view,
+                    state.current_tip,
+                    &context.upstream_label,
+                    context.branch.as_deref(),
+                );
+            } else {
+                project_worktree(
+                    view,
+                    context.from_commit,
+                    state.current_tip,
+                    context.branch.as_deref(),
+                );
+                record_rebase_op(
+                    view,
+                    state.current_tip,
+                    &context.upstream_label,
+                    context.branch.as_deref(),
+                );
+                clear_state(view.git_dir());
+            }
             true
         }
         ReplayOutcome::Stopped {
