@@ -46,20 +46,20 @@ flowchart TD
 ## 三、 核心构件与 API 契约
 
 ### 1. `fg-algorithms::space_plan`
-- **[`SpacePlanConfig`](../crates/fg-algorithms/src/space_plan/mod.rs#L50-L87)**：支持安全预留空间阈值与自适应批次窗口（16MB ~ 64MB），防范 OS 系统调用抖动。
-- **[`simulate_space_plan`](../crates/fg-algorithms/src/space_plan/mod.rs#L143-L235)**：基于有符号宽整型 (`i128`) 的离散事件时序推演，精确捕捉全流程最低水位（Trough Level），规避无符号溢出计算异常。
-- **[`check_headroom`](../crates/fg-algorithms/src/space_plan/mod.rs#L261-L265)**：断言预审可行性，不达标抛出 `FractalError::InsufficientDiskSpace`。
+- **[`SpacePlanConfig`](../crates/fg-algorithms/src/space_plan/mod.rs#L55)**：支持安全预留空间阈值与自适应批次窗口（16MB ~ 64MB），防范 OS 系统调用抖动。
+- **[`simulate_space_plan`](../crates/fg-algorithms/src/space_plan/mod.rs#L155)**：基于有符号宽整型 (`i128`) 的离散事件时序推演，精确捕捉全流程最低水位（Trough Level），规避无符号溢出计算异常。
+- **[`check_headroom`](../crates/fg-algorithms/src/space_plan/mod.rs#L272)**：断言预审可行性，不达标抛出 `FractalError::InsufficientDiskSpace`。
 
 ### 2. `fg-storage::in_place`
-- **[`TailTruncator`](../crates/fg-storage/src/in_place/tail_truncator.rs#L18-L121)**：
+- **[`TailTruncator`](../crates/fg-storage/src/in_place/tail_truncator.rs#L19)**：
   - 维护单调非增截断不变量（`new_len <= current_len`），严禁物理扩充文件。
   - 跨平台调用 `SetEndOfFile` (Windows) 与 `ftruncate` (POSIX)，并强制落盘 `sync_all`。
-- **[`HolePuncher`](../crates/fg-storage/src/in_place/hole_puncher.rs#L18-L107)**：
+- **[`HolePuncher`](../crates/fg-storage/src/in_place/hole_puncher.rs#L25)**：
   - Windows/NTFS 适配：`FSCTL_SET_SPARSE` + `FSCTL_SET_ZERO_DATA` 原生解构文件 extents。
   - Linux 适配：`fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)`。
-- **[`ArchiveRestorer`](../crates/fg-storage/src/in_place/restorer.rs#L16-L76)**：
+- **[`ArchiveRestorer`](../crates/fg-storage/src/in_place/restorer.rs#L18)**：
   - 在解压异常中断或主动回滚时，为残留文件合成有效的 Central Directory 与 EOCD。
-- **[`InPlaceBundleConsumer`](../crates/fg-storage/src/in_place/bundle_consumer.rs#L29-L133)**：
+- **[`InPlaceBundleConsumer`](../crates/fg-storage/src/in_place/bundle_consumer.rs#L83)**：
   - 吞噬 Git Bundle v2 并生成 `.pack` 与 `.idx`：默认完整保留源 Bundle，仅在 `--in-place` 显式要求下校验尾部 SHA-1 后才截断。
 - **`RepackEngine::repack_repository_low_disk`**：
   - 分片包递进轮转（Pack Slicing，切片上限默认 64MB（`RepackOptions::max_pack_bytes`），主参数 `--max-pack-size` 可调、`--micro-pack` 为兼容别名，下限 1M），每生成并验证一个包切片即刻物理删除对应的 Loose Objects，消除低磁盘 GC 死锁。

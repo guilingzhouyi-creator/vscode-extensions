@@ -19,6 +19,9 @@
 | [**`08-taxis-in-place-storage-engine.md`**](08-taxis-in-place-storage-engine.md) | **Taxis 原位存储引擎 (TIPSE) 规约** | 阐明逆向尾部截断（Tail-First）、前向打洞（Hole Punching）、SpacePlan 离散水位预审、WAL 恢复、Bundle 消费与低磁盘分片重打包（Pack Slicing）。 |
 | [**`09-test-cache-and-telemetry-audit-spec.md`**](09-test-cache-and-telemetry-audit-spec.md) | **隔离工作区、内核静态检查与遥测审计规约** | 说明工作树隔离与路径防逃逸、TKCV 静态规则集、IKCE 静态诊断 vs 实测变异分界、贝叶斯信用、HMAC-SHA1 紧凑遥测链（与 v1 SM3 权威回执的区分）及分层归约。 |
 | [**`10-single-threaded-e2e-benchmark-and-progressive-projection.md`**](10-single-threaded-e2e-benchmark-and-progressive-projection.md) | **单串行端到端基准评测规约** | 规范 `src/bench/e2e/` 单核评测流水线，明确 6 文件/23 对象小规模夹具与「进程内虚拟挂载 vs `git clone` 子进程物理检出」的测量口径边界。 |
+| [**`11-taxc-native-container-and-repo-layout.md`**](11-taxc-native-container-and-repo-layout.md) | **TAXC v2 原生二进制容器与 `.taxis/` 布局规约** | 详解 24B Header / 28B 节表 / 8B Trailer 字节布局、6 步校验顺序、9 类闭环节（含 `CONF` 与 `INDX` 56B `StatCache`）、`ContainerFileLock` 局部补丁与 `Dev`/`Release` 布局模式。 |
+| [**`12-cli-command-surface-daemon-ipc-and-protocols.md`**](12-cli-command-surface-daemon-ipc-and-protocols.md) | **CLI 命令面、常驻守护进程 IPC 与协议边界规约** | 列出 96 个活跃子命令与 14 个已退役命令、Cargo 特性与双档发行配置、`Edition::Engineering` 网络能力开关、12 类 4B 帧 IPC 消息与黑板租约存储。 |
+| [**`13-policy-vault-authority-and-promotion-security-model.md`**](13-policy-vault-authority-and-promotion-security-model.md) | **策略保险箱、内置钩子管道与晋级鉴权安全模型** | 详解 `.taxis-policy.{txp,seal}` 四态闭环校验、纯 Rust `pipeline_hooks.rs`、HMAC-SM3 提权挑战-响应鉴权与无工作树分形审计树（`AuditTreeMaterializer`）。 |
 | [**`ALGORITHMIC_OPTIMIZATION_SURVEY.md`**](ALGORITHMIC_OPTIMIZATION_SURVEY.md) | **算法优化调研与远期演进路线（研究提案）** | 针对现有基线的算法调研报告，涵盖 `select9`、PTHash、LeapCDC/WideCDC、GRAIL、HAMT、LOUDS 与 COLA 等**待演进研究方向**（非当前已实现特性）。 |
 | [**`quality-evidence.md`**](quality-evidence.md) | **质量证据 v1 数据契约** | 说明 Rust／TypeScript 共用 schema、RFC 8785 规范字节、SM3/HMAC-SM3 回执签名范围及旧记录兼容边界。 |
 | [**`ARCHITECTURE.md`**](ARCHITECTURE.md) | **系统架构总览与接口速查手册** | 涵盖五层分形拓扑、原生 TAXC v2 存储布局、内核验证边界、10-crate 依赖矩阵、CLI 命令与基准口径说明。 |

@@ -19,16 +19,22 @@
 
 ---
 
-## 2. 内存树组装与 Git 规范排序
+## 2. 内存树组装（`InMemoryIndexTree`）与原生暂存区（`StagingIndex` / `INDX`）
 
-Git 对 Tree 对象的二进制编码有明确规范：
-1. 条目格式：`<mode_octal> <filename>\0<20_bytes_binary_oid>`（目录模式为 `40000`，普通文件为 `100644`，可执行文件为 `100755`，符号链接为 `120000`，gitlink 为 `160000`）；
+### 2.1 `InMemoryIndexTree` 前缀栈组装（`crates/fg-index/src/lockless_tree.rs`）
+Git 对 Tree 对象的二进制编码要求：
+1. 条目格式：`<mode_octal> <filename>\0<20_bytes_binary_oid>`（目录 `40000`、普通文件 `100644`、可执行文件 `100755`、符号链接 `120000`、gitlink `160000`）；
 2. **目录尾斜杠排序规则**：文件与子目录混排时，目录按附加 `/`（`0x2F`）的字节序参与比较（例如 `dir_b/` 排在 `dir_b.txt` 之后）。
 
-在 [`../crates/fg-index/src/lockless_tree.rs`](../crates/fg-index/src/lockless_tree.rs) 与 [`../crates/fg-object/src/tree.rs`](../crates/fg-object/src/tree.rs) 中：
-- 扁平路径按 `/` 切分并构建层次目录结构；
-- 自底向上对每个目录执行规范排序并序列化为 `GitTree` 对象，计算其内容 OID 后注入父目录；
-- 最终将全部缺失的 Blob / Tree 对象原子写入 `.taxis/objects/`，经 57 项系统 `git` 向量验证逐字节等价。
+源码实现的关键机制：
+- **单出口路径归一化与零分配借用**：`normalize_path` / `normalize_lookup` 对已规范的 `/` 路径返回 `Cow::Borrowed`，避免无谓堆分配；稀疏折叠目录在查找键中去掉尾 `/`，展示与序列化时经 `sparse_display_path` 恢复尾 `/`；
+- **前缀栈目录树合成**：使用 `DirectoryFrame` 前缀栈按有序键单遍扫过 `BTreeMap<String, StagingEntry>`，栈内存仅与**目录深度**成正比（$O(\text{depth})$），而非为全仓每个目录提前分配嵌套 `BTreeMap`；
+- **四阶段冲突槽分离**：未合并冲突条目单独存放于 `conflicts: BTreeMap<String, ConflictStageSlot>`（Stage 1 Base / Stage 2 Ours / Stage 3 Theirs），与已解决条目严格隔离；
+- 最终将缺失的 Blob / Tree 对象原子写入 `.taxis/objects/`，经 57 项系统 `git` 向量验证逐字节等价。
+
+### 2.2 CLI 原生暂存适配器（`src/bin/taxis_cmd/native_index.rs` ↔ `INDX` 节）
+- CLI 暂存命令通过 `StagingIndex::load` / `StagingIndex::save_atomic` 直接读写 `.taxis/repo.txc` 中的 `INDX` 节（详见 [`11-taxc-native-container-and-repo-layout.md`](11-taxc-native-container-and-repo-layout.md)）；
+- 每条 `INDX` 记录携带 56 字节 `StatCache`（`mtime`/`ctime` 纳秒精度、`size`、`dev`、`ino`、`uid`、`gid`）与三项标志位（`FLAG_ASSUME_VALID`、`FLAG_SKIP_WORKTREE`、`FLAG_INTENT_TO_ADD`）；当 `StatCache::is_observed()` 为 `false` 或启用 `core.autocrlf` 时不走长度快捷判定，避免漏检脏文件。
 
 ---
 

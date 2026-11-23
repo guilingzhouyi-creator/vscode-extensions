@@ -52,11 +52,13 @@ fractal-git/
 └── tests/                           # Deterministic Rust & TS suites (1,439 Rust + 79 TS = 1,518 tests)
 ```
 
-### Build Profiles & Compile-Time Feature Flags
+### Build Profiles, Editions & Compile-Time Feature Flags
 
-- **Default features** (`bench`, `ast-gate`, `mimalloc`, `network`, `archive`): full CLI + AST experts + remote transport + archive/TIPSE + benchmark harness.
-- **Pure-local minimal build** (`--no-default-features`): strips benchmark harness, `oxc_parser` AST gate, network transport, archive codecs, and `mimalloc` for minimal footprint.
+- **Product edition (`crates/fg-core/src/constants/edition.rs`)**: Current binary builds as **`Edition::Engineering`** (`local_git_parity: true`, `network_transport: false`, `multi_repo_coordination: false`)—live `https://`/`ssh://`/`git://` remotes are explicitly refused while local-path remotes and Git Bundle v2 exchange work locally.
+- **Default features** (`bench`, `ast-gate`, `mimalloc`, `network`, `archive`): full CLI + AST experts + remote/clone commands + archive/TIPSE + benchmark harness.
+- **Pure-local minimal build** (`--no-default-features`): strips benchmark harness, `oxc_parser` AST gate, network commands, archive codecs, and `mimalloc` for minimal footprint.
 - **Profiles**: `release` (speed-first: `opt-level = 3` + Fat LTO on kernel/CLI hot paths, `opt-level = "s"` on cold governance/JSON/AST crates) and `release-compact` (`opt-level = "s"` + `panic = "abort"` on root CLI while retaining `opt-level = 3` on core storage/crypto/diff crates).
+- **Detailed Specifications**: See [`11-taxc-native-container-and-repo-layout.md`](docs/11-taxc-native-container-and-repo-layout.md) (TAXC v2 binary format), [`12-cli-command-surface-daemon-ipc-and-protocols.md`](docs/12-cli-command-surface-daemon-ipc-and-protocols.md) (96 CLI commands & daemon IPC), and [`13-policy-vault-authority-and-promotion-security-model.md`](docs/13-policy-vault-authority-and-promotion-security-model.md) (policy vault & HMAC-SM3 promotion security).
 
 ---
 
