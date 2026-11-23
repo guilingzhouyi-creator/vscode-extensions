@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime};
 
+use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
 use fg_core::constants::git::{OBJ_BLOB, OBJ_COMMIT, OBJ_TREE};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{
@@ -27,13 +28,17 @@ use fg_core::models::{
     TaxisPolicy,
 };
 use fg_core::traits::{OdbStore, RefStore};
-use fg_gate::{BranchGovernanceFloor, BranchGuard, CommitMessageGuard, PolicyFloor};
+use fg_gate::diff_bounds::{
+    CommitBatchTotals, DiffBoundsGovernor, SingleFile5dBounds, DELETION_TURNOVER_WEIGHT,
+};
+use fg_gate::{BranchGovernanceFloor, BranchGuard, CommitMessageGuard, ConflictGuard, PolicyFloor};
 use fg_index::InMemoryIndexTree;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, IndxSection};
 use fg_native::sections::refs::RefRecord;
 use fg_native::{MutationOutcome, RepoDocument};
 use fg_storage::OdbRouter;
+use fg_topology::DiskBlackboardStore;
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 use fractal_git::{DiskRefStore, LooseOdb};
 
@@ -96,6 +101,14 @@ impl DaemonHotSession {
         self.core.read().map_or(0, |g| g.index_tree.entry_count())
     }
 
+    #[cfg(test)]
+    pub(crate) fn odb_router_ptr(&self) -> Option<usize> {
+        self.core
+            .read()
+            .ok()
+            .and_then(|g| g.odb_router.as_ref().map(|arc| Arc::as_ptr(arc) as usize))
+    }
+
     /// Captures a lightweight snapshot under a short lock for lock-free background auditing.
     pub(crate) fn snapshot_for_audit(&self) -> FractalResult<AuditSessionSnapshot> {
         let _ = self.refresh_from_disk_if_stale();
@@ -115,11 +128,11 @@ impl DaemonHotSession {
     /// Executes one IPC command using shared `RwLock` reads for `Ping`/`Status`/`DiffSlice`.
     pub(crate) fn execute_concurrent(&self, message: &IpcMessage) -> IpcDaemonReceipt {
         let started = Instant::now();
-        let refreshed = self.refresh_from_disk_if_stale();
         if matches!(
             message,
             IpcMessage::Ping { .. } | IpcMessage::Status { .. } | IpcMessage::DiffSlice { .. }
         ) {
+            let refreshed = self.refresh_from_disk_if_stale();
             let Ok(g) = self.core.read() else {
                 return finalize_receipt(Err(poisoned_err()), started, 0, false);
             };
@@ -142,8 +155,8 @@ impl DaemonHotSession {
         let Ok(mut g) = self.core.write() else {
             return finalize_receipt(Err(poisoned_err()), started, 0, false);
         };
-        let hit = g.request_count.fetch_add(1, Ordering::Relaxed) > 0
-            && !(g.apply_disk_refresh() || refreshed);
+        let refreshed = g.apply_disk_refresh();
+        let hit = g.request_count.fetch_add(1, Ordering::Relaxed) > 0 && !refreshed;
         let out = match message {
             IpcMessage::Stage { entries } => g.exec_stage(entries),
             IpcMessage::Commit {
@@ -177,6 +190,9 @@ impl DaemonHotCore {
     }
 
     fn exec_stage(&mut self, entries: &[IpcStageEntry]) -> FractalResult<IpcDaemonReceipt> {
+        for entry in entries {
+            fg_core::validate_repo_relative_path(&entry.path)?;
+        }
         let odb = LooseOdb::new(&self.git_dir);
         let tree_oid = self.stage_and_persist_tree(&odb, entries)?;
         self.flush_indx_atomic();
@@ -196,7 +212,7 @@ impl DaemonHotCore {
         message: &str,
         author_meta: (&str, &str, Option<i64>, Option<&str>),
     ) -> FractalResult<IpcDaemonReceipt> {
-        self.enforce_commit_guards(target_ref, entries, message)?;
+        self.enforce_commit_guards_for(target_ref, entries, message, Some(author_meta.0))?;
         let odb = LooseOdb::new(&self.git_dir);
         let tree_oid = self.stage_and_persist_tree(&odb, entries)?;
         let payload = format_commit_payload(&tree_oid, parent_oids, message, author_meta)?;
@@ -291,9 +307,10 @@ impl DaemonHotCore {
     }
 
     fn staleness_flags(&self) -> (bool, bool) {
+        let pack_changed = pack_dir_signature_changed(&self.git_dir, self.pack_sig);
         (
             path_mtime(&fg_native::container_path(&self.git_dir)) != self.container_mtime,
-            self.pack_sig != compute_pack_dir_signature(&self.git_dir),
+            pack_changed,
         )
     }
 
@@ -314,19 +331,41 @@ impl DaemonHotCore {
         true
     }
 
+    #[cfg(test)]
     fn enforce_commit_guards(&self, r: &str, e: &[IpcStageEntry], msg: &str) -> FractalResult<()> {
+        self.enforce_commit_guards_for(r, e, msg, None)
+    }
+
+    fn enforce_commit_guards_for(
+        &self,
+        r: &str,
+        e: &[IpcStageEntry],
+        msg: &str,
+        author_name: Option<&str>,
+    ) -> FractalResult<()> {
+        for entry in e {
+            fg_core::validate_repo_relative_path(&entry.path)?;
+        }
         let branch_floor = BranchGovernanceFloor::resolve(&self.git_dir);
         BranchGuard::assert_vault_healthy(&branch_floor)?;
         let policy_floor = PolicyFloor::resolve(&self.git_dir);
         policy_floor.assert_healthy()?;
-        BranchGuard::check_ref_mutation(&branch_floor, r, false, false)?;
+        let txc_path = fg_native::container_path(&self.git_dir);
+        let resolved_ref: Cow<'_, str> = if r == "HEAD" && txc_path.is_file() {
+            match RepoDocument::load_head_and_refs(&txc_path) {
+                Ok((NativeHeadState::Symbolic { target }, _)) => Cow::Owned(target),
+                _ => Cow::Borrowed(r),
+            }
+        } else {
+            Cow::Borrowed(r)
+        };
+        BranchGuard::check_ref_mutation(&branch_floor, resolved_ref.as_ref(), false, false)?;
         let touched: Vec<String> = if e.is_empty() {
             self.index_tree.entries().keys().cloned().collect()
         } else {
             e.iter().map(|entry| entry.path.clone()).collect()
         };
-        let dev_single = !fg_native::container_path(&self.git_dir).is_file()
-            && branch_floor.tier != BranchEnforcementTier::Strict;
+        let dev_single = !txc_path.is_file() && branch_floor.tier != BranchEnforcementTier::Strict;
         let strict =
             branch_floor.tier == BranchEnforcementTier::Strict || msg.trim().contains('\n');
         let policy = match (dev_single, strict, policy_floor.tier) {
@@ -341,8 +380,103 @@ impl DaemonHotCore {
                 ..TaxisPolicy::conventional_semantic()
             },
         };
-        CommitMessageGuard::parse_and_verify(msg, &policy, Some(&touched)).map(|_| ())
+        CommitMessageGuard::parse_and_verify(msg, &policy, Some(&touched))?;
+        if !touched.is_empty() {
+            let (cell_opt, agent_opt) = match author_name.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(name) => match name.split_once(':') {
+                    Some((cell, agent)) => (Some(cell), Some(agent)),
+                    None => (None, Some(name)),
+                },
+                None => (None, None),
+            };
+            let path_refs: Vec<&str> = touched.iter().map(String::as_str).collect();
+            if let Some(collision) = DiskBlackboardStore::new(&self.git_dir).check_paths_or_full(
+                Some(&path_refs),
+                current_unix_seconds() * 1000,
+                agent_opt,
+                cell_opt,
+            )? {
+                return Err(FractalError::PolicyViolation(format!(
+                    "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}'",
+                    collision.scope_id, collision.file_path, collision.conflicting_agent
+                )));
+            }
+        }
+        if policy.enforcement_tier() != EnforcementTier::Native && !e.is_empty() {
+            enforce_inline_entry_hygiene(e)?;
+        }
+        Ok(())
     }
+}
+
+fn enforce_inline_entry_hygiene(entries: &[IpcStageEntry]) -> FractalResult<()> {
+    let mut evaluated: Vec<(&str, SingleFile5dBounds)> = Vec::with_capacity(entries.len());
+    let mut total_phys_add = 0usize;
+    let mut total_phys_del = 0usize;
+    let mut total_eloc_add = 0.0f64;
+    let mut total_eloc_del = 0.0f64;
+    for entry in entries {
+        let Some(ref content) = entry.content else {
+            continue;
+        };
+        ConflictGuard::assert_clean_content(&entry.path, content.as_bytes())?;
+        let d = evaluate_file_diff_5d_eloc_for_path(&entry.path, "", content);
+        let bounds = SingleFile5dBounds::new(
+            true,
+            d.physical_lines_added,
+            d.physical_lines_deleted,
+            d.effective_lines_added,
+            d.effective_lines_deleted,
+            d.substantive_ratio_added,
+            d.preservation_ratio_added,
+        );
+        total_phys_add += bounds.physical_lines_added;
+        total_phys_del += bounds.physical_lines_deleted;
+        total_eloc_add += bounds.effective_lines_added;
+        total_eloc_del += bounds.effective_lines_deleted;
+        evaluated.push((entry.path.as_str(), bounds));
+    }
+    if evaluated.is_empty() {
+        return Ok(());
+    }
+    let turnover =
+        ((total_eloc_add + total_eloc_del * DELETION_TURNOVER_WEIGHT) * 100.0).round() / 100.0;
+    let totals = CommitBatchTotals::new(
+        total_phys_add,
+        total_phys_del,
+        total_eloc_add,
+        total_eloc_del,
+        turnover,
+    );
+    let mut governor_inputs = Vec::with_capacity(evaluated.len());
+    for &(path, bounds) in &evaluated {
+        governor_inputs.push((path, bounds, false));
+    }
+    let verdict = DiffBoundsGovernor::evaluate_with_witnesses(&governor_inputs, &totals, &[]);
+    if !verdict.file_violations.is_empty() || verdict.batch_violation.is_some() {
+        return Err(FractalError::GateRejection {
+            score: 0.0,
+            violations: vec![format!(
+                "FGT-GAT-001: inline commit exceeded differential bounds (files={}, batch={})",
+                verdict.file_violations.len(),
+                verdict.batch_violation.is_some()
+            )],
+        });
+    }
+    Ok(())
+}
+
+fn pack_dir_signature_changed(
+    git_dir: &Path,
+    cached: (Option<SystemTime>, Option<SystemTime>, usize),
+) -> bool {
+    let p = git_dir.join("objects").join("pack");
+    let dir_mtime = path_mtime(&p);
+    let midx_mtime = path_mtime(&p.join("multi-pack-index"));
+    if dir_mtime != cached.0 || midx_mtime != cached.1 {
+        return true;
+    }
+    dir_mtime.is_some() && std::fs::read_dir(&p).map_or(0, Iterator::count) != cached.2
 }
 
 fn compute_pack_dir_signature(git_dir: &Path) -> (Option<SystemTime>, Option<SystemTime>, usize) {
@@ -562,5 +696,28 @@ mod tests {
         std::fs::create_dir_all(p.parent().expect("p")).expect("mkdir");
         std::fs::write(&p, b"stub").expect("txc");
         assert!(!chk("refs/heads/main", "feat: ok"));
+    }
+
+    #[test]
+    fn hot_session_reuses_odb_router_when_pack_sig_is_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = RepoLayout::dev(dir.path());
+        layout.initialize().expect("init native repo");
+        let taxis_dir = layout.repo_dir().to_path_buf();
+        let mut session = DaemonHotSession::open(&taxis_dir);
+        let initial_ptr = session.odb_router_ptr().expect("odb router present");
+
+        let ping = session.execute(&IpcMessage::Ping { timestamp_ms: 1 });
+        assert!(ping.ok);
+        let stage = session.execute(&IpcMessage::Stage {
+            entries: vec![IpcStageEntry {
+                path: "src/ok.rs".to_owned(),
+                mode: "100644".to_owned(),
+                content: Some("pub fn ok() {}\n".to_owned()),
+                oid: None,
+            }],
+        });
+        assert!(stage.ok);
+        assert_eq!(session.odb_router_ptr(), Some(initial_ptr));
     }
 }

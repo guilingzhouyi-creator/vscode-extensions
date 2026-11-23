@@ -9,12 +9,12 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
 
 use fg_core::models::authority::ct_eq_bytes;
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage};
 use fractal_git::IpcCodec;
 
+use super::daemon_persistent::ShutdownSignal;
 use super::daemon_runtime::DaemonHotSession;
 use super::daemon_scheduler::{
     is_self_owned_audit_or_telemetry_ref, query_latest_audit_report, AsyncAuditScheduler,
@@ -24,11 +24,19 @@ use super::daemon_transport::PlatformListener;
 pub(super) struct PersistentStreamContext<'a> {
     pub(super) git_dir: &'a Path,
     pub(super) token_hex: &'a str,
-    pub(super) session: &'a Arc<RwLock<DaemonHotSession>>,
+    pub(super) session: &'a DaemonHotSession,
     pub(super) scheduler: &'a AsyncAuditScheduler,
     pub(super) handled_requests: &'a AtomicUsize,
     pub(super) max_requests: Option<usize>,
     pub(super) stop_flag: &'a AtomicBool,
+    pub(super) shutdown: &'a ShutdownSignal,
+}
+
+impl PersistentStreamContext<'_> {
+    pub(super) fn trigger_shutdown(&self) {
+        self.stop_flag.store(true, Ordering::Release);
+        self.shutdown.trigger();
+    }
 }
 
 pub(super) fn handle_persistent_stream<S: std::io::Read + std::io::Write>(
@@ -68,7 +76,7 @@ pub(super) fn handle_persistent_stream<S: std::io::Read + std::io::Write>(
         }
         let done_count = ctx.handled_requests.fetch_add(1, Ordering::AcqRel) + 1;
         if ctx.max_requests.is_some_and(|limit| done_count >= limit) {
-            ctx.stop_flag.store(true, Ordering::Release);
+            ctx.trigger_shutdown();
             return true;
         }
     }
@@ -111,7 +119,7 @@ fn write_unauth_receipt<S: std::io::Write>(stream: &mut S) {
 fn dispatch_persistent_ipc(
     git_dir: &Path,
     request: &IpcMessage,
-    session: &Arc<RwLock<DaemonHotSession>>,
+    session: &DaemonHotSession,
     scheduler: &AsyncAuditScheduler,
 ) -> IpcMessage {
     match request {
@@ -138,10 +146,7 @@ fn dispatch_persistent_ipc(
                 }
                 _ => None,
             };
-            let receipt = match session.read() {
-                Ok(guard) => guard.execute_concurrent(other),
-                Err(_) => build_daemon_error_receipt("session", "daemon session lock poisoned"),
-            };
+            let receipt = session.execute_concurrent(other);
             if receipt.ok {
                 if let Some(target_ref_opt) = trigger_ref {
                     let _ = scheduler.notify_trigger(target_ref_opt, false);

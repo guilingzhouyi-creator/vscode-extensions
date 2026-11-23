@@ -108,5 +108,7 @@ mod test_switch_parity;
 mod test_topology_tree;
 #[path = "rust/test_wave3_native_transactions.rs"]
 mod test_wave3_native_transactions;
+#[path = "rust/test_wave4_hotpath_and_daemon.rs"]
+mod test_wave4_hotpath_and_daemon;
 #[path = "rust/test_worktree_checkout_parity.rs"]
 mod test_worktree_checkout_parity;

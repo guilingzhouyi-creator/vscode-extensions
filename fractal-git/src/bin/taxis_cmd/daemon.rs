@@ -183,7 +183,9 @@ fn probe_ipc_round_trip() -> bool {
 
 /// Encodes and decodes a probe packet-line frame, confirming the framing round-trips.
 fn probe_packetline_framing() -> bool {
-    let frame = PacketLine::encode_line("probe");
+    let Ok(frame) = PacketLine::try_encode_line("probe") else {
+        return false;
+    };
     match PacketLine::decode(&frame) {
         Ok(lines) => lines.len() == 1 && lines[0] == "probe",
         Err(_) => false,

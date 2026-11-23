@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, RwLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use fractal_git::constants::cli::CliTag;
@@ -21,12 +21,36 @@ use super::daemon_runtime::DaemonHotSession;
 use super::daemon_scheduler::{parse_archetype_flag, AsyncAuditScheduler, SchedulerConfig};
 use super::daemon_transport::{
     bind_persistent_listener, cleanup_stale_daemon_files, is_stop_requested, probe_daemon_alive,
-    resolve_taxis_runtime_dir, write_daemon_meta_atomic, PlatformListener, DAEMON_STOP_FILENAME,
+    read_daemon_meta, resolve_taxis_runtime_dir, write_daemon_meta_atomic, PlatformListener,
+    DAEMON_STOP_FILENAME,
 };
 
 const MAX_IPC_WORKERS: usize = 8;
 const IPC_CONN_QUEUE_BOUND: usize = 64;
 const IPC_STREAM_IO_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(super) struct ShutdownSignal {
+    stopped: Mutex<bool>,
+    cvar: Condvar,
+}
+
+impl ShutdownSignal {
+    fn new() -> Self {
+        Self {
+            stopped: Mutex::new(false),
+            cvar: Condvar::new(),
+        }
+    }
+
+    pub(super) fn trigger(&self) {
+        if let Ok(mut guard) = self.stopped.lock() {
+            if !*guard {
+                *guard = true;
+                self.cvar.notify_all();
+            }
+        }
+    }
+}
 
 enum AcceptedStream {
     Tcp(TcpStream),
@@ -42,6 +66,9 @@ pub(super) fn handle_daemon_stop(ctx: &CliContext) {
     let stop_path = runtime_dir.join(DAEMON_STOP_FILENAME);
     if let Err(err) = std::fs::write(&stop_path, b"stop\n") {
         fail_io("write daemon stop sentinel", err);
+    }
+    if let Some(meta) = read_daemon_meta(&ctx.git_dir) {
+        wake_accept_loop(&meta.transport, &meta.endpoint);
     }
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -75,14 +102,10 @@ pub(super) fn run_persistent_daemon(ctx: &CliContext) {
     let _discovery_guard = write_daemon_meta_atomic(&ctx.git_dir, &meta)
         .unwrap_or_else(|err| reject(CliTag::ERROR, err.to_string()));
 
-    let session = Arc::new(RwLock::new(DaemonHotSession::open(&ctx.git_dir)));
-    let scheduler_session = session.read().map_or_else(
-        |_| DaemonHotSession::open(&ctx.git_dir),
-        |guard| guard.clone(),
-    );
+    let session = DaemonHotSession::open(&ctx.git_dir);
     let scheduler = AsyncAuditScheduler::spawn(
         ctx.git_dir.clone(),
-        Arc::new(Mutex::new(scheduler_session)),
+        Arc::new(Mutex::new(session.clone())),
         parse_scheduler_config(&ctx.args),
     );
 
@@ -103,6 +126,7 @@ pub(super) fn run_persistent_daemon(ctx: &CliContext) {
     let started = Instant::now();
     let handled_requests = AtomicUsize::new(0);
     let stop_flag = AtomicBool::new(false);
+    let shutdown = ShutdownSignal::new();
     let stream_ctx = PersistentStreamContext {
         git_dir: &ctx.git_dir,
         token_hex: &meta.token_hex,
@@ -111,6 +135,7 @@ pub(super) fn run_persistent_daemon(ctx: &CliContext) {
         handled_requests: &handled_requests,
         max_requests,
         stop_flag: &stop_flag,
+        shutdown: &shutdown,
     };
 
     serve_blocking_accept_pool(
@@ -147,6 +172,7 @@ fn serve_blocking_accept_pool(
             started,
             max_lifetime_ms,
             stream_ctx.stop_flag,
+            stream_ctx.shutdown,
         );
         for _ in 0..worker_count {
             let rx_ref = &shared_rx;
@@ -155,11 +181,12 @@ fn serve_blocking_accept_pool(
             });
         }
         run_blocking_accept_loop(listener, &conn_tx, stream_ctx);
-        stream_ctx.stop_flag.store(true, Ordering::Release);
+        stream_ctx.trigger_shutdown();
         drop(conn_tx);
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_shutdown_watchdog<'scope, 'env>(
     scope: &'scope std::thread::Scope<'scope, 'env>,
     git_dir: &'env std::path::Path,
@@ -168,17 +195,31 @@ fn spawn_shutdown_watchdog<'scope, 'env>(
     started: Instant,
     max_lifetime_ms: Option<u64>,
     stop_flag: &'env AtomicBool,
+    shutdown: &'env ShutdownSignal,
 ) {
     scope.spawn(move || {
-        while !stop_flag.load(Ordering::Acquire) {
+        let Ok(mut guard) = shutdown.stopped.lock() else {
+            return;
+        };
+        while !*guard && !stop_flag.load(Ordering::Acquire) {
             let lifetime_expired =
                 max_lifetime_ms.is_some_and(|ms| started.elapsed() >= Duration::from_millis(ms));
             if is_stop_requested(git_dir) || lifetime_expired {
                 stop_flag.store(true, Ordering::Release);
+                *guard = true;
+                shutdown.cvar.notify_all();
+                drop(guard);
                 wake_accept_loop(transport, endpoint);
-                break;
+                return;
             }
-            std::thread::sleep(Duration::from_millis(25));
+            let wait_for = max_lifetime_ms
+                .map(|ms| Duration::from_millis(ms).saturating_sub(started.elapsed()))
+                .unwrap_or(Duration::from_millis(250))
+                .clamp(Duration::from_millis(1), Duration::from_millis(250));
+            let Ok((next_guard, _)) = shutdown.cvar.wait_timeout(guard, wait_for) else {
+                return;
+            };
+            guard = next_guard;
         }
     });
 }
@@ -235,13 +276,14 @@ fn run_blocking_accept_loop(
                 .max_requests
                 .is_some_and(|limit| ctx.handled_requests.load(Ordering::Acquire) >= limit)
         {
-            ctx.stop_flag.store(true, Ordering::Release);
+            ctx.trigger_shutdown();
             break;
         }
         let Ok(conn) = accept_next_connection(listener) else {
             continue;
         };
-        if ctx.stop_flag.load(Ordering::Acquire) {
+        if ctx.stop_flag.load(Ordering::Acquire) || is_stop_requested(ctx.git_dir) {
+            ctx.trigger_shutdown();
             break;
         }
         if conn_tx.send(conn).is_err() {
