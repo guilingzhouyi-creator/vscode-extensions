@@ -6,8 +6,8 @@
 //! Responsibilities: Maintain file handle, sliding byte window cache, and streaming decompression reader.
 //! Exit Semantics & Design Rationale:
 //!   - Sliding window caches up to `window_size` bytes to amortize seek/read syscalls.
-//!   - Thread-safe interior mutability using `parking_lot::Mutex`.
-//!   - Zero-copy window slice borrowing whenever requested ranges fall within cached extents.
+//!   - Thread-safe interior mutability using `std::sync::Mutex`, released around disk I/O.
+//!   - Evicted slot buffers are recycled in-place and shrunk when oversized to bound memory.
 //!
 //! Domain Governance Rules: FGT-STO-001 (pack reader safety), FGT-PRF-001 (bounded memory).
 
@@ -35,10 +35,11 @@ struct WindowSlot {
     last_used: u64,
 }
 
-/// Multi-slot LRU window cache.
+/// Multi-slot LRU window cache with bounded spare buffer reuse.
 #[derive(Debug)]
 struct WindowCache {
     slots: Vec<WindowSlot>,
+    spare_buffers: Vec<Vec<u8>>,
     clock: u64,
 }
 
@@ -47,18 +48,49 @@ fn err_window(msg: &str) -> FractalError {
     FractalError::CorruptStore(msg.to_owned())
 }
 
+fn copy_from_bytes(win_start: u64, data: &[u8], offset: u64, dst: &mut [u8]) -> usize {
+    let rel = (offset - win_start) as usize;
+    let to_copy = dst.len().min(data.len() - rel);
+    dst[..to_copy].copy_from_slice(&data[rel..rel + to_copy]);
+    to_copy
+}
+
 fn copy_from_slot(slot: &mut WindowSlot, offset: u64, dst: &mut [u8], clock: u64) -> usize {
     slot.last_used = clock;
-    let rel = (offset - slot.offset) as usize;
-    let to_copy = dst.len().min(slot.data.len() - rel);
-    dst[..to_copy].copy_from_slice(&slot.data[rel..rel + to_copy]);
-    to_copy
+    copy_from_bytes(slot.offset, &slot.data, offset, dst)
 }
 
 fn find_covering_slot(slots: &[WindowSlot], offset: u64) -> Option<usize> {
     slots
         .iter()
         .position(|slot| offset >= slot.offset && offset < slot.offset + slot.data.len() as u64)
+}
+
+fn prepare_window_buffer(buf: &mut Vec<u8>, fetch_size: usize, max_window_size: usize) {
+    if buf.capacity() > max_window_size {
+        buf.clear();
+        buf.shrink_to(max_window_size);
+    }
+    buf.resize(fetch_size, 0);
+}
+
+fn recycle_spare_buffer(spares: &mut Vec<Vec<u8>>, mut buf: Vec<u8>, max_window_size: usize) {
+    if spares.len() >= WINDOW_CACHE_SLOTS {
+        return;
+    }
+    buf.clear();
+    if buf.capacity() > max_window_size {
+        buf.shrink_to(max_window_size);
+    }
+    spares.push(buf);
+}
+
+fn lru_slot_index(slots: &[WindowSlot]) -> Option<usize> {
+    slots
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, slot)| slot.last_used)
+        .map(|(idx, _)| idx)
 }
 
 #[cfg(windows)]
@@ -111,6 +143,7 @@ impl PackWindowReader {
             window_size: window_size.max(4096),
             cached_windows: Mutex::new(WindowCache {
                 slots: Vec::with_capacity(WINDOW_CACHE_SLOTS),
+                spare_buffers: Vec::with_capacity(WINDOW_CACHE_SLOTS),
                 clock: 0,
             }),
         })
@@ -139,7 +172,7 @@ impl PackWindowReader {
     }
 
     fn copy_from_windows(&self, offset: u64, dst: &mut [u8]) -> FractalResult<usize> {
-        {
+        let taken_buffer = {
             let mut cache = self
                 .cached_windows
                 .lock()
@@ -149,15 +182,29 @@ impl PackWindowReader {
                 let clock = cache.clock;
                 return Ok(copy_from_slot(&mut cache.slots[idx], offset, dst, clock));
             }
-        }
+            if let Some(spare) = cache.spare_buffers.pop() {
+                Some(spare)
+            } else if cache.slots.len() >= WINDOW_CACHE_SLOTS {
+                lru_slot_index(&cache.slots).map(|idx| cache.slots.swap_remove(idx).data)
+            } else {
+                None
+            }
+        };
 
         let ws = self.window_size as u64;
         let win_start = (offset / ws) * ws;
         let fetch_size = self
             .window_size
             .min((self.total_len - win_start).min(usize::MAX as u64) as usize);
-        let mut buffer = vec![0u8; fetch_size];
-        self.read_exact_raw(win_start, &mut buffer)?;
+        let mut buffer = taken_buffer.unwrap_or_else(|| Vec::with_capacity(self.window_size));
+        prepare_window_buffer(&mut buffer, fetch_size, self.window_size);
+
+        if let Err(read_err) = self.read_exact_raw(win_start, &mut buffer) {
+            if let Ok(mut cache) = self.cached_windows.lock() {
+                recycle_spare_buffer(&mut cache.spare_buffers, buffer, self.window_size);
+            }
+            return Err(read_err);
+        }
 
         let mut cache = self
             .cached_windows
@@ -166,24 +213,22 @@ impl PackWindowReader {
         cache.clock = cache.clock.wrapping_add(1);
         let clock = cache.clock;
         if let Some(idx) = find_covering_slot(&cache.slots, offset) {
-            return Ok(copy_from_slot(&mut cache.slots[idx], offset, dst, clock));
+            let copied = copy_from_slot(&mut cache.slots[idx], offset, dst, clock);
+            recycle_spare_buffer(&mut cache.spare_buffers, buffer, self.window_size);
+            return Ok(copied);
         }
 
-        let mut new_slot = WindowSlot {
+        let to_copy = copy_from_bytes(win_start, &buffer, offset, dst);
+        let new_slot = WindowSlot {
             offset: win_start,
             data: buffer,
             last_used: clock,
         };
-        let to_copy = copy_from_slot(&mut new_slot, offset, dst, clock);
         if cache.slots.len() < WINDOW_CACHE_SLOTS {
             cache.slots.push(new_slot);
-        } else if let Some((lru_idx, _)) = cache
-            .slots
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, slot)| slot.last_used)
-        {
-            cache.slots[lru_idx] = new_slot;
+        } else if let Some(lru_idx) = lru_slot_index(&cache.slots) {
+            let displaced = std::mem::replace(&mut cache.slots[lru_idx], new_slot);
+            recycle_spare_buffer(&mut cache.spare_buffers, displaced.data, self.window_size);
         }
         Ok(to_copy)
     }
@@ -282,5 +327,97 @@ impl<'a> Read for PackWindowStream<'a> {
             .map_err(|err| std::io::Error::other(err.to_string()))?;
         self.cursor += read as u64;
         Ok(read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn write_pattern_file(label: &str, total_len: usize) -> PathBuf {
+        let base = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("target")
+            .join("test_tmp")
+            .join("fg-pack-window");
+        let _ = fs_create_dir_all(&base);
+        let path = base.join(format!("{label}_{}.bin", std::process::id()));
+        let bytes: Vec<u8> = (0..total_len).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, bytes).expect("write pattern file");
+        path
+    }
+
+    fn fs_create_dir_all(path: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(path)
+    }
+
+    #[test]
+    fn evicts_reuses_and_shrinks_oversized_buffers_within_bounds() {
+        let win_size = 4096usize;
+        let path = write_pattern_file("reuse", win_size * 24 + 123);
+        let reader = PackWindowReader::open(&path, win_size).expect("open window reader");
+
+        // Inject an oversized spare buffer to verify shrink_to bounds on reuse.
+        {
+            let mut cache = reader.cached_windows.lock().expect("lock");
+            cache.spare_buffers.push(Vec::with_capacity(win_size * 8));
+        }
+
+        let mut dst = [0u8; 64];
+        for slot_idx in 0..24u64 {
+            let offset = slot_idx * win_size as u64 + 17;
+            let n = reader.read_into_at(offset, &mut dst).expect("read window");
+            assert_eq!(n, 64);
+            for (k, &byte) in dst.iter().enumerate() {
+                assert_eq!(byte, ((offset as usize + k) % 251) as u8);
+            }
+        }
+
+        let cache = reader.cached_windows.lock().expect("lock");
+        assert!(cache.slots.len() <= WINDOW_CACHE_SLOTS);
+        assert!(cache.spare_buffers.len() <= WINDOW_CACHE_SLOTS);
+        for slot in &cache.slots {
+            assert!(slot.data.capacity() <= win_size);
+        }
+        for spare in &cache.spare_buffers {
+            assert!(spare.capacity() <= win_size);
+        }
+        drop(cache);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn concurrent_reads_across_windows_preserve_exact_bytes_and_bounds() {
+        let win_size = 4096usize;
+        let total = win_size * 24;
+        let path = write_pattern_file("concurrent", total);
+        let reader = Arc::new(PackWindowReader::open(&path, win_size).expect("open"));
+
+        let mut handles = Vec::new();
+        for tid in 0..6usize {
+            let shared = Arc::clone(&reader);
+            handles.push(std::thread::spawn(move || {
+                let mut buf = [0u8; 128];
+                for step in 0..60usize {
+                    let window_idx = (tid * 7 + step) % 24;
+                    let offset = (window_idx * win_size + (step * 13) % (win_size - 128)) as u64;
+                    let read = shared.read_into_at(offset, &mut buf).expect("read");
+                    assert_eq!(read, 128);
+                    for (k, &byte) in buf.iter().enumerate() {
+                        assert_eq!(byte, ((offset as usize + k) % 251) as u8);
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker joined");
+        }
+
+        let cache = reader.cached_windows.lock().expect("lock");
+        assert!(cache.slots.len() <= WINDOW_CACHE_SLOTS);
+        assert!(cache.spare_buffers.len() <= WINDOW_CACHE_SLOTS);
+        drop(cache);
+        let _ = std::fs::remove_file(&path);
     }
 }
