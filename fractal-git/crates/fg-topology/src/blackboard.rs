@@ -24,6 +24,9 @@ use fg_native::container::ContainerFileLock;
 /// Directory name under `.git` or `.taxis` storing active intent blackboards.
 pub const BLACKBOARD_DIR: &str = "blackboard";
 
+/// Alias for [`BlackboardCollision`] returned by lease collision queries.
+pub type LeaseCollision = BlackboardCollision;
+
 /// Disk storage driver for Card-scoped intent blackboards.
 #[derive(Debug, Clone)]
 pub struct DiskBlackboardStore {
@@ -118,9 +121,8 @@ impl DiskBlackboardStore {
 
     /// Checks a batch of target paths against all active blackboards in a single disk scan.
     ///
-    /// Enforces `agent_uid` ownership even within the same Cell so concurrent SubAgents in one
-    /// Cell cannot silently bypass each other's leases. A cell-scoped caller with `current_agent == None`
-    /// is permitted only when `current_cell` matches `board.cell_id`.
+    /// Enforces `agent_uid` ownership across all Cells and blackboards. Anonymous callers
+    /// (`current_agent == None`) never bypass active leases, even when `current_cell` matches.
     pub fn check_paths(
         &self,
         target_paths: &[&str],
@@ -141,13 +143,38 @@ impl DiskBlackboardStore {
         ))
     }
 
+    /// Checks either an explicit list of `rel_paths` or, when `None`, checks for any non-expired
+    /// active lease held by another agent (full-repository mutation guard).
+    pub fn check_paths_or_full(
+        &self,
+        rel_paths: Option<&[&str]>,
+        now_ms: i64,
+        current_agent: Option<&str>,
+        current_cell: Option<&str>,
+    ) -> FractalResult<Option<LeaseCollision>> {
+        match rel_paths {
+            Some(paths) => self.check_paths(paths, current_agent, current_cell, now_ms),
+            None => {
+                if !self.base_dir.exists() {
+                    return Ok(None);
+                }
+                let boards = self.load_all()?;
+                Ok(find_any_active_lease_collision(
+                    &boards,
+                    now_ms,
+                    current_agent,
+                ))
+            }
+        }
+    }
+
     /// Evaluates a batch of target paths against preloaded blackboards without extra disk I/O.
     #[must_use]
     pub fn check_loaded_paths(
         boards: &[CardBlackboard],
         target_paths: &[&str],
         current_agent: Option<&str>,
-        current_cell: Option<&str>,
+        _current_cell: Option<&str>,
         now_ms: i64,
     ) -> Option<BlackboardCollision> {
         if target_paths.is_empty() {
@@ -158,11 +185,6 @@ impl DiskBlackboardStore {
             .map(|&raw| (raw, normalize_lease_path(raw)))
             .collect();
         for board in boards {
-            let cell_bypass =
-                current_agent.is_none() && current_cell.is_some_and(|cell| cell == board.cell_id);
-            if cell_bypass {
-                continue;
-            }
             for lease in &board.active_leases {
                 if lease.is_expired(now_ms) {
                     continue;
@@ -240,6 +262,25 @@ fn find_lease_collision(
     None
 }
 
+fn find_any_active_lease_collision(
+    boards: &[CardBlackboard],
+    now_ms: i64,
+    current_agent: Option<&str>,
+) -> Option<LeaseCollision> {
+    for board in boards {
+        for lease in &board.active_leases {
+            if lease.is_expired(now_ms) {
+                continue;
+            }
+            if current_agent.is_some_and(|agent| agent == lease.agent_uid) {
+                continue;
+            }
+            return Some(build_collision(lease, &lease.file_path, now_ms));
+        }
+    }
+    None
+}
+
 fn build_collision(lease: &IntentLease, raw_target: &str, now_ms: i64) -> BlackboardCollision {
     BlackboardCollision {
         file_path: raw_target.to_string(),
@@ -247,5 +288,72 @@ fn build_collision(lease: &IntentLease, raw_target: &str, now_ms: i64) -> Blackb
         conflicting_agent: lease.agent_uid.clone(),
         conflicting_lease_id: lease.lease_id.clone(),
         remaining_ttl_seconds: lease.remaining_ttl_seconds(now_ms),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fg_core::models::SymbolClaim;
+
+    fn temp_bb_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fg_bb_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir temp bb");
+        dir
+    }
+
+    #[test]
+    fn anonymous_caller_in_same_cell_cannot_bypass_active_lease_and_full_check_collides() {
+        let root = temp_bb_dir("anon_cell");
+        let store = DiskBlackboardStore::new(&root);
+        let now_ms = 1_700_000_000_000_i64;
+
+        let mut board = store.load_or_create("card-1", "cell-alpha").expect("load");
+        board
+            .claim_symbol(SymbolClaim::new(
+                "agent-owner",
+                "src/lib.rs",
+                "*",
+                300,
+                now_ms,
+            ))
+            .expect("claim");
+        store.save(&board).expect("save");
+
+        let anon_same_cell = store
+            .check_paths(&["src/lib.rs"], None, Some("cell-alpha"), now_ms)
+            .expect("check_paths");
+        assert!(
+            anon_same_cell.is_some(),
+            "anonymous caller in same cell must collide with active lease"
+        );
+
+        let full_other = store
+            .check_paths_or_full(None, now_ms, Some("agent-other"), Some("cell-alpha"))
+            .expect("full check");
+        assert!(full_other.is_some());
+
+        let full_anon = store
+            .check_paths_or_full(None, now_ms, None, Some("cell-alpha"))
+            .expect("full anon");
+        assert!(full_anon.is_some());
+
+        let full_owner = store
+            .check_paths_or_full(None, now_ms, Some("agent-owner"), Some("cell-alpha"))
+            .expect("full owner");
+        assert!(full_owner.is_none());
+
+        let disjoint = store
+            .check_paths_or_full(Some(&["docs/guide.md"]), now_ms, Some("agent-other"), None)
+            .expect("disjoint");
+        assert!(disjoint.is_none());
+
+        let expired = store
+            .check_paths_or_full(None, now_ms + 400_000, Some("agent-other"), None)
+            .expect("expired");
+        assert!(expired.is_none());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

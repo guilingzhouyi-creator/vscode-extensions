@@ -204,11 +204,37 @@ impl QuarantineRegistry {
                 record.patch_file
             )));
         }
-        if !patch_path.exists() {
-            return Err(FractalError::CorruptStore(format!(
-                "Quarantine patch file missing: {}",
-                patch_path.display()
+        let meta = match fs::symlink_metadata(&patch_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(FractalError::CorruptStore(format!(
+                    "Quarantine patch file missing: {}",
+                    patch_path.display()
+                )));
+            }
+            Err(err) => return Err(FractalError::Io(err)),
+        };
+        if meta.file_type().is_symlink() || fs::read_link(&patch_path).is_ok() {
+            return Err(FractalError::PolicyViolation(format!(
+                "Refusing to read symlinked quarantine patch file: {}",
+                record.patch_file
             )));
+        }
+        if !meta.is_file() {
+            return Err(FractalError::PolicyViolation(format!(
+                "Quarantine patch target is not a regular file: {}",
+                record.patch_file
+            )));
+        }
+        if let (Ok(canon_dir), Ok(canon_patch)) =
+            (quarantine_dir.canonicalize(), patch_path.canonicalize())
+        {
+            if !canon_patch.starts_with(&canon_dir) {
+                return Err(FractalError::PolicyViolation(format!(
+                    "Quarantine patch path resolves outside quarantine dir: {}",
+                    record.patch_file
+                )));
+            }
         }
         Ok(fs::read_to_string(&patch_path)?)
     }
@@ -234,9 +260,10 @@ impl QuarantineRegistry {
         }
         let patch_content = Self::read_patch_content(quarantine_dir, &record)?;
         let target_path = validate_safe_rel_path(work_root, &record.rel_path)?;
+        ensure_no_symlinks_under_root(work_root, &record.rel_path)?;
 
         let original_text = match fs::symlink_metadata(&target_path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+            Ok(meta) if meta.file_type().is_symlink() || fs::read_link(&target_path).is_ok() => {
                 return Err(FractalError::PolicyViolation(format!(
                     "Refusing to restore over symlink: {}",
                     record.rel_path
@@ -257,6 +284,16 @@ impl QuarantineRegistry {
 
         if let Some(parent) = target_path.parent() {
             fs::create_dir_all(parent)?;
+            if let (Ok(canon_root), Ok(canon_parent)) =
+                (work_root.canonicalize(), parent.canonicalize())
+            {
+                if !canon_parent.starts_with(&canon_root) {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "Quarantine restore parent resolves outside workspace root: {}",
+                        record.rel_path
+                    )));
+                }
+            }
         }
         write_file_atomic(&target_path, restored_content.as_bytes(), true)?;
 
@@ -327,14 +364,19 @@ pub fn validate_patch_filename(patch_file: &str) -> FractalResult<()> {
     }
 }
 
-/// Validates that a relative path does not escape the repository work root.
+/// Validates that a relative path does not escape the repository work root or target VCS metadata.
 pub fn validate_safe_rel_path(work_root: &Path, rel_path: &str) -> FractalResult<PathBuf> {
     if rel_path.is_empty() {
         return Err(FractalError::PolicyViolation(
             "Empty file path forbidden".into(),
         ));
     }
-    if rel_path.contains('\\') || rel_path.contains('\0') || rel_path.contains(':') {
+    if rel_path.starts_with('/')
+        || rel_path.ends_with('/')
+        || rel_path.contains('\\')
+        || rel_path.contains('\0')
+        || rel_path.contains(':')
+    {
         return Err(FractalError::PolicyViolation(format!(
             "Unsafe path token forbidden in quarantine: {rel_path}"
         )));
@@ -345,6 +387,7 @@ pub fn validate_safe_rel_path(work_root: &Path, rel_path: &str) -> FractalResult
             "Absolute path forbidden in quarantine: {rel_path}"
         )));
     }
+    let mut normal_count = 0usize;
     for comp in p.components() {
         match comp {
             std::path::Component::ParentDir => {
@@ -352,13 +395,39 @@ pub fn validate_safe_rel_path(work_root: &Path, rel_path: &str) -> FractalResult
                     "Path traversal '..' forbidden: {rel_path}"
                 )));
             }
-            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
+            std::path::Component::Normal(os_seg) => {
+                let seg = os_seg.to_str().ok_or_else(|| {
+                    FractalError::PolicyViolation(format!(
+                        "Non-UTF-8 path component forbidden in quarantine: {rel_path}"
+                    ))
+                })?;
+                if seg.ends_with('.') || seg.ends_with(' ') {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "Trailing dot or space component forbidden in quarantine: {rel_path}"
+                    )));
+                }
+                let normalized_seg = seg.trim_end_matches(['.', ' ']);
+                if normalized_seg.eq_ignore_ascii_case(".git")
+                    || normalized_seg.eq_ignore_ascii_case(".taxis")
+                {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "Protected repository metadata path forbidden in quarantine: {rel_path}"
+                    )));
+                }
+                normal_count += 1;
+            }
+            std::path::Component::CurDir => {}
             _ => {
                 return Err(FractalError::PolicyViolation(format!(
                     "Invalid path component forbidden: {rel_path}"
                 )));
             }
         }
+    }
+    if normal_count == 0 {
+        return Err(FractalError::PolicyViolation(format!(
+            "Relative path contains no file target: {rel_path}"
+        )));
     }
     let joined = work_root.join(p);
     if !joined.starts_with(work_root) {
@@ -367,6 +436,40 @@ pub fn validate_safe_rel_path(work_root: &Path, rel_path: &str) -> FractalResult
         )));
     }
     Ok(joined)
+}
+
+fn ensure_no_symlinks_under_root(work_root: &Path, rel_path: &str) -> FractalResult<()> {
+    let mut cursor = work_root.to_path_buf();
+    let components: Vec<_> = Path::new(rel_path)
+        .components()
+        .filter_map(|comp| match comp {
+            std::path::Component::Normal(seg) => Some(seg),
+            _ => None,
+        })
+        .collect();
+    for (idx, seg) in components.iter().enumerate() {
+        cursor.push(seg);
+        let is_leaf = idx + 1 == components.len();
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || fs::read_link(&cursor).is_ok() {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "Refusing to restore through or over symlink: {}",
+                        cursor.display()
+                    )));
+                }
+                if !is_leaf && !meta.is_dir() {
+                    return Err(FractalError::PolicyViolation(format!(
+                        "Quarantine restore intermediate path is not a directory: {}",
+                        cursor.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(err) => return Err(FractalError::Io(err)),
+        }
+    }
+    Ok(())
 }
 
 /// Parses `@@ -old_start[,old_count] +... @@` returning `old_start`.
@@ -529,136 +632,5 @@ fn verify_hunk_source_line(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_temp_dir(prefix: &str) -> PathBuf {
-        let base = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("target")
-            .join("test_tmp");
-        let _ = fs::create_dir_all(&base);
-        base.join(format!("{prefix}_{}", std::process::id()))
-    }
-
-    #[test]
-    fn duplicate_same_second_isolations_never_collide() {
-        let test_dir = test_temp_dir("fg_core_quarantine");
-        let _ = fs::remove_dir_all(&test_dir);
-
-        let first = QuarantineRegistry::isolate_mutation(IsolateMutationRequest {
-            quarantine_dir: &test_dir,
-            project_id: "proj",
-            agent_id: "a1",
-            rel_path: "src/a.rs",
-            file_uid: None,
-            patch_or_content: "patch-a",
-            reason: "reason-a",
-            current_time: 5000,
-            nonce: 0,
-        })
-        .expect("first isolate");
-
-        let second = QuarantineRegistry::isolate_mutation(IsolateMutationRequest {
-            quarantine_dir: &test_dir,
-            project_id: "proj",
-            agent_id: "a2",
-            rel_path: "src/b.rs",
-            file_uid: None,
-            patch_or_content: "patch-b",
-            reason: "reason-b",
-            current_time: 5000,
-            nonce: 0,
-        })
-        .expect("second isolate");
-
-        assert_ne!(first.quarantine_id, second.quarantine_id);
-        let active = QuarantineRegistry::list_active_isolated(&test_dir).expect("list");
-        assert_eq!(active.len(), 2);
-
-        let _ = fs::remove_dir_all(&test_dir);
-    }
-
-    #[test]
-    fn patch_filename_and_discarded_and_non_utf8_and_mismatch_fail_closed() {
-        let test_dir = test_temp_dir("fg_core_quarantine_hardening");
-        let _ = fs::remove_dir_all(&test_dir);
-        let quar_dir = test_dir.join(".taxis/quarantine");
-        let work_root = test_dir.join("work");
-        fs::create_dir_all(&work_root).expect("mkdir work");
-
-        for bad in [
-            "",
-            ".",
-            "..",
-            "../a.patch",
-            "sub/a.patch",
-            "a\\b.patch",
-            "quarantine_registry.json",
-        ] {
-            assert!(
-                validate_patch_filename(bad).is_err(),
-                "patch filename '{bad}' must be rejected"
-            );
-        }
-
-        // Discarded record must refuse restoration
-        let mk_req =
-            |rel: &'static str, payload: &'static str, nonce: u64| IsolateMutationRequest {
-                quarantine_dir: &quar_dir,
-                project_id: "proj",
-                agent_id: "a1",
-                rel_path: rel,
-                file_uid: None,
-                patch_or_content: payload,
-                reason: "test",
-                current_time: 6000,
-                nonce,
-            };
-        let rec =
-            QuarantineRegistry::isolate_mutation(mk_req("src/a.txt", "new", 1)).expect("isolate");
-        QuarantineRegistry::mark_discarded(&quar_dir, &rec.quarantine_id).expect("discard");
-        let discarded_err =
-            QuarantineRegistry::restore_to_workspace(&quar_dir, &rec.quarantine_id, &work_root)
-                .expect_err("discarded record must not restore");
-        assert!(matches!(discarded_err, FractalError::StateTransition(_)));
-
-        // Non-UTF-8 target file must fail with typed Io error rather than silently defaulting to empty
-        fs::create_dir_all(work_root.join("src")).expect("mkdir src");
-        fs::write(work_root.join("src/bin.dat"), [0xFF, 0xFE, 0x00, 0x80]).expect("write non-utf8");
-        let rec_bin = QuarantineRegistry::isolate_mutation(mk_req(
-            "src/bin.dat",
-            "--- a/src/bin.dat\n+++ b/src/bin.dat\n@@ -1 +1 @@\n-x\n+y\n",
-            2,
-        ))
-        .expect("isolate bin");
-        let bin_err =
-            QuarantineRegistry::restore_to_workspace(&quar_dir, &rec_bin.quarantine_id, &work_root)
-                .expect_err("non-utf8 target must fail");
-        assert!(matches!(bin_err, FractalError::Io(_)));
-
-        // Context mismatch, deletion mismatch, out-of-order / overlapping hunks must fail
-        assert!(apply_patch_payload(
-            "actual\n",
-            "--- a/f\n+++ b/f\n@@ -1 +1 @@\n wrong context\n+x\n"
-        )
-        .is_err());
-        assert!(apply_patch_payload(
-            "actual\n",
-            "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-wrong delete\n+x\n"
-        )
-        .is_err());
-        assert!(apply_patch_payload(
-            "l1\nl2\nl3\n",
-            "--- a/f\n+++ b/f\n@@ -2,1 +2,1 @@\n-l2\n+L2\n@@ -1,1 +1,1 @@\n-l1\n+L1\n"
-        )
-        .is_err());
-        assert!(apply_patch_payload(
-            "l1\nl2\nl3\n",
-            "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n l1\n-l2\n+L2\n@@ -2,1 +2,1 @@\n-l2\n+X\n"
-        )
-        .is_err());
-
-        let _ = fs::remove_dir_all(&test_dir);
-    }
-}
+#[path = "quarantine_tests.rs"]
+mod tests;
