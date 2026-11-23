@@ -30,7 +30,8 @@ use super::checkout::{load_index_entries, plan_worktree_path, update_dirc_index,
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
 use super::repo_view::RepoView;
 pub use super::stage_restore::handle_restore;
-use super::tree_view::{stat_cache_trusted, worktree_mode};
+use super::status_collect::stat_cache_matches_nanos;
+use super::tree_view::worktree_mode;
 
 /// Directory names excluded when walking the working tree for `taxis add`.
 const SKIP_DIRS: [&str; 2] = [".git", ".taxis"];
@@ -40,18 +41,19 @@ struct StageContext<'a> {
     view: &'a RepoView,
     odb: &'a LooseOdb,
     attributes: &'a AttributeSet,
-    index_timestamp: Option<u64>,
+    index_timestamp: Option<(u64, u32)>,
 }
 
 /// Shared directory-walk context for `collect_worktree_files`.
 struct WorktreeWalkContext<'a> {
     work_root: &'a Path,
-    matcher: &'a IgnoreMatcher,
+    matcher: &'a mut IgnoreMatcher,
     tracked: &'a BTreeSet<String>,
     force: bool,
 }
 
 /// Parsed command-line options for `taxis add`.
+#[derive(Default)]
 struct AddOptions {
     all: bool,
     update: bool,
@@ -68,13 +70,7 @@ pub fn handle_add(ctx: &CliContext) {
     }
 
     let view = RepoView::open_or_exit(ctx);
-    // Pathspecs arrive relative to the caller's working directory, while every candidate path in
-    // this module is relative to the work root. Rebasing them here, once, keeps each downstream
-    // matcher unchanged and makes `add` behave the same in the root and in a subdirectory.
-    let options = match rebase_pathspecs_to_root(&view, options) {
-        Ok(rebased) => rebased,
-        Err(reason) => fail_fatal(reason),
-    };
+    let options = rebase_pathspecs_to_root(&view, options).unwrap_or_else(|e| fail_fatal(e));
     let non_root_specs: Vec<&str> = options
         .pathspecs
         .iter()
@@ -82,55 +78,60 @@ pub fn handle_add(ctx: &CliContext) {
         .filter(|spec| !spec.is_empty() && *spec != ".")
         .collect();
     assert_blackboard_paths_permitted(view.git_dir(), &non_root_specs);
-    let matcher = match view.ignore_matcher() {
-        Ok(loaded) => loaded,
-        Err(err) => fail_fatal(err),
-    };
-    if !options.dry_run && !options.all && !options.update {
+    let can_target = !options.all
+        && !options.update
+        && !options.pathspecs.is_empty()
+        && options
+            .pathspecs
+            .iter()
+            .all(|s| !s.is_empty() && !s.contains(['*', '?', '[']));
+    let mut matcher = if can_target {
+        IgnoreMatcher::load_for_paths(
+            view.git_dir(),
+            view.work_root(),
+            options.pathspecs.iter().map(String::as_str),
+        )
+    } else {
+        IgnoreMatcher::load_root(view.git_dir(), view.work_root())
+    }
+    .unwrap_or_else(|err| fail_fatal(err));
+    if !options.dry_run && can_target {
         if let Some(receipt) =
             super::daemon_cli_bridge::try_forward_add(&view, &matcher, &options.pathspecs)
         {
             if ctx.json_mode {
                 print_json(&serde_json::json!({
-                    "engine": "taxis",
-                    "ok": true,
-                    "operation": "add",
-                    "dry_run": false,
-                    "tracked_count": receipt.entry_count,
-                    "pathspecs": options.pathspecs,
-                    "daemon_forwarded": true,
-                    "cache_hit": receipt.cache_hit,
-                    "cache_generation": receipt.cache_generation,
-                    "tree_oid": receipt.tree_oid,
+                    "engine": "taxis", "ok": true, "operation": "add", "dry_run": false,
+                    "tracked_count": receipt.entry_count, "pathspecs": options.pathspecs,
+                    "daemon_forwarded": true, "cache_hit": receipt.cache_hit,
+                    "cache_generation": receipt.cache_generation, "tree_oid": receipt.tree_oid,
                 }));
             }
             return;
         }
     }
     let mut index_map = load_index_entries(view.git_dir());
-    let attributes = match view.attributes() {
-        Ok(loaded) => loaded,
-        Err(err) => fail_fatal(err),
-    };
     let tracked_before: BTreeSet<String> = index_map.keys().cloned().collect();
     let odb = LooseOdb::new(view.git_dir());
-    let s_ctx = StageContext {
-        view: &view,
-        odb: &odb,
-        attributes: &attributes,
-        index_timestamp: view.index_file_timestamp(),
-    };
+    let index_timestamp = view.index_file_timestamp_nanos();
 
     if options.update && !options.all {
-        stage_tracked_updates(&s_ctx, &options, &mut index_map);
+        stage_tracked_updates(&view, &odb, index_timestamp, &options, &mut index_map);
     } else {
-        let walk_ctx = WorktreeWalkContext {
+        let mut walk_ctx = WorktreeWalkContext {
             work_root: view.work_root(),
-            matcher: &matcher,
+            matcher: &mut matcher,
             tracked: &tracked_before,
             force: options.force,
         };
-        stage_pathspecs_or_all(&s_ctx, (&walk_ctx, &options), &mut index_map);
+        stage_pathspecs_or_all(
+            &view,
+            &odb,
+            index_timestamp,
+            &mut walk_ctx,
+            &options,
+            &mut index_map,
+        );
     }
 
     if !options.dry_run {
@@ -139,11 +140,8 @@ pub fn handle_add(ctx: &CliContext) {
     }
     if ctx.json_mode {
         print_json(&serde_json::json!({
-            "engine": "taxis",
-            "ok": true,
-            "operation": "add",
-            "dry_run": options.dry_run,
-            "tracked_count": index_map.len(),
+            "engine": "taxis", "ok": true, "operation": "add",
+            "dry_run": options.dry_run, "tracked_count": index_map.len(),
             "pathspecs": options.pathspecs,
         }));
     }
@@ -153,39 +151,25 @@ pub fn handle_add(ctx: &CliContext) {
 pub(crate) fn stage_tracked_for_commit(ctx: &CliContext) {
     let view = RepoView::open_or_exit(ctx);
     let mut index_map = load_index_entries(view.git_dir());
-    let attributes = match view.attributes() {
-        Ok(loaded) => loaded,
-        Err(err) => fail_fatal(err),
-    };
     let odb = LooseOdb::new(view.git_dir());
-    let s_ctx = StageContext {
-        view: &view,
-        odb: &odb,
-        attributes: &attributes,
-        index_timestamp: view.index_file_timestamp(),
-    };
     let options = AddOptions {
-        all: false,
         update: true,
-        force: false,
-        dry_run: false,
-        pathspecs: Vec::new(),
+        ..AddOptions::default()
     };
-    stage_tracked_updates(&s_ctx, &options, &mut index_map);
+    stage_tracked_updates(
+        &view,
+        &odb,
+        view.index_file_timestamp_nanos(),
+        &options,
+        &mut index_map,
+    );
     persist_index_state(view.git_dir(), &index_map);
 }
 
 /// Parses command-line arguments for `taxis add`.
 fn parse_add_options(args: &[String]) -> AddOptions {
-    let mut options = AddOptions {
-        all: false,
-        update: false,
-        force: false,
-        dry_run: false,
-        pathspecs: Vec::new(),
-    };
+    let mut options = AddOptions::default();
     let mut after_double_dash = false;
-
     for arg in args {
         if after_double_dash {
             options.pathspecs.push(normalize_rel_spec(arg));
@@ -199,65 +183,91 @@ fn parse_add_options(args: &[String]) -> AddOptions {
             "--dry-run" => options.dry_run = true,
             "--verbose" => {}
             other if other.starts_with('-') && !other.starts_with("--") && other.len() > 1 => {
-                apply_add_short_flags(&other[1..], &mut options);
+                for ch in other[1..].chars() {
+                    match ch {
+                        'A' => options.all = true,
+                        'u' => options.update = true,
+                        'f' => options.force = true,
+                        'n' => options.dry_run = true,
+                        'v' => {}
+                        _ => fail_usage(format!("add: unknown option '-{ch}'")),
+                    }
+                }
             }
-            other if other.starts_with('-') => {
-                fail_usage(format!("add: unknown option '{other}'"));
-            }
+            other if other.starts_with('-') => fail_usage(format!("add: unknown option '{other}'")),
             other => options.pathspecs.push(normalize_rel_spec(other)),
         }
     }
-
     options
 }
 
-/// Applies bundled short flags (`-Af`, `-un`, etc.) for `taxis add`.
-fn apply_add_short_flags(cluster: &str, options: &mut AddOptions) {
-    for ch in cluster.chars() {
-        match ch {
-            'A' => options.all = true,
-            'u' => options.update = true,
-            'f' => options.force = true,
-            'n' => options.dry_run = true,
-            'v' => {}
-            _ => fail_usage(format!("add: unknown option '-{ch}'")),
-        }
+fn stage_files_with_targeted_attrs(
+    view: &RepoView,
+    odb: &LooseOdb,
+    index_timestamp: Option<(u64, u32)>,
+    files: &[&str],
+    index_map: &mut BTreeMap<String, IndexEntry>,
+) {
+    if files.is_empty() {
+        return;
+    }
+    let attributes =
+        AttributeSet::load_for_paths(view.git_dir(), view.work_root(), files.iter().copied())
+            .unwrap_or_else(|err| fail_fatal(err));
+    let s_ctx = StageContext {
+        view,
+        odb,
+        attributes: &attributes,
+        index_timestamp,
+    };
+    for rel_path in files {
+        stage_single_file(&s_ctx, rel_path, index_map);
     }
 }
 
 /// Stages modifications and deletions for already-tracked entries (`taxis add -u`).
 fn stage_tracked_updates(
-    s_ctx: &StageContext<'_>,
+    view: &RepoView,
+    odb: &LooseOdb,
+    index_timestamp: Option<(u64, u32)>,
     options: &AddOptions,
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
-    let tracked_paths: Vec<String> = index_map.keys().cloned().collect();
-    let matched_paths: Vec<String> = tracked_paths
-        .into_iter()
+    let matched_paths: Vec<String> = index_map
+        .keys()
         .filter(|rel_path| matches_any_pathspec(rel_path, &options.pathspecs))
+        .cloned()
         .collect();
     let batch_refs: Vec<&str> = matched_paths.iter().map(String::as_str).collect();
-    assert_blackboard_paths_permitted(s_ctx.view.git_dir(), &batch_refs);
+    assert_blackboard_paths_permitted(view.git_dir(), &batch_refs);
 
+    let mut to_stage = Vec::new();
     for rel_path in &matched_paths {
-        let full_path = s_ctx.view.work_root().join(rel_path);
-        if full_path.is_file() || full_path.is_symlink() {
+        let full_path = view.work_root().join(rel_path);
+        if fs::symlink_metadata(&full_path)
+            .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
+        {
             if !options.dry_run {
-                stage_single_file(s_ctx, rel_path, index_map);
+                to_stage.push(rel_path.as_str());
             }
         } else {
             index_map.remove(rel_path);
         }
     }
+    if !options.dry_run {
+        stage_files_with_targeted_attrs(view, odb, index_timestamp, &to_stage, index_map);
+    }
 }
 
 /// Stages working-tree files and tracked deletions for `taxis add -A` or explicit pathspecs.
 fn stage_pathspecs_or_all(
-    s_ctx: &StageContext<'_>,
-    walk_and_options: (&WorktreeWalkContext<'_>, &AddOptions),
+    view: &RepoView,
+    odb: &LooseOdb,
+    index_timestamp: Option<(u64, u32)>,
+    walk_ctx: &mut WorktreeWalkContext<'_>,
+    options: &AddOptions,
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
-    let (walk_ctx, options) = walk_and_options;
     let can_fast_path = !options.all
         && !options.pathspecs.is_empty()
         && options.pathspecs.iter().all(|spec| !spec.is_empty());
@@ -283,8 +293,7 @@ fn stage_pathspecs_or_all(
         .iter()
         .filter(|tracked| {
             (options.all || matches_any_pathspec(tracked, &options.pathspecs))
-                && !s_ctx.view.work_root().join(tracked).exists()
-                && !s_ctx.view.work_root().join(tracked).is_symlink()
+                && fs::symlink_metadata(view.work_root().join(tracked)).is_err()
         })
         .cloned()
         .collect();
@@ -293,12 +302,11 @@ fn stage_pathspecs_or_all(
         Vec::with_capacity(files_to_stage.len() + deleted_tracked.len());
     all_touched.extend(files_to_stage.iter().map(String::as_str));
     all_touched.extend(deleted_tracked.iter().map(String::as_str));
-    assert_blackboard_paths_permitted(s_ctx.view.git_dir(), &all_touched);
+    assert_blackboard_paths_permitted(view.git_dir(), &all_touched);
 
     if !options.dry_run {
-        for rel_path in &files_to_stage {
-            stage_single_file(s_ctx, rel_path, index_map);
-        }
+        let stage_refs: Vec<&str> = files_to_stage.iter().map(String::as_str).collect();
+        stage_files_with_targeted_attrs(view, odb, index_timestamp, &stage_refs, index_map);
     }
     for tracked in &deleted_tracked {
         index_map.remove(tracked);
@@ -307,7 +315,7 @@ fn stage_pathspecs_or_all(
 
 /// Fast-paths literal file and directory pathspecs without walking the whole repository.
 fn collect_literal_pathspec_files(
-    walk_ctx: &WorktreeWalkContext<'_>,
+    walk_ctx: &mut WorktreeWalkContext<'_>,
     pathspecs: &[String],
     out: &mut Vec<String>,
 ) {
@@ -366,7 +374,11 @@ fn spec_matches_anything(
 }
 
 /// Recursively collects candidate working-tree file paths relative to `work_root`.
-fn collect_worktree_files(walk_ctx: &WorktreeWalkContext<'_>, prefix: &str, out: &mut Vec<String>) {
+fn collect_worktree_files(
+    walk_ctx: &mut WorktreeWalkContext<'_>,
+    prefix: &str,
+    out: &mut Vec<String>,
+) {
     let dir_path = if prefix.is_empty() {
         walk_ctx.work_root.to_path_buf()
     } else {
@@ -376,6 +388,7 @@ fn collect_worktree_files(walk_ctx: &WorktreeWalkContext<'_>, prefix: &str, out:
         return;
     };
     let mut children: Vec<(String, PathBuf, bool)> = Vec::new();
+    let mut has_gitignore = false;
     for entry_result in read_dir {
         let Ok(entry) = entry_result else {
             continue;
@@ -386,9 +399,24 @@ fn collect_worktree_files(walk_ctx: &WorktreeWalkContext<'_>, prefix: &str, out:
         if SKIP_DIRS.contains(&name.as_str()) {
             continue;
         }
+        if !is_dir && name == ".gitignore" {
+            has_gitignore = true;
+        }
         children.push((child_rel, entry.path(), is_dir));
     }
     children.sort_by(|left, right| left.0.cmp(&right.0));
+    let saved_rules = if has_gitignore && !prefix.is_empty() {
+        let saved = walk_ctx.matcher.rule_count();
+        if let Err(err) = walk_ctx
+            .matcher
+            .add_file(&dir_path.join(".gitignore"), prefix)
+        {
+            fail_fatal(err);
+        }
+        Some(saved)
+    } else {
+        None
+    };
 
     for (child_rel, _, is_dir) in children {
         if is_dir {
@@ -408,6 +436,9 @@ fn collect_worktree_files(walk_ctx: &WorktreeWalkContext<'_>, prefix: &str, out:
             }
             out.push(child_rel);
         }
+    }
+    if let Some(saved) = saved_rules {
+        walk_ctx.matcher.truncate_rules(saved);
     }
 }
 
@@ -455,9 +486,14 @@ fn stage_single_file(
         s_ctx.view.config().trust_executable_bit(),
     );
     if let Some(prev) = previous {
+        let fs_mtime = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos()));
         if prev.stage == IndexStage::Normal
             && prev.mode == mode
-            && stat_cache_trusted(prev, &metadata, s_ctx.index_timestamp)
+            && stat_cache_matches_nanos(prev, metadata.len(), fs_mtime, s_ctx.index_timestamp)
             && (s_ctx.odb.has_object(&prev.oid) || s_ctx.view.object(&prev.oid).is_ok())
         {
             return;
@@ -494,6 +530,7 @@ fn stage_single_file(
 }
 
 /// Parsed options for `taxis rm`.
+#[derive(Default)]
 struct RmOptions {
     cached: bool,
     recursive: bool,
@@ -545,15 +582,8 @@ pub fn handle_rm(ctx: &CliContext) {
 
 /// Parses command-line arguments for `taxis rm`.
 fn parse_rm_args(args: &[String]) -> RmOptions {
-    let mut opts = RmOptions {
-        cached: false,
-        recursive: false,
-        quiet: false,
-        ignore_unmatch: false,
-        pathspecs: Vec::new(),
-    };
+    let mut opts = RmOptions::default();
     let mut after_double_dash = false;
-
     for arg in args {
         if after_double_dash {
             opts.pathspecs.push(normalize_rel_spec(arg));
@@ -566,11 +596,16 @@ fn parse_rm_args(args: &[String]) -> RmOptions {
             "--quiet" => opts.quiet = true,
             "--ignore-unmatch" => opts.ignore_unmatch = true,
             other if other.starts_with('-') && !other.starts_with("--") && other.len() > 1 => {
-                parse_rm_short_flags(&other[1..], &mut opts.recursive, &mut opts.quiet);
+                for ch in other[1..].chars() {
+                    match ch {
+                        'r' => opts.recursive = true,
+                        'f' => {}
+                        'q' => opts.quiet = true,
+                        _ => fail_usage(format!("rm: unknown option '-{ch}'")),
+                    }
+                }
             }
-            other if other.starts_with('-') => {
-                fail_usage(format!("rm: unknown option '{other}'"));
-            }
+            other if other.starts_with('-') => fail_usage(format!("rm: unknown option '{other}'")),
             other => opts.pathspecs.push(normalize_rel_spec(other)),
         }
     }
@@ -578,18 +613,6 @@ fn parse_rm_args(args: &[String]) -> RmOptions {
         fail_usage("usage: git rm [<options>] [--] <file>...");
     }
     opts
-}
-
-/// Parses bundled short flags for `taxis rm`.
-fn parse_rm_short_flags(cluster: &str, recursive: &mut bool, quiet: &mut bool) {
-    for ch in cluster.chars() {
-        match ch {
-            'r' => *recursive = true,
-            'f' => {}
-            'q' => *quiet = true,
-            _ => fail_usage(format!("rm: unknown option '-{ch}'")),
-        }
-    }
 }
 
 /// Resolves index paths matched by `taxis rm` pathspecs.
@@ -659,10 +682,7 @@ pub fn handle_mv(ctx: &CliContext) {
 
 /// Parses command-line arguments for `taxis mv`.
 fn parse_mv_args(args: &[String]) -> (bool, String, String) {
-    let mut force = false;
-    let mut positional = Vec::new();
-    let mut after_double_dash = false;
-
+    let (mut force, mut positional, mut after_double_dash) = (false, Vec::new(), false);
     for arg in args {
         if after_double_dash {
             positional.push(normalize_rel_spec(arg));
@@ -673,42 +693,29 @@ fn parse_mv_args(args: &[String]) -> (bool, String, String) {
             "--force" => force = true,
             "--verbose" => {}
             other if other.starts_with('-') && !other.starts_with("--") && other.len() > 1 => {
-                parse_mv_short_flags(&other[1..], &mut force);
+                for ch in other[1..].chars() {
+                    match ch {
+                        'f' => force = true,
+                        'k' | 'v' => {}
+                        _ => fail_usage(format!("mv: unknown option '-{ch}'")),
+                    }
+                }
             }
-            other if other.starts_with('-') => {
-                fail_usage(format!("mv: unknown option '{other}'"));
-            }
+            other if other.starts_with('-') => fail_usage(format!("mv: unknown option '{other}'")),
             other => positional.push(normalize_rel_spec(other)),
         }
     }
     if positional.len() != 2 {
         fail_usage("usage: git mv [<options>] <source>... <destination>");
     }
-    (force, positional[0].clone(), positional[1].clone())
-}
-
-/// Parses bundled short flags for `taxis mv`.
-fn parse_mv_short_flags(cluster: &str, force: &mut bool) {
-    for ch in cluster.chars() {
-        match ch {
-            'f' => *force = true,
-            'k' | 'v' => {}
-            _ => fail_usage(format!("mv: unknown option '-{ch}'")),
-        }
-    }
+    (force, positional.remove(0), positional.remove(0))
 }
 
 /// Validates and renames a working-tree file for `taxis mv`.
 fn execute_mv_rename(work_root: &Path, paths: (&str, &str), force: bool) -> PathBuf {
     let (source, dest) = paths;
-    let src_full = match plan_worktree_path(work_root, source) {
-        Ok(planned) => planned,
-        Err(detail) => fail_fatal(detail),
-    };
-    let dst_full = match plan_worktree_path(work_root, dest) {
-        Ok(planned) => planned,
-        Err(detail) => fail_fatal(detail),
-    };
+    let src_full = plan_worktree_path(work_root, source).unwrap_or_else(|d| fail_fatal(d));
+    let dst_full = plan_worktree_path(work_root, dest).unwrap_or_else(|d| fail_fatal(d));
     if dst_full.exists() && !force {
         fail_fatal(format!(
             "destination exists, source={source}, destination={dest}"

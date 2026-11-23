@@ -21,11 +21,8 @@ use super::repo_view::RepoView;
 use super::status::{
     StatusEntry, CODE_ADDED, CODE_DELETED, CODE_MODIFIED, CODE_RENAMED, CODE_UNCHANGED,
 };
-use super::status_untracked::find_untracked;
-use super::tree_view::{
-    entry_is_racy, flatten_commit_tree, mtime_matches, stat_cache_trusted, worktree_mode, SideBlob,
-    TreeEntry,
-};
+use super::status_untracked::find_untracked_entries;
+use super::tree_view::{flatten_commit_tree, worktree_mode, SideBlob, TreeEntry};
 
 const STAGE_BASE: u8 = 1;
 const STAGE_OURS: u8 = 2;
@@ -78,26 +75,36 @@ pub fn collect_status_with_untracked(
 ) -> FractalResult<Vec<StatusEntry>> {
     let index = resolve_status_index(view)?;
 
-    let stage_zero: Vec<&IndexEntry> = index.entries_at_stage(IndexStage::Normal).collect();
+    let mut stage_zero: Vec<&IndexEntry> = index.entries_at_stage(IndexStage::Normal).collect();
+    if !stage_zero
+        .windows(2)
+        .all(|pair| pair[0].path <= pair[1].path)
+    {
+        stage_zero.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    }
     let head_tree = resolve_head_tree(view)?;
-    let index_map = stage_zero_map(&index);
-    let mut changes = compare_index_to_head(view, &index_map, &head_tree)?;
+    let mut changes = compare_index_slice_to_head(view, &stage_zero, &head_tree)?;
 
     merge_worktree_changes(view, &stage_zero, &mut changes)?;
-    merge_conflict_entries(&index, &mut changes);
+    if stage_zero.len() < index.entries().len() {
+        merge_conflict_entries(&index, &mut changes);
+    }
 
     let mut ordered: Vec<StatusEntry> = changes.into_values().collect();
     if include_untracked {
-        let mut tracked: Vec<&str> = index
-            .entries()
-            .iter()
-            .map(|entry| entry.path.as_str())
-            .collect();
-        if !tracked.windows(2).all(|pair| pair[0] <= pair[1]) {
-            tracked.sort_unstable();
-        }
+        let tracked: Vec<&str> = if stage_zero.len() == index.entries().len() {
+            stage_zero.iter().map(|entry| entry.path.as_str()).collect()
+        } else {
+            let mut all_paths: Vec<&str> =
+                index.entries().iter().map(|e| e.path.as_str()).collect();
+            if !all_paths.windows(2).all(|pair| pair[0] <= pair[1]) {
+                all_paths.sort_unstable();
+            }
+            all_paths.dedup();
+            all_paths
+        };
         let root_matcher = IgnoreMatcher::load_root(view.git_dir(), view.work_root())?;
-        ordered.extend(find_untracked(view, &tracked, &root_matcher)?.into_values());
+        ordered.extend(find_untracked_entries(view, &tracked, &root_matcher)?);
     }
     Ok(ordered)
 }
@@ -122,14 +129,60 @@ pub fn stage_zero_map(index: &StagingIndex) -> BTreeMap<String, IndexEntry> {
         .collect()
 }
 
-/// Compares the index against the `HEAD` tree, then folds rename pairs into single records.
-fn compare_index_to_head(
+/// Two-pointer sorted-slice merge-join comparing `stage_zero` against `head_tree` without
+/// cloning all index entries into a temporary map.
+fn compare_index_slice_to_head(
     view: &RepoView,
-    index_map: &BTreeMap<String, IndexEntry>,
+    stage_zero: &[&IndexEntry],
     head_tree: &BTreeMap<String, TreeEntry>,
 ) -> FractalResult<BTreeMap<String, StatusEntry>> {
-    let mut entries = classify_staged_from_map(index_map, head_tree);
-    detect_staged_renames(view, index_map, head_tree, &mut entries)?;
+    let mut entries = BTreeMap::new();
+    let (mut idx, mut head_iter) = (0usize, head_tree.iter().peekable());
+    while let (Some(staged), Some(&(head_path, head_entry))) =
+        (stage_zero.get(idx).copied(), head_iter.peek())
+    {
+        match staged.path.as_str().cmp(head_path.as_str()) {
+            std::cmp::Ordering::Less => {
+                entries.insert(
+                    staged.path.clone(),
+                    StatusEntry::new(CODE_ADDED, CODE_UNCHANGED, &staged.path),
+                );
+                idx += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                entries.insert(
+                    head_path.clone(),
+                    StatusEntry::new(CODE_DELETED, CODE_UNCHANGED, head_path),
+                );
+                head_iter.next();
+            }
+            std::cmp::Ordering::Equal => {
+                if head_entry.oid != staged.oid || head_entry.mode.to_u32() != staged.mode.to_u32()
+                {
+                    entries.insert(
+                        staged.path.clone(),
+                        StatusEntry::new(CODE_MODIFIED, CODE_UNCHANGED, &staged.path),
+                    );
+                }
+                idx += 1;
+                head_iter.next();
+            }
+        }
+    }
+    for staged in &stage_zero[idx..] {
+        entries.insert(
+            staged.path.clone(),
+            StatusEntry::new(CODE_ADDED, CODE_UNCHANGED, &staged.path),
+        );
+    }
+    for (head_path, _) in head_iter {
+        entries.insert(
+            head_path.clone(),
+            StatusEntry::new(CODE_DELETED, CODE_UNCHANGED, head_path),
+        );
+    }
+
+    detect_staged_renames_slice(view, stage_zero, head_tree, &mut entries)?;
     Ok(entries)
 }
 
@@ -144,6 +197,7 @@ pub fn classify_staged(
 }
 
 /// Classifies from a pre-computed stage-0 map without loop transient allocations.
+#[cfg(test)]
 pub fn classify_staged_from_map(
     staged: &BTreeMap<String, IndexEntry>,
     head_tree: &BTreeMap<String, TreeEntry>,
@@ -208,9 +262,9 @@ fn collect_candidate_blobs(
 }
 
 /// Replaces staged deletion/addition pairs that are the same file with one `R` record.
-fn detect_staged_renames(
+fn detect_staged_renames_slice(
     view: &RepoView,
-    staged: &BTreeMap<String, IndexEntry>,
+    stage_zero: &[&IndexEntry],
     head_tree: &BTreeMap<String, TreeEntry>,
     entries: &mut BTreeMap<String, StatusEntry>,
 ) -> FractalResult<()> {
@@ -230,10 +284,13 @@ fn detect_staged_renames(
 
     let sources = collect_candidate_blobs(view, &deleted, |p| head_tree.get(p).copied())?;
     let dests = collect_candidate_blobs(view, &added, |p| {
-        staged.get(p).map(|f| TreeEntry {
-            mode: f.mode,
-            oid: f.oid,
-        })
+        stage_zero
+            .binary_search_by(|entry| entry.path.as_str().cmp(p))
+            .ok()
+            .map(|pos| TreeEntry {
+                mode: stage_zero[pos].mode,
+                oid: stage_zero[pos].oid,
+            })
     })?;
 
     let source_refs: Vec<BlobRef<'_>> = sources
@@ -296,9 +353,42 @@ fn apply_rename_pairs(
 pub(super) enum StatProbeOutcome {
     Clean,
     Missing,
-    Modified,
-    NeedsHash,
+    Modified(FileMode),
+    NeedsHash(FileMode),
     IoError(std::io::Error),
+}
+
+pub(super) fn entry_is_racy_nanos(
+    staged: &IndexEntry,
+    index_timestamp: Option<(u64, u32)>,
+) -> bool {
+    let Some((idx_sec, idx_nsec)) = index_timestamp else {
+        return false;
+    };
+    let staged_sec = u64::from(staged.mtime_seconds);
+    if staged.mtime_nanos == 0 || idx_nsec == 0 {
+        staged_sec >= idx_sec
+    } else {
+        (staged_sec, staged.mtime_nanos) >= (idx_sec, idx_nsec)
+    }
+}
+
+pub(super) fn stat_cache_matches_nanos(
+    staged: &IndexEntry,
+    file_len: u64,
+    fs_mtime: Option<(u64, u32)>,
+    index_timestamp: Option<(u64, u32)>,
+) -> bool {
+    if file_len != u64::from(staged.size) {
+        return false;
+    }
+    let Some((fs_sec, fs_nsec)) = fs_mtime else {
+        return false;
+    };
+    if fs_sec != u64::from(staged.mtime_seconds) || fs_nsec != staged.mtime_nanos {
+        return false;
+    }
+    !entry_is_racy_nanos(staged, index_timestamp)
 }
 
 fn probe_worktree_stat(
@@ -306,7 +396,7 @@ fn probe_worktree_stat(
     staged: &IndexEntry,
     trust_exec: bool,
     allow_size_shortcut: bool,
-    index_timestamp: Option<u64>,
+    index_timestamp: Option<(u64, u32)>,
 ) -> StatProbeOutcome {
     if staged.mode == FileMode::Gitlink {
         return StatProbeOutcome::Clean;
@@ -319,23 +409,22 @@ fn probe_worktree_stat(
         }
         Err(io_err) => return StatProbeOutcome::IoError(io_err),
     };
-    let mode_changed = worktree_mode(&metadata, staged.mode, trust_exec) != staged.mode;
-    if mode_changed {
-        return StatProbeOutcome::Modified;
+    let actual_mode = worktree_mode(&metadata, staged.mode, trust_exec);
+    if actual_mode != staged.mode {
+        return StatProbeOutcome::Modified(actual_mode);
     }
-    if stat_cache_trusted(staged, &metadata, index_timestamp) {
+    let fs_mtime = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()));
+    if stat_cache_matches_nanos(staged, metadata.len(), fs_mtime, index_timestamp) {
         return StatProbeOutcome::Clean;
     }
     if allow_size_shortcut && metadata.len() != u64::from(staged.size) && staged.size != 0 {
-        return StatProbeOutcome::Modified;
+        return StatProbeOutcome::Modified(actual_mode);
     }
-    if metadata.len() == u64::from(staged.size)
-        && mtime_matches(staged, &metadata)
-        && !entry_is_racy(staged, index_timestamp)
-    {
-        return StatProbeOutcome::Clean;
-    }
-    StatProbeOutcome::NeedsHash
+    StatProbeOutcome::NeedsHash(actual_mode)
 }
 
 fn probe_chunk_candidates(
@@ -344,7 +433,7 @@ fn probe_chunk_candidates(
     base_offset: usize,
     trust_exec: bool,
     allow_size_shortcut: bool,
-    index_timestamp: Option<u64>,
+    index_timestamp: Option<(u64, u32)>,
 ) -> Vec<(usize, StatProbeOutcome)> {
     let mut candidates = Vec::new();
     for (local_idx, staged) in chunk.iter().enumerate() {
@@ -369,7 +458,7 @@ pub(super) fn collect_stat_candidates(
     let work_root = view.work_root();
     let trust_exec = view.config().trust_executable_bit();
     let allow_size_shortcut = view.config().auto_crlf() == fg_index::AutoCrlf::False;
-    let index_timestamp = view.index_file_timestamp();
+    let index_timestamp = view.index_file_timestamp_nanos();
     let workers = if stage_zero.len() >= PARALLEL_STAT_THRESHOLD {
         std::thread::available_parallelism()
             .map(|n| n.get())
@@ -424,10 +513,10 @@ pub(super) fn collect_stat_candidates(
 fn compare_worktree_to_index_slice(
     view: &RepoView,
     stage_zero: &[&IndexEntry],
-) -> FractalResult<BTreeMap<String, StatusEntry>> {
+) -> FractalResult<Vec<(String, StatusEntry)>> {
     let candidates = collect_stat_candidates(view, stage_zero);
     if candidates.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(Vec::new());
     }
 
     let missing_paths: Vec<&str> = candidates
@@ -447,7 +536,7 @@ fn compare_worktree_to_index_slice(
 
     let hash_paths: Vec<&str> = candidates
         .iter()
-        .filter(|(_, outcome)| matches!(outcome, StatProbeOutcome::NeedsHash))
+        .filter(|(_, outcome)| matches!(outcome, StatProbeOutcome::NeedsHash(_)))
         .map(|(idx, _)| stage_zero[*idx].path.as_str())
         .collect();
     let lazy_attributes = if hash_paths.is_empty() {
@@ -460,7 +549,7 @@ fn compare_worktree_to_index_slice(
         )?)
     };
 
-    let mut results = BTreeMap::new();
+    let mut results = Vec::with_capacity(candidates.len());
     for (idx, outcome) in candidates {
         let staged = stage_zero[idx];
         match outcome {
@@ -471,25 +560,25 @@ fn compare_worktree_to_index_slice(
                     .as_ref()
                     .is_some_and(|matcher| matcher.is_ignored(&staged.path, false));
                 if !ignored {
-                    results.insert(
+                    results.push((
                         staged.path.clone(),
                         StatusEntry::new(CODE_UNCHANGED, CODE_DELETED, &staged.path),
-                    );
+                    ));
                 }
             }
-            StatProbeOutcome::Modified => {
-                results.insert(
+            StatProbeOutcome::Modified(_) => {
+                results.push((
                     staged.path.clone(),
                     StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
-                );
+                ));
             }
-            StatProbeOutcome::NeedsHash => {
+            StatProbeOutcome::NeedsHash(_) => {
                 if let Some(attributes) = lazy_attributes.as_ref() {
                     if !hash_matches(view, staged, attributes)? {
-                        results.insert(
+                        results.push((
                             staged.path.clone(),
                             StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
-                        );
+                        ));
                     }
                 }
             }
@@ -546,5 +635,62 @@ pub fn conflict_code(stages: &BTreeSet<u8>) -> (char, char) {
         (false, true, false) => ('A', 'U'),
         (false, false, true) => ('U', 'A'),
         _ => ('U', 'U'),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{entry_is_racy_nanos, stat_cache_matches_nanos};
+    use fg_core::models::{FileMode, IndexStage, Oid};
+    use fg_index::IndexEntry;
+
+    fn sample_entry(sec: u32, nsec: u32, size: u32) -> IndexEntry {
+        IndexEntry {
+            path: "a.txt".to_owned(),
+            mode: FileMode::RegularFile,
+            oid: Oid::ZERO,
+            stage: IndexStage::Normal,
+            size,
+            mtime_seconds: sec,
+            mtime_nanos: nsec,
+            assume_valid: false,
+            skip_worktree: false,
+            intent_to_add: false,
+        }
+    }
+
+    #[test]
+    fn nanosecond_stat_cache_catches_subsecond_racy_edits_without_coarse_false_misses() {
+        let entry_ns = sample_entry(100, 200_000_000, 4);
+        assert!(stat_cache_matches_nanos(
+            &entry_ns,
+            4,
+            Some((100, 200_000_000)),
+            Some((100, 500_000_000)),
+        ));
+        assert!(!stat_cache_matches_nanos(
+            &entry_ns,
+            4,
+            Some((100, 200_000_000)),
+            Some((100, 200_000_000)),
+        ));
+        assert!(!stat_cache_matches_nanos(
+            &entry_ns,
+            4,
+            Some((100, 250_000_000)),
+            Some((100, 500_000_000)),
+        ));
+
+        let coarse = sample_entry(99, 0, 4);
+        assert!(stat_cache_matches_nanos(
+            &coarse,
+            4,
+            Some((99, 0)),
+            Some((100, 0)),
+        ));
+        assert!(entry_is_racy_nanos(
+            &sample_entry(100, 0, 4),
+            Some((100, 500_000_000))
+        ));
     }
 }
