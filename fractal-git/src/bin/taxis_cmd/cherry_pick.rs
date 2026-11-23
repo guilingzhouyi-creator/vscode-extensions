@@ -162,6 +162,25 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
         ours_files: flatten_commit_tree(&view, &ours_commit).unwrap_or_default(),
         theirs_files: flatten_commit_tree(&view, &theirs_commit).unwrap_or_default(),
     };
+    let touched_paths: Vec<&str> = trees
+        .theirs_files
+        .iter()
+        .filter_map(|(path, entry)| {
+            let same_as_base = trees
+                .base_files
+                .get(path)
+                .is_some_and(|base| base.oid == entry.oid && base.mode == entry.mode);
+            (!same_as_base).then_some(path.as_str())
+        })
+        .chain(
+            trees
+                .base_files
+                .keys()
+                .filter(|path| !trees.theirs_files.contains_key(*path))
+                .map(String::as_str),
+        )
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &touched_paths);
 
     let merged_tree =
         reconcile_transplant_trees(&view, &trees, ours_commit, &target_record, spec, ctx);

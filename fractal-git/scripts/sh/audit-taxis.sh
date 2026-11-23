@@ -298,35 +298,97 @@ else
     PROMO_TAXIS_BIN=""
     for target_root in "${CARGO_TARGET_DIR:-}" "${PROJECT_ROOT}/target"; do
         [[ -n "${target_root}" ]] || continue
-        for profile in release debug; do
-            if [[ -x "${target_root}/${profile}/taxis" ]]; then
-                PROMO_TAXIS_BIN="${target_root}/${profile}/taxis"
-                break 2
+        for profile in debug release; do
+            candidate="${target_root}/${profile}/taxis"
+            if [[ -x "${candidate}" ]]; then
+                if [[ -z "${PROMO_TAXIS_BIN}" || "${candidate}" -nt "${PROMO_TAXIS_BIN}" ]]; then
+                    PROMO_TAXIS_BIN="${candidate}"
+                fi
             fi
         done
     done
-    PROMO_INIT_STATUS=0
-    if [[ -n "${PROMO_TAXIS_BIN}" ]]; then
-        "${PROMO_TAXIS_BIN}" init --dev --workspace "${PROMO_ROOT}" >/dev/null 2>&1 || PROMO_INIT_STATUS=$?
-    else
-        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- init --dev --workspace "${PROMO_ROOT}" >/dev/null 2>&1 || PROMO_INIT_STATUS=$?
+    run_promo_taxis() {
+        if [[ -n "${PROMO_TAXIS_BIN}" ]]; then
+            TAXIS_AUTHORITY_SECRET="${EPHEMERAL_SECRET}" "${PROMO_TAXIS_BIN}" "$@"
+        else
+            TAXIS_AUTHORITY_SECRET="${EPHEMERAL_SECRET}" "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- "$@"
+        fi
+    }
+    EPHEMERAL_SECRET="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+    if [[ ! "${EPHEMERAL_SECRET}" =~ ^[0-9a-f]{64}$ ]]; then
+        EPHEMERAL_SECRET="$("${GATE_NODE_BIN}" -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')"
     fi
+    PROMO_INIT_STATUS=0
+    run_promo_taxis init --dev --authority-secret "${EPHEMERAL_SECRET}" --workspace "${PROMO_ROOT}" >/dev/null 2>&1 || PROMO_INIT_STATUS=$?
     if [[ "${PROMO_INIT_STATUS}" -ne 0 ]]; then
         write_step_verdict "PROMOTION-BRIDGE-05" BLOCK "晋级演练仓库初始化失败，无法验证暂存链路"
         exit 1
     fi
+    mkdir -p "${PROMO_ROOT}/src"
+    cat > "${PROMO_ROOT}/src/probe.rs" <<'EOF'
+//! Self-audit probe module for Stage 5 promotion bridge verification.
+
+/// Computes a deterministic checksum probe value for audit verification.
+pub fn promotion_probe_score(seed: u32) -> u32 {
+    let scaled = seed.saturating_mul(3);
+    let offset = scaled.saturating_add(7);
+    offset ^ 0x5A
+}
+
+#[cfg(test)]
+mod tests {
+    use super::promotion_probe_score;
+
+    #[test]
+    fn probe_score_is_deterministic() {
+        assert_eq!(promotion_probe_score(10), 107);
+    }
+}
+EOF
+    cat > "${PROMO_ROOT}/stage5-commit-msg.txt" <<'EOF'
+feat(probe): seed promotion bridge probe
+
+[Project]
+fractal-git
+
+[Why]
+Seed candidate commit and audit tree for Stage 5 promotion check.
+
+[Added]
+- Add promotion_probe_score helper in src/probe.rs.
+
+[Verification]
+Verified promotion_probe_score in src/probe.rs for Stage 5 self-audit.
+EOF
+    PROMO_GIT_DIR="${PROMO_ROOT}/.taxis"
     CANDIDATE_OID=""
-    if ! CANDIDATE_OID="$(git -C "${PROJECT_ROOT}" rev-parse HEAD 2>/dev/null)"; then
-        CANDIDATE_OID=""
+    ADD_STATUS=0
+    (cd "${PROMO_ROOT}" && run_promo_taxis --git-dir "${PROMO_GIT_DIR}" add src/probe.rs >/dev/null 2>&1) || ADD_STATUS=$?
+    if [[ "${ADD_STATUS}" -eq 0 ]]; then
+        COMMIT_JSON=""
+        COMMIT_STATUS=0
+        COMMIT_JSON="$(cd "${PROMO_ROOT}" && run_promo_taxis --json --git-dir "${PROMO_GIT_DIR}" commit -F "${PROMO_ROOT}/stage5-commit-msg.txt" 2>/dev/null)" || COMMIT_STATUS=$?
+        if [[ "${COMMIT_STATUS}" -eq 0 && -n "${COMMIT_JSON}" ]]; then
+            CANDIDATE_OID="$("${GATE_NODE_BIN}" -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String(d.commit_oid || "").trim());' "${COMMIT_JSON}" 2>/dev/null || true)"
+        fi
     fi
-    if [[ ! "${CANDIDATE_OID}" =~ ^[0-9a-f]{40}$ ]]; then
-        CANDIDATE_OID="0000000000000000000000000000000000000000"
+    AUDIT_RUN_OK=0
+    if [[ "${CANDIDATE_OID}" =~ ^[0-9a-f]{40}$ ]]; then
+        if (cd "${PROMO_ROOT}" && run_promo_taxis --git-dir "${PROMO_GIT_DIR}" audit run --git-dir "${PROMO_GIT_DIR}" --sync >/dev/null 2>&1) && \
+           (cd "${PROMO_ROOT}" && run_promo_taxis --git-dir "${PROMO_GIT_DIR}" rev-parse refs/fractal/audit/trunk >/dev/null 2>&1); then
+            AUDIT_RUN_OK=1
+        fi
+    fi
+    if [[ "${AUDIT_RUN_OK}" -ne 1 ]]; then
+        write_step_verdict "PROMOTION-BRIDGE-05" BLOCK "晋级演练提交或 Fractal Audit Tree (refs/fractal/audit/trunk) 封印失败"
+        exit 1
     fi
     PROMO_STATUS=0
     PROMO_ARGS=(
         promotion request
-        --git-dir "${PROMO_ROOT}/.taxis"
+        --git-dir "${PROMO_GIT_DIR}"
         --candidate "${CANDIDATE_OID}"
+        --require-audit-tree
         --agent "taxis-auditor"
         --score "${COMPOSITE_SCORE}"
         --cai "${CAI_SCORE}"
@@ -334,29 +396,27 @@ else
         --summary "In-house self-audit verified: clean topology, zero-alloc boundary, ${PASSED_TOTAL} passing tests, and TB-REGRESSION baseline ratchet preserved."
     )
     if [[ "${JSON_MODE}" -eq 1 ]]; then
-        if [[ -n "${PROMO_TAXIS_BIN}" ]]; then
-            "${PROMO_TAXIS_BIN}" "${PROMO_ARGS[@]}" >/dev/null 2>&1 || PROMO_STATUS=$?
-        else
-            "${CARGO_CMD}" run --manifest-path "${MANIFEST_PATH}" --bin taxis -- "${PROMO_ARGS[@]}" >/dev/null 2>&1 || PROMO_STATUS=$?
-        fi
+        (cd "${PROMO_ROOT}" && run_promo_taxis "${PROMO_ARGS[@]}" >/dev/null 2>&1) || PROMO_STATUS=$?
     else
-        if [[ -n "${PROMO_TAXIS_BIN}" ]]; then
-            "${PROMO_TAXIS_BIN}" "${PROMO_ARGS[@]}" || PROMO_STATUS=$?
-        else
-            "${CARGO_CMD}" run --manifest-path "${MANIFEST_PATH}" --bin taxis -- "${PROMO_ARGS[@]}" || PROMO_STATUS=$?
-        fi
+        (cd "${PROMO_ROOT}" && run_promo_taxis "${PROMO_ARGS[@]}") || PROMO_STATUS=$?
     fi
     if [[ "${PROMO_STATUS}" -ne 0 ]]; then
         write_step_verdict "PROMOTION-BRIDGE-05" BLOCK "自举晋级暂存请求失败"
         exit 1
     fi
     # 落盘断言检查容器本身：账本是容器的一个节，不存在独立的账本文件。
-    if [[ ! -f "${PROMO_ROOT}/.taxis/repo.txc" ]]; then
+    if [[ ! -f "${PROMO_GIT_DIR}/repo.txc" ]]; then
         write_step_verdict "PROMOTION-BRIDGE-05" BLOCK "晋级暂存请求未落盘，仓库容器缺失"
         exit 1
     fi
+    LIST_JSON="$(cd "${PROMO_ROOT}" && run_promo_taxis --json promotion list --git-dir "${PROMO_GIT_DIR}" 2>/dev/null || true)"
+    LISTED_OID="$("${GATE_NODE_BIN}" -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(String((d.active_candidate && d.active_candidate.candidate_commit_oid) || "").trim());' "${LIST_JSON}" 2>/dev/null || true)"
+    if [[ "${LISTED_OID}" != "${CANDIDATE_OID}" ]]; then
+        write_step_verdict "PROMOTION-BRIDGE-05" BLOCK "晋级列表 (taxis promotion list --json) 未列出已暂存候选 ${CANDIDATE_OID}"
+        exit 1
+    fi
     PROMO_STATUS_LABEL="PASS"
-    write_step_verdict "PROMOTION-BRIDGE-05" PASS "晋级暂存请求已受理，候选保留于提权审批暂存账本"
+    write_step_verdict "PROMOTION-BRIDGE-05" PASS "Sealed Fractal Audit Tree 与晋级暂存链路验证通过，候选 ${CANDIDATE_OID} 已入账"
 fi
 
 if [[ "${JSON_MODE}" -eq 1 ]]; then

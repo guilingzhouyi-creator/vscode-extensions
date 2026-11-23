@@ -84,6 +84,11 @@ pub fn handle_clean(ctx: &CliContext) {
     };
     collect_clean_targets(&walk_ctx, "", &mut targets);
 
+    if !options.dry_run {
+        let clean_refs: Vec<&str> = targets.iter().map(|t| t.rel_path.as_str()).collect();
+        super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &clean_refs);
+    }
+
     for target in &targets {
         execute_clean_target(view.work_root(), target, &options);
     }

@@ -32,9 +32,27 @@ pub fn normalize_rel_spec(raw: &str) -> String {
     }
 }
 
+fn has_windows_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn is_windows_drive_relative(raw: &str) -> bool {
+    has_windows_drive_prefix(raw) && !matches!(raw.as_bytes().get(2), Some(b'/') | Some(b'\\'))
+}
+
 /// Converts `raw`, interpreted relative to `cwd`, into a work-root-relative path.
 pub fn spec_relative_to_root(work_root: &Path, cwd: &Path, raw: &str) -> Result<String, String> {
-    if Path::new(raw).is_absolute() || raw.starts_with('/') || raw.starts_with('\\') {
+    if is_windows_drive_relative(raw) {
+        return Err(format!(
+            "{raw}: drive-relative paths are outside repository"
+        ));
+    }
+    if Path::new(raw).is_absolute()
+        || raw.starts_with('/')
+        || raw.starts_with('\\')
+        || has_windows_drive_prefix(raw)
+    {
         // An absolute or rooted path is legal only when it lies inside the work tree;
         // reinterpreting it as relative would stage a different file than the one named.
         return match absolute_under(raw, work_root) {
@@ -171,5 +189,16 @@ mod tests {
         let resolved = spec_relative_to_root(root(), root(), "/repo/a/../b/file.txt")
             .expect("contained absolute path with internal '..' should resolve");
         assert_eq!(resolved, "b/file.txt");
+    }
+
+    #[test]
+    fn windows_drive_relative_and_outside_drive_paths_are_rejected() {
+        for bad in ["C:foo", "c:nested/bar.txt", "D:\\outside\\secret.txt"] {
+            let outcome = spec_relative_to_root(root(), root(), bad);
+            assert!(
+                outcome.is_err(),
+                "drive path '{bad}' must be rejected as outside repository"
+            );
+        }
     }
 }

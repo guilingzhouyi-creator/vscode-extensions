@@ -81,7 +81,8 @@ function Invoke-AuditChild {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [Parameter(Mandatory = $true)][object[]]$ArgumentList,
-        [Parameter(Mandatory = $true)][string]$Label
+        [Parameter(Mandatory = $true)][string]$Label,
+        [string]$WorkingDirectory = $ProjectRoot
     )
     $script:childLogIndex++
     $safe = $Label -replace "[^A-Za-z0-9_-]", "-"
@@ -100,7 +101,7 @@ function Invoke-AuditChild {
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = $commandShell
     $startInfo.Arguments = '/d /s /c "' + $commandLine + '"'
-    $startInfo.WorkingDirectory = $ProjectRoot
+    $startInfo.WorkingDirectory = $WorkingDirectory
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $process = [System.Diagnostics.Process]::Start($startInfo)
@@ -426,77 +427,182 @@ if ($statusQuality -ne "PASS" -or -not $cargoCmd) {
         Remove-Item -LiteralPath $promoLedgerRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
     New-Item -ItemType Directory -Path $promoLedgerRoot -Force | Out-Null
+    $prevAuthoritySecret = $env:TAXIS_AUTHORITY_SECRET
     try {
         # A promotion is staged into the repository container, so the ledger refuses to run in a
         # directory that has none. Creating the container through `taxis init` keeps this probe on
         # the same path an operator takes; hand-writing the file would test a state no command makes.
         $promoTaxisBin = $null
+        $promoTaxisTime = [datetime]::MinValue
         $targetRoots = @()
         if ($env:CARGO_TARGET_DIR) { $targetRoots += $env:CARGO_TARGET_DIR }
         $targetRoots += (Join-Path $ProjectRoot "target")
         foreach ($targetRoot in $targetRoots) {
-            foreach ($profile in @("release", "debug")) {
+            foreach ($profile in @("debug", "release")) {
                 $candidate = Join-Path (Join-Path $targetRoot $profile) "taxis.exe"
                 if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                    $promoTaxisBin = $candidate
-                    break
+                    $itemTime = (Get-Item -LiteralPath $candidate).LastWriteTimeUtc
+                    if ($null -eq $promoTaxisBin -or $itemTime -gt $promoTaxisTime) {
+                        $promoTaxisBin = $candidate
+                        $promoTaxisTime = $itemTime
+                    }
                 }
             }
-            if ($promoTaxisBin) { break }
         }
-        $promoInitExe = if ($promoTaxisBin) { $promoTaxisBin } else { $cargoCmd }
-        $promoInitArgs = if ($promoTaxisBin) {
-            @("init", "--dev", "--workspace", $promoLedgerRoot)
-        } else {
-            @("run", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "init", "--dev", "--workspace", $promoLedgerRoot)
-        }
-        $procPromoInit = Invoke-AuditChild -FilePath $promoInitExe -ArgumentList $promoInitArgs -Label "promotion-init"
+        $secretBytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($secretBytes)
+        $ephemeralSecret = [System.BitConverter]::ToString($secretBytes).Replace('-', '').ToLowerInvariant()
+        $env:TAXIS_AUTHORITY_SECRET = $ephemeralSecret
+
+        $promoGitDir = Join-Path $promoLedgerRoot ".taxis"
+        $promoExe = if ($promoTaxisBin) { $promoTaxisBin } else { $cargoCmd }
+        $cargoPrefix = @("run", "--manifest-path", $ManifestPath, "--bin", "taxis", "--")
+
+        $promoInitTail = @("init", "--dev", "--authority-secret", $ephemeralSecret, "--workspace", $promoLedgerRoot)
+        $promoInitArgs = if ($promoTaxisBin) { $promoInitTail } else { $cargoPrefix + $promoInitTail }
+        $procPromoInit = Invoke-AuditChild -FilePath $promoExe -ArgumentList $promoInitArgs -Label "promotion-init"
         if ($procPromoInit.ExitCode -ne 0) {
             Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级演练仓库初始化失败，无法验证暂存链路"
             $failures.Add("PROMOTION-BRIDGE-05")
         } else {
+            $probeDir = Join-Path $promoLedgerRoot "src"
+            New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+            $probePath = Join-Path $probeDir "probe.rs"
+            $probeSource = @(
+                "//! Self-audit probe module for Stage 5 promotion bridge verification.",
+                "",
+                "/// Computes a deterministic checksum probe value for audit verification.",
+                "pub fn promotion_probe_score(seed: u32) -> u32 {",
+                "    let scaled = seed.saturating_mul(3);",
+                "    let offset = scaled.saturating_add(7);",
+                "    offset ^ 0x5A",
+                "}",
+                "",
+                "#[cfg(test)]",
+                "mod tests {",
+                "    use super::promotion_probe_score;",
+                "",
+                "    #[test]",
+                "    fn probe_score_is_deterministic() {",
+                "        assert_eq!(promotion_probe_score(10), 107);",
+                "    }",
+                "}"
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($probePath, $probeSource + "`n", [System.Text.UTF8Encoding]::new($false))
+
+            $addTail = @("--git-dir", $promoGitDir, "add", "src/probe.rs")
+            $addArgs = if ($promoTaxisBin) { $addTail } else { $cargoPrefix + $addTail }
+            $procAdd = Invoke-AuditChild -FilePath $promoExe -ArgumentList $addArgs -Label "promotion-add" -WorkingDirectory $promoLedgerRoot
+
+            $commitMsgPath = Join-Path $promoLedgerRoot "stage5-commit-msg.txt"
+            $commitMsgText = @(
+                "feat(probe): seed promotion bridge probe",
+                "",
+                "[Project]",
+                "fractal-git",
+                "",
+                "[Why]",
+                "Seed candidate commit and audit tree for Stage 5 promotion check.",
+                "",
+                "[Added]",
+                "- Add promotion_probe_score helper in src/probe.rs.",
+                "",
+                "[Verification]",
+                "Verified promotion_probe_score in src/probe.rs for Stage 5 self-audit."
+            ) -join "`n"
+            [System.IO.File]::WriteAllText($commitMsgPath, $commitMsgText + "`n", [System.Text.UTF8Encoding]::new($false))
+
             $candidateOid = ""
-            try {
-                $candidateOid = (git -C $ProjectRoot rev-parse HEAD 2>$null | Out-String).Trim()
-            } catch {
-                $candidateOid = ""
+            if ($procAdd.ExitCode -eq 0) {
+                $commitTail = @(
+                    "--json", "--git-dir", $promoGitDir, "commit",
+                    "-F", $commitMsgPath
+                )
+                $commitArgs = if ($promoTaxisBin) { $commitTail } else { $cargoPrefix + $commitTail }
+                $procCommit = Invoke-AuditChild -FilePath $promoExe -ArgumentList $commitArgs -Label "promotion-commit" -WorkingDirectory $promoLedgerRoot
+                if ($procCommit.ExitCode -eq 0 -and (Test-Path -LiteralPath $procCommit.OutLog)) {
+                    try {
+                        $commitJson = Get-Content -LiteralPath $procCommit.OutLog -Raw -Encoding utf8 | ConvertFrom-Json
+                        if ($commitJson.commit_oid) {
+                            $candidateOid = ([string]$commitJson.commit_oid).Trim()
+                        }
+                    } catch {
+                        $candidateOid = ""
+                    }
+                }
             }
-            if ($candidateOid -notmatch '^[0-9a-f]{40}$') {
-                $candidateOid = "0000000000000000000000000000000000000000"
+
+            $auditRunOk = $false
+            if ($candidateOid -match '^[0-9a-f]{40}$') {
+                $auditTail = @("--git-dir", $promoGitDir, "audit", "run", "--git-dir", $promoGitDir, "--sync")
+                $auditArgs = if ($promoTaxisBin) { $auditTail } else { $cargoPrefix + $auditTail }
+                $procAudit = Invoke-AuditChild -FilePath $promoExe -ArgumentList $auditArgs -Label "promotion-audit-run" -WorkingDirectory $promoLedgerRoot
+                if ($procAudit.ExitCode -eq 0) {
+                    $revTail = @("--git-dir", $promoGitDir, "rev-parse", "refs/fractal/audit/trunk")
+                    $revArgs = if ($promoTaxisBin) { $revTail } else { $cargoPrefix + $revTail }
+                    $procRev = Invoke-AuditChild -FilePath $promoExe -ArgumentList $revArgs -Label "promotion-audit-ref" -WorkingDirectory $promoLedgerRoot
+                    $auditRunOk = ($procRev.ExitCode -eq 0)
+                }
             }
-            $promoTailArgs = @(
-                "promotion", "request",
-                "--git-dir", (Join-Path $promoLedgerRoot ".taxis"),
-                "--candidate", $candidateOid,
-                "--agent", "taxis-auditor",
-                "--score", $compositeScore.ToString("F1"),
-                "--cai", $caiScore.ToString("F1"),
-                "--ci-lower", $ciLower.ToString("F1"),
-                "--summary", "In-house self-audit verified: clean topology, zero-alloc boundary, $passedTotal passing tests, and TB-REGRESSION baseline ratchet preserved."
-            )
-            $promoExe = if ($promoTaxisBin) { $promoTaxisBin } else { $cargoCmd }
-            $promoArgs = if ($promoTaxisBin) {
-                $promoTailArgs
-            } else {
-                @("run", "--manifest-path", $ManifestPath, "--bin", "taxis", "--") + $promoTailArgs
-            }
-            # 落盘断言检查的是容器本身：账本是容器的一个节，不存在独立的账本文件。
-            # 先前这里断言 `fractal/staged_promotions.json`，那个文件在账本二进制化后已不存在，
-            # 于是「命令成功」被固定误判为「未落盘」——断言的名字换了，它看守的对象也必须换。
-            $promoContainerFile = Join-Path (Join-Path $promoLedgerRoot ".taxis") "repo.txc"
-            $procPromo = Invoke-AuditChild -FilePath $promoExe -ArgumentList $promoArgs -Label "promotion"
-            if ($procPromo.ExitCode -ne 0) {
-                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "自举晋级暂存请求失败"
+
+            if ($candidateOid -notmatch '^[0-9a-f]{40}$' -or -not $auditRunOk) {
+                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级演练提交或 Fractal Audit Tree (refs/fractal/audit/trunk) 封印失败"
                 $failures.Add("PROMOTION-BRIDGE-05")
-            } elseif (-not (Test-Path -LiteralPath $promoContainerFile)) {
-                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级暂存请求未落盘，仓库容器缺失"
-                $failures.Add("PROMOTION-BRIDGE-05")
             } else {
-                $statusPromotion = "PASS"
-                Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "PASS" -Detail "晋级暂存请求已受理并落盘，候选保留于提权审批暂存账本"
+                $promoTailArgs = @(
+                    "promotion", "request",
+                    "--git-dir", $promoGitDir,
+                    "--candidate", $candidateOid,
+                    "--require-audit-tree",
+                    "--agent", "taxis-auditor",
+                    "--score", $compositeScore.ToString("F1"),
+                    "--cai", $caiScore.ToString("F1"),
+                    "--ci-lower", $ciLower.ToString("F1"),
+                    "--summary", "In-house self-audit verified: clean topology, zero-alloc boundary, $passedTotal passing tests, and TB-REGRESSION baseline ratchet preserved."
+                )
+                $promoArgs = if ($promoTaxisBin) { $promoTailArgs } else { $cargoPrefix + $promoTailArgs }
+                # 落盘断言检查的是容器本身：账本是容器的一个节，不存在独立的账本文件。
+                $promoContainerFile = Join-Path $promoGitDir "repo.txc"
+                $procPromo = Invoke-AuditChild -FilePath $promoExe -ArgumentList $promoArgs -Label "promotion" -WorkingDirectory $promoLedgerRoot
+                $listTail = @("--json", "promotion", "list", "--git-dir", $promoGitDir)
+                $listArgs = if ($promoTaxisBin) { $listTail } else { $cargoPrefix + $listTail }
+                $procList = if ($procPromo.ExitCode -eq 0) {
+                    Invoke-AuditChild -FilePath $promoExe -ArgumentList $listArgs -Label "promotion-list" -WorkingDirectory $promoLedgerRoot
+                } else {
+                    $null
+                }
+                $listedMatch = $false
+                if ($null -ne $procList -and $procList.ExitCode -eq 0 -and (Test-Path -LiteralPath $procList.OutLog)) {
+                    try {
+                        $listJson = Get-Content -LiteralPath $procList.OutLog -Raw -Encoding utf8 | ConvertFrom-Json
+                        if ($listJson.active_candidate -and ([string]$listJson.active_candidate.candidate_commit_oid).Trim() -eq $candidateOid) {
+                            $listedMatch = $true
+                        }
+                    } catch {
+                        $listedMatch = $false
+                    }
+                }
+                if ($procPromo.ExitCode -ne 0) {
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "自举晋级暂存请求失败"
+                    $failures.Add("PROMOTION-BRIDGE-05")
+                } elseif (-not (Test-Path -LiteralPath $promoContainerFile)) {
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级暂存请求未落盘，仓库容器缺失"
+                    $failures.Add("PROMOTION-BRIDGE-05")
+                } elseif (-not $listedMatch) {
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "BLOCK" -Detail "晋级列表 (taxis promotion list --json) 未列出已暂存候选 $candidateOid"
+                    $failures.Add("PROMOTION-BRIDGE-05")
+                } else {
+                    $statusPromotion = "PASS"
+                    Write-StepVerdict -StepId "PROMOTION-BRIDGE-05" -Status "PASS" -Detail "Sealed Fractal Audit Tree 与晋级暂存链路验证通过，候选 $candidateOid 已入账"
+                }
             }
         }
     } finally {
+        if ($null -eq $prevAuthoritySecret) {
+            Remove-Item Env:TAXIS_AUTHORITY_SECRET -ErrorAction SilentlyContinue
+        } else {
+            $env:TAXIS_AUTHORITY_SECRET = $prevAuthoritySecret
+        }
         if (-not [string]::IsNullOrWhiteSpace($promoLedgerRoot) -and (Test-Path -LiteralPath $promoLedgerRoot)) {
             Remove-Item -LiteralPath $promoLedgerRoot -Recurse -Force -ErrorAction SilentlyContinue
         }

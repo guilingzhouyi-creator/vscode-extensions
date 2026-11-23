@@ -85,6 +85,16 @@ pub fn handle_reset(ctx: &CliContext) {
         (target_commit, opts.force),
         token_arg,
     );
+    if opts.mode == ResetMode::Hard {
+        let index_entries = load_index_entries(view.git_dir());
+        let hard_paths: Vec<&str> = current_files
+            .keys()
+            .chain(target_files.keys())
+            .chain(index_entries.keys())
+            .map(String::as_str)
+            .collect();
+        super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &hard_paths);
+    }
 
     // Git records the position it is leaving in ORIG_HEAD before it moves HEAD.
     let previous_head = view

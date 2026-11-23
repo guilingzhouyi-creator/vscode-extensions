@@ -86,6 +86,12 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
     {
         reject(CliTag::ERROR, detail);
     }
+    let abort_paths: Vec<&str> = stale_candidates
+        .keys()
+        .chain(orig_files.keys())
+        .map(String::as_str)
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &abort_paths);
     remove_stale_files(view.work_root(), &stale_candidates, &orig_files);
     let restored_entries = materialize_files(&view, &orig_files);
     update_dirc_index(view.git_dir(), &restored_entries);

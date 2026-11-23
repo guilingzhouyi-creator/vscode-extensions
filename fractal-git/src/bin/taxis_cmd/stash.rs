@@ -293,6 +293,22 @@ fn handle_stash_pop(view: &RepoView, drop_after: bool, ctx: &CliContext, args: &
     let _ = flatten_tree_for_diff(view, &stash_tree, "", &mut theirs_files);
 
     reject_if_local_changes_collide(view, &base_files, &theirs_files);
+    let touched_paths: Vec<&str> = theirs_files
+        .iter()
+        .filter_map(|(path, entry)| {
+            let same = base_files
+                .get(path)
+                .is_some_and(|b| b.oid == entry.oid && b.mode == entry.mode);
+            (!same).then_some(path.as_str())
+        })
+        .chain(
+            base_files
+                .keys()
+                .filter(|path| !theirs_files.contains_key(*path))
+                .map(String::as_str),
+        )
+        .collect();
+    super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &touched_paths);
 
     let (merged_files, conflicts) =
         merge_stash_trees(view, &base_files, &head_files, &theirs_files);

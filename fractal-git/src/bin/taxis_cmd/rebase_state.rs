@@ -238,6 +238,8 @@ pub(crate) fn handle_rebase_continue(ctx: &CliContext) {
         Err(detail) => fail_io("read rebase state", detail),
     };
 
+    super::blackboard::assert_blackboard_full_permitted(view.git_dir());
+
     // HEAD carries an amended stop commit when the operator rewrote it; the recorded tip only covers
     // the case where the reference was not advanced.
     let tip = match view.effective_head_commit() {

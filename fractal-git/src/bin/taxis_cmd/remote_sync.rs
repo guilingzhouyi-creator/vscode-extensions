@@ -92,16 +92,27 @@ pub(crate) fn copy_object_store_contents(
     std::fs::create_dir_all(dst_objects)?;
     for entry in std::fs::read_dir(src_objects)? {
         let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing symlink entry in remote object store",
+            ));
+        }
         let entry_name = entry.file_name();
         let entry_name_str = entry_name.to_string_lossy();
         let path = entry.path();
-        if !path.is_dir() {
+        if !file_type.is_dir() {
             continue;
         }
-        if entry_name_str.len() == 2 {
-            copy_directory_files(&path, &dst_objects.join(&*entry_name_str))?;
+        if entry_name_str.len() == 2 && entry_name_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let dst_sub = fg_core::safe_join(dst_objects, entry_name_str.as_ref())
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            copy_directory_files(&path, &dst_sub)?;
         } else if entry_name_str == "pack" {
-            copy_directory_files(&path, &dst_objects.join("pack"))?;
+            let dst_pack = fg_core::safe_join(dst_objects, "pack")
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+            copy_directory_files(&path, &dst_pack)?;
         }
     }
     Ok(())
@@ -111,10 +122,23 @@ fn copy_directory_files(src_dir: &Path, dst_dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst_dir)?;
     for entry_res in std::fs::read_dir(src_dir)? {
         let obj_entry = entry_res?;
+        let file_type = obj_entry.file_type()?;
+        if file_type.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing symlink object file in remote store",
+            ));
+        }
+        if !file_type.is_file() {
+            continue;
+        }
         if obj_entry.file_name() == "multi-pack-index" {
             continue;
         }
-        let dst_file = dst_dir.join(obj_entry.file_name());
+        let file_name = obj_entry.file_name();
+        let file_name_str = file_name.to_string_lossy();
+        let dst_file = fg_core::safe_join(dst_dir, file_name_str.as_ref())
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
         if !dst_file.is_file() {
             std::fs::copy(obj_entry.path(), &dst_file)?;
         }

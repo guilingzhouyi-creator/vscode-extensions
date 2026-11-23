@@ -139,7 +139,27 @@ pub fn handle_undo(ctx: &CliContext) {
     let container_path = fg_native::container_path(&ctx.git_dir);
     let prepared_trees = prepare_undo_trees(&view, &restored_op);
 
-    // Pre-validate container readability before mutating any worktree files or loose refs.
+    // Pre-validate container readability and blackboard leases before mutating files or loose refs.
+    if let Some((ref current_files, ref target_files)) = prepared_trees {
+        let mutated_paths: Vec<&str> = current_files
+            .iter()
+            .filter_map(|(path, entry)| {
+                let same = target_files
+                    .get(path)
+                    .is_some_and(|t| t.oid == entry.oid && t.mode == entry.mode);
+                (!same).then_some(path.as_str())
+            })
+            .chain(
+                target_files
+                    .keys()
+                    .filter(|path| !current_files.contains_key(*path))
+                    .map(String::as_str),
+            )
+            .collect();
+        super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &mutated_paths);
+    } else {
+        super::blackboard::assert_blackboard_full_permitted(view.git_dir());
+    }
     if container_path.is_file() {
         if let Err(load_err) = fg_native::RepoDocument::load(&container_path) {
             fail_io(
