@@ -207,14 +207,24 @@ fn cherry_pick_conflict_and_abort_restores_worktree_index_and_orig_head() {
             && conflicted.contains(">>>>>>>"),
         "shared/data.txt must contain conflict markers:\n{conflicted}"
     );
-    assert!(repo.join(".taxis/CHERRY_PICK_HEAD").is_file());
+    assert!(!repo.join(".taxis/CHERRY_PICK_HEAD").exists());
+    assert!(!repo.join(".taxis/MERGE_MSG").exists());
+    let wkfl_conflict =
+        fractal_git::native::RepoDocument::load_wkfl_section(&repo.join(".taxis/repo.txc"))
+            .expect("load WKFL on conflict");
+    assert!(wkfl_conflict.cherry_pick_head.is_some());
     assert!(!repo.join(".taxis/ORIG_HEAD").exists());
     assert_eq!(run_taxis_ok(repo, &["rev-parse", "ORIG_HEAD"]), main_oid);
     assert!(repo.join("shared/pick_extra.txt").is_file());
 
-    // Abort must restore shared/data.txt, index, remove shared/pick_extra.txt, clear CHERRY_PICK_HEAD, and match ORIG_HEAD
+    // Abort must restore shared/data.txt, index, remove shared/pick_extra.txt, clear WKFL cherry_pick_head, and match ORIG_HEAD
     run_taxis_ok(repo, &["cherry-pick", "--abort"]);
     assert!(!repo.join(".taxis/CHERRY_PICK_HEAD").exists());
+    assert!(!repo.join(".taxis/MERGE_MSG").exists());
+    let wkfl_after_abort =
+        fractal_git::native::RepoDocument::load_wkfl_section(&repo.join(".taxis/repo.txc"))
+            .expect("load WKFL after abort");
+    assert!(wkfl_after_abort.cherry_pick_head.is_none());
     assert!(!repo.join("shared/pick_extra.txt").exists());
     assert_eq!(
         fs::read_to_string(repo.join("shared/data.txt")).unwrap(),

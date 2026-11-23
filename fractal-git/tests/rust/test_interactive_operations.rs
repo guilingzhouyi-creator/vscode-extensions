@@ -675,9 +675,20 @@ fn test_edit_stop_then_continue_matches_system_git() {
 
     let state_dir = seed.repo.join(".taxis").join("rebase-merge");
     assert!(
-        state_dir.is_dir(),
-        "rebase state directory must be persisted"
+        !state_dir.exists(),
+        "TAXC native repo must not create loose .taxis/rebase-merge directory"
     );
+    assert!(!seed.repo.join(".taxis").join("REBASE_HEAD").exists());
+    let wkfl_stopped =
+        fractal_git::native::RepoDocument::load_wkfl_section(&seed.repo.join(".taxis/repo.txc"))
+            .expect("load WKFL on rebase edit stop");
+    let state_json: serde_json::Value = serde_json::from_slice(
+        wkfl_stopped
+            .rebase_state
+            .as_deref()
+            .expect("WKFL rebase_state must be populated"),
+    )
+    .expect("parse WKFL rebase_state JSON");
     let stopped_head = taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]);
     assert_ne!(stopped_head, seed.first_feature);
     assert_eq!(
@@ -692,35 +703,25 @@ fn test_edit_stop_then_continue_matches_system_git() {
         taxis_stdout(&seed.repo, &["log", "-1", "--format=%s", "HEAD"]),
         SUBJECT_FIRST
     );
+    assert_eq!(state_json["head_name"].as_str(), Some("feature"));
     assert_eq!(
-        fs::read_to_string(state_dir.join("head-name"))
-            .expect("read head-name")
-            .trim(),
-        "refs/heads/feature"
+        state_json["orig_head"].as_str(),
+        Some(seed.feature_tip.as_str())
     );
     assert_eq!(
-        fs::read_to_string(state_dir.join("orig-head"))
-            .expect("read orig-head")
-            .trim(),
-        seed.feature_tip
+        state_json["upstream"].as_str(),
+        Some(seed.upstream_tip.as_str())
     );
     assert_eq!(
-        fs::read_to_string(state_dir.join("onto"))
-            .expect("read onto")
-            .trim(),
-        seed.upstream_tip
+        state_json["stopped_sha"].as_str(),
+        Some(stopped_head.as_str())
     );
-    let todo = fs::read_to_string(state_dir.join("git-rebase-todo")).expect("read todo");
-    // Git writes todo instructions with seven-character abbreviations.
-    assert!(todo.contains(&format!("pick {}", &seed.second_feature[..7])));
-    let done = fs::read_to_string(state_dir.join("done")).expect("read done");
-    assert!(done.contains(&format!("edit {}", &seed.first_feature[..7])));
-    assert_eq!(
-        fs::read_to_string(state_dir.join("stopped-sha"))
-            .expect("read stopped-sha")
-            .trim(),
-        stopped_head
-    );
+    assert!(state_json["remaining"].as_array().is_some_and(|items| items
+        .iter()
+        .any(|item| item["commit"].as_str() == Some(seed.second_feature.as_str()))));
+    assert!(state_json["done"].as_array().is_some_and(|items| items
+        .iter()
+        .any(|item| item["commit"].as_str() == Some(seed.first_feature.as_str()))));
 
     // Continue in a fresh process: the remaining pick must be replayed onto the stopped tip.
     let resumed = run_taxis_with_env(&seed.repo, &["rebase", "--continue"], &committer);
@@ -732,6 +733,11 @@ fn test_edit_stop_then_continue_matches_system_git() {
     );
     assert!(String::from_utf8_lossy(&resumed.stdout).contains("Successfully rebased"));
     assert!(!state_dir.exists());
+    let wkfl_after_continue =
+        fractal_git::native::RepoDocument::load_wkfl_section(&seed.repo.join(".taxis/repo.txc"))
+            .expect("load WKFL after rebase continue");
+    assert!(wkfl_after_continue.rebase_state.is_none());
+    assert!(wkfl_after_continue.rebase_head.is_none());
     assert_eq!(taxis_stdout(&seed.repo, &["status", "--porcelain"]), "");
 
     // Reference baseline: system git performs the same rebase (no edit stop) under the same committer identity.
@@ -791,7 +797,12 @@ fn test_exec_failure_then_abort_restores_original_tip() {
     assert!(stderr.contains("Execution failed"), "stderr: {stderr}");
     assert!(stderr.contains("taxis rebase --continue"));
     assert!(stderr.contains("taxis rebase --abort"));
-    assert!(seed.repo.join(".taxis").join("rebase-merge").is_dir());
+    assert!(!seed.repo.join(".taxis").join("rebase-merge").exists());
+    assert!(!seed.repo.join(".taxis").join("REBASE_HEAD").exists());
+    let wkfl_exec =
+        fractal_git::native::RepoDocument::load_wkfl_section(&seed.repo.join(".taxis/repo.txc"))
+            .expect("load WKFL on exec failure");
+    assert!(wkfl_exec.rebase_state.is_some());
     // The pick before the failing exec was already applied, so the tip moved.
     assert_ne!(
         taxis_stdout(&seed.repo, &["rev-parse", "HEAD"]),

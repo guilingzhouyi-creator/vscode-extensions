@@ -106,5 +106,7 @@ mod test_ref_commands;
 mod test_switch_parity;
 #[path = "rust/test_topology_tree.rs"]
 mod test_topology_tree;
+#[path = "rust/test_wave3_native_transactions.rs"]
+mod test_wave3_native_transactions;
 #[path = "rust/test_worktree_checkout_parity.rs"]
 mod test_worktree_checkout_parity;
