@@ -53,14 +53,57 @@ fn build_staging_path(target: &Path) -> PathBuf {
     parent.join(format!(".{stem}.{pid}.{seq}.tmp"))
 }
 
+/// Maximum bounded retry attempts on transient rename sharing violations.
+const MAX_RENAME_RETRIES: u32 = 6;
+
+/// Reports whether a `fs::rename` failure is transient and safe to retry with backoff.
+fn is_transient_rename_error(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        err.kind() == io::ErrorKind::PermissionDenied
+            || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        err.kind() == io::ErrorKind::Interrupted
+    }
+}
+
+/// Flushes the parent directory entry on Unix so the rename itself is crash-durable.
+#[cfg(unix)]
+fn sync_parent_dir(target: &Path) -> io::Result<()> {
+    let parent = match target.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let dir_handle = File::open(parent)?;
+    match dir_handle.sync_all() {
+        Ok(()) => Ok(()),
+        Err(err)
+            if err.kind() == io::ErrorKind::InvalidInput
+                || err.kind() == io::ErrorKind::Unsupported =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Parent directory sync stub on non-Unix targets where rename metadata durability is handled by the OS.
+#[cfg(not(unix))]
+fn sync_parent_dir(_target: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Atomically writes `bytes` to `target` via a unique sibling staging file and `fs::rename`.
 ///
-/// When `sync` is `true`, invokes `File::sync_all()` before closing the staging descriptor so the
-/// payload is durable prior to directory-entry replacement. Retries `fs::rename` up to 3 times on
-/// transient OS sharing contention (common with Windows Defender / search indexers).
+/// When `sync` is `true`, invokes `File::sync_all()` before closing the staging descriptor and
+/// fsyncs the parent directory on Unix so both payload and directory entry are durable. Retries
+/// `fs::rename` with bounded exponential backoff on transient Windows sharing/`PermissionDenied`
+/// contention (or `EINTR` on Unix).
 ///
 /// # Errors
-/// Propagates `io::Error` if directory creation, staging write, `sync_all`, or all rename attempts fail.
+/// Propagates `io::Error` if directory creation, staging write, `sync_all`, or rename attempts fail.
 pub fn write_file_atomic(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
@@ -83,18 +126,23 @@ pub fn write_file_atomic(target: &Path, bytes: &[u8], sync: bool) -> io::Result<
     }
 
     let mut rename_result = fs::rename(&staging_path, target);
-    if rename_result.is_err() {
-        for attempt in 0..3u64 {
-            std::thread::sleep(Duration::from_millis(5 * (attempt + 1)));
-            rename_result = fs::rename(&staging_path, target);
-            if rename_result.is_ok() {
-                break;
+    for attempt in 0..MAX_RENAME_RETRIES {
+        match &rename_result {
+            Ok(()) => break,
+            Err(err) if is_transient_rename_error(err) => {
+                let backoff_ms = (2u64 << attempt).min(64);
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+                rename_result = fs::rename(&staging_path, target);
             }
+            Err(_) => break,
         }
     }
 
     rename_result?;
     cleanup.committed = true;
+    if sync {
+        sync_parent_dir(target)?;
+    }
     Ok(())
 }
 
@@ -139,5 +187,16 @@ mod tests {
         assert_eq!(entries.len(), 1, "no leftover .tmp files may remain");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn transient_rename_error_matches_sharing_and_permission_denied() {
+        let perm_denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked");
+        assert_eq!(
+            super::is_transient_rename_error(&perm_denied),
+            cfg!(windows)
+        );
+        let not_found = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
+        assert!(!super::is_transient_rename_error(&not_found));
     }
 }

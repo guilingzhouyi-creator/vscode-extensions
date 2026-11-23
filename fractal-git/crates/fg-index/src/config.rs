@@ -235,6 +235,11 @@ impl RepoConfig {
         Self::load_with_layers(git_dir, &config_layers(git_dir))
     }
 
+    /// Reads Git's system and user configuration layers while omitting `<git_dir>/config`.
+    pub fn load_global_only(git_dir: &Path) -> Self {
+        Self::load_with_layers(git_dir, &global_config_layers())
+    }
+
     /// Loads the listed files in order, expanding include.path in place.
     fn load_with_layers(git_dir: &Path, layers: &[PathBuf]) -> Self {
         let mut config = Self::default();
@@ -305,10 +310,16 @@ impl RepoConfig {
 /// Maximum include.path nesting this layer follows before ignoring further files.
 const MAX_INCLUDE_DEPTH: usize = 10;
 
-/// Files Git consults before the repository config, in ascending precedence.
-fn config_layers(git_dir: &Path) -> Vec<PathBuf> {
+/// System and user layers before the repository-local config file.
+fn global_config_layers() -> Vec<PathBuf> {
     let mut layers = system_config_paths();
     layers.extend(user_config_paths());
+    layers
+}
+
+/// Files Git consults before the repository config, in ascending precedence.
+fn config_layers(git_dir: &Path) -> Vec<PathBuf> {
+    let mut layers = global_config_layers();
     layers.push(git_dir.join("config"));
     layers
 }
@@ -1039,5 +1050,40 @@ mod tests {
         assert_eq!(matched.auto_crlf(), AutoCrlf::True);
         let unmatched = RepoConfig::load_with_layers(&root.join("other/.git"), &[local]);
         assert_eq!(unmatched.auto_crlf(), AutoCrlf::False);
+    }
+
+    #[test]
+    fn load_global_only_omits_repo_local_config() {
+        let root = scratch_root("global_only");
+        let global_cfg = root.join("global.cfg");
+        let git_dir = root.join("repo/.git");
+        std::fs::create_dir_all(&git_dir).expect("mkdir git_dir");
+        write_fixture(&global_cfg, "[core]\n\tautocrlf = true\n");
+        write_fixture(
+            &git_dir.join("config"),
+            "[core]\n\tautocrlf = input\n\tfilemode = false\n",
+        );
+
+        let prev_nosys = std::env::var_os("GIT_CONFIG_NOSYSTEM");
+        let prev_global = std::env::var_os("GIT_CONFIG_GLOBAL");
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::set_var("GIT_CONFIG_GLOBAL", &global_cfg);
+
+        let global_only = RepoConfig::load_global_only(&git_dir);
+        let full = RepoConfig::load(&git_dir);
+
+        match prev_nosys {
+            Some(v) => std::env::set_var("GIT_CONFIG_NOSYSTEM", v),
+            None => std::env::remove_var("GIT_CONFIG_NOSYSTEM"),
+        }
+        match prev_global {
+            Some(v) => std::env::set_var("GIT_CONFIG_GLOBAL", v),
+            None => std::env::remove_var("GIT_CONFIG_GLOBAL"),
+        }
+
+        assert_eq!(global_only.auto_crlf(), AutoCrlf::True);
+        assert!(global_only.trust_executable_bit());
+        assert_eq!(full.auto_crlf(), AutoCrlf::Input);
+        assert!(!full.trust_executable_bit());
     }
 }

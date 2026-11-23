@@ -247,3 +247,49 @@ fn metadata_paths_trailing_dots_and_symlinks_are_rejected() {
 
     let _ = fs::remove_dir_all(&test_dir);
 }
+
+#[test]
+fn concurrent_isolations_and_status_updates_do_not_lose_records() {
+    let test_dir = test_temp_dir("fg_core_quarantine_concurrent");
+    let _ = fs::remove_dir_all(&test_dir);
+    let quar_dir = std::sync::Arc::new(test_dir.join("quarantine"));
+
+    let mut handles = Vec::new();
+    for _worker in 0..4usize {
+        let dir_ref = std::sync::Arc::clone(&quar_dir);
+        handles.push(std::thread::spawn(move || {
+            let mut ids = Vec::new();
+            for step in 0..5usize {
+                let rec = QuarantineRegistry::isolate_mutation(IsolateMutationRequest {
+                    quarantine_dir: &dir_ref,
+                    project_id: "proj",
+                    agent_id: "agent",
+                    rel_path: "src/shared.rs",
+                    file_uid: None,
+                    patch_or_content: "payload",
+                    reason: "concurrent",
+                    current_time: 8000,
+                    nonce: 0,
+                })
+                .expect("concurrent isolate");
+                if step % 2 == 0 {
+                    QuarantineRegistry::mark_discarded(&dir_ref, &rec.quarantine_id)
+                        .expect("concurrent discard");
+                }
+                ids.push(rec.quarantine_id);
+            }
+            ids
+        }));
+    }
+    let mut all_ids = std::collections::HashSet::new();
+    for handle in handles {
+        for id in handle.join().expect("join worker") {
+            assert!(all_ids.insert(id), "quarantine_id must be unique");
+        }
+    }
+    let ledger = QuarantineRegistry::load_from_dir(&quar_dir).expect("load ledger");
+    assert_eq!(ledger.records.len(), 20);
+    assert!(!quar_dir.join(".quarantine.lock").exists());
+
+    let _ = fs::remove_dir_all(&test_dir);
+}

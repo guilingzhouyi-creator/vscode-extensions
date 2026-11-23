@@ -209,6 +209,15 @@ impl Oid {
         <&[u8; 20]>::try_from(slice).unwrap_or(&ZERO_OID_PREFIX)
     }
 
+    /// Returns the 20-byte digest array if and only if this OID uses SHA-1, or `None` for
+    /// 32-byte algorithms (`Sha256`/`Sm3`) so fixed 20-byte codecs fail closed instead of truncating.
+    pub fn as_sha1_bytes(&self) -> Option<&[u8; 20]> {
+        match self.algo {
+            HashAlgorithm::Sha1 => <&[u8; 20]>::try_from(&self.bytes[..20]).ok(),
+            HashAlgorithm::Sha256 | HashAlgorithm::Sm3 => None,
+        }
+    }
+
     /// Access variable-length digest slice according to hash algorithm (20 or 32 bytes).
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.algo.digest_length()]
@@ -512,5 +521,17 @@ mod tests {
         .expect("deserialize sha1");
         assert_eq!(de_sha1.algorithm(), HashAlgorithm::Sha1);
         assert_eq!(de_sha1, oid_sha1);
+    }
+
+    #[test]
+    fn test_as_sha1_bytes_fail_closed_for_non_sha1() {
+        let sha1 = Oid::from_bytes([0x11; 20]);
+        assert_eq!(sha1.as_sha1_bytes(), Some(&[0x11; 20]));
+
+        let sha256 = Oid::from_sha256([0x22; 32]);
+        assert_eq!(sha256.as_sha1_bytes(), None);
+
+        let sm3 = Oid::from_sm3([0x33; 32]);
+        assert_eq!(sm3.as_sha1_bytes(), None);
     }
 }

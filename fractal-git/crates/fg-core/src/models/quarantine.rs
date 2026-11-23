@@ -19,9 +19,12 @@
 //! - `FGT-QRN-001`: Pre-Review Zone quarantine isolation and Bayesian credit circuit-breaker guard
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +33,90 @@ use crate::error::{FractalError, FractalResult};
 use crate::fs_atomic::write_file_atomic;
 
 static QUARANTINE_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const QUARANTINE_LOCK_TIMEOUT_MS: u64 = 5_000;
+
+/// Exclusive RAII lockfile guard serializing quarantine registry read-modify-write cycles.
+struct QuarantineFileLock {
+    lock_path: PathBuf,
+}
+
+impl QuarantineFileLock {
+    const LOCK_FILENAME: &'static str = ".quarantine.lock";
+
+    fn acquire(quarantine_dir: &Path, timeout_ms: u64) -> FractalResult<Self> {
+        fs::create_dir_all(quarantine_dir)?;
+        let lock_path = quarantine_dir.join(Self::LOCK_FILENAME);
+        let start = Instant::now();
+        let timeout = Duration::from_millis(timeout_ms);
+        let mut backoff_ms = 2u64;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(Self { lock_path }),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if start.elapsed() >= timeout {
+                        return Err(FractalError::Io(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            format!(
+                                "timed out waiting for quarantine lock at '{}'",
+                                lock_path.display()
+                            ),
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                    backoff_ms = (backoff_ms * 2).min(50);
+                }
+                Err(err) => return Err(FractalError::Io(err)),
+            }
+        }
+    }
+}
+
+impl Drop for QuarantineFileLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+fn random_u32_entropy(salt: u64) -> u32 {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u64(salt);
+    (hasher.finish() & 0xFFFF_FFFF) as u32
+}
+
+fn next_collision_free_quarantine_id(
+    current_time: u64,
+    explicit_nonce: u64,
+    ledger: &QuarantineRegistry,
+    quarantine_dir: &Path,
+) -> String {
+    let pid = std::process::id();
+    let base = if explicit_nonce == 0 {
+        let seq = QUARANTINE_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let rand_tag = random_u32_entropy(current_time ^ seq);
+        format!("quar-{current_time}-{pid}-{seq}-{rand_tag:08x}")
+    } else {
+        format!("quar-{current_time}-{explicit_nonce}")
+    };
+    let collides = |candidate: &str| {
+        ledger
+            .records
+            .iter()
+            .any(|existing| existing.quarantine_id == candidate)
+            || quarantine_dir.join(format!("{candidate}.patch")).exists()
+    };
+    if !collides(&base) {
+        return base;
+    }
+    let extra_seq = QUARANTINE_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let extra_rand = random_u32_entropy(current_time ^ extra_seq);
+    format!("{base}-{pid}-{extra_seq}-{extra_rand:08x}")
+}
 
 /// Lifecycle status of an isolated modification in quarantine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,25 +214,14 @@ impl QuarantineRegistry {
 
     /// Isolates an unauthorized or circuit-broken mutation into the quarantine stash.
     pub fn isolate_mutation(req: IsolateMutationRequest<'_>) -> FractalResult<QuarantineRecord> {
-        fs::create_dir_all(req.quarantine_dir)?;
-
-        let effective_nonce = if req.nonce == 0 {
-            QUARANTINE_NONCE_SEQ.fetch_add(1, Ordering::Relaxed)
-        } else {
-            req.nonce
-        };
+        let _lock = QuarantineFileLock::acquire(req.quarantine_dir, QUARANTINE_LOCK_TIMEOUT_MS)?;
         let mut ledger = Self::load_from_dir(req.quarantine_dir)?;
-        let candidate_id = format!("quar-{}-{effective_nonce}", req.current_time);
-        let quarantine_id = if ledger
-            .records
-            .iter()
-            .any(|existing| existing.quarantine_id == candidate_id)
-        {
-            let extra = QUARANTINE_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
-            format!("{candidate_id}-{extra}")
-        } else {
-            candidate_id
-        };
+        let quarantine_id = next_collision_free_quarantine_id(
+            req.current_time,
+            req.nonce,
+            &ledger,
+            req.quarantine_dir,
+        );
 
         let patch_filename = format!("{quarantine_id}.patch");
         let patch_path = req.quarantine_dir.join(&patch_filename);
@@ -314,6 +390,7 @@ impl QuarantineRegistry {
         quarantine_id: &str,
         next_status: QuarantineStatus,
     ) -> FractalResult<()> {
+        let _lock = QuarantineFileLock::acquire(quarantine_dir, QUARANTINE_LOCK_TIMEOUT_MS)?;
         let mut ledger = Self::load_from_dir(quarantine_dir)?;
         let record = ledger
             .records
