@@ -6,6 +6,9 @@
 //! Responsibilities: Never create `.audit-logs/` files on disk; route status/pause/resume.
 //! Exit Semantics & Design Rationale: Offline fallback cleanly reports stale daemon sentinels.
 
+mod kernel_boundary;
+mod kernel_self_audit;
+mod kernel_topology;
 mod queries;
 mod run_cmd;
 mod snapshot_preview;
@@ -32,11 +35,12 @@ pub fn handle_audit(ctx: &CliContext) {
         "latest" => queries::handle_audit_latest(ctx),
         "trace" => queries::handle_audit_trace(ctx),
         "run" => run_cmd::handle_audit_run(ctx),
+        "kernel" => kernel_self_audit::handle_audit_kernel(ctx),
         arg if arg.starts_with("--") => run_cmd::handle_audit_run(ctx),
         other => reject(
             CliTag::ERROR,
             format!(
-                "unknown audit subcommand '{other}'; use status, pause, resume, latest, trace, or run"
+                "unknown audit subcommand '{other}'; use status, pause, resume, latest, trace, run, or kernel"
             ),
         ),
     }

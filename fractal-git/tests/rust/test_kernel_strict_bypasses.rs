@@ -132,6 +132,27 @@ fn strict_mode_closes_all_bypass_vectors_and_enforces_worktree_zero_residue() {
             .status
             .success()
     );
+    let wt_sub_full = repo.join("wt-sub-full");
+    let sub_full_out = run_taxis(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-sub-full",
+            "--cascade",
+            "worker-wt",
+            "--full",
+        ],
+    );
+    assert!(
+        !sub_full_out.status.success(),
+        "SubAgent cascade MUST reject --full materialization"
+    );
+    assert!(
+        !wt_sub_full.exists(),
+        "rejected SubAgent --full worktree must leave 0 residue"
+    );
+
     let wt_valid = run_taxis(
         repo,
         &[
@@ -140,7 +161,8 @@ fn strict_mode_closes_all_bypass_vectors_and_enforces_worktree_zero_residue() {
             "wt-valid",
             "--cascade",
             "worker-wt",
-            "--full",
+            "--scope",
+            "README.md",
         ],
     );
     assert!(

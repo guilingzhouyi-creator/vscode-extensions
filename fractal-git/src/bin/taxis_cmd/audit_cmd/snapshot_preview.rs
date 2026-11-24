@@ -119,7 +119,7 @@ pub(super) fn handle_snapshot_dir_audit(ctx: &CliContext, snapshot_dir: &Path) {
     }
 }
 
-fn resolve_snapshot_secret(git_dir: &Path) -> AuthoritySecret {
+pub(super) fn resolve_snapshot_secret(git_dir: &Path) -> AuthoritySecret {
     if let Ok(secret) = resolve_authority_secret(git_dir) {
         return secret;
     }
