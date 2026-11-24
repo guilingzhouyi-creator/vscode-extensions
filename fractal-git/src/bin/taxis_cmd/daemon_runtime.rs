@@ -403,6 +403,42 @@ impl DaemonHotCore {
             },
         };
         CommitMessageGuard::parse_and_verify(msg, &policy, Some(&touched))?;
+        let bound_worktree = crate::taxis_cmd::worktree_projection::load_common_wktr(&self.git_dir)
+            .and_then(|wktr| {
+                wktr.find_by_fractal_ref(resolved_ref.as_ref())
+                    .or_else(|| {
+                        resolved_ref
+                            .as_ref()
+                            .strip_prefix("refs/heads/")
+                            .and_then(|short| wktr.find_by_fractal_ref(short))
+                    })
+                    .cloned()
+            });
+        if let Some(ref wt) = bound_worktree {
+            if !wt.is_full {
+                if touched.is_empty() {
+                    return Err(FractalError::TopologyBreach {
+                        source_ref: resolved_ref.to_string(),
+                        target_ref: wt.path.clone(),
+                        reason: "empty commit rejected in scoped worktree".to_owned(),
+                    });
+                }
+                for path in &touched {
+                    if !wt.permits(path) {
+                        return Err(FractalError::TopologyBreach {
+                            source_ref: path.clone(),
+                            target_ref: wt.path.clone(),
+                            reason: "staged path escapes registered worktree scope projection"
+                                .to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+        let active_tier = bound_worktree
+            .as_ref()
+            .and_then(|wt| wt.projection_tier)
+            .unwrap_or(fg_core::models::ProjectionTier::SystemTrunk);
         if !touched.is_empty() {
             let (cell_opt, agent_opt) = match author_name.map(str::trim).filter(|s| !s.is_empty()) {
                 Some(name) => match name.split_once(':') {
@@ -425,40 +461,80 @@ impl DaemonHotCore {
             }
         }
         if policy.enforcement_tier() != EnforcementTier::Native && !e.is_empty() {
-            enforce_inline_entry_hygiene(e)?;
+            let commit_type = msg.split(['(', ':', ' ']).next().unwrap_or("feat");
+            let is_strict = policy.enforcement_tier() == EnforcementTier::Strict;
+            enforce_inline_entry_hygiene(&self.git_dir, active_tier, commit_type, is_strict, e)?;
         }
         Ok(())
     }
 }
 
-fn enforce_inline_entry_hygiene(entries: &[IpcStageEntry]) -> FractalResult<()> {
-    let mut evaluated: Vec<(&str, SingleFile5dBounds)> = Vec::with_capacity(entries.len());
+fn enforce_inline_entry_hygiene(
+    git_dir: &Path,
+    tier: fg_core::models::ProjectionTier,
+    commit_type: &str,
+    is_strict: bool,
+    entries: &[IpcStageEntry],
+) -> FractalResult<()> {
+    let (taxonomy, overrides) =
+        crate::taxis_cmd::worktree_projection::load_policy_taxonomy_and_limits(git_dir);
+    let mut bounds_store: Vec<SingleFile5dBounds> = Vec::with_capacity(entries.len());
+    let mut meta_store: Vec<(&str, u64, bool, fg_core::models::ResolvedFilePolicy, usize)> =
+        Vec::with_capacity(entries.len());
     let mut total_phys_add = 0usize;
     let mut total_phys_del = 0usize;
     let mut total_eloc_add = 0.0f64;
     let mut total_eloc_del = 0.0f64;
+
     for entry in entries {
         let Some(ref content) = entry.content else {
             continue;
         };
-        ConflictGuard::assert_clean_content(&entry.path, content.as_bytes())?;
-        let d = evaluate_file_diff_5d_eloc_for_path(&entry.path, "", content);
-        let bounds = SingleFile5dBounds::new(
-            true,
-            d.physical_lines_added,
-            d.physical_lines_deleted,
-            d.effective_lines_added,
-            d.effective_lines_deleted,
-            d.substantive_ratio_added,
-            d.preservation_ratio_added,
-        );
-        total_phys_add += bounds.physical_lines_added;
-        total_phys_del += bounds.physical_lines_deleted;
-        total_eloc_add += bounds.effective_lines_added;
-        total_eloc_del += bounds.effective_lines_deleted;
-        evaluated.push((entry.path.as_str(), bounds));
+        let bytes = content.as_bytes();
+        let is_binary = bytes.iter().take(8000).any(|b| *b == 0);
+        let resolved = taxonomy.classify_path(&entry.path, is_binary);
+        if !is_binary
+            && matches!(
+                resolved.kind,
+                fg_core::models::FileArtifactKind::SourceCode
+                    | fg_core::models::FileArtifactKind::Documentation
+            )
+        {
+            ConflictGuard::assert_clean_content(&entry.path, bytes)?;
+            let delta = evaluate_file_diff_5d_eloc_for_path(&entry.path, "", content);
+            let bounds = SingleFile5dBounds::new(
+                true,
+                delta.physical_lines_added,
+                delta.physical_lines_deleted,
+                delta.effective_lines_added,
+                delta.effective_lines_deleted,
+                delta.substantive_ratio_added,
+                delta.preservation_ratio_added,
+            );
+            total_phys_add += bounds.physical_lines_added;
+            total_phys_del += bounds.physical_lines_deleted;
+            total_eloc_add += bounds.effective_lines_added;
+            total_eloc_del += bounds.effective_lines_deleted;
+            let idx = bounds_store.len();
+            bounds_store.push(bounds);
+            meta_store.push((
+                entry.path.as_str(),
+                bytes.len() as u64,
+                is_binary,
+                resolved,
+                idx,
+            ));
+        } else {
+            meta_store.push((
+                entry.path.as_str(),
+                bytes.len() as u64,
+                is_binary,
+                resolved,
+                usize::MAX,
+            ));
+        }
     }
-    if evaluated.is_empty() {
+    if meta_store.is_empty() {
         return Ok(());
     }
     let turnover =
@@ -470,16 +546,32 @@ fn enforce_inline_entry_hygiene(entries: &[IpcStageEntry]) -> FractalResult<()> 
         total_eloc_del,
         turnover,
     );
-    let mut governor_inputs = Vec::with_capacity(evaluated.len());
-    for &(path, bounds) in &evaluated {
-        governor_inputs.push((path, bounds, false));
+    let mut evaluated = Vec::with_capacity(meta_store.len());
+    for &(path, file_bytes, is_binary, resolved_policy, bounds_idx) in &meta_store {
+        evaluated.push(fg_gate::EvaluatedArtifactEntry {
+            path,
+            file_bytes,
+            is_binary,
+            resolved_policy,
+            bounds: bounds_store.get(bounds_idx).copied(),
+            is_refactor_witness: false,
+        });
     }
-    let verdict = DiffBoundsGovernor::evaluate_with_witnesses(&governor_inputs, &totals, &[]);
+    let verdict = DiffBoundsGovernor::evaluate_for_tier(&fg_gate::TierBatchInput {
+        tier,
+        commit_type,
+        is_strict,
+        entries: &evaluated,
+        totals: &totals,
+        history_samples: &[],
+        consecutive_low_turnover_commits: 0,
+        overrides: &overrides,
+    });
     if !verdict.file_violations.is_empty() || verdict.batch_violation.is_some() {
         return Err(FractalError::GateRejection {
             score: 0.0,
             violations: vec![format!(
-                "FGT-GAT-001: inline commit exceeded differential bounds (files={}, batch={})",
+                "FGT-GAT-001: inline commit exceeded differential/taxonomy bounds (files={}, batch={})",
                 verdict.file_violations.len(),
                 verdict.batch_violation.is_some()
             )],

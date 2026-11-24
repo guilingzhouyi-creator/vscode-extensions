@@ -43,12 +43,15 @@ pub use fg_core::models::{
     AuditRecord, AuditScore, AuditTkcvVerdict, AuthorityTier, AutoQualityScoreEnvelope,
     BlackboardCollision, BlockProvenanceEntry, BlockProvenanceParams, BranchEnforcementTier,
     BranchPolicySpec, CardBlackboard, ChangeId, ConflictPresentationMode, DiffCoherenceMode,
-    ElevationAttestation, EnforcementTier, FileMode, FileUid, FractalSubLease, GitSignature,
-    IndexStage, IntentLease, LeaseStatus, MutationBudget, Oid, PraxisCardContext, ProjectLease,
-    ProjectLeaseCache, ProvenanceLedger, QuarantineRegistry, RegistrationOrigin, ReservationStatus,
-    ReservedFileToken, SealedPolicyPayload, SliceAuthorization, StagedPromotionRequest,
-    StagedPromotionStatus, SubAuthorizationZone, TaxisPolicy, UnsignedAuditRecordParams,
-    ValidatedCommitWitness, AUDIT_RECORD_BYTE_BUDGET, GENESIS_PREV_HASH,
+    ElevationAttestation, EnforcementTier, ExtensionRule, FileArtifactKind, FileMode,
+    FileTaxonomyPolicy, FileUid, FractalLimitOverrides, FractalSubLease, GitSignature,
+    GlobalQuotaOverride, IndexStage, IntentLease, LeaseStatus, MutationBudget, Oid,
+    PraxisCardContext, ProjectLease, ProjectLeaseCache, ProjectionBudgetPolicy, ProjectionScope,
+    ProjectionTier, ProvenanceLedger, QuarantineRegistry, RegistrationOrigin, ReservationStatus,
+    ReservedFileToken, ResolvedFilePolicy, SealedPolicyPayload, SliceAuthorization,
+    StagedPromotionRequest, StagedPromotionStatus, SubAuthorizationZone, TaxisPolicy,
+    TierBatchPolicy, TierLimitOverride, UnsignedAuditRecordParams, ValidatedCommitWitness,
+    AUDIT_RECORD_BYTE_BUDGET, GENESIS_PREV_HASH,
 };
 pub use fg_core::traits::{
     AgentWorktreeHandle, GateVerdict, GateVerifier, OdbStore, ReclamationAudit, RefStore,
@@ -148,16 +151,24 @@ pub use fg_gate::credit::{
     AgentCreditController, AgentCreditScore, QuarantineRecord, QuarantineRequestParams,
     QuarantineStatus,
 };
+pub use fg_gate::diff_bounds::{
+    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, EvaluatedArtifactEntry,
+    SingleFile5dBounds, TierBatchInput,
+};
 pub use fg_gate::hook::{
     CommitGovernanceHook, ElevationPromotionGateHook, FractalHook, HookContext, HookPipeline,
     HookTier, HookVerdict, HygieneConflictHook,
 };
 pub use fg_gate::policy_floor::{PolicyFloor, PolicyVaultHealth};
 pub use fg_gate::pre_receive::PreReceiveGuard;
+pub use fg_gate::projection_quota::{
+    ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict,
+};
 pub use fg_gate::quota_governor::QuotaGovernor;
 pub use fg_gate::verifier::{
     KernelAstVerifier, VerifierConfig, VerifierViolation, ViolationSeverity,
 };
+pub use fg_gate::worktree_scope_hook::{WorktreeScopeHook, WorktreeScopeInput};
 
 // Benchmark & Performance Ratchet exports
 pub mod audit_runner;

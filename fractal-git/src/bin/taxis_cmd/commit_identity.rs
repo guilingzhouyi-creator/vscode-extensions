@@ -294,10 +294,12 @@ fn collect_staged_symbols(
 ) -> Vec<fg_gate::commit_guard::declaration::CandidateSymbol> {
     let mut candidates = Vec::new();
     for path in staged_files {
-        let lower = path.to_lowercase();
-        let is_source = [".rs", ".ts", ".gd", ".js"]
-            .iter()
-            .any(|extension| lower.ends_with(extension));
+        let is_source = matches!(
+            fg_core::models::FileTaxonomyPolicy::default()
+                .classify_path(path, false)
+                .kind,
+            fg_core::models::FileArtifactKind::SourceCode
+        );
         if !is_source {
             continue;
         }

@@ -9,17 +9,17 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
-use fg_core::models::{FileMode, IndexStage, Oid};
+use fg_core::models::{FileArtifactKind, FileMode, IndexStage, Oid, ProjectionTier};
 use fg_gate::diff_bounds::{
-    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, DocBackfillMetrics,
-    SingleFile5dBounds, DELETION_TURNOVER_WEIGHT, MAX_FILE_DEL_5D_ELOC, WITNESS_COVERAGE_RATIO,
+    CommitBatchTotals, DiffBoundsVerdict, DocBackfillMetrics, SingleFile5dBounds,
+    DELETION_TURNOVER_WEIGHT, MAX_FILE_DEL_5D_ELOC, WITNESS_COVERAGE_RATIO,
 };
 use fg_gate::hook::DiffBoundsHookInput;
 use fg_native::RepoDocument;
 use fg_object::borrowed::GitCommitRef;
 
 use super::common::{find_all_arg_values, print_json, CliContext, EXIT_FATAL, EXIT_REJECTED};
-use super::gate_slice_ledger::load_dual_ledger_samples;
+use super::gate_slice_ledger::{evaluate_tiered_slice_verdict, StagedArtifactMeta};
 use super::gate_slice_retirement::mark_verified_whole_file_retirements;
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
@@ -75,7 +75,7 @@ pub(super) fn evaluate_slice_from_context(
     let (head_oid_opt, head_tree) = load_head_tree(&repo_view)?;
     let index_map = load_active_index_map(repo_view.git_dir())?;
 
-    let mut slice_entries = if source_is_cli {
+    let (mut slice_entries, artifact_metas) = if source_is_cli {
         collect_cli_slice_entries(
             &cli_file_arguments,
             staged_only_mode,
@@ -88,17 +88,19 @@ pub(super) fn evaluate_slice_from_context(
         collect_staged_slice_entries(&head_tree, &index_map, &repo_view)?
     };
 
-    if slice_entries.is_empty() {
+    if slice_entries.is_empty() && artifact_metas.is_empty() {
         return Ok(None);
     }
 
     fg_core::diag_info!(
         "gate_slice",
         "evaluating {} file(s) from {}",
-        slice_entries.len(),
+        artifact_metas.len().max(slice_entries.len()),
         if source_is_cli { "cli" } else { "index" }
     );
 
+    let is_strict = fg_gate::BranchGovernanceFloor::resolve(repo_view.git_dir()).tier
+        != fg_core::models::BranchEnforcementTier::Native;
     let bounds_input = assemble_diff_bounds_input(
         &repo_view,
         &work_root,
@@ -106,33 +108,36 @@ pub(super) fn evaluate_slice_from_context(
         &head_tree,
         &index_map,
         &mut slice_entries,
+        &artifact_metas,
         true,
+        "",
+        is_strict,
     );
-
-    let mut governor_inputs = Vec::with_capacity(bounds_input.staged_files.len());
-    for (path, bounds, has_witness) in &bounds_input.staged_files {
-        governor_inputs.push((path.as_str(), *bounds, *has_witness));
-    }
-
-    let governance_verdict: DiffBoundsVerdict = DiffBoundsGovernor::evaluate_with_witnesses(
-        &governor_inputs,
-        &bounds_input.batch_totals,
-        &bounds_input.recent_samples,
-    );
+    let verdict = bounds_input
+        .precomputed_verdict
+        .clone()
+        .unwrap_or(DiffBoundsVerdict {
+            file_violations: Vec::new(),
+            batch_violation: None,
+            admission_violation: None,
+            admission_threshold: 0.0,
+            is_admitted: true,
+        });
 
     Ok(Some(GateSliceEvaluation {
-        verdict: governance_verdict,
+        verdict,
         batch_totals: bounds_input.batch_totals,
-        audited_file_count: slice_entries.len(),
+        audited_file_count: artifact_metas.len().max(slice_entries.len()),
     }))
 }
 
-/// Computes a reusable [`DiffBoundsHookInput`] snapshot from staged Index (and optional `--add`
-/// worktree paths) against `HEAD`, returning `Ok(None)` when no auditable code files changed.
-pub(super) fn build_staged_diff_bounds_input(
+/// Computes a reusable [`DiffBoundsHookInput`] snapshot from staged Index against `HEAD`.
+pub(super) fn build_staged_diff_bounds_input_with_meta(
     ctx: &CliContext,
     declared_add_files: &[&str],
     enforce_admission_floor: bool,
+    commit_type: &str,
+    is_strict: bool,
 ) -> Result<Option<DiffBoundsHookInput>, String> {
     if !ctx.git_dir.is_dir() {
         return Ok(None);
@@ -142,27 +147,32 @@ pub(super) fn build_staged_diff_bounds_input(
     let work_root = repo_view.work_root().to_path_buf();
     let (head_oid_opt, head_tree) = load_head_tree(&repo_view)?;
     let index_map = load_active_index_map(repo_view.git_dir())?;
-    let mut slice_entries = collect_staged_slice_entries(&head_tree, &index_map, &repo_view)?;
+    let (mut slice_entries, mut artifact_metas) =
+        collect_staged_slice_entries(&head_tree, &index_map, &repo_view)?;
 
     if !declared_add_files.is_empty() {
         let mut seen = BTreeSet::new();
         for raw_path in declared_add_files {
             let norm = normalize_cli_path(raw_path, &work_root);
-            if norm.is_empty() || !is_auditable_code_file(&norm) || !seen.insert(norm.clone()) {
+            if norm.is_empty() || !seen.insert(norm.clone()) {
                 continue;
             }
             fg_core::validate_repo_relative_path(&norm)
                 .map_err(|err| format!("unsafe commit --add path '{raw_path}': {err}"))?;
             slice_entries.retain(|existing| existing.path != norm);
-            if let Some(evaluated) =
-                evaluate_cli_target(norm, false, &work_root, &repo_view, &head_tree, &index_map)?
-            {
+            artifact_metas.retain(|existing| existing.path != norm);
+            let (slice_opt, meta_opt) =
+                evaluate_cli_target(norm, false, &work_root, &repo_view, &head_tree, &index_map)?;
+            if let Some(evaluated) = slice_opt {
                 slice_entries.push(evaluated);
+            }
+            if let Some(meta) = meta_opt {
+                artifact_metas.push(meta);
             }
         }
     }
 
-    if slice_entries.is_empty() {
+    if slice_entries.is_empty() && artifact_metas.is_empty() {
         return Ok(None);
     }
 
@@ -173,12 +183,32 @@ pub(super) fn build_staged_diff_bounds_input(
         &head_tree,
         &index_map,
         &mut slice_entries,
+        &artifact_metas,
         enforce_admission_floor,
+        commit_type,
+        is_strict,
     )))
 }
 
 /// Appends one committed slice turnover sample to `.taxis/telemetry/admission_ledger.ndjson`.
 pub(super) fn append_admission_ledger_sample(work_root: &Path, commit_oid: &Oid, turnover: f64) {
+    append_tiered_ledger_sample(
+        work_root,
+        commit_oid,
+        turnover,
+        ProjectionTier::SystemTrunk,
+        "feat",
+    );
+}
+
+/// Appends a tier-bucketed admission sample to `.taxis/telemetry/admission_ledger.ndjson`.
+pub(super) fn append_tiered_ledger_sample(
+    work_root: &Path,
+    commit_oid: &Oid,
+    turnover: f64,
+    tier: ProjectionTier,
+    commit_type: &str,
+) {
     if !turnover.is_finite() {
         return;
     }
@@ -193,6 +223,8 @@ pub(super) fn append_admission_ledger_sample(work_root: &Path, commit_oid: &Oid,
         "commit_oid": commit_oid.to_hex(),
         "turnover": turnover,
         "passed": true,
+        "tier": tier.as_str(),
+        "commit_type": commit_type,
     });
     let Ok(serialized) = serde_json::to_string(&record) else {
         return;
@@ -206,6 +238,7 @@ pub(super) fn append_admission_ledger_sample(work_root: &Path, commit_oid: &Oid,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn assemble_diff_bounds_input(
     repo_view: &RepoView,
     work_root: &Path,
@@ -213,7 +246,10 @@ fn assemble_diff_bounds_input(
     head_tree: &BTreeMap<String, TreeEntry>,
     index_map: &BTreeMap<String, (Oid, FileMode)>,
     slice_entries: &mut [EvaluatedSliceEntry],
+    artifact_metas: &[StagedArtifactMeta],
     enforce_admission_floor: bool,
+    commit_type: &str,
+    is_strict: bool,
 ) -> DiffBoundsHookInput {
     mark_verified_whole_file_retirements(slice_entries, repo_view, index_map);
 
@@ -234,7 +270,16 @@ fn assemble_diff_bounds_input(
         batch_totals.total_effective_lines_added,
         head_add_eloc,
     );
-    let recent_samples = load_dual_ledger_samples(repo_view.git_dir(), work_root);
+    let (recent_samples, verdict) = evaluate_tiered_slice_verdict(
+        repo_view.git_dir(),
+        work_root,
+        commit_type,
+        is_strict,
+        slice_entries,
+        artifact_metas,
+        &witness_flags,
+        &batch_totals,
+    );
 
     let mut staged_files = Vec::with_capacity(slice_entries.len());
     for (entry, &has_witness) in slice_entries.iter().zip(witness_flags.iter()) {
@@ -246,6 +291,7 @@ fn assemble_diff_bounds_input(
         batch_totals,
         recent_samples,
         enforce_admission_floor,
+        precomputed_verdict: Some(verdict),
     }
 }
 
@@ -344,26 +390,29 @@ fn insert_index_entry(
     index_map.insert(normalize_repo_path(raw_path), (oid, mode));
 }
 
-/// Collects differential deltas for staged auditable code files comparing Index against `HEAD`.
+/// Collects differential deltas and byte metadata across all staged changes comparing Index vs `HEAD`.
 fn collect_staged_slice_entries(
     head_tree: &BTreeMap<String, TreeEntry>,
     index_map: &BTreeMap<String, (Oid, FileMode)>,
     repo_view: &RepoView,
-) -> Result<Vec<EvaluatedSliceEntry>, String> {
+) -> Result<(Vec<EvaluatedSliceEntry>, Vec<StagedArtifactMeta>), String> {
     let candidate_paths = collect_changed_index_paths(head_tree, index_map);
     let mut entries = Vec::with_capacity(candidate_paths.len());
+    let mut metas = Vec::with_capacity(candidate_paths.len());
     for rel_path in candidate_paths {
-        if !is_auditable_code_file(&rel_path) {
-            continue;
-        }
-        if let Some(evaluated) = evaluate_staged_pair(&rel_path, head_tree, index_map, repo_view)? {
+        let (slice_opt, meta_opt) =
+            evaluate_staged_pair(&rel_path, head_tree, index_map, repo_view)?;
+        if let Some(evaluated) = slice_opt {
             entries.push(evaluated);
         }
+        if let Some(meta) = meta_opt {
+            metas.push(meta);
+        }
     }
-    Ok(entries)
+    Ok((entries, metas))
 }
 
-/// Collects differential deltas for explicit `--file`/`-f` CLI targets against `HEAD`.
+/// Collects differential deltas and byte metadata for explicit `--file`/`-f` CLI targets vs `HEAD`.
 fn collect_cli_slice_entries(
     cli_paths: &[&str],
     staged_only_mode: bool,
@@ -371,7 +420,7 @@ fn collect_cli_slice_entries(
     repo_view: &RepoView,
     head_tree: &BTreeMap<String, TreeEntry>,
     index_map: &BTreeMap<String, (Oid, FileMode)>,
-) -> Result<Vec<EvaluatedSliceEntry>, String> {
+) -> Result<(Vec<EvaluatedSliceEntry>, Vec<StagedArtifactMeta>), String> {
     let mut unique_paths = BTreeSet::new();
     for raw_path in cli_paths {
         let normalized = normalize_cli_path(raw_path, work_root);
@@ -382,19 +431,24 @@ fn collect_cli_slice_entries(
         }
     }
     let mut entries = Vec::with_capacity(unique_paths.len());
+    let mut metas = Vec::with_capacity(unique_paths.len());
     for rel_path in unique_paths {
-        if let Some(evaluated) = evaluate_cli_target(
+        let (slice_opt, meta_opt) = evaluate_cli_target(
             rel_path,
             staged_only_mode,
             work_root,
             repo_view,
             head_tree,
             index_map,
-        )? {
+        )?;
+        if let Some(evaluated) = slice_opt {
             entries.push(evaluated);
         }
+        if let Some(meta) = meta_opt {
+            metas.push(meta);
+        }
     }
-    Ok(entries)
+    Ok((entries, metas))
 }
 
 /// Collects all paths whose Index entry differs from the `HEAD` tree.
@@ -425,19 +479,28 @@ fn evaluate_staged_pair(
     head_tree: &BTreeMap<String, TreeEntry>,
     index_map: &BTreeMap<String, (Oid, FileMode)>,
     repo_view: &RepoView,
-) -> Result<Option<EvaluatedSliceEntry>, String> {
+) -> Result<(Option<EvaluatedSliceEntry>, Option<StagedArtifactMeta>), String> {
     let old_bytes = read_tree_blob_bytes(repo_view, head_tree.get(rel_path))?;
     let new_bytes = read_index_blob_bytes(repo_view, index_map.get(rel_path))?;
     let is_new_file = !head_tree.contains_key(rel_path);
     let is_whole_file_deletion =
         head_tree.contains_key(rel_path) && !index_map.contains_key(rel_path);
-    Ok(build_evaluated_slice_entry(
-        rel_path.to_string(),
+    let file_bytes = new_bytes.as_deref().map_or(0u64, |b| b.len() as u64);
+    let is_binary =
+        is_binary_payload(new_bytes.as_deref()) || is_binary_payload(old_bytes.as_deref());
+    let meta = StagedArtifactMeta {
+        path: String::from(rel_path),
+        file_bytes,
+        is_binary,
+    };
+    let slice = build_evaluated_slice_entry(
+        String::from(rel_path),
         is_new_file,
         is_whole_file_deletion,
         old_bytes.as_deref(),
         new_bytes.as_deref(),
-    ))
+    );
+    Ok((slice, Some(meta)))
 }
 
 /// Evaluates a CLI-specified file target from staged Index or worktree against `HEAD`.
@@ -448,7 +511,7 @@ fn evaluate_cli_target(
     repo_view: &RepoView,
     head_tree: &BTreeMap<String, TreeEntry>,
     index_map: &BTreeMap<String, (Oid, FileMode)>,
-) -> Result<Option<EvaluatedSliceEntry>, String> {
+) -> Result<(Option<EvaluatedSliceEntry>, Option<StagedArtifactMeta>), String> {
     let old_bytes = read_tree_blob_bytes(repo_view, head_tree.get(&rel_path))?;
     let new_bytes = if staged_only_mode {
         read_index_blob_bytes(repo_view, index_map.get(&rel_path))?
@@ -473,13 +536,22 @@ fn evaluate_cli_target(
         } else {
             new_bytes.is_none()
         };
-    Ok(build_evaluated_slice_entry(
+    let file_bytes = new_bytes.as_deref().map_or(0u64, |b| b.len() as u64);
+    let is_binary =
+        is_binary_payload(new_bytes.as_deref()) || is_binary_payload(old_bytes.as_deref());
+    let meta = StagedArtifactMeta {
+        path: rel_path.clone(),
+        file_bytes,
+        is_binary,
+    };
+    let slice = build_evaluated_slice_entry(
         rel_path,
         is_new_file,
         is_whole_file_deletion,
         old_bytes.as_deref(),
         new_bytes.as_deref(),
-    ))
+    );
+    Ok((slice, Some(meta)))
 }
 
 /// Reads raw blob payload from a flattened tree entry, failing closed on missing/corrupt blobs.
@@ -630,7 +702,12 @@ fn compute_previous_head_add_eloc(
 
     let mut head_add_eloc = 0.0f64;
     for (path, head_entry) in head_tree {
-        if !is_auditable_code_file(path) {
+        if !matches!(
+            fg_core::models::FileTaxonomyPolicy::default()
+                .classify_path(path, false)
+                .kind,
+            FileArtifactKind::SourceCode
+        ) {
             continue;
         }
         let parent_entry = parent_tree.get(path);
@@ -679,24 +756,6 @@ pub(super) fn build_witness_flags(
         flags.push(has_witness);
     }
     flags
-}
-
-/// Matches the auditable code file filter owned by `differential-diff-parser.js`.
-fn is_auditable_code_file(rel_path: &str) -> bool {
-    let Some((_, raw_ext)) = rel_path.rsplit_once('.') else {
-        return false;
-    };
-    let lower_ext = raw_ext.to_ascii_lowercase();
-    if matches!(
-        lower_ext.as_str(),
-        "md" | "json" | "yml" | "yaml" | "txt" | "toml" | "svg" | "png" | "lock"
-    ) {
-        return false;
-    }
-    matches!(
-        lower_ext.as_str(),
-        "ts" | "tsx" | "js" | "jsx" | "rs" | "gd" | "py" | "sh" | "bash" | "ps1"
-    )
 }
 
 /// Normalizes repository-relative paths to forward-slash notation.

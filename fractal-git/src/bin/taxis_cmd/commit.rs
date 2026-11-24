@@ -166,13 +166,18 @@ pub fn handle_commit(ctx: &CliContext) {
         super::blackboard::assert_blackboard_paths_permitted(&ctx.git_dir, &staged_refs);
     }
 
+    let commit_type = initial_witness
+        .as_ref()
+        .map_or("feat", |witness| witness.commit_type.as_str());
     let diff_bounds_input = if flags.no_verify {
         None
     } else {
-        match super::gate_slice::build_staged_diff_bounds_input(
+        match super::gate_slice::build_staged_diff_bounds_input_with_meta(
             ctx,
             &declared_add,
             strict_vault && bypass.is_none(),
+            commit_type,
+            strict_vault && !git_native_default,
         ) {
             Ok(input_opt) => input_opt,
             Err(bounds_err) => reject(
@@ -185,6 +190,13 @@ pub fn handle_commit(ctx: &CliContext) {
         .as_ref()
         .filter(|_| !git_native_default)
         .map(|input| input.batch_totals.total_net_turnover);
+    let scope_input = super::worktree_projection::build_active_worktree_scope_input(
+        &ctx.git_dir,
+        &work_root,
+        &staged_files,
+        strict_vault && !git_native_default,
+        allow_empty,
+    );
 
     let pipeline_ctx = fg_gate::HookContext {
         tier: fg_gate::HookTier::SubToCard,
@@ -199,9 +211,10 @@ pub fn handle_commit(ctx: &CliContext) {
             Some(&message)
         },
     };
-    super::pipeline_hooks::assert_pipeline_context_approved_with_options(
+    super::pipeline_hooks::assert_pipeline_context_approved_full(
         &pipeline_ctx,
         diff_bounds_input,
+        scope_input,
         flags.no_verify,
     );
 
@@ -357,10 +370,16 @@ pub fn handle_commit(ctx: &CliContext) {
     record_block_provenance(ctx, &materialized, &staged_files, agent_id, cell_id);
     touch_affected_project_ids(&ctx.git_dir, &affected_projects);
     if let Some(turnover) = audited_turnover {
-        super::gate_slice::append_admission_ledger_sample(
+        let active_tier =
+            super::worktree_projection::resolve_active_worktree_record(&ctx.git_dir, &work_root)
+                .and_then(|rec| rec.projection_tier)
+                .unwrap_or(fg_core::models::ProjectionTier::SystemTrunk);
+        super::gate_slice::append_tiered_ledger_sample(
             &work_root,
             &materialized.commit_oid,
             turnover,
+            active_tier,
+            &witness.commit_type,
         );
     }
     super::daemon::daemon_transport::notify_daemon_async_audit(

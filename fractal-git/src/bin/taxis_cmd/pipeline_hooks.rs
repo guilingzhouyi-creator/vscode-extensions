@@ -34,29 +34,18 @@ pub fn assert_pipeline_approved(
         staged_files,
         commit_message: Some(message),
     };
-    assert_pipeline_context_approved(&context);
+    assert_pipeline_context_approved_full(&context, None, None, false);
 }
 
-/// Evaluates the Fractal hook pipeline for an already-constructed hook context.
-pub fn assert_pipeline_context_approved(context: &HookContext<'_>) {
-    assert_pipeline_context_approved_with_bounds(context, None);
-}
-
-/// Evaluates the Fractal hook pipeline with an optional precomputed differential bounds snapshot.
-pub fn assert_pipeline_context_approved_with_bounds(
+/// Evaluates the Fractal hook pipeline with optional differential bounds, mandatory active
+/// worktree scope guard, and `--no-verify` bypass control.
+pub fn assert_pipeline_context_approved_full(
     context: &HookContext<'_>,
     diff_bounds: Option<DiffBoundsHookInput>,
-) {
-    assert_pipeline_context_approved_with_options(context, diff_bounds, false);
-}
-
-/// Evaluates the Fractal hook pipeline with optional differential bounds and `--no-verify` bypass.
-pub fn assert_pipeline_context_approved_with_options(
-    context: &HookContext<'_>,
-    diff_bounds: Option<DiffBoundsHookInput>,
+    worktree_scope: Option<fractal_git::WorktreeScopeInput>,
     no_verify: bool,
 ) {
-    let pipeline = HookPipeline::with_options(diff_bounds, no_verify);
+    let pipeline = HookPipeline::with_full_options(diff_bounds, worktree_scope, no_verify);
     if let Err(pipeline_error) = pipeline.assert_tier_approved(context.tier, context) {
         fg_core::diag_debug!(
             "governance",

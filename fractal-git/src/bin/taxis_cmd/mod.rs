@@ -152,3 +152,4 @@ mod verify_exec_runner;
 pub(crate) mod workflow_state;
 pub mod worktree;
 pub mod worktree_branch_guard;
+pub mod worktree_projection;

@@ -80,6 +80,18 @@ pub fn handle_add(ctx: &CliContext) {
         .filter(|spec| !spec.is_empty() && *spec != ".")
         .collect();
     assert_blackboard_paths_permitted(view.git_dir(), &non_root_specs);
+    if !non_root_specs.is_empty() {
+        let floor = fg_gate::BranchGovernanceFloor::resolve(view.git_dir());
+        let is_strict = floor.tier != fg_core::models::BranchEnforcementTier::Native;
+        if let Err(scope_err) = super::worktree_projection::assert_paths_within_active_worktree(
+            view.git_dir(),
+            view.work_root(),
+            &non_root_specs,
+            is_strict,
+        ) {
+            fail_fatal(scope_err);
+        }
+    }
     let can_target = !options.all
         && !options.update
         && !options.pathspecs.is_empty()
