@@ -21,7 +21,7 @@
 | **`common/lib/git-parity-vectors.js`** | 跨平台 (Node.js) | **LF** | 承载 Git 对等校验的静态对象向量数据集与夹具构造器，供 `validate-git-parity.js` 消费 | 被 `validate-git-parity.js` 引用 |
 | **`common/validate-gate-bridge.js`** | 跨平台 (Node.js) | **LF** | 校验提交预审区门禁桥的规则 SSOT 闭包与延迟预算 (`FGT-BRG-001`) | `node scripts/common/validate-gate-bridge.js` |
 | **`common/resolve-cargo.js`** | 跨平台 (Node.js) | **LF** | 工具链单一真源解析：按 显式覆盖 → rustup shim → rustup toolchain 根（稳定版优先）→ PATH 的顺序定位 cargo，解析到裸 toolchain 二进制时同步钉住 `RUSTC`；与 `scripts/ps1/lib/gate-runtime.ps1` 的 `Resolve-GateCargoCommand` 逐条对应，避免两个运行时对「有没有工具链」给出不同答案 | `node scripts/common/resolve-cargo.js` |
-| **`common/run-hosted-repo-parity.js`** | 跨平台 (Node.js) | **LF** | 托管小项目仓库 Git 与 Taxis 双引擎端到端对拍：验证 `describe --tags`、`log --follow`、`push --dry-run`、真实落盘 `push` + `git fsck --full`，并校验 `git-export` 闭环拒绝与原生 `doctor` 体检 | `node scripts/common/run-hosted-repo-parity.js` |
+| **原生 Rust 托管工作流对等测试** | 纯 Rust 集成测试 | **LF** | 托管仓库工作流对等验证（替代已退役的 `common/run-hosted-repo-parity.js`）：覆盖 `stash`、路径与模式级 `reset`、`op/undo` 回滚、`cherry-pick`/`revert`/`rebase` | `cargo test --test integration_cli test_hosted_git_workflow_parity` |
 | **原生 CLI `taxis audit kernel`** | 纯 Rust 原生内核 | — | 执行 Workspace 10-crate 无环拓扑（`--topology`）、生产 Rust 零瞬态堆分配/安全证明边界（`--boundary`）与质量包络报告（`--quality-report`），零 Node.js 依赖 | `taxis audit kernel --topology --boundary --quality-report --fast` |
 | **原生 CLI `taxis bench`** | 纯 Rust 原生内核 | — | 执行 19 项核心热路径微基准并按 15% 容差包络对照 `baselines/taxis-perf.<profile>.baseline.json` (`TB-REGRESSION`) | `cargo run --release --bin taxis -- bench -m 5 --verify-baseline auto` |
 
