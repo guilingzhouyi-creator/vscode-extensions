@@ -194,13 +194,13 @@ impl TaxisBenchmarkSuite {
         for idx in 1..500u16 {
             nodes.insert(
                 oid_at(0, idx),
-                (ccd(idx as u64 + 1), vec![oid_at(0, idx - 1)]),
+                (ccd(idx as u64 + 1), From::from([oid_at(0, idx - 1)])),
             );
         }
         let (fork_oid, mut prev) = (oid_at(0, 490), oid_at(0, 490));
         for idx in 0..5u16 {
             let oid = oid_at(0xff, idx);
-            nodes.insert(oid, (ccd(492 + idx as u64), vec![prev]));
+            nodes.insert(oid, (ccd(492 + idx as u64), From::from([prev])));
             prev = oid;
         }
         let (tip_trunk, tip_side) = (oid_at(0, 499), oid_at(0xff, 4));

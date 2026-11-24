@@ -274,14 +274,26 @@ fn render_bench_results(ctx: &CliContext, suite: &TaxisBenchmarkSuite) {
         "Benchmark Metric", "Iters", "Avg Latency", "Throughput"
     );
     println!("{}", "-".repeat(78));
+    let mut latency_str = String::with_capacity(24);
     for metric in &suite.metrics {
-        let latency_str = if metric.avg_latency_ns < 1000 {
-            format!("{} ns", metric.avg_latency_ns)
+        use std::fmt::Write as _;
+
+        latency_str.clear();
+        if metric.avg_latency_ns < 1000 {
+            let _ = write!(latency_str, "{} ns", metric.avg_latency_ns);
         } else if metric.avg_latency_ns < 1_000_000 {
-            format!("{:.2} us", metric.avg_latency_ns as f64 / 1000.0)
+            let _ = write!(
+                latency_str,
+                "{:.2} us",
+                metric.avg_latency_ns as f64 / 1000.0
+            );
         } else {
-            format!("{:.2} ms", metric.avg_latency_ns as f64 / 1_000_000.0)
-        };
+            let _ = write!(
+                latency_str,
+                "{:.2} ms",
+                metric.avg_latency_ns as f64 / 1_000_000.0
+            );
+        }
         println!(
             "{:<36} {:>8} {:>14} {:>14.0} op/s",
             metric.name, metric.iterations, latency_str, metric.ops_per_sec

@@ -59,23 +59,13 @@ impl TaxisBenchmarkSuite {
                 && current.avg_latency_ns.saturating_sub(base.avg_latency_ns) > noise_ns
             {
                 passed = false;
-                regressions.push(format!(
-                    "{}: current {} ns > baseline {} ns (max allowed: {} ns, +{:.1}%, noise floor {} ns)",
-                    current.name,
-                    current.avg_latency_ns,
-                    base.avg_latency_ns,
-                    max_allowed_ns,
-                    tolerance_pct,
-                    noise_ns
-                ));
+                Self::push_regression_entry(
+                    &mut regressions,
+                    (current, base),
+                    (max_allowed_ns, tolerance_pct, noise_ns),
+                );
             } else if (current.avg_latency_ns as f64) < (base.avg_latency_ns as f64 * 0.8) {
-                improvements.push(format!(
-                    "{}: current {} ns improved vs baseline {} ns (-{:.1}%)",
-                    current.name,
-                    current.avg_latency_ns,
-                    base.avg_latency_ns,
-                    (1.0 - current.avg_latency_ns as f64 / base.avg_latency_ns as f64) * 100.0
-                ));
+                Self::push_improvement_entry(&mut improvements, current, base);
             }
         }
 
@@ -86,6 +76,39 @@ impl TaxisBenchmarkSuite {
             unbaselined,
             profile_mismatch,
         }
+    }
+
+    #[cold]
+    fn push_regression_entry(
+        regressions: &mut Vec<String>,
+        metrics: (&BenchmarkMetric, &BenchmarkMetric),
+        limits: (u64, f64, u64),
+    ) {
+        let (current, base) = metrics;
+        let (max_allowed_ns, tolerance_pct, noise_ns) = limits;
+        regressions.push(format!(
+            "{}: current {} ns > baseline {} ns (max allowed: {} ns, +{:.1}%, noise floor {} ns)",
+            current.name,
+            current.avg_latency_ns,
+            base.avg_latency_ns,
+            max_allowed_ns,
+            tolerance_pct,
+            noise_ns
+        ));
+    }
+
+    fn push_improvement_entry(
+        improvements: &mut Vec<String>,
+        current: &BenchmarkMetric,
+        base: &BenchmarkMetric,
+    ) {
+        improvements.push(format!(
+            "{}: current {} ns improved vs baseline {} ns (-{:.1}%)",
+            current.name,
+            current.avg_latency_ns,
+            base.avg_latency_ns,
+            (1.0 - current.avg_latency_ns as f64 / base.avg_latency_ns as f64) * 100.0
+        ));
     }
 
     /// Derives the minimum absolute change worth calling a regression for one metric.

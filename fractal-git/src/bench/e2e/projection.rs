@@ -160,8 +160,13 @@ pub fn resolve_blob_from_projected_index(
     for (staged_path, entry) in index_tree.entries() {
         if entry.is_sparse_directory() {
             let dir_prefix = staged_path.trim_matches('/');
-            let prefix_with_slash = format!("{dir_prefix}/");
-            if normalized.starts_with(&prefix_with_slash)
+            let matched = if dir_prefix.is_empty() {
+                false
+            } else {
+                normalized.starts_with(dir_prefix)
+                    && normalized.as_bytes().get(dir_prefix.len()) == Some(&b'/')
+            };
+            if matched
                 && best_prefix_match
                     .as_ref()
                     .is_none_or(|(best, _)| dir_prefix.len() > best.len())

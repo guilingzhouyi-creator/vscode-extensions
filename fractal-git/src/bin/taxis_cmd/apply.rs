@@ -89,10 +89,11 @@ fn parse_apply_args(args: &[String]) -> ApplyOptions {
         files: Vec::new(),
     };
 
+    let mut raw_files: Vec<&str> = Vec::new();
     let mut cursor = 0;
     while cursor < args.len() {
-        let arg = &args[cursor];
-        match arg.as_str() {
+        let arg = args[cursor].as_str();
+        match arg {
             "--stat" => opts.stat_only = true,
             "--numstat" => opts.numstat = true,
             "--check" => opts.check_only = true,
@@ -106,13 +107,12 @@ fn parse_apply_args(args: &[String]) -> ApplyOptions {
             other if other.starts_with('-') && other != "-" => {
                 fail_usage(format!("apply: unsupported option '{other}'"));
             }
-            file => {
-                opts.files.push(file.to_string());
-            }
+            file => raw_files.push(file),
         }
         cursor += 1;
     }
 
+    opts.files = raw_files.into_iter().map(str::to_owned).collect();
     opts
 }
 

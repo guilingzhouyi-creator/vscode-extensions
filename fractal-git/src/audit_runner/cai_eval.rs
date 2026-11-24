@@ -92,9 +92,14 @@ pub(super) fn build_cai_inputs(
 
 pub(super) fn compute_manifest_sm3_hex(slices: &[SnapshotFileSlice<'_>]) -> String {
     let mut entries: Vec<(&str, String)> = Vec::with_capacity(slices.len());
+    let mut header = String::with_capacity(24);
     for slice in slices {
+        use std::fmt::Write as _;
+
         let mut sha = Sha1::new();
-        sha.update(format!("blob {}\0", slice.content.len()).as_bytes());
+        header.clear();
+        let _ = write!(header, "blob {}\0", slice.content.len());
+        sha.update(header.as_bytes());
         sha.update(slice.content);
         entries.push((slice.rel_path, hex_codec::encode(sha.finalize())));
     }

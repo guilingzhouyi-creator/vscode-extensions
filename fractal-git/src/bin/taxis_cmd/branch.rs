@@ -79,12 +79,12 @@ pub fn handle_branch(ctx: &CliContext) {
     }
 
     if let Some((old_name, new_name)) = opts.rename {
-        rename_branch(&view, old_name.as_deref(), &new_name, ctx);
+        rename_branch(&view, (old_name.as_deref(), &new_name), ctx);
         return;
     }
 
     if let Some(target) = opts.delete {
-        delete_branch(&view, &target, opts.force_delete, ctx);
+        delete_branch(&view, (&target, opts.force_delete), ctx);
         return;
     }
 
@@ -100,6 +100,10 @@ pub fn handle_branch(ctx: &CliContext) {
         verbosity: opts.verbosity,
     };
     super::branch_list::list_branches_with_options(&view, &listing, ctx);
+}
+
+fn fail_unknown_branch_option(other: &str) -> ! {
+    fail_usage(format!("unknown option `{other}` for `branch`"));
 }
 
 /// Parses CLI arguments into structured branch command options.
@@ -191,7 +195,7 @@ fn parse_branch_options(args: &[String]) -> BranchOptions {
             other if !other.starts_with('-') => {
                 positional.push(other);
             }
-            other => fail_usage(format!("unknown option `{other}` for `branch`")),
+            other => fail_unknown_branch_option(other),
         }
         cursor += 1;
     }
@@ -314,7 +318,8 @@ pub(super) fn create_branch(
 }
 
 /// Deletes a local branch.
-fn delete_branch(view: &RepoView, name: &str, force: bool, ctx: &CliContext) {
+fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
+    let (name, force) = target;
     let git_dir = view.git_dir();
     assert_branch_vault_healthy(git_dir);
 
@@ -395,7 +400,8 @@ fn is_branch_merged_into_head(view: &RepoView, branch_oid: &Oid) -> bool {
 }
 
 /// Renames a branch reference.
-fn rename_branch(view: &RepoView, old_name: Option<&str>, new_name: &str, ctx: &CliContext) {
+fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext) {
+    let (old_name, new_name) = names;
     let git_dir = view.git_dir();
     assert_branch_vault_healthy(git_dir);
     if new_name == "HEAD" || validate_ref_name(&format!("refs/heads/{new_name}")).is_err() {

@@ -132,12 +132,15 @@ impl NativeE2eScenarioReport {
     /// Renders a human-readable summary table for terminal output.
     #[must_use]
     pub fn render_table(&self) -> String {
+        use std::fmt::Write as _;
+
         let mut out = format!("\nNative E2E ({})\n", self.profile);
         for s in &self.scenarios {
-            out.push_str(&format!(
-                "  {:<42} iters={:<4} total={}us avg={}ns ok={}\n",
+            let _ = writeln!(
+                out,
+                "  {:<42} iters={:<4} total={}us avg={}ns ok={}",
                 s.scenario, s.iterations, s.total_us, s.avg_ns, s.verified
-            ));
+            );
         }
         out
     }

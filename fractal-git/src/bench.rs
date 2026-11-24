@@ -326,8 +326,12 @@ impl TaxisBenchmarkSuite {
         // 10 subtrees in root: 9 identical, 1 modified
         let mut old_roots = Vec::new();
         let mut new_roots = Vec::new();
+        let mut name = String::with_capacity(16);
         for i in 0..9 {
-            let name = format!("dir_{}", i);
+            use std::fmt::Write as _;
+
+            name.clear();
+            let _ = write!(name, "dir_{i}");
             old_roots.push(GitTreeEntry::new(
                 FileMode::Directory,
                 &name,
@@ -507,12 +511,13 @@ impl TaxisBenchmarkSuite {
     pub fn bench_byte_lru_cache(iterations: usize) -> BenchmarkMetric {
         let cache = ByteLruCache::new(32 * 1024); // 32 KB budget
         let test_payload = vec![42u8; 512]; // 512 bytes per entry (max 64 entries)
+        let keys: Vec<String> = (0..128).map(|idx| idx.to_string()).collect();
 
         let start = Instant::now();
         for i in 0..iterations {
-            let key = (i % 128).to_string();
+            let key = &keys[i % 128];
             cache.insert(key.clone(), test_payload.clone(), test_payload.len());
-            let _ = cache.get(&key);
+            let _ = cache.get(key);
         }
         let elapsed = start.elapsed();
 
@@ -703,17 +708,23 @@ impl TaxisBenchmarkSuite {
         let mut ledger = PromotionStagingLedger::in_memory();
         let policy = TaxisPolicy::rust_strict();
         let agent_count = 8;
+        let agent_ids: Vec<String> = (0..agent_count).map(|idx| format!("agent_{idx}")).collect();
+        let mut task_path = String::with_capacity(32);
 
         let start = Instant::now();
         for i in 0..iterations {
-            let agent_id = format!("agent_{}", i % agent_count);
+            use std::fmt::Write as _;
+
+            let agent_id = agent_ids[i % agent_count].clone();
             let mut index = InMemoryIndexTree::new();
             for file_idx in 0..5 {
                 let mut hash_bytes = [0u8; 20];
                 hash_bytes[0] = (i % 255) as u8;
                 hash_bytes[1] = file_idx as u8;
+                task_path.clear();
+                let _ = write!(task_path, "src/task_{i}/file_{file_idx}.rs");
                 let _ = index.stage_oid(
-                    &format!("src/task_{}/file_{}.rs", i, file_idx),
+                    &task_path,
                     FileMode::RegularFile,
                     Oid::from_bytes(hash_bytes),
                 );
