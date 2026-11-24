@@ -11,6 +11,8 @@
 
 use crate::constants::branch::POLICY_MAX_PAYLOAD_LEN;
 use crate::error::{FractalError, FractalResult};
+use crate::models::file_taxonomy::FileTaxonomyPolicy;
+use crate::models::fractal_limits::FractalLimitOverrides;
 use crate::models::policy::EnforcementTier;
 
 use super::types::{BranchEnforcementTier, BranchPolicySpec};
@@ -37,6 +39,10 @@ pub struct SealedPolicyPayload {
     pub updated_at_secs: i64,
     /// Full branch standardization grammar enforced under configured tiers.
     pub branch_spec: BranchPolicySpec,
+    /// Per-extension classification and differential bounds stored purely in binary form.
+    pub file_taxonomy: FileTaxonomyPolicy,
+    /// Tiered projection and commit batch overrides stored purely in binary form.
+    pub limit_overrides: FractalLimitOverrides,
 }
 
 impl SealedPolicyPayload {
@@ -57,17 +63,19 @@ impl SealedPolicyPayload {
             locked_by_authority,
             updated_at_secs,
             branch_spec: BranchPolicySpec::workspace_default(),
+            file_taxonomy: FileTaxonomyPolicy::default(),
+            limit_overrides: FractalLimitOverrides::default(),
         }
     }
 
-    /// Encodes the payload into compact binary form with zero JSON formatting.
+    /// Encodes the payload into compact binary form (`schema_version = 3`) with zero JSON formatting.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::PolicyViolation`] when list counts or serialized length exceed ceilings.
     pub fn encode_binary(&self) -> FractalResult<Vec<u8>> {
         let mut out = Vec::with_capacity(512);
-        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&3u16.to_le_bytes());
         out.extend_from_slice(&self.repo_id);
         out.extend_from_slice(&self.revision.to_le_bytes());
         out.push(commit_tier_to_u8(self.commit_floor));
@@ -85,6 +93,9 @@ impl SealedPolicyPayload {
         write_str_list(&mut out, &self.branch_spec.facade_types)?;
         write_str_list(&mut out, &self.branch_spec.forbidden_prefixes)?;
 
+        self.file_taxonomy.encode_binary(&mut out)?;
+        self.limit_overrides.encode_binary(&mut out)?;
+
         if out.len() > POLICY_MAX_PAYLOAD_LEN {
             return Err(FractalError::PolicyViolation(format!(
                 "encoded policy payload ({} bytes) exceeds ceiling {}",
@@ -95,7 +106,7 @@ impl SealedPolicyPayload {
         Ok(out)
     }
 
-    /// Decodes a compact binary policy payload with full bounds verification.
+    /// Decodes a compact binary policy payload (`schema_version` 2 or 3) with full bounds verification.
     ///
     /// # Errors
     ///
@@ -103,7 +114,7 @@ impl SealedPolicyPayload {
     pub fn decode_binary(payload: &[u8]) -> FractalResult<Self> {
         let mut cursor = 0usize;
         let schema_ver = read_u16(payload, &mut cursor, "schema_version")?;
-        if schema_ver != 2 {
+        if schema_ver != 2 && schema_ver != 3 {
             return Err(FractalError::PolicyViolation(format!(
                 "unsupported sealed policy payload schema version {schema_ver}"
             )));
@@ -125,6 +136,17 @@ impl SealedPolicyPayload {
         let cell_aliases = read_pair_list(payload, &mut cursor, "cell_aliases")?;
         let facade_types = read_str_list(payload, &mut cursor, "facade_types")?;
         let forbidden_prefixes = read_str_list(payload, &mut cursor, "forbidden_prefixes")?;
+
+        let (file_taxonomy, limit_overrides) = if schema_ver == 3 {
+            let taxonomy = FileTaxonomyPolicy::decode_binary(payload, &mut cursor)?;
+            let limits = FractalLimitOverrides::decode_binary(payload, &mut cursor)?;
+            (taxonomy, limits)
+        } else {
+            (
+                FileTaxonomyPolicy::default(),
+                FractalLimitOverrides::default(),
+            )
+        };
 
         if cursor != payload.len() {
             return Err(FractalError::PolicyViolation(format!(
@@ -150,6 +172,8 @@ impl SealedPolicyPayload {
                 facade_types,
                 forbidden_prefixes,
             },
+            file_taxonomy,
+            limit_overrides,
         })
     }
 }

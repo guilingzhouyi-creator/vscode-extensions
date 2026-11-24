@@ -8,8 +8,8 @@ mod payload;
 #[cfg(test)]
 mod tests;
 mod types;
-mod wire_decode;
-mod wire_encode;
+pub(crate) mod wire_decode;
+pub(crate) mod wire_encode;
 
 use crate::constants::branch::POLICY_SEAL_MAGIC;
 use crate::crypto::{hmac_sm3, sm3_hash, Sm3Hasher, SM3_DIGEST_SIZE_BYTES};

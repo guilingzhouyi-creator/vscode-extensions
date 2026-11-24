@@ -15,7 +15,9 @@ pub mod commit_witness;
 pub mod context;
 pub mod elevation;
 pub mod file_mode;
+pub mod file_taxonomy;
 pub mod file_uid;
+pub mod fractal_limits;
 pub mod generation;
 pub mod git_object_id;
 pub mod hex;
@@ -64,7 +66,15 @@ pub use elevation::{
     AutoQualityScoreEnvelope, ElevationAttestation, StagedPromotionRequest, StagedPromotionStatus,
 };
 pub use file_mode::FileMode;
+pub use file_taxonomy::{
+    normalize_extension_key, ExtensionRule, FileArtifactKind, FileTaxonomyPolicy,
+    ResolvedFilePolicy,
+};
 pub use file_uid::FileUid;
+pub use fractal_limits::{
+    FractalLimitOverrides, GlobalQuotaOverride, ProjectionBudgetPolicy, TierBatchPolicy,
+    TierLimitOverride,
+};
 pub use generation::CorrectedCommitDate;
 pub use git_object_id::{compute_object_oid, parse_loose_header, raw_object, ObjectKind};
 pub use horizon::{AnchorOrigin, BaselineAnchor, HorizonSpan};
