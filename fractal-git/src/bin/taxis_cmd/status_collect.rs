@@ -398,7 +398,7 @@ fn probe_worktree_stat(
     allow_size_shortcut: bool,
     index_timestamp: Option<(u64, u32)>,
 ) -> StatProbeOutcome {
-    if staged.mode == FileMode::Gitlink {
+    if staged.mode == FileMode::Gitlink || staged.skip_worktree {
         return StatProbeOutcome::Clean;
     }
     let absolute = work_root.join(&staged.path);

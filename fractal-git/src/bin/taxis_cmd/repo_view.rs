@@ -33,7 +33,9 @@ use super::common::CliContext;
 use super::config::RepoConfig;
 use super::native_index::StagingIndex;
 use super::repo_view_cache::CachedTaxcState;
-pub use super::repo_view_locate::{locate_git_dir, resolve_work_root};
+pub use super::repo_view_locate::{
+    locate_git_dir, read_gitdir_pointer, resolve_common_dir, resolve_work_root,
+};
 
 /// Name of the directory a Taxis-native repository keeps its metadata in.
 const TAXIS_DIR_NAME: &str = ".taxis";
@@ -63,11 +65,12 @@ impl RepoView {
     /// store failures.
     pub fn open(ctx: &CliContext) -> FractalResult<Self> {
         let git_dir = locate_git_dir(&ctx.git_dir)?;
+        let common_dir = resolve_common_dir(&git_dir);
         let work_root = resolve_work_root(&git_dir);
-        let odb = OdbRouter::open(git_dir.join("objects"))?;
+        let odb = OdbRouter::open(common_dir.join("objects"))?;
         let refs = DiskRefStore::new(&git_dir);
         let taxc = CachedTaxcState::new(&git_dir);
-        let config = taxc.load_config(&git_dir);
+        let config = taxc.load_config(&common_dir);
         Ok(Self {
             git_dir,
             work_root,

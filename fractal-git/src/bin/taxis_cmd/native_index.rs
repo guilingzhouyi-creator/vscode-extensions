@@ -24,7 +24,9 @@ use fg_native::sections::indx::{
 };
 use fg_native::RepoDocument;
 
-/// Authoritative in-memory view of the staging index backed by `repo.txc` `INDX`.
+const LINKED_INDEX_FILENAME: &str = "index.txi";
+
+/// Authoritative in-memory view of the staging index backed by `repo.txc` `INDX` (or linked `index.txi`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StagingIndex {
     entries: Vec<IndexEntry>,
@@ -52,13 +54,25 @@ impl StagingIndex {
             .filter(move |entry| entry.stage == stage)
     }
 
-    /// Loads the `INDX` section from `<git_dir>/repo.txc`, returning `Ok(None)` if absent.
+    /// Loads the `INDX` section from linked `index.txi` or `<git_dir>/repo.txc`.
     ///
     /// # Errors
     ///
-    /// Returns [`FractalError::Io`] or [`FractalError::CorruptStore`] when `repo.txc` exists
-    /// but cannot be read or decoded cleanly.
+    /// Returns [`FractalError::Io`] or [`FractalError::CorruptStore`] when `repo.txc` or
+    /// `index.txi` exists but cannot be read or decoded cleanly.
     pub fn load(git_dir: &Path) -> FractalResult<Option<Self>> {
+        if super::repo_view_locate::is_linked_worktree(git_dir) {
+            let index_path = git_dir.join(LINKED_INDEX_FILENAME);
+            let bytes = match std::fs::read(&index_path) {
+                Ok(raw) => raw,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(Some(Self::empty()));
+                }
+                Err(err) => return Err(FractalError::Io(err)),
+            };
+            let section = IndxSection::decode(&bytes).map_err(map_native_err)?;
+            return Ok(Some(Self::from_native_section(&section)));
+        }
         let container_path = fg_native::container_path(git_dir);
         if !container_path.is_file() {
             return Ok(None);
@@ -67,13 +81,23 @@ impl StagingIndex {
         Ok(Some(Self::from_native_section(&section)))
     }
 
-    /// Atomically replaces the `INDX` section inside `<git_dir>/repo.txc` under file lock.
+    /// Atomically replaces linked `index.txi` or `<git_dir>/repo.txc` `INDX` under file lock.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::CorruptStore`] if no `repo.txc` container exists, or propagates
     /// lock, encode, and atomic rename failures.
     pub fn save_atomic(git_dir: &Path, entries: &[IndexEntry]) -> FractalResult<()> {
+        if super::repo_view_locate::is_linked_worktree(git_dir) {
+            let replacement = Self::to_native_section(entries)?;
+            let encoded = replacement.encode().map_err(map_native_err)?;
+            return fg_core::write_file_atomic(
+                &git_dir.join(LINKED_INDEX_FILENAME),
+                &encoded,
+                false,
+            )
+            .map_err(FractalError::Io);
+        }
         let container_path = fg_native::container_path(git_dir);
         if !container_path.is_file() {
             return Err(FractalError::CorruptStore(format!(

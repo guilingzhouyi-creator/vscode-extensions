@@ -167,15 +167,19 @@ fn find_slice_and_witness<'a>(
 
 fn load_all_ledger_records(git_dir: &Path, work_root: &Path) -> Vec<ParsedLedgerRecord> {
     let mut records = Vec::new();
+    let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir);
+    let common_root = super::repo_view_locate::resolve_work_root(&common_dir);
     let taxis_work_ledger = work_root.join(".taxis/telemetry/admission_ledger.ndjson");
+    let common_ledger = common_dir.join("telemetry/admission_ledger.ndjson");
     let git_dir_ledger = git_dir.join("telemetry/admission_ledger.ndjson");
-    let ar_root_ledger = work_root.join(".auto-refactor-cache/admission-turnover-ledger.ndjson");
+    let ar_root_ledger = common_root.join(".auto-refactor-cache/admission-turnover-ledger.ndjson");
     let ar_sub_ledger =
-        work_root.join("auto-refactor/.auto-refactor-cache/admission-turnover-ledger.ndjson");
+        common_root.join("auto-refactor/.auto-refactor-cache/admission-turnover-ledger.ndjson");
 
     let mut seen = BTreeSet::new();
     let candidates = [
         taxis_work_ledger,
+        common_ledger,
         git_dir_ledger,
         ar_root_ledger,
         ar_sub_ledger,

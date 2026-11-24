@@ -38,10 +38,40 @@ fn map_native_err(err: fg_native::NativeError) -> FractalError {
 }
 
 impl DiskRefStore {
-    /// Returns the path to `repo.txc` when this repository uses a native TAXC container.
+    /// Returns the path to common `repo.txc` when this repository uses a native TAXC container.
     pub(crate) fn native_container(&self) -> Option<PathBuf> {
-        let path = fg_native::container_path(&self.git_dir);
+        let common = fg_native::PolicyVaultStore::resolve_common_repo_dir(&self.git_dir);
+        let path = fg_native::container_path(&common);
         path.is_file().then_some(path)
+    }
+
+    fn is_linked_worktree(&self) -> bool {
+        self.git_dir.join("commondir").is_file()
+    }
+
+    fn read_linked_head(&self) -> FractalResult<Option<NativeHeadState>> {
+        let raw = match std::fs::read_to_string(self.git_dir.join(HEAD_NAME)) {
+            Ok(body) => body,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(FractalError::Io(err)),
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if let Some(rest) = trimmed.strip_prefix("ref:") {
+            return Ok(Some(NativeHeadState::Symbolic {
+                target: rest.trim().to_owned(),
+            }));
+        }
+        Ok(Some(NativeHeadState::Detached {
+            oid: Oid::from_hex(trimmed)?,
+        }))
+    }
+
+    fn write_linked_head_atomic(&self, body: &str) -> FractalResult<()> {
+        fg_core::write_file_atomic(&self.git_dir.join(HEAD_NAME), body.as_bytes(), false)
+            .map_err(FractalError::Io)
     }
 
     /// Lists all `refs/*` references stored inside `repo.txc`, including resolved symbolic refs.
@@ -69,8 +99,24 @@ impl DiskRefStore {
         Ok(table.into_iter().collect())
     }
 
-    /// Reports the current `HEAD` state from `repo.txc`.
+    /// Reports the current `HEAD` state from linked `HEAD` or `repo.txc`.
     pub(crate) fn native_head(&self, container: &Path) -> FractalResult<HeadState> {
+        if self.is_linked_worktree() {
+            let Some(linked_head) = self.read_linked_head()? else {
+                return Ok(HeadState::Absent);
+            };
+            return Ok(match linked_head {
+                NativeHeadState::Detached { oid } => HeadState::Detached(oid),
+                NativeHeadState::Symbolic { target } => {
+                    let (_, refs) =
+                        RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
+                    HeadState::Symbolic {
+                        target: refs.get(&target).map(|rec| rec.oid),
+                        name: target,
+                    }
+                }
+            });
+        }
         let (head, refs) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
         Ok(match head {
             NativeHeadState::Detached { oid } => HeadState::Detached(oid),
@@ -81,12 +127,25 @@ impl DiskRefStore {
         })
     }
 
-    /// Resolves any reference or pseudo-ref name against `repo.txc`.
+    /// Resolves any reference or pseudo-ref name against linked `HEAD` and `repo.txc`.
     pub(crate) fn native_resolve_name(
         &self,
         container: &Path,
         ref_name: &str,
     ) -> FractalResult<Option<Oid>> {
+        if ref_name == HEAD_NAME && self.is_linked_worktree() {
+            let Some(linked_head) = self.read_linked_head()? else {
+                return Ok(None);
+            };
+            return Ok(match linked_head {
+                NativeHeadState::Detached { oid } => Some(oid),
+                NativeHeadState::Symbolic { target } => {
+                    let (_, refs) =
+                        RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
+                    refs.get(&target).map(|rec| rec.oid)
+                }
+            });
+        }
         let (head, refs) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
         if ref_name == HEAD_NAME {
             return Ok(match head {
@@ -101,12 +160,17 @@ impl DiskRefStore {
         resolve_in_tables(ref_name, &refs, &conf, 0)
     }
 
-    /// Reads a symbolic target from `repo.txc` (`HEAD` or `CONF` `symref` entry).
+    /// Reads a symbolic target from linked `HEAD` or `repo.txc` (`HEAD` / `CONF` `symref`).
     pub(crate) fn native_read_symbolic_ref(
         &self,
         container: &Path,
         ref_name: &str,
     ) -> FractalResult<Option<String>> {
+        if ref_name == HEAD_NAME && self.is_linked_worktree() {
+            return Ok(self
+                .read_linked_head()?
+                .and_then(|head| head.symbolic_target().map(str::to_owned)));
+        }
         if ref_name == HEAD_NAME {
             let (head, _) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
             return Ok(head.symbolic_target().map(str::to_owned));
@@ -117,7 +181,7 @@ impl DiskRefStore {
             .map(str::to_owned))
     }
 
-    /// Writes a symbolic reference inside `repo.txc`.
+    /// Writes a symbolic reference inside linked `HEAD` or `repo.txc`.
     pub(crate) fn native_write_symbolic_ref(
         &self,
         container: &Path,
@@ -126,6 +190,9 @@ impl DiskRefStore {
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
         validate_ref_name(target)?;
+        if ref_name == HEAD_NAME && self.is_linked_worktree() {
+            return self.write_linked_head_atomic(&format!("ref: {target}\n"));
+        }
         if ref_name == HEAD_NAME {
             return RepoDocument::mutate_sections_atomic(container, |txn| {
                 if txn.head()?.symbolic_target() == Some(target) {
@@ -149,12 +216,15 @@ impl DiskRefStore {
         .map_err(map_native_err)
     }
 
-    /// Detaches `HEAD` onto `oid` inside `repo.txc`.
+    /// Detaches `HEAD` onto `oid` inside linked `HEAD` or `repo.txc`.
     pub(crate) fn native_update_head_detached(
         &self,
         container: &Path,
         oid: &Oid,
     ) -> FractalResult<()> {
+        if self.is_linked_worktree() {
+            return self.write_linked_head_atomic(&format!("{}\n", oid.to_hex()));
+        }
         RepoDocument::mutate_sections_atomic(container, |txn| {
             if txn.head()?.detached_oid() == Some(oid) {
                 return Ok(MutationOutcome::Unchanged(()));
@@ -185,7 +255,7 @@ impl DiskRefStore {
         .map_err(map_native_err)
     }
 
-    /// Performs a lock-protected compare-and-swap reference update inside `repo.txc`.
+    /// Performs a lock-protected compare-and-swap reference update inside linked `HEAD` or `repo.txc`.
     pub(crate) fn native_update_ref(
         &self,
         container: &Path,
@@ -194,6 +264,27 @@ impl DiskRefStore {
         expected_old: Option<&Oid>,
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
+        if ref_name == HEAD_NAME && self.is_linked_worktree() {
+            match self.read_linked_head()? {
+                Some(NativeHeadState::Symbolic { target }) => {
+                    return RepoDocument::mutate_sections_atomic(container, |txn| {
+                        apply_native_ref_cas_txn(txn, &target, new_oid, expected_old)
+                    })
+                    .map_err(map_native_err)?;
+                }
+                other => {
+                    let current = other.and_then(|h| match h {
+                        NativeHeadState::Detached { oid } => Some(oid),
+                        NativeHeadState::Symbolic { .. } => None,
+                    });
+                    check_cas(HEAD_NAME, current, expected_old)?;
+                    if current == Some(*new_oid) {
+                        return Ok(());
+                    }
+                    return self.write_linked_head_atomic(&format!("{}\n", new_oid.to_hex()));
+                }
+            }
+        }
         RepoDocument::mutate_sections_atomic(container, |txn| {
             let target_name = if ref_name == HEAD_NAME {
                 match txn.head()? {

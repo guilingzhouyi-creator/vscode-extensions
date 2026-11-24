@@ -184,6 +184,11 @@ Flags:
 /// 3. `.git/` if it exists.
 fn resolve_effective_repo_dir(explicit: Option<PathBuf>) -> PathBuf {
     if let Some(path) = explicit {
+        if path.is_file() {
+            if let Ok(resolved) = taxis_cmd::repo_view::read_gitdir_pointer(&path) {
+                return resolved;
+            }
+        }
         return path;
     }
 
@@ -191,6 +196,13 @@ fn resolve_effective_repo_dir(explicit: Option<PathBuf>) -> PathBuf {
         let mut cursor = cwd.as_path();
         loop {
             let taxis_candidate = cursor.join(".taxis");
+            if taxis_candidate.is_file() {
+                if let Ok(linked_git_dir) =
+                    taxis_cmd::repo_view::read_gitdir_pointer(&taxis_candidate)
+                {
+                    return linked_git_dir;
+                }
+            }
             if fg_native::container_path(&taxis_candidate).exists() {
                 return taxis_candidate;
             }

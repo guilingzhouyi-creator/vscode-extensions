@@ -15,7 +15,6 @@ use fg_gate::diff_bounds::{
     DELETION_TURNOVER_WEIGHT, MAX_FILE_DEL_5D_ELOC, WITNESS_COVERAGE_RATIO,
 };
 use fg_gate::hook::DiffBoundsHookInput;
-use fg_native::RepoDocument;
 use fg_object::borrowed::GitCommitRef;
 
 use super::common::{find_all_arg_values, print_json, CliContext, EXIT_FATAL, EXIT_REJECTED};
@@ -360,18 +359,16 @@ fn load_head_tree(view: &RepoView) -> Result<(Option<Oid>, BTreeMap<String, Tree
     Ok((Some(oid), tree))
 }
 
-/// Loads stage-0 entries from the native container `INDX` section.
+/// Loads stage-0 entries from the active container `INDX` section or linked `index.txi`.
 fn load_active_index_map(git_dir: &Path) -> Result<BTreeMap<String, (Oid, FileMode)>, String> {
     let mut index_map = BTreeMap::new();
-    let container_path = fg_native::container_path(git_dir);
-    if container_path.exists() {
-        let indx = RepoDocument::load_indx_section(&container_path).map_err(|err| {
-            format!(
-                "failed to load native container index '{}': {err}",
-                container_path.display()
-            )
-        })?;
-        for entry in indx.entries() {
+    if let Some(staged) = super::native_index::StagingIndex::load(git_dir).map_err(|err| {
+        format!(
+            "failed to load staging index in '{}': {err}",
+            git_dir.display()
+        )
+    })? {
+        for entry in staged.entries() {
             if entry.stage == IndexStage::Normal {
                 insert_index_entry(&mut index_map, &entry.path, entry.oid, entry.mode);
             }

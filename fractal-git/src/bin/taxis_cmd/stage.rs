@@ -248,9 +248,11 @@ fn stage_tracked_updates(
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
     let matched_paths: Vec<String> = index_map
-        .keys()
-        .filter(|rel_path| matches_any_pathspec(rel_path, &options.pathspecs))
-        .cloned()
+        .iter()
+        .filter(|(rel_path, entry)| {
+            !entry.skip_worktree && matches_any_pathspec(rel_path, &options.pathspecs)
+        })
+        .map(|(rel_path, _)| rel_path.clone())
         .collect();
     let batch_refs: Vec<&str> = matched_paths.iter().map(String::as_str).collect();
     assert_blackboard_paths_permitted(view.git_dir(), &batch_refs);

@@ -166,8 +166,9 @@ impl LooseOdb {
 
     /// Creates a loose object database handle with a custom byte-budgeted LRU cache.
     pub fn with_cache_budget(git_dir: impl Into<PathBuf>, max_bytes: usize) -> Self {
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(&git_dir.into());
         Self {
-            git_dir: git_dir.into(),
+            git_dir: common_dir,
             cache: if max_bytes > 0 {
                 Some(ByteLruCache::new(max_bytes))
             } else {
@@ -179,8 +180,9 @@ impl LooseOdb {
 
     /// Creates a loose object database handle without in-memory caching.
     pub fn without_cache(git_dir: impl Into<PathBuf>) -> Self {
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(&git_dir.into());
         Self {
-            git_dir: git_dir.into(),
+            git_dir: common_dir,
             cache: None,
             pool: PageBufferPool::default(),
         }

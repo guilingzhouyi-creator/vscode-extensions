@@ -46,6 +46,9 @@ pub fn locate_git_dir(candidate: &Path) -> FractalResult<PathBuf> {
 }
 
 fn check_dir_or_children(dir: &Path) -> FractalResult<Option<PathBuf>> {
+    if dir.is_file() {
+        return read_gitdir_pointer(dir).map(Some);
+    }
     if is_git_dir(dir) {
         return Ok(Some(dir.to_path_buf()));
     }
@@ -63,10 +66,12 @@ fn check_dir_or_children(dir: &Path) -> FractalResult<Option<PathBuf>> {
 
 fn is_git_dir(path: &Path) -> bool {
     (path.join("HEAD").is_file() && path.join("objects").is_dir())
+        || (path.join("HEAD").is_file() && path.join("commondir").is_file())
         || fg_native::container_path(path).is_file()
 }
 
-fn read_gitdir_pointer(pointer: &Path) -> FractalResult<PathBuf> {
+/// Reads a `.git` or `.taxis` `gitdir:` pointer file and validates its target directory.
+pub fn read_gitdir_pointer(pointer: &Path) -> FractalResult<PathBuf> {
     let body = fs::read_to_string(pointer)?;
     let line = body.lines().next().unwrap_or("").trim();
     let target = line.strip_prefix("gitdir:").ok_or_else(|| {
@@ -89,8 +94,30 @@ fn read_gitdir_pointer(pointer: &Path) -> FractalResult<PathBuf> {
     Ok(resolved)
 }
 
+/// Returns the shared common metadata directory (resolving `commondir` on linked worktrees).
+#[must_use]
+pub fn resolve_common_dir(git_dir: &Path) -> PathBuf {
+    fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir)
+}
+
+/// Returns `true` when `git_dir` is a linked worktree metadata directory (`<common>/worktrees/<id>`).
+#[must_use]
+pub fn is_linked_worktree(git_dir: &Path) -> bool {
+    git_dir.join("commondir").is_file()
+}
+
 /// Returns the worktree root that owns `git_dir`.
 pub fn resolve_work_root(git_dir: &Path) -> PathBuf {
+    if let Ok(body) = fs::read_to_string(git_dir.join("gitdir")) {
+        let trimmed = body.lines().next().unwrap_or("").trim();
+        if !trimmed.is_empty() {
+            if let Some(parent) = Path::new(trimmed).parent() {
+                if !parent.as_os_str().is_empty() {
+                    return parent.to_path_buf();
+                }
+            }
+        }
+    }
     match git_dir.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),

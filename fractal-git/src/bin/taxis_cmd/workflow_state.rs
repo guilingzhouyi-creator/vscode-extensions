@@ -27,7 +27,8 @@ fn transplant_marker_name(is_revert: bool) -> &'static str {
 }
 
 fn native_container(git_dir: &Path) -> Option<PathBuf> {
-    let container = fg_native::container_path(git_dir);
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    let container = fg_native::container_path(&common_dir);
     container.is_file().then_some(container)
 }
 
@@ -44,9 +45,10 @@ fn mutate_wkfl_if(git_dir: &Path, apply: impl FnOnce(&mut WkflSection) -> bool) 
     }
 }
 
-/// Returns true when `<git_dir>/repo.txc` exists on disk.
+/// Returns true when `<common_dir>/repo.txc` exists on disk.
 pub(crate) fn has_native_container(git_dir: &Path) -> bool {
-    fg_native::container_path(git_dir).is_file()
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    fg_native::container_path(&common_dir).is_file()
 }
 
 /// Reads queued merge parent OIDs from `WKFL` (TAXC) or `MERGE_HEAD` (non-TAXC).

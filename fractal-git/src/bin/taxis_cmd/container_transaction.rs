@@ -45,7 +45,8 @@ pub(crate) fn run_container_txn<R, F>(git_dir: &Path, mutate: F) -> Result<R, St
 where
     F: FnOnce(&mut SectionTxn<'_>) -> fg_native::NativeResult<MutationOutcome<Result<R, String>>>,
 {
-    let container = fg_native::container_path(git_dir);
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    let container = fg_native::container_path(&common_dir);
     RepoDocument::mutate_sections_atomic(&container, mutate)
         .map_err(|err| format!("container transaction '{}': {err}", container.display()))?
 }
@@ -159,6 +160,7 @@ pub(crate) struct CommitContainerPatch<'a> {
     pub(crate) commit_oid: Oid,
     pub(crate) active_head_sync: Option<&'a str>,
     pub(crate) detached_head: bool,
+    pub(crate) linked_worktree: bool,
     pub(crate) bypass_audit_ref: Option<(&'a str, Oid)>,
     pub(crate) replacement_indx: Option<IndxSection>,
     pub(crate) actor: &'a str,
@@ -186,7 +188,9 @@ pub(crate) fn apply_commit_in_txn(
         upsert_ref(refs_mut, audit_ref.to_owned(), receipt_oid)?;
     }
 
-    if patch.detached_head || matches!(txn.head(), Ok(NativeHeadState::Detached { .. })) {
+    if !patch.linked_worktree
+        && (patch.detached_head || matches!(txn.head(), Ok(NativeHeadState::Detached { .. })))
+    {
         *txn.head_mut().map_err(|e| txn_err("write HEAD", e))? = NativeHeadState::Detached {
             oid: patch.commit_oid,
         };

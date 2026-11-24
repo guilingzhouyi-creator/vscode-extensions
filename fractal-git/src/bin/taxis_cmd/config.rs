@@ -33,7 +33,8 @@ fn native_container_for_config(config_path: &Path) -> Option<PathBuf> {
         return None;
     }
     let repo_dir = config_path.parent()?;
-    let container = fg_native::container_path(repo_dir);
+    let common_dir = super::repo_view_locate::resolve_common_dir(repo_dir);
+    let container = fg_native::container_path(&common_dir);
     container.is_file().then_some(container)
 }
 
@@ -50,7 +51,8 @@ fn is_internal_conf_section(section: &str) -> bool {
 
 /// Loads effective repository configuration, overlaying TAXC `CONF` entries over user/system layers.
 pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
-    let container = fg_native::container_path(git_dir);
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    let container = fg_native::container_path(&common_dir);
     if container.is_file() {
         let mut cfg = RepoConfig::load_global_only(git_dir);
         if let Ok(conf) = RepoDocument::load_conf_section(&container) {

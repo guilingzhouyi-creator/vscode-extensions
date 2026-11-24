@@ -36,16 +36,47 @@ struct ContainerBlob {
     wktr: OnceLock<Result<WktrSection, String>>,
 }
 
-/// Session-level lazy cache over `<git_dir>/repo.txc` eliminating repeated disk reads per CLI call.
+/// Session-level lazy cache over `<common_dir>/repo.txc` eliminating repeated disk reads per CLI call.
 pub(super) struct CachedTaxcState {
+    git_dir: PathBuf,
     container_path: PathBuf,
     blob: OnceLock<Result<Option<ContainerBlob>, (bool, String)>>,
 }
 
+fn file_mtime_nanos(path: &Path) -> Option<(u64, u32)> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+}
+
+fn read_linked_head_state(git_dir: &Path) -> FractalResult<Option<NativeHeadState>> {
+    let raw = match std::fs::read_to_string(git_dir.join("HEAD")) {
+        Ok(body) => body,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(FractalError::Io(err)),
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(rest) = trimmed.strip_prefix("ref:") {
+        return Ok(Some(NativeHeadState::Symbolic {
+            target: rest.trim().to_owned(),
+        }));
+    }
+    Ok(Some(NativeHeadState::Detached {
+        oid: Oid::from_hex(trimmed)?,
+    }))
+}
+
 impl CachedTaxcState {
     pub(super) fn new(git_dir: &Path) -> Self {
+        let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
         Self {
-            container_path: fg_native::container_path(git_dir),
+            git_dir: git_dir.to_path_buf(),
+            container_path: fg_native::container_path(&common_dir),
             blob: OnceLock::new(),
         }
     }
@@ -55,6 +86,9 @@ impl CachedTaxcState {
     }
 
     pub(super) fn timestamp_nanos(&self) -> Option<(u64, u32)> {
+        if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+            return file_mtime_nanos(&self.git_dir.join("index.txi"));
+        }
         self.load_blob().ok().flatten().and_then(|b| b.mtime)
     }
 
@@ -62,7 +96,20 @@ impl CachedTaxcState {
         let Some(blob) = self.load_blob()? else {
             return Ok(None);
         };
-        let (head, refs) = blob.head_and_refs()?;
+        let (_, refs) = blob.head_and_refs()?;
+        if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+            let Some(linked_head) = read_linked_head_state(&self.git_dir)? else {
+                return Ok(None);
+            };
+            return Ok(Some(match linked_head {
+                NativeHeadState::Detached { oid } => HeadState::Detached(oid),
+                NativeHeadState::Symbolic { target } => HeadState::Symbolic {
+                    target: refs.get(&target).map(|rec| rec.oid),
+                    name: target,
+                },
+            }));
+        }
+        let (head, _) = blob.head_and_refs()?;
         Ok(Some(match head {
             NativeHeadState::Detached { oid } => HeadState::Detached(*oid),
             NativeHeadState::Symbolic { target } => HeadState::Symbolic {
@@ -73,6 +120,10 @@ impl CachedTaxcState {
     }
 
     pub(super) fn head_symbolic_ref(&self) -> FractalResult<Option<String>> {
+        if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+            return Ok(read_linked_head_state(&self.git_dir)?
+                .and_then(|head| head.symbolic_target().map(str::to_owned)));
+        }
         let Some(blob) = self.load_blob()? else {
             return Ok(None);
         };
@@ -112,6 +163,15 @@ impl CachedTaxcState {
         };
         let (head, refs) = blob.head_and_refs()?;
         if ref_name == "HEAD" {
+            if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+                return Ok(Some(match read_linked_head_state(&self.git_dir)? {
+                    Some(NativeHeadState::Detached { oid }) => Some(oid),
+                    Some(NativeHeadState::Symbolic { target }) => {
+                        refs.get(&target).map(|rec| rec.oid)
+                    }
+                    None => None,
+                }));
+            }
             return Ok(Some(match head {
                 NativeHeadState::Detached { oid } => Some(*oid),
                 NativeHeadState::Symbolic { target } => refs.get(target).map(|rec| rec.oid),
@@ -125,10 +185,11 @@ impl CachedTaxcState {
     }
 
     pub(super) fn load_config(&self, git_dir: &Path) -> RepoConfig {
+        let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
         let Ok(Some(blob)) = self.load_blob() else {
-            return RepoConfig::load(git_dir);
+            return RepoConfig::load(&common_dir);
         };
-        let mut cfg = RepoConfig::load_global_only(git_dir);
+        let mut cfg = RepoConfig::load_global_only(&common_dir);
         if let Ok(conf) = blob.conf() {
             for entry in conf.entries() {
                 if entry.section == "symref"
@@ -147,6 +208,9 @@ impl CachedTaxcState {
     }
 
     pub(super) fn load_index(&self) -> FractalResult<Option<StagingIndex>> {
+        if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+            return StagingIndex::load(&self.git_dir);
+        }
         let Some(blob) = self.load_blob()? else {
             return Ok(None);
         };

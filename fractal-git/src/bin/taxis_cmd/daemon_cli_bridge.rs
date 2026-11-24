@@ -57,6 +57,7 @@ pub(crate) fn try_forward_add(
     pathspecs: &[String],
 ) -> Option<IpcDaemonReceipt> {
     if pathspecs.is_empty()
+        || super::repo_view_locate::is_linked_worktree(view.git_dir())
         || !fg_native::container_path(view.git_dir()).is_file()
         || read_daemon_meta(view.git_dir()).is_none()
     {
@@ -119,7 +120,8 @@ pub(crate) fn try_forward_commit(
     message: &str,
     author: (&str, &str),
 ) -> Option<IpcDaemonReceipt> {
-    if !fg_native::container_path(&ctx.git_dir).is_file()
+    if super::repo_view_locate::is_linked_worktree(&ctx.git_dir)
+        || !fg_native::container_path(&ctx.git_dir).is_file()
         || read_daemon_meta(&ctx.git_dir).is_none()
     {
         return None;
