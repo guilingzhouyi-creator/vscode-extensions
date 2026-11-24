@@ -1,7 +1,7 @@
 # 05. 外部工程与工作区子系统审查接入指南 (Consumer Integration & Audit Docking Guide)
 
 > **所属层级**：L5 规范、三平面质量度量与性能基准 (`docs/05-specs-and-benchmarks/`)  
-> **对应代码真源**：[`reportFinalizer.ts`](../../src/core/reporting/reportFinalizer.ts)、[`scanner.ts`](../../src/core/scanner.ts)、[`aas-reporter.ts`](../../src/core/reporting/aas-reporter.ts)、[`elastic-debt-budget.ts`](../../src/core/intelligence/elastic-debt-budget.ts)、[`baseline-ratchet.test.ts`](../../tests/unit/scanner/baseline-ratchet.test.ts)、[`templates/consumer/run.mts`](../../templates/consumer/run.mts)
+> **对应代码真源**：[`reportFinalizer.ts`](../../src/core/reporting/reportFinalizer.ts)、[`analyzer.ts`](../../src/core/analyzer.ts)、[`aas-reporter.ts`](../../src/core/reporting/aas-reporter.ts)、[`elastic-debt-budget.ts`](../../src/core/intelligence/elastic-debt-budget.ts)、[`baseline-ratchet.test.ts`](../../tests/unit/scanner/baseline-ratchet.test.ts)、[`templates/consumer/run.mts`](../../templates/consumer/run.mts)
 
 ---
 
@@ -53,15 +53,17 @@ $$B_{\text{debt}} = f(\text{LOC}, \text{Files}, \text{CAI}, \text{Grade})$$
 
 ### 3.1 `fractal-git/`（Taxis Rust 内核工程对接）
 
-- **工程特征**：Rust 2021 Workspace 架构，包含 10 大内核子系统 Crate、约 299 个 Rust 文件与 930+ 项回归测试；
+- **工程特征**：Rust 2021 Workspace 架构，包含 10 大内核子系统 Crate、`527` 个生产 `.rs` 文件（`taxis audit kernel --boundary` 覆盖 `559` 个 `.rs` 文件）、`100` 个 CLI 子命令与 `1,572` 项 Rust + `83` 项 TypeScript 回归测试；
 - **审查重点**：
   - Crate DAG 单向分层拓扑与边界规范；
   - 循环内零瞬态堆分配（`FGT-PRF-001`）与 `unsafe` 安全证明（`FGT-SAF-001`）；
   - `ANALYZER_RUST_MODERN`（Type-State 状态机设计、强类型错误声明与错误穷尽性）；
   - `ANALYZER_GATE_ARCHITECTURE`（跨层调用隔离）；
 - **纯 Rust 内核原生深度自审集成**：
-  Taxis 自审门禁已完全迁移至纯 Rust 原生命令 `taxis audit kernel --topology --boundary --quality-report`（[`fractal-git/src/bin/taxis_cmd/audit_cmd/kernel_self_audit.rs`](../../../fractal-git/src/bin/taxis_cmd/audit_cmd/kernel_self_audit.rs) 与 [`fractal-git/src/audit_runner/eval.rs`](../../../fractal-git/src/audit_runner/eval.rs)），零 Node.js 运行时依赖即可在进程内完成 Rust+TS AST 扫描、10D 评分与 `reports/audit-latest.json` 输出；
-- **晋级门禁桥接**：扫描输出的综合分与 CAI 指标直通 `PROMOTION-BRIDGE-05`，自动驱动 `taxis promotion request` 提权审批工作流。
+  Taxis 自审门禁已完全迁移至纯 Rust 原生命令 `taxis audit kernel --topology --boundary --quality-report`（[`fractal-git/src/bin/taxis_cmd/audit_cmd/kernel_self_audit.rs`](../../../fractal-git/src/bin/taxis_cmd/audit_cmd/kernel_self_audit.rs) 与 [`fractal-git/src/audit_runner/eval.rs`](../../../fractal-git/src/audit_runner/eval.rs)），零 Node.js 运行时依赖即可在进程内完成 Rust+TS/JS AST 扫描、10D 评分与 `reports/audit-latest.json` 输出；
+- **Ring 0 ↔ Ring 1 双向桥接与晋级接入**：
+  - 工作区投射：[`TaxisWorktreeBackend`](../../src/core/praxis/vfs/taxis-worktree-backend.ts) 将 Ring 1 `LayerVFS` 工作区安全投射到 Ring 0 `taxis worktree add/remove` 并支持 `taxis verify --exec` 进程树隔离验证；
+  - 证据回流：[`taxis-audit-bridge.ts`](../../src/core/praxis/taxis-audit-bridge.ts) 将 Praxis 问题清单与 10D 评分编码为 schema-v1 `AnalysisEvidence` JSON 并经 `taxis audit ingest` 检验 `tree_oid` 后签发 HMAC-SM3 审计树回执至 `refs/fractal/audit/...`（由 [`taxis-ring1-bridge.test.ts`](../../tests/unit/praxis/taxis-ring1-bridge.test.ts) 与 `PROMOTION-BRIDGE-05` 共同守护）。
 
 ### 3.2 `workspace-timing/`（VS Code 插件工程对接）
 
