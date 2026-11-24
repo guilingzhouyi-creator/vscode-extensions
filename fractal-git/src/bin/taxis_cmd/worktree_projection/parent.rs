@@ -6,12 +6,12 @@
 use std::path::Path;
 
 use fg_native::{RepoDocument, WktrSection, WorktreeRecord};
-use fg_topology::{FractalRef, PolicyVaultStore, ScopeProjection, TopologyVerifier};
+use fg_topology::{FractalRef, ScopeProjection, TopologyVerifier};
 
 /// Loads `WKTR` registry from the shared common repository container if present.
 #[must_use]
 pub fn load_common_wktr(git_dir: &Path) -> Option<WktrSection> {
-    let common_dir = PolicyVaultStore::resolve_common_repo_dir(git_dir);
+    let common_dir = super::super::repo_view::resolve_common_dir(git_dir);
     let container_path = fg_native::container_path(&common_dir);
     RepoDocument::load_wktr_section(&container_path)
         .ok()

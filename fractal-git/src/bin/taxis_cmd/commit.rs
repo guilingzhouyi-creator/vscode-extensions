@@ -25,7 +25,9 @@ use fractal_git::{
     PolicyFloor, PreReceiveGuard, TaxisPolicy,
 };
 
-use super::commit_amend::{load_amend_state, materialize_amend_commit, AmendState};
+use super::commit_amend::{
+    load_amend_state, materialize_amend_commit, AmendMaterializeSpec, AmendState,
+};
 use super::commit_flags::{
     append_signoff_trailer, has_taxis_governance_flags, parse_commit_cli_flags,
     resolve_commit_message_with_flags, strip_message_file_flags,
@@ -89,7 +91,7 @@ pub fn handle_commit(ctx: &CliContext) {
         repo_view.as_ref(),
     );
     let amend_state = if flags.amend {
-        Some(load_amend_state(ctx, &target_ref))
+        Some(load_amend_state(ctx, &target_ref, repo_view.as_ref()))
     } else {
         None
     };
@@ -176,10 +178,14 @@ pub fn handle_commit(ctx: &CliContext) {
     } else {
         match super::gate_slice::build_staged_diff_bounds_input_with_meta(
             ctx,
-            &declared_add,
-            strict_vault && bypass.is_none(),
-            commit_type,
-            strict_vault && !git_native_default,
+            super::gate_slice::StagedBoundsRequest {
+                declared_add_files: &declared_add,
+                enforce_admission_floor: strict_vault && bypass.is_none(),
+                commit_type,
+                is_strict: strict_vault && !git_native_default,
+                repo_view: repo_view.as_ref(),
+                cached_index: cached_index.as_ref(),
+            },
         ) {
             Ok(input_opt) => input_opt,
             Err(bounds_err) => reject(
@@ -639,17 +645,12 @@ fn collect_staged_snapshot(
         merged.extend(declared.into_iter().map(str::to_owned));
         merged.into_iter().collect()
     } else if !stage_zero.is_empty() {
-        let owned_view;
-        let view_ref = match repo_view {
-            Some(v) => Some(v),
-            None => {
-                owned_view = super::repo_view::RepoView::open(ctx).ok();
-                owned_view.as_ref()
-            }
-        };
-        let delta = view_ref
-            .and_then(|v| v.effective_head_commit().ok().flatten())
-            .and_then(|(_, oid)| super::tree_view::flatten_commit_tree(view_ref?, &oid).ok())
+        let delta = repo_view
+            .and_then(|v| {
+                let (_, oid) = v.effective_head_commit().ok().flatten()?;
+                Some((v, oid))
+            })
+            .and_then(|(v, oid)| super::tree_view::flatten_commit_tree(v, &oid).ok())
             .map(|head_tree| diff_index_entries_against_tree(&stage_zero, &head_tree))
             .unwrap_or_default();
         if delta.is_empty() {
@@ -755,10 +756,20 @@ fn materialize_staged_files(
     let materialized = if let Some(state) = amend_state {
         materialize_amend_commit(
             ctx,
-            &odb,
-            state,
-            (&ctx.git_dir, &declared_files, staged_files, &work_root),
-            (message, &author, &committer, reset_author),
+            &AmendMaterializeSpec {
+                odb: &odb,
+                state,
+                git_dir: &ctx.git_dir,
+                declared_files: &declared_files,
+                staged_files,
+                work_root: &work_root,
+                repo_view,
+                cached_index,
+                message,
+                author_override: &author,
+                committer: &committer,
+                reset_author,
+            },
         )
     } else if has_direct_index {
         materialize_from_git_index(

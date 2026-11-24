@@ -8,7 +8,7 @@
 //! Exit Semantics & Design Rationale:
 //!   - Defaults to `-c` (cached) if no selection flag is specified.
 //!   - Multiple selection flags (`-c`, `-d`, `-m`, `-o`, `-u`) are additive, exactly matching Git.
-//!   - Supports `-s` / `--stage` for DIRC slot inspection and `-z` for NUL termination.
+//!   - Supports `-s` / `--stage` for staged slot inspection and `-z` for NUL termination.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard

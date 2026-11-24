@@ -72,7 +72,7 @@ pub(super) fn evaluate_slice_from_context(
     let work_root = repo_view.work_root().to_path_buf();
 
     let (head_oid_opt, head_tree) = load_head_tree(&repo_view)?;
-    let index_map = load_active_index_map(repo_view.git_dir())?;
+    let index_map = load_active_index_map(&repo_view, None)?;
 
     let (mut slice_entries, artifact_metas) = if source_is_cli {
         collect_cli_slice_entries(
@@ -130,28 +130,42 @@ pub(super) fn evaluate_slice_from_context(
     }))
 }
 
+/// Request bundle for building DiffBounds hook input reusing already-opened repository state.
+pub(super) struct StagedBoundsRequest<'a> {
+    pub(super) declared_add_files: &'a [&'a str],
+    pub(super) enforce_admission_floor: bool,
+    pub(super) commit_type: &'a str,
+    pub(super) is_strict: bool,
+    pub(super) repo_view: Option<&'a RepoView>,
+    pub(super) cached_index: Option<&'a super::native_index::StagingIndex>,
+}
+
 /// Computes a reusable [`DiffBoundsHookInput`] snapshot from staged Index against `HEAD`.
 pub(super) fn build_staged_diff_bounds_input_with_meta(
     ctx: &CliContext,
-    declared_add_files: &[&str],
-    enforce_admission_floor: bool,
-    commit_type: &str,
-    is_strict: bool,
+    req: StagedBoundsRequest<'_>,
 ) -> Result<Option<DiffBoundsHookInput>, String> {
     if !ctx.git_dir.is_dir() {
         return Ok(None);
     }
-    let repo_view =
-        RepoView::open(ctx).map_err(|err| format!("failed to open repository: {err}"))?;
+    let owned_view;
+    let repo_view = match req.repo_view {
+        Some(existing) => existing,
+        None => {
+            owned_view =
+                RepoView::open(ctx).map_err(|err| format!("failed to open repository: {err}"))?;
+            &owned_view
+        }
+    };
     let work_root = repo_view.work_root().to_path_buf();
-    let (head_oid_opt, head_tree) = load_head_tree(&repo_view)?;
-    let index_map = load_active_index_map(repo_view.git_dir())?;
+    let (head_oid_opt, head_tree) = load_head_tree(repo_view)?;
+    let index_map = load_active_index_map(repo_view, req.cached_index)?;
     let (mut slice_entries, mut artifact_metas) =
-        collect_staged_slice_entries(&head_tree, &index_map, &repo_view)?;
+        collect_staged_slice_entries(&head_tree, &index_map, repo_view)?;
 
-    if !declared_add_files.is_empty() {
+    if !req.declared_add_files.is_empty() {
         let mut seen = BTreeSet::new();
-        for raw_path in declared_add_files {
+        for raw_path in req.declared_add_files {
             let norm = normalize_cli_path(raw_path, &work_root);
             if norm.is_empty() || !seen.insert(norm.clone()) {
                 continue;
@@ -161,7 +175,7 @@ pub(super) fn build_staged_diff_bounds_input_with_meta(
             slice_entries.retain(|existing| existing.path != norm);
             artifact_metas.retain(|existing| existing.path != norm);
             let (slice_opt, meta_opt) =
-                evaluate_cli_target(norm, false, &work_root, &repo_view, &head_tree, &index_map)?;
+                evaluate_cli_target(norm, false, &work_root, repo_view, &head_tree, &index_map)?;
             if let Some(evaluated) = slice_opt {
                 slice_entries.push(evaluated);
             }
@@ -176,16 +190,16 @@ pub(super) fn build_staged_diff_bounds_input_with_meta(
     }
 
     Ok(Some(assemble_diff_bounds_input(
-        &repo_view,
+        repo_view,
         &work_root,
         head_oid_opt,
         &head_tree,
         &index_map,
         &mut slice_entries,
         &artifact_metas,
-        enforce_admission_floor,
-        commit_type,
-        is_strict,
+        req.enforce_admission_floor,
+        req.commit_type,
+        req.is_strict,
     )))
 }
 
@@ -359,15 +373,26 @@ fn load_head_tree(view: &RepoView) -> Result<(Option<Oid>, BTreeMap<String, Tree
     Ok((Some(oid), tree))
 }
 
-/// Loads stage-0 entries from the active container `INDX` section or linked `index.txi`.
-fn load_active_index_map(git_dir: &Path) -> Result<BTreeMap<String, (Oid, FileMode)>, String> {
+/// Loads stage-0 entries from cached index or `view.index_cow()` without re-opening containers.
+fn load_active_index_map(
+    view: &RepoView,
+    cached_index: Option<&super::native_index::StagingIndex>,
+) -> Result<BTreeMap<String, (Oid, FileMode)>, String> {
     let mut index_map = BTreeMap::new();
-    if let Some(staged) = super::native_index::StagingIndex::load(git_dir).map_err(|err| {
-        format!(
-            "failed to load staging index in '{}': {err}",
-            git_dir.display()
-        )
-    })? {
+    let cow_fallback;
+    let staged_opt = match cached_index {
+        Some(existing) => Some(existing),
+        None => {
+            cow_fallback = view.index_cow().map_err(|err| {
+                format!(
+                    "failed to load staging index in '{}': {err}",
+                    view.git_dir().display()
+                )
+            })?;
+            cow_fallback.as_deref()
+        }
+    };
+    if let Some(staged) = staged_opt {
         for entry in staged.entries() {
             if entry.stage == IndexStage::Normal {
                 insert_index_entry(&mut index_map, &entry.path, entry.oid, entry.mode);

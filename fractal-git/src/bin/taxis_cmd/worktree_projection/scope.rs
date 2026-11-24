@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use fg_core::models::ProjectionTier;
 use fg_gate::WorktreeScopeInput;
 use fg_native::WorktreeRecord;
-use fg_topology::{PolicyVaultStore, ScopeProjection};
+use fg_topology::ScopeProjection;
 
 use super::load_policy_taxonomy_and_limits;
 use super::parent::load_common_wktr;
@@ -21,7 +21,7 @@ const BINARY_SNIFF_LIMIT: usize = 8000;
 #[must_use]
 pub fn resolve_active_worktree_record(git_dir: &Path, work_root: &Path) -> Option<WorktreeRecord> {
     let wktr = load_common_wktr(git_dir)?;
-    let common_dir = PolicyVaultStore::resolve_common_repo_dir(git_dir);
+    let common_dir = super::super::repo_view::resolve_common_dir(git_dir);
     let trunk_root = common_dir.parent()?;
     let canon_work = normalize_for_match(work_root);
     let canon_cwd = std::env::current_dir()

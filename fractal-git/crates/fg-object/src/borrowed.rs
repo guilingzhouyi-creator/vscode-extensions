@@ -330,6 +330,14 @@ pub struct GitTreeIter<'a> {
     remaining_bytes: &'a [u8],
 }
 
+impl<'a> GitTreeIter<'a> {
+    /// Returns the number of unparsed bytes remaining in the tree payload.
+    #[inline(always)]
+    pub const fn remaining_len(&self) -> usize {
+        self.remaining_bytes.len()
+    }
+}
+
 impl<'a> Iterator for GitTreeIter<'a> {
     type Item = FractalResult<GitTreeEntryRef<'a>>;
 

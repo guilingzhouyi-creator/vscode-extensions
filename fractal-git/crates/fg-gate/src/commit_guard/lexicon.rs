@@ -511,16 +511,6 @@ fn for_each_token<'a, F: FnMut(&'a str)>(lower: &'a str, mut callback: F) {
     }
 }
 
-/// Splits lower-cased text into word and CJK-run tokens.
-///
-/// Retained for external callers; internally `for_each_token` operates with zero vector allocations.
-#[allow(dead_code)]
-pub fn tokenize(lower: &str) -> Vec<&str> {
-    let mut tokens = Vec::with_capacity(lower.len() / 8 + 4);
-    for_each_token(lower, |token| tokens.push(token));
-    tokens
-}
-
 /// Whether a character belongs to a CJK block.
 fn is_cjk_char(character: char) -> bool {
     let code = character as u32;

@@ -4,7 +4,7 @@
 //!   `name-rev`, `verify-commit`, and `verify-tag`.
 //! Dependencies & Triggers: Dispatched by `src/bin/taxis.rs`.
 //! Responsibilities: Construct canonical Git tree and tag objects directly in ODB,
-//!   project tree objects into staged DIRC index and worktree, compute symbolic ancestry
+//!   project tree objects into the staging index and worktree, compute symbolic ancestry
 //!   names, and verify cryptographic signature blocks.
 //! Exit Semantics & Design Rationale:
 //!   - `mktree`/`mktag` exit 0 emitting computed object OID, exit 1 on syntax error.

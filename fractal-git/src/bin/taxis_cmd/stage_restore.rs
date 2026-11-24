@@ -1,7 +1,7 @@
 //! Module: taxis_cmd::stage_restore — Native `restore` Command Implementation
 //! File Path: src/bin/taxis_cmd/stage_restore.rs
 //! Architecture Role: Implements `taxis restore` (`--staged`, `--worktree`, `--source=<rev>`)
-//!   directly over the binary DIRC v2 index and loose/packed object store.
+//!   directly over the native staging index (`INDX`/`index.txi`) and object store.
 //! Dependencies & Triggers: Re-exported by `taxis_cmd::stage` and dispatched by `registry_early`.
 //! Responsibilities: Parse restore flags, restore index entries from revision trees, and
 //!   materialize restored blobs into the working tree with path-jail validation.
@@ -270,7 +270,7 @@ fn restore_worktree_from_tree(
     }
 }
 
-/// Restores matching worktree files from `.git/index` (`taxis restore <path>`).
+/// Restores matching worktree files from the staging index (`taxis restore <path>`).
 fn restore_worktree_from_index(
     view: &RepoView,
     pathspecs: &[String],

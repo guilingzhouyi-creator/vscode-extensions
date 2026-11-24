@@ -254,6 +254,11 @@ impl IndxSection {
         self.get(path, IndexStage::Normal)
     }
 
+    /// Consumes the section and returns owned entries without cloning paths.
+    pub fn into_entries(self) -> Vec<IndexEntry> {
+        self.entries
+    }
+
     /// Reports whether any conflict stage exists for a path.
     pub fn has_conflict(&self, path: &str) -> bool {
         // Entries are kept sorted by `(path, stage)`, so the three conflict stages for one path
@@ -335,7 +340,7 @@ impl IndxSection {
             });
         }
 
-        let mut entries: Vec<IndexEntry> = Vec::with_capacity(declared.min(1024));
+        let mut entries: Vec<IndexEntry> = Vec::with_capacity(declared.min(65_536));
 
         for position in 0..declared {
             let path = reader.read_string("entry_path")?;

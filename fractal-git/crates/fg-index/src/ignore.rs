@@ -199,6 +199,9 @@ impl IgnoreMatcher {
     /// reachable by enumerating a directory Git never enters, which is the difference between "the
     /// file has a rule that re-includes it" and "a checkout would create the file".
     pub fn decide(&self, relative_path: &str, is_directory: bool) -> Option<IgnoreMatch> {
+        if self.rules.is_empty() {
+            return None;
+        }
         let trimmed = relative_path.trim_matches('/');
         if trimmed.is_empty() {
             return None;
@@ -249,6 +252,9 @@ impl IgnoreMatcher {
 
     /// Returns true when the path is excluded and no later rule re-included it.
     pub fn is_ignored(&self, relative_path: &str, is_directory: bool) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
         let trimmed = relative_path.trim_matches('/');
         if trimmed.is_empty() {
             return false;

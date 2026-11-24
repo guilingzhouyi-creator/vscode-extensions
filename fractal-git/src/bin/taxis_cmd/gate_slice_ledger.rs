@@ -167,7 +167,7 @@ fn find_slice_and_witness<'a>(
 
 fn load_all_ledger_records(git_dir: &Path, work_root: &Path) -> Vec<ParsedLedgerRecord> {
     let mut records = Vec::new();
-    let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir);
+    let common_dir = super::repo_view::resolve_common_dir(git_dir);
     let common_root = super::repo_view_locate::resolve_work_root(&common_dir);
     let taxis_work_ledger = work_root.join(".taxis/telemetry/admission_ledger.ndjson");
     let common_ledger = common_dir.join("telemetry/admission_ledger.ndjson");

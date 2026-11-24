@@ -434,7 +434,7 @@ pub(crate) fn collect_comparisons(
 }
 
 /// Fast revision-to-revision diff using canonical dual-tree OID pruning so unchanged subtrees
-/// are skipped in O(1) without decompressing their tree objects or loading `.git/index`.
+/// are skipped in O(1) without decompressing their tree objects or loading the staging index.
 fn collect_revisions_comparisons(
     view: &RepoView,
     request: &DiffRequest,

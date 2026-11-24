@@ -131,6 +131,16 @@ impl RepoView {
         self.taxc.common_index()
     }
 
+    /// Borrows cached primary `INDX` when on the primary worktree, owning only for linked `index.txi`.
+    pub fn index_cow(&self) -> FractalResult<Option<std::borrow::Cow<'_, StagingIndex>>> {
+        if !super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+            if let Some(idx) = self.common_index()? {
+                return Ok(Some(std::borrow::Cow::Borrowed(idx)));
+            }
+        }
+        Ok(self.index()?.map(std::borrow::Cow::Owned))
+    }
+
     /// Lists all known `(ref_name, oid)` pairs from the cached container or loose ref store.
     ///
     /// # Errors
@@ -177,6 +187,24 @@ impl RepoView {
                     });
                 }
                 Err(FractalError::ObjectCodec(missing_err))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Reads `(ObjectKind, Arc<[u8]>)` without copying cached pack/delta payloads.
+    pub fn object_shared(
+        &self,
+        oid: &Oid,
+    ) -> FractalResult<Option<(ObjectKind, std::sync::Arc<[u8]>)>> {
+        match self.odb.read_shared(oid) {
+            Ok(Some(hit)) => Ok(Some(hit)),
+            Ok(None) | Err(FractalError::ObjectCodec(_)) => {
+                if let Ok(raw) = LooseOdb::new(&self.git_dir).read_object(oid) {
+                    let (kind, body) = parse_loose_header(&raw)?;
+                    return Ok(Some((kind, std::sync::Arc::from(body))));
+                }
+                Ok(None)
             }
             Err(other) => Err(other),
         }
