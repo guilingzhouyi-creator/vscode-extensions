@@ -8,6 +8,7 @@
 
 mod mutations;
 mod queries;
+mod taxonomy_actions;
 
 use std::path::Path;
 
@@ -31,6 +32,8 @@ pub fn print_policy_help() {
            add-cell <cell-id>          Register an additional kebab-case workspace domain cell\n\
            lock | unlock               Toggle authority lock (requires AuthoritySecret)\n\
            reset                       Restore compiled strict defaults (requires AuthoritySecret)\n\
+           ext <list|set|remove|reset|strict-unknown>  Configure binary file extension taxonomy\n\
+           limits <show|set|reset>     Configure four-tier projection & commit batch limits\n\
            check <branch>              Evaluate a branch name against current vault grammar"
     );
 }
@@ -56,6 +59,8 @@ pub fn handle_policy(ctx: &CliContext) {
         "lock" => mutations::handle_set_lock(ctx, true),
         "unlock" => mutations::handle_set_lock(ctx, false),
         "reset" => mutations::handle_policy_reset(ctx),
+        "ext" => taxonomy_actions::handle_policy_ext(ctx),
+        "limits" => taxonomy_actions::handle_policy_limits(ctx),
         "check" => queries::handle_policy_check(ctx),
         other => fail_usage(format!(
             "unknown policy subcommand '{other}'; run 'taxis policy --help'"
