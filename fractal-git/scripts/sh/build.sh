@@ -46,10 +46,10 @@ echo "Project Root: ${PROJECT_ROOT}"
 
 cd "${PROJECT_ROOT}" || exit 1
 
-# 1. Subsystems DAG topology validation
-if command -v node >/dev/null 2>&1; then
-    echo "Validating Subsystems DAG Topology..."
-    node "${PROJECT_ROOT}/scripts/common/validate-crate-topology.js"
+# 1. Subsystems DAG topology validation (native Rust kernel)
+if [[ "${SKIP_RUST}" -eq 0 ]] && command -v cargo >/dev/null 2>&1; then
+    echo "Validating Subsystems DAG Topology (taxis audit kernel --topology)..."
+    cargo run --quiet --manifest-path "${PROJECT_ROOT}/Cargo.toml" --bin taxis -- audit kernel --topology --project-root "${PROJECT_ROOT}"
 fi
 
 # 2. Git plumbing byte parity validation

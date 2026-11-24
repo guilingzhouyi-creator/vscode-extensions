@@ -12,7 +12,7 @@
 | 消费模式 | 调用接口 / 入口命令 | 输出介质与协议 | 适用场景与典型消费者 |
 | :--- | :--- | :--- | :--- |
 | **CLI / 流式命令** | `auto-refactor scan [opts]` | JSON / SARIF 2.1.0 / Text | 本地终端手工排查、CI 提交门禁（`pre-commit-gate.ps1`）、GitHub Code Scanning 平台汇编 |
-| **进程内 API 编排** | `import { Scanner } from 'auto-refactor'` | `ScanReport` / 内存对象树 | 兄弟工程测试自审（如 `fractal-git` 的 `run-audit-report.js`）、自定义质检脚本 |
+| **进程内 API 编排** | `import { Scanner } from 'auto-refactor'` | `ScanReport` / 内存对象树 | TS 工程自审、自定义质检脚本 |
 | **常驻 Daemon / IPC** | 命名管道 (Windows) / Unix Domain Socket (POSIX) | NDJSON 流式帧协议 | IDE 语言服务器联动、低延迟增量保存分析（`< 15ms` 响应） |
 | **智能体原生审查契约 (AAS)** | `auto-refactor scan --format aas` | AAS v1.0 结构化信封 | SubAgent 自动化审查与修复注入、多智能体协同流水线（Token 压缩比率达 70%~92%） |
 
@@ -59,19 +59,8 @@ $$B_{\text{debt}} = f(\text{LOC}, \text{Files}, \text{CAI}, \text{Grade})$$
   - 循环内零瞬态堆分配（`FGT-PRF-001`）与 `unsafe` 安全证明（`FGT-SAF-001`）；
   - `ANALYZER_RUST_MODERN`（Type-State 状态机设计、强类型错误声明与错误穷尽性）；
   - `ANALYZER_GATE_ARCHITECTURE`（跨层调用隔离）；
-- **进程内深度扫描集成**：
-  Taxis 自审门禁 [`fractal-git/scripts/common/run-audit-report.js`](../../../fractal-git/scripts/common/run-audit-report.js) 直接调用 `auto-refactor` 的 `Scanner` 门面：
-  ```javascript
-  const { Scanner } = require('../../../auto-refactor/src/core/scanner');
-  const scanner = new Scanner({
-    root: PROJECT_ROOT,
-    logLevel: 'error',
-    autoAutonomy: true,
-    maxEloc: 900,
-    maxComplexity: 15,
-  });
-  const report = await scanner.scan();
-  ```
+- **纯 Rust 内核原生深度自审集成**：
+  Taxis 自审门禁已完全迁移至纯 Rust 原生命令 `taxis audit kernel --topology --boundary --quality-report`（[`fractal-git/src/bin/taxis_cmd/audit_cmd/kernel_self_audit.rs`](../../../fractal-git/src/bin/taxis_cmd/audit_cmd/kernel_self_audit.rs) 与 [`fractal-git/src/audit_runner/eval.rs`](../../../fractal-git/src/audit_runner/eval.rs)），零 Node.js 运行时依赖即可在进程内完成 Rust+TS AST 扫描、10D 评分与 `reports/audit-latest.json` 输出；
 - **晋级门禁桥接**：扫描输出的综合分与 CAI 指标直通 `PROMOTION-BRIDGE-05`，自动驱动 `taxis promotion request` 提权审批工作流。
 
 ### 3.2 `workspace-timing/`（VS Code 插件工程对接）

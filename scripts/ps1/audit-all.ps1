@@ -207,12 +207,13 @@ $procAr = if ($Fast) {
 } else {
     Start-Process -FilePath $npmCmd -ArgumentList @("test") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
 }
+$fgExe = if ($cargoCmd) { $cargoCmd } else { "cargo" }
 $fgReportArgs = if ($Fast) {
-    @("fractal-git/scripts/common/run-audit-report.js", "--fast")
+    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "audit", "kernel", "--quality-report", "--fast", "--project-root", "fractal-git")
 } else {
-    @("fractal-git/scripts/common/run-audit-report.js")
+    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "audit", "kernel", "--quality-report", "--project-root", "fractal-git")
 }
-$procFg = Start-Process -FilePath $nodeCmd -ArgumentList $fgReportArgs -WorkingDirectory $repoRoot -RedirectStandardOutput $logFgOut -RedirectStandardError $logFgErr -PassThru
+$procFg = Start-Process -FilePath $fgExe -ArgumentList $fgReportArgs -WorkingDirectory $repoRoot -RedirectStandardOutput $logFgOut -RedirectStandardError $logFgErr -PassThru
 
 $timeoutWt = if ($Fast) { 90 } else { 180 }
 $timeoutWg = if ($Fast) { 60 } else { 120 }

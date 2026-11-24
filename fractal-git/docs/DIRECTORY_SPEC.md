@@ -19,7 +19,7 @@
 | **`crates/fg-storage/`** | 内容寻址存储与原位引擎 (L2) | 松散对象库（`LooseOdb` 原子写入 `.taxis/objects/`）、窗口化 Packfile 读取器（`PackWindowReader`）、IDX/MIDX 索引读写与路由（`OdbRouter`）、CommitGraph（`CGPH`）、崩溃恢复预写日志（`WalJournal`）、提交物化器（`CommitMaterializer`）、低磁盘分片重打包（`RepackEngine`）与 TIPSE 原位解压/Bundle 消费（`in_place/`）。**已移除 `cas_backend`/`cas_bridge`/`delta_codec`/`projection/**`**。 | `fg-core`, `fg-object`, `fg-index`, `fg-algorithms`, `fg-pools`, `fg-native` | 严禁依赖传输层协议或 CLI 交互 |
 | **`crates/fg-topology/`** | 五层分形拓扑与审计账本 (L3) | 严格五层 D/F 安全分支文法（`main` / `integration` / `cell/<c>/main` / `cell/<c>/card/<k>/main` / `.../sub/<a>`，拒绝四段旧卡片）、基于 `repo.txc` 的统一引用读写（`DiskRefStore` + `native_refs.rs`）、合并合法性断言（`TopologyVerifier`）、黑板租约（`DiskBlackboardStore`）、操作日志、晋级账本、HMAC-SM3 提权鉴权（`authorizer.rs`）、检疫隔离、线性里程碑归约（`HierarchicalHistoryRollup`）、欧氏 5D 流形度量（`manifold.rs`）与紧凑遥测链（`refs_protection.rs` 提供尽力而为的只读/`chattr +a` 保护）。 | `fg-core`, `fg-native`, `serde`, `chrono` | 严禁直接依赖对象编码或 CLI 交互 |
 | **`crates/fg-transport/`** | 数据传输与本地 IPC 协议栈 (L3) | 4 字节长度前缀本地守护进程 IPC 编解码（`IpcCodec`）与标准 Git Smart Protocol v2（`PacketLine` 编解码、`ls-refs`/`fetch`/`push` 协商）；不含 `MockTransport` 生产测试桩。 | `fg-core`, `fg-object`, `fg-topology` | 严禁侵入存储物理层与代码审查逻辑 |
-| **`crates/fg-gate/`** | 静态预审门禁与策略守卫 (L3) | 协议层准入拦截（`PreReceiveGuard`）、分支守卫与加密策略下限（`branch_guard/`, `policy_floor.rs`）、配额守卫（`QuotaGovernor`）、TKCV 静态词法/结构启发式检查器（`KernelAstVerifier`）、多语言 AST/规则审查引擎（`audit_engine/`，可选 `ast-gate` 特性）、IKCE 静态变异候选与恒真断言诊断（`KernelCanaryEngine`，需外部 `MutationRunner` 适配器才产生实测击杀率）、贝叶斯信用控制器（`AgentCreditController`）与内置钩子管道。**已移除 `.git/hooks/*` 外部壳钩子桥接**。 | `fg-core`, `fg-object`, `fg-topology` | 严禁依赖传输层实现细节或物理存储底层 |
+| **`crates/fg-gate/`** | 静态预审门禁与策略守卫 (L3) | 协议层准入拦截（`PreReceiveGuard`）、四档三态分形投影配额与 `--exclude` 子集校验（`QuotaGovernor::assert_projection_admitted`）、不可被 `--no-verify` 跳过的 `WorktreeScopeHook`、分档差异包络（`DiffBoundsGovernor::evaluate_for_tier`，单批新增上限 +50%）、分支守卫与加密策略下限（`branch_guard/`, `policy_floor.rs`）、TKCV 与纯 Rust+TypeScript 静态 AST/规则引擎（`audit_engine/`，无 JS 解析器）、IKCE、贝叶斯信用控制器与内置钩子管道。**已移除 `.git/hooks/*` 外部壳钩子桥接**。 | `fg-core`, `fg-object`, `fg-topology` | 严禁依赖传输层实现细节或物理存储底层 |
 | **`src/lib.rs` (根)** | 统一 Rust 门面 (`rlib`) | 工作区根 Rust 库入口，重导出核心子系统供 `taxis` 二进制与 Rust 集成测试使用（不导出 C ABI 或 N-API `cdylib`）。 | 全量 `crates/fg-*` | — |
 | **`src/bench.rs` & `src/bench/`** | 基准性能评测套件 | `19` 项 `TB-REGRESSION` 微基准套件（`src/bench.rs`）与单串行 E2E 夹具评测流水线（`src/bench/e2e/`，受 `bench` 特性控制）。 | `fg-core`, `fg-storage`, `fg-algorithms`, `fg-index`, `fg-topology` | 严禁在基准热路径引入非受控 I/O 干扰 |
 | **`src/bin/taxis.rs`** | 原生 CLI 二进制 | 通过 `taxis_cmd/registry_{early,middle,late}.rs` 与 `dispatch.rs` 注册分发 `96` 个原生子命令，所有本地元数据落盘于 `.taxis/repo.txc`，已退役的旧兼容/瓷器命令闭环失败，严禁静默转交系统 `git`。 | 全量 `crates/fg-*`, `serde_json` | 严禁反向被底层内核子系统依赖 |
@@ -31,7 +31,7 @@
 
 ## 2. 单向依赖拓扑流向图 (Kernel Subsystems Dependency Flow)
 
-系统内部执行**单向无环依赖（DAG）**，由 `scripts/common/validate-crate-topology.js` 静态守护：
+系统内部执行**单向无环依赖（DAG）**，由原生纯 Rust 自审子命令 [`src/bin/taxis_cmd/audit_cmd/kernel_topology.rs`](../src/bin/taxis_cmd/audit_cmd/kernel_topology.rs)（`taxis audit kernel --topology --boundary`）静态守护（已移除旧 JS 内核审计脚本）：
 
 ```mermaid
 flowchart TD

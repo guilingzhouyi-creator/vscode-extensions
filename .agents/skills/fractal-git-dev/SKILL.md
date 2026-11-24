@@ -23,7 +23,7 @@ Governs `fractal-git/` 10-crate topology, multi-hash `Oid` (`Sha1`/`Sha256`/`Sm3
 
 ## 1. Ten-Crate Unidirectional Topology (`FGT-TOP-001` / `FGT-DEP-001`)
 
-Guarded by `validate-crate-topology.js`:
+Guarded by `taxis audit kernel --topology`:
 
 | Layer | Crates | Scope | Allowed Deps |
 | :--- | :--- | :--- | :--- |
@@ -42,7 +42,7 @@ Guarded by `validate-crate-topology.js`:
 ## 3. Verification & JIT Assets
 
 ```powershell
-node fractal-git/scripts/common/validate-crate-topology.js && node fractal-git/scripts/common/validate-git-parity.js --require-git --build-taxis --require-taxis
+cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git && node fractal-git/scripts/common/validate-git-parity.js --require-git --build-taxis --require-taxis
 cargo clippy --manifest-path fractal-git/Cargo.toml --all-targets -- -D warnings && cargo test --workspace --manifest-path fractal-git/Cargo.toml
 pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```

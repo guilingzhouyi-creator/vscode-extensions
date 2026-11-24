@@ -4,8 +4,7 @@
  * Architecture Role: Single source of truth for cargo resolution on the Node side of the gate
  *   suite. Mirrors `Resolve-GateCargoCommand` in `scripts/ps1/lib/gate-runtime.ps1` so the two
  *   runtimes cannot disagree about whether a toolchain exists.
- * Dependencies & Triggers: Node.js standard libraries only; imported by
- *   `validate-perf-baseline.js`; also runnable as a CLI for diagnostics.
+ * Dependencies & Triggers: Node.js standard libraries only; runnable as a CLI for diagnostics.
  * Responsibilities:
  *   1. Resolve cargo through explicit override, rustup shim, rustup toolchain root, then PATH;
  *   2. Pin RUSTC when the resolved cargo is a raw toolchain binary, because a raw binary has no

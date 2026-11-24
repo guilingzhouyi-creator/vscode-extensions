@@ -109,7 +109,7 @@
    - [`write_file_atomic`](../crates/fg-core/src/fs_atomic.rs) 先写 PID+原子序号唯一 sibling `.tmp` 文件，按需 `sync_all()` 并显式关闭句柄再执行 `fs::rename`，针对 Windows 共享/权限瞬态竞争（`PermissionDenied` 或 `raw_os_error` `5 | 32 | 33`）及 Unix `EINTR` 进行最多 `MAX_RENAME_RETRIES = 6` 次指数退避重试（2–64 ms），`sync = true` 时在 Unix 追加同步父目录；
    - [`WalJournal`](../crates/fg-storage/src/wal_journal.rs) 采用 12 字节 `TAXW` + 长度 + `CRC32C` 二进制帧，复用线程局部缓冲与追加文件句柄（`checkpoint()` 关闭并清理），`replay()` 安全裁断初始残缺魔数与尾部半写帧（`discarded_tail_bytes`）而拒绝篡改后的完整帧。
 5. **`RepoConfig::load_global_only` 与 `CRATE-TOPOLOGY-01` 层边界**：
-   - [`fg-index::config::RepoConfig::load_global_only`](../crates/fg-index/src/config.rs) 仅加载系统与用户层 Git 配置（跳过 `<git_dir>/config`），使 [`src/bin/taxis_cmd/config.rs`](../src/bin/taxis_cmd/config.rs) 与 `CachedTaxcState::load_config` 在原生仓库内以「全局层 + `repo.txc` `CONF` 节（过滤 `symref`/`ophead`）」合成有效配置，既屏蔽松散 `.taxis/config`，又保持 `fg-index`（L1）对 `fg-native`（L2）零依赖，满足 `validate-crate-topology.js`（`CRATE-TOPOLOGY-01`）。
+   - [`fg-index::config::RepoConfig::load_global_only`](../crates/fg-index/src/config.rs) 仅加载系统与用户层 Git 配置（跳过 `<git_dir>/config`），使 [`src/bin/taxis_cmd/config.rs`](../src/bin/taxis_cmd/config.rs) 与 `CachedTaxcState::load_config` 在原生仓库内以「全局层 + `repo.txc` `CONF` 节（过滤 `symref`/`ophead`）」合成有效配置，既屏蔽松散 `.taxis/config`，又保持 `fg-index`（L1）对 `fg-native`（L2）零依赖，满足 `taxis audit kernel --topology`（`CRATE-TOPOLOGY-01`）。
 
 ---
 

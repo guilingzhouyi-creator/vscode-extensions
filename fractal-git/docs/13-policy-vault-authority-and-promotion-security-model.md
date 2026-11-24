@@ -20,7 +20,7 @@
 
 | 状态 | 触发条件 | 系统行为 |
 | :--- | :--- | :--- |
-| **`Sealed`** | `.taxis-policy.txp` 与 `.taxis-policy.seal` 均存在、`repo_id` 一致且 `HMAC-SM3` 验签通过 | 正常加载策略下限（`EnforcementTier`、`BranchEnforcementTier`） |
+| **`Sealed`** | `.taxis-policy.txp`（`TXPF` v3，向后兼容读取 v2）与 `.taxis-policy.seal` 均存在、`repo_id` 一致且 `HMAC-SM3` 验签通过 | 正常加载策略下限、`FileTaxonomyPolicy` 原生后缀分类策略与 `FractalLimitOverrides` 四档工作树/批提交上下界 |
 | **`MissingAfterInit`** | 仓库已含 `repo.txc` 或 `.taxis-policy.seal`，但 `.taxis-policy.txp` 被删除 | **闭环拒绝**（严禁静默降级为宽松策略），提示经授权执行 `taxis policy init` 重建 |
 | **`TamperedOrCorrupt`** | 魔数、长度、`HMAC-SM3` 失败或 `repo_id` 失配 | **闭环拒绝**，返回结构化路径与损坏原因 |
 | **`UninitializedExternal`** | 外部裸目录，既无 `repo.txc` 也无 `.taxis-policy.{seal,txp}` | 按未初始化外部目录处理，不隐式伪造 Taxis 保险箱 |
@@ -32,11 +32,12 @@
 
 ## 2. 纯 Rust 内置钩子管道、`fg-gate` 硬化包络与 TS 门禁对齐
 
-早期桥接 `.git/hooks/*` 外部 shell 子进程的模块（`crates/fg-gate/src/git_hook/*`、`src/bin/taxis_cmd/git_hooks.rs`）已全部删除。当前提交与原位解压链路统一经 [`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs) 在进程内调用 `HookPipeline::with_defaults().assert_tier_approved(tier, context)`：
-- **消除外部依赖**：不再派生 `sh`/`bash`/`pwsh` 子进程，避免跨平台 shell 差异与外部任意脚本执行面；
+早期桥接 `.git/hooks/*` 外部 shell 子进程的模块（`crates/fg-gate/src/git_hook/*`、`src/bin/taxis_cmd/git_hooks.rs`）已全部删除。当前提交与原位解压链路统一经 [`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs) 在进程内调用 `HookPipeline::with_full_options`（并始终强制挂载 `WorktreeScopeHook`，即使传入 `--no-verify` 也不可跳过工作树越界/Strict 禁用后缀校验）：
+- **消除外部依赖与内核 AST 净化**：不再派生 `sh`/`bash`/`pwsh` 子进程；内核 AST 审查（`fg-algorithms::scoring::polyglot` 与 `fg-gate::audit_engine`）仅保留纯 Rust 与 TypeScript（`.ts/.tsx/.mts/.cts`），移除全部 JS 解析与 JS 内核自审脚本；
+- **二进制后缀分类与配额配置（零 JSON）**：[`crates/fg-core/src/models/file_taxonomy.rs`](../crates/fg-core/src/models/file_taxonomy.rs) 与 [`crates/fg-core/src/models/fractal_limits.rs`](../crates/fg-core/src/models/fractal_limits.rs) 经 `taxis policy ext|limits` 写入加密 `.taxis-policy.txp`（`TXPF` v3，零 JSON 落盘），自动区分 `SourceCode`、`Documentation` 与 `InvalidOther`；
 - **受保护主干默认沙箱重定向**：在 `Edition::Engineering` 默认策略下，当 `HEAD` 指向受保护主干（如 `refs/heads/main`）且调用方未提供合法人类提权凭证时，`taxis commit` 默认重定向写入沙箱分支 `refs/fractal/cell/cell-default/main` 并发出明确提示，不直接推进 `refs/heads/main`；
 - **提交信息结构与词库拆分**：[`CommitMessageGuard`](../crates/fg-gate/src/commit_guard.rs) 校验标题规范、`[Project]`、`[Why]`、`[Added]`/`[Changed]`/`[Fixed]`（`fix` 类型提交必须使用 `[Fixed]`）与 `[Verification]` 证据；[`lexicon.rs`](../crates/fg-gate/src/commit_guard/lexicon.rs)（`< 700` ELOC）通过 `#[path = "lexicon_terms.rs"] mod lexicon_terms;` 将违禁词汇表拆入 [`lexicon_terms.rs`](../crates/fg-gate/src/commit_guard/lexicon_terms.rs)（`<= 240` ELOC），保持 100% `lexicon::scan` 与多词 DFA 对齐；
-- **两层差分体积包络与经验准入（`fg-gate::diff_bounds`）**：[`micro_envelope.rs`](../crates/fg-gate/src/diff_bounds/micro_envelope.rs) 与 [`batch_envelope.rs`](../crates/fg-gate/src/diff_bounds/batch_envelope.rs) 强制单文件新增上限（新文件 `240` / 既有文件 `180` / 重构见证 `260` 加权 ELOC，测试文件 `360`/`260`/`380`）、单文件删除上限（无见证 `120` / 有 `0.70` 见证覆盖 `360` ELOC）、实质行占比（`0.45` 下限 / `0.60` 目标）与 `TSPR`（`0.30` 下限 / `0.40` 目标 / `0.85` 密度担保），宏批次上限（`540` 加权新增 / `360` 删除 / `720` 跨文件重构新增，`0.5` 测试权重与 `0.8` 删除换手权重）及 Jeffreys `Beta(0.5, 0.5)` 后验准入下界（`[3.0, 25.0]`）；
+- **四档分形包络与 +50% 新增上限（`fg-gate::diff_bounds`）**：[`micro_envelope.rs`](../crates/fg-gate/src/diff_bounds/micro_envelope.rs)、[`batch_envelope.rs`](../crates/fg-gate/src/diff_bounds/batch_envelope.rs) 与 [`tier_envelope.rs`](../crates/fg-gate/src/diff_bounds/tier_envelope.rs) 强制 `SubAgent`/`AgentCard`/`IntegrationCell` 三级提交上限（默认批新增上限 +50%：`270/390`、`540/750`、`810/1080` 加权 ELOC）、最小文件数 `>= 1` 硬下界与按档位收紧的 Jeffreys 有效换手率下界（`<= 8.0 / 15.0 / 25.0`，连续低换手非 `fix` 微提交 `<= 3` 次熔断），并与全量零写入工作树预检（`QuotaGovernor::assert_projection_admitted`）协同工作；
 - **TS 桥接与内核 Rust 静态一致性**：[`ts/gate-bridge.ts`](../ts/gate-bridge.ts) 与 `fg-gate` 同步行首锚定冲突标记、`.git`/`.taxis`/`.`/`..` 危险路径、生产 Rust `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` 与无 `// SAFETY:` 证明的 `unsafe {`、热循环堆分配及 `160000` gitlink 40 位 hex OID 校验；配套脚本 [`.agents/skills/rust-engineering/scripts/validate-rust-conformance.js`](../../.agents/skills/rust-engineering/scripts/validate-rust-conformance.js) 进一步移除 `.lock().unwrap()`/`.read().unwrap()` 豁免，并对 `unsafe fn` 声明与 `unsafe {` 块统一强制要求前置 `// SAFETY:` 证明（跳过拆分后的 `*_tests.rs` 测试模块）。
 
 ---

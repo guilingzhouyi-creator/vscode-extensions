@@ -169,10 +169,11 @@ else
     PID_AR=$!
 fi
 
+FG_CARGO="${CARGO_BIN:-cargo}"
 if [[ "$FAST_MODE" -eq 1 ]]; then
-    ("$NODE_BIN" fractal-git/scripts/common/run-audit-report.js --fast) >"$LOG_FG" 2>&1 &
+    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --quality-report --fast --project-root fractal-git) >"$LOG_FG" 2>&1 &
 else
-    ("$NODE_BIN" fractal-git/scripts/common/run-audit-report.js) >"$LOG_FG" 2>&1 &
+    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --quality-report --project-root fractal-git) >"$LOG_FG" 2>&1 &
 fi
 PID_FG=$!
 

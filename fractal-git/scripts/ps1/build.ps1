@@ -29,15 +29,16 @@ Write-Host "  Fractal Git (Taxis) Build Pipeline (PowerShell 7+)" -ForegroundCol
 Write-Host "=================================================================" -ForegroundColor Cyan
 Write-Host "Project Root: $ProjectRoot"
 
-# 1. Subsystems DAG topology validation
+# 1. Subsystems DAG topology validation (native Rust kernel)
 $nodeCmd = if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
-$topologyScript = Join-Path $ProjectRoot "scripts\common\validate-crate-topology.js"
-if ($nodeCmd -and (Test-Path $topologyScript)) {
-    Write-Host "Validating Subsystems DAG Topology..." -ForegroundColor Gray
-    $proc = Start-Process -FilePath $nodeCmd -ArgumentList $topologyScript -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+$cargoCmd = if (Get-Command cargo.exe -ErrorAction SilentlyContinue) { "cargo.exe" } elseif (Get-Command cargo -ErrorAction SilentlyContinue) { "cargo" } else { $null }
+$manifestPath = Join-Path $ProjectRoot "Cargo.toml"
+if ($cargoCmd -and -not $SkipRust) {
+    Write-Host "Validating Subsystems DAG Topology (taxis audit kernel --topology)..." -ForegroundColor Gray
+    $proc = Start-Process -FilePath $cargoCmd -ArgumentList @("run", "--quiet", "--manifest-path", $manifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--project-root", $ProjectRoot) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
     if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
 } else {
-    Write-Host "Node.js not detected on PATH, skipped topology script." -ForegroundColor Yellow
+    Write-Host "Cargo unavailable or -SkipRust enabled, skipped native topology audit." -ForegroundColor Yellow
 }
 
 # 2. Git plumbing byte parity validation
@@ -66,9 +67,7 @@ if ($nodeCmd -and (Test-Path $tscPath)) {
 # 4. Native Rust Cargo check/build
 if (-not $SkipRust) {
     Write-Host "Verifying Native Rust Kernel Subsystems..." -ForegroundColor Gray
-    $cargoCmd = if (Get-Command cargo.exe -ErrorAction SilentlyContinue) { "cargo.exe" } elseif (Get-Command cargo -ErrorAction SilentlyContinue) { "cargo" } else { $null }
     if ($cargoCmd) {
-        $manifestPath = Join-Path $ProjectRoot "Cargo.toml"
         $cargoArgs = if ($Fast) {
             @("check", "--manifest-path", $manifestPath, "--all-targets")
         } else {

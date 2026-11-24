@@ -602,7 +602,7 @@ Workspace carries `29` engineering skills across 3 orthogonal layers:
 
 **Verification**:
 
-- `node fractal-git/scripts/common/validate-crate-topology.js`
+- `cargo run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git`
 - `pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1`
 
 ### praxis-vfs-and-trajectory-learning

@@ -69,26 +69,24 @@ fi
 if command -v node &>/dev/null; then
     TOPO_STATUS=0
     if [[ "${JSON_MODE}" -eq 1 ]]; then
-        node "${PROJECT_ROOT}/scripts/common/validate-crate-topology.js" >/dev/null 2>&1 || TOPO_STATUS=$?
-        node "${PROJECT_ROOT}/scripts/common/check-zero-alloc-boundary.js" >/dev/null 2>&1 || TOPO_STATUS=$?
+        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --project-root "${PROJECT_ROOT}" >/dev/null 2>&1 || TOPO_STATUS=$?
         node "${PROJECT_ROOT}/scripts/common/validate-git-parity.js" --require-git >/dev/null 2>&1 || TOPO_STATUS=$?
         "${CARGO_CMD}" fmt --manifest-path "${MANIFEST_PATH}" --all -- --check >/dev/null 2>&1 || TOPO_STATUS=$?
         "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets -- -D warnings >/dev/null 2>&1 || TOPO_STATUS=$?
     else
-        node "${PROJECT_ROOT}/scripts/common/validate-crate-topology.js" || TOPO_STATUS=$?
-        node "${PROJECT_ROOT}/scripts/common/check-zero-alloc-boundary.js" || TOPO_STATUS=$?
+        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --project-root "${PROJECT_ROOT}" || TOPO_STATUS=$?
         node "${PROJECT_ROOT}/scripts/common/validate-git-parity.js" --require-git || TOPO_STATUS=$?
         "${CARGO_CMD}" fmt --manifest-path "${MANIFEST_PATH}" --all -- --check || TOPO_STATUS=$?
         "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets -- -D warnings || TOPO_STATUS=$?
     fi
     if [[ "${TOPO_STATUS}" -ne 0 ]]; then
-        write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "内核子系统拓扑、零分配边界、Git 对等、格式或 Clippy 校验未通过"
+        write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "内核子系统拓扑/零分配自审、Git 对等、格式或 Clippy 校验未通过"
         exit 1
     fi
-    write_step_verdict "CRATE-TOPOLOGY-01" PASS "内核子系统拓扑、零分配边界、Git 对等、rustfmt 与 Clippy 校验通过"
+    write_step_verdict "CRATE-TOPOLOGY-01" PASS "原生内核拓扑与零分配自审、Git 对等、rustfmt 与 Clippy 校验通过"
 else
-    # node 是可安装的运行时，不是可选投票项；缺失即无法完成该级审查。
-    write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "未检测到 node 运行时，静态拓扑与零分配审查无法执行"
+    # node 缺失时无法运行 validate-git-parity.js 对拍脚本；不得静默放行。
+    write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "未检测到 node 运行时，Git 对等对拍审查无法执行"
     exit 1
 fi
 
@@ -210,18 +208,17 @@ fi
 # -----------------------------------------------------------------------------
 gate_log ""
 write_step_banner "CRATE-BENCHMARK-03"
-# 微基准的清单路径、基线路径与采样数由 Node 侧单一实现持有：双平台各自拼装命令行会在
-# 基线路径的相对/绝对形式上悄悄分叉，届时「两端同构」只在脚本结构上成立而不在语义上成立。
-BENCH_SCRIPT="${PROJECT_ROOT}/scripts/common/validate-perf-baseline.js"
+RELEASE_BASELINE="${PROJECT_ROOT}/baselines/taxis-perf.release.baseline.json"
+DEBUG_BASELINE="${PROJECT_ROOT}/baselines/taxis-perf.debug.baseline.json"
 BENCH_STATUS=0
-if ! command -v node &>/dev/null; then
-    write_step_verdict "CRATE-BENCHMARK-03" BLOCK "node 运行时缺失，微基准棘轮无法执行"
+if [[ ! -f "${RELEASE_BASELINE}" || ! -f "${DEBUG_BASELINE}" ]]; then
+    write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 性能基线文件缺失"
     exit 1
 fi
 if [[ "${JSON_MODE}" -eq 1 ]]; then
-    node "${BENCH_SCRIPT}" >/dev/null 2>&1 || BENCH_STATUS=$?
+    "${CARGO_CMD}" run --release --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto >/dev/null 2>&1 || BENCH_STATUS=$?
 else
-    node "${BENCH_SCRIPT}" || BENCH_STATUS=$?
+    "${CARGO_CMD}" run --release --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto || BENCH_STATUS=$?
 fi
 if [[ "${BENCH_STATUS}" -ne 0 ]]; then
     write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 微基准超出容差包络"
@@ -234,7 +231,6 @@ write_step_verdict "CRATE-BENCHMARK-03" PASS "微基准在 15% 容差包络内"
 # -----------------------------------------------------------------------------
 gate_log ""
 write_step_banner "QUALITY-ENVELOPE-04"
-AUDIT_SCRIPT="${PROJECT_ROOT}/scripts/common/run-audit-report.js"
 REPORT_PATH="${PROJECT_ROOT}/reports/audit-latest.json"
 COMPOSITE_SCORE=""
 CAI_SCORE=""
@@ -242,20 +238,20 @@ CI_LOWER=""
 
 # 分数只来自客观报告。报告缺失或执行失败时保持空值并如实标注 SKIP，
 # 绝不以写死常数或陈旧报告回填，否则审查输出会给出伪造测量。
-if command -v node &>/dev/null && [[ -f "${AUDIT_SCRIPT}" ]]; then
-    REPORT_ARGS=()
-    [[ "${FAST_MODE}" -eq 1 ]] && REPORT_ARGS+=("--fast")
-    [[ -n "${CARGO_SUMMARY_JSON}" && -f "${CARGO_SUMMARY_JSON}" ]] && REPORT_ARGS+=("--cargo-test-summary" "${CARGO_SUMMARY_JSON}")
-    [[ "${BENCH_STATUS}" -eq 0 ]] && REPORT_ARGS+=("--perf-preverified")
-    REPORT_STATUS=0
-    if [[ "${JSON_MODE}" -eq 1 ]]; then
-        node "${AUDIT_SCRIPT}" ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"} >/dev/null 2>&1 || REPORT_STATUS=$?
-    else
-        node "${AUDIT_SCRIPT}" ${REPORT_ARGS[@]+"${REPORT_ARGS[@]}"} || REPORT_STATUS=$?
-    fi
-    if [[ "${REPORT_STATUS}" -eq 0 && -f "${REPORT_PATH}" ]]; then
-        DYNAMIC_VALUES=""
-        if ! DYNAMIC_VALUES="$(node -e '
+REPORT_ARGS=(run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --quality-report --project-root "${PROJECT_ROOT}")
+[[ "${FAST_MODE}" -eq 1 ]] && REPORT_ARGS+=("--fast")
+[[ -n "${CARGO_SUMMARY_JSON}" && -f "${CARGO_SUMMARY_JSON}" ]] && REPORT_ARGS+=("--cargo-test-summary" "${CARGO_SUMMARY_JSON}")
+[[ "${BENCH_STATUS}" -eq 0 ]] && REPORT_ARGS+=("--perf-preverified")
+REPORT_STATUS=0
+if [[ "${JSON_MODE}" -eq 1 ]]; then
+    "${CARGO_CMD}" "${REPORT_ARGS[@]}" >/dev/null 2>&1 || REPORT_STATUS=$?
+else
+    "${CARGO_CMD}" "${REPORT_ARGS[@]}" || REPORT_STATUS=$?
+fi
+if [[ "${REPORT_STATUS}" -eq 0 && -f "${REPORT_PATH}" ]]; then
+    DYNAMIC_VALUES=""
+    if command -v node &>/dev/null; then
+        DYNAMIC_VALUES="$(node -e '
             try {
                 const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
                 if (r && r.qualityEnvelope) {
@@ -265,12 +261,20 @@ if command -v node &>/dev/null && [[ -f "${AUDIT_SCRIPT}" ]]; then
                                  pick(r.qualityEnvelope.credible_interval_lower)].join(" "));
                 }
             } catch {}
-        ' "${REPORT_PATH}" 2>/dev/null)"; then
-            DYNAMIC_VALUES=""
-        fi
-        if [[ -n "${DYNAMIC_VALUES}" ]]; then
-            read -r COMPOSITE_SCORE CAI_SCORE CI_LOWER <<< "${DYNAMIC_VALUES}"
-        fi
+        ' "${REPORT_PATH}" 2>/dev/null)" || DYNAMIC_VALUES=""
+    elif command -v python3 &>/dev/null; then
+        DYNAMIC_VALUES="$(python3 -c '
+import json, sys
+try:
+    qe = json.load(open(sys.argv[1], encoding="utf-8")).get("qualityEnvelope", {})
+    vals = [qe.get("composite_score"), qe.get("cai_score"), qe.get("credible_interval_lower")]
+    print(" ".join("" if v is None else str(v) for v in vals))
+except Exception:
+    pass
+' "${REPORT_PATH}" 2>/dev/null)" || DYNAMIC_VALUES=""
+    fi
+    if [[ -n "${DYNAMIC_VALUES}" ]]; then
+        read -r COMPOSITE_SCORE CAI_SCORE CI_LOWER <<< "${DYNAMIC_VALUES}"
     fi
 fi
 

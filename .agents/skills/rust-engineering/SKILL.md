@@ -38,7 +38,7 @@ Governs `fractal-git` (10 crates) and `auto-refactor/crates` native crates acros
 
 ```powershell
 node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js
-node fractal-git/scripts/common/check-zero-alloc-boundary.js
+cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --boundary --project-root fractal-git
 cargo fmt --all --manifest-path fractal-git/Cargo.toml -- --check && cargo clippy --workspace --all-targets --manifest-path fractal-git/Cargo.toml -- -D warnings && cargo test --workspace --manifest-path fractal-git/Cargo.toml
 pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```

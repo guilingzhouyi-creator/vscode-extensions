@@ -51,8 +51,7 @@
   ],
   "localVerification": [
     "node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js",
-    "node fractal-git/scripts/common/check-zero-alloc-boundary.js",
-    "node fractal-git/scripts/common/validate-crate-topology.js",
+    "cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git",
     "pwsh -File fractal-git/scripts/ps1/gate-rust.ps1",
     "pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1",
     "cargo test --workspace --manifest-path fractal-git/Cargo.toml"

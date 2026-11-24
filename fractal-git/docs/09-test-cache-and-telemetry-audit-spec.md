@@ -105,7 +105,5 @@ taxis quarantine discard <quarantine_id>
 ---
 
 ## 六、 当前验证基线
-- **内核子系统单向无环拓扑**：`validate-crate-topology.js` 10 个 crate 校验通过；
-- **零瞬态堆分配与安全契约**：`check-zero-alloc-boundary.js` 扫描 `474` 个生产 `.rs` 文件全部通过；
-- **回归测试套件**：`1,439` 项 Rust 测试 + `79` 项 TypeScript 测试 = `1,518` 项通过（0 failed）；
-- **静态检查**：双特性 `cargo clippy -D warnings` 与 `cargo fmt --all -- --check` 零警告通过。
+- **内核子系统单向无环拓扑与零分配安全契约**：纯 Rust 原生命令 `taxis audit kernel --topology --boundary` 校验 10 个 crate 拓扑与生产 `.rs` 文件全部通过（零 Node.js 依赖）；
+- **回归测试套件与静态检查**：全工作区 `cargo test --workspace`、`npm test`、双特性 `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 均纳入实测验证（具体通过计数以各次验证输出为准）。

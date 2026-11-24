@@ -175,23 +175,24 @@ Write-GateHost "================================================================
 # 内核子系统拓扑与架构分层
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "CRATE-TOPOLOGY-01"
-if (-not $nodeCmd) {
-    # node 是可安装的运行时，不是可选投票项；缺失即无法完成该级审查。
-    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "node 运行时缺失，静态拓扑与零分配审查无法执行"
+if (-not $cargoCmd) {
+    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "cargo 工具链缺失，原生内核自审与 Clippy 审查无法执行"
     $failures.Add("CRATE-TOPOLOGY-01")
-} elseif (-not $cargoCmd) {
-    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "cargo 工具链缺失，静态格式与 Clippy 审查无法执行"
+} elseif (-not $nodeCmd) {
+    # validate-git-parity.js 校验 Git 对象编码等价性，node 缺失时无法完成全量对拍。
+    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "node 运行时缺失，Git 对等对拍审查无法执行"
     $failures.Add("CRATE-TOPOLOGY-01")
 } else {
     $staticFailures = 0
-    foreach ($scriptName in @("validate-crate-topology.js", "check-zero-alloc-boundary.js", "validate-git-parity.js")) {
-        $scriptPath = Join-Path $ProjectRoot "scripts/common/$scriptName"
-        # Git 对象对等校验必须显式要求系统 git 作差分基准，缺失即判失败而不是静默降级。
-        $scriptArgs = @($scriptPath)
-        if ($scriptName -eq "validate-git-parity.js") { $scriptArgs += "--require-git" }
-        $proc = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList $scriptArgs -Label $scriptName
-        if ($proc.ExitCode -ne 0) { $staticFailures++ }
-    }
+    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--project-root", $ProjectRoot)
+    $procKernelAudit = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $kernelAuditArgs -Label "taxis-audit-kernel"
+    if ($procKernelAudit.ExitCode -ne 0) { $staticFailures++ }
+
+    $parityPath = Join-Path $ProjectRoot "scripts/common/validate-git-parity.js"
+    # Git 对象对等校验必须显式要求系统 git 作差分基准，缺失即判失败而不是静默降级。
+    $procParity = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($parityPath, "--require-git") -Label "validate-git-parity.js"
+    if ($procParity.ExitCode -ne 0) { $staticFailures++ }
+
     $fmtArgs = @("fmt", "--manifest-path", $ManifestPath, "--all", "--", "--check")
     $procFmt = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $fmtArgs -Label "cargo-fmt"
     if ($procFmt.ExitCode -ne 0) { $staticFailures++ }
@@ -201,11 +202,11 @@ if (-not $nodeCmd) {
     if ($procClippy.ExitCode -ne 0) { $staticFailures++ }
 
     if ($staticFailures -gt 0) {
-        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "$staticFailures 项拓扑、零分配、Git 对等、格式或 Clippy 校验未通过"
+        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "$staticFailures 项内核拓扑/零分配自审、Git 对等、格式或 Clippy 校验未通过"
         $failures.Add("CRATE-TOPOLOGY-01")
     } else {
         $statusTopology = "PASS"
-        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "PASS" -Detail "拓扑、零分配边界、Git 对等、rustfmt 与 Clippy 校验通过"
+        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "PASS" -Detail "原生内核拓扑与零分配自审、Git 对等、rustfmt 与 Clippy 校验通过"
     }
 }
 
@@ -331,17 +332,17 @@ if (-not $cargoCmd) {
 # 性能微基准与耗时棘轮
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "CRATE-BENCHMARK-03"
-# 微基准的清单路径、基线路径与采样数由 Node 侧单一实现持有：双平台各自拼装命令行会在
-# 基线路径的相对/绝对形式上悄悄分叉，届时「两端同构」只在脚本结构上成立而不在语义上成立。
-$benchScript = Join-Path $ProjectRoot "scripts/common/validate-perf-baseline.js"
-if (-not $nodeCmd) {
-    Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "node 运行时缺失，微基准棘轮无法执行"
-    $failures.Add("CRATE-BENCHMARK-03")
-} elseif (-not $cargoCmd) {
+$releaseBaseline = Join-Path $ProjectRoot "baselines/taxis-perf.release.baseline.json"
+$debugBaseline = Join-Path $ProjectRoot "baselines/taxis-perf.debug.baseline.json"
+if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "cargo 工具链缺失，微基准无法执行"
     $failures.Add("CRATE-BENCHMARK-03")
+} elseif (-not (Test-Path -LiteralPath $releaseBaseline) -or -not (Test-Path -LiteralPath $debugBaseline)) {
+    Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 性能基线文件缺失"
+    $failures.Add("CRATE-BENCHMARK-03")
 } else {
-    $procBench = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($benchScript) -Label "bench"
+    $benchArgs = @("run", "--release", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "-m", "5", "--verify-baseline", "auto")
+    $procBench = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $benchArgs -Label "bench"
     if ($procBench.ExitCode -ne 0) {
         Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准超出容差包络"
         $failures.Add("CRATE-BENCHMARK-03")
@@ -355,11 +356,10 @@ if (-not $nodeCmd) {
 # 重构质量分数包络计算
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "QUALITY-ENVELOPE-04"
-$auditReportScript = Join-Path $ProjectRoot "scripts/common/run-audit-report.js"
 $auditReportPath = Join-Path $ProjectRoot "reports/audit-latest.json"
 
-if ($nodeCmd -and (Test-Path $auditReportScript)) {
-    $reportArgs = @($auditReportScript)
+if ($cargoCmd) {
+    $reportArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--quality-report", "--project-root", $ProjectRoot)
     if ($Fast) { $reportArgs += "--fast" }
     if ($cargoSummaryPath -and (Test-Path -LiteralPath $cargoSummaryPath)) {
         $reportArgs += @("--cargo-test-summary", $cargoSummaryPath)
@@ -367,7 +367,7 @@ if ($nodeCmd -and (Test-Path $auditReportScript)) {
     if ($statusBenchmark -eq "PASS") {
         $reportArgs += "--perf-preverified"
     }
-    $procReport = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList $reportArgs -Label "audit-report"
+    $procReport = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $reportArgs -Label "audit-report"
     if ($procReport.ExitCode -eq 0 -and (Test-Path $auditReportPath)) {
         try {
             $reportJson = Get-Content -Path $auditReportPath -Raw -Encoding utf8 | ConvertFrom-Json

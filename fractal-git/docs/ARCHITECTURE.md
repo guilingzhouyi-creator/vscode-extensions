@@ -154,7 +154,7 @@ Detailed specification: [`08-taxis-in-place-storage-engine.md`](08-taxis-in-plac
 
 ## 7. Crate Topology & Architectural Dependency Matrix
 
-Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DAG (`scripts/common/validate-crate-topology.js`):
+Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DAG audited natively by `taxis audit kernel --topology --boundary` (`src/bin/taxis_cmd/audit_cmd/`, zero Node.js dependency):
 
 ```
 [Presentation & Application Layer]
@@ -209,7 +209,9 @@ Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DA
 | :--- | :--- | :--- |
 | `taxis init [--dev\|--release]` | Initialize native repository | Creates `.taxis/repo.txc` (TAXC v2), `.taxis/objects/`, `.taxis/journal/`, and `.taxis-policy.{txp,seal}` (zero `.git` layout files) |
 | `taxis add` / `commit` / `status` / `diff` | Daily staging & committing | Stages into `repo.txc` `INDX`, validates commit message contract, branch/trunk authority policy, and built-in `pipeline_hooks.rs` checks |
-| `taxis worktree add <rel> --mode <virtual\|cow\|sparse>` | Scoped worktree allocation | Registers scope in `repo.txc` `WKTR`, enforces Path Jail and blackboard lease checks; reclaimed via directory removal + `taxis worktree prune` |
+| `taxis worktree add <rel> [--exclude <pat>] --mode <virtual\|cow\|sparse>` | Scoped worktree allocation | Performs zero-write full preflight (zero silent truncation), enforces 4-tier × 3-mode quotas (`SubAgent`/`AgentCard`/`IntegrationCell`/`SystemTrunk`), inherits parent excludes + `WKTR` subsumption, and records scope metadata in `.taxis/repo.txc` |
+| `taxis policy ext\|limits` | Native binary taxonomy & limits | Manages `FileTaxonomyPolicy` (`SourceCode`, `Documentation`, `InvalidOther`) and `FractalLimitOverrides` exclusively in encrypted binary `.taxis-policy.txp` (`TXPF` v3, HMAC-SM3, zero JSON) |
+| `taxis audit kernel` | Pure-Rust kernel self-audit | Runs native workspace crate DAG (`--topology`), zero-alloc/safety boundary (`--boundary`), and quality envelope report (`--quality-report`) without Node.js |
 | `taxis verify` | Static verification & receipt output | Runs static checks and emits verification report/receipt; unmeasured mutation metrics remain `null` unless executed |
 | `taxis promotion request\|approve` | Protected trunk promotion | Enforces verified v1 receipt / sealed audit tree and HMAC-SM3 `AuthoritySecret` elevation check |
 | `taxis quality trace\|audit` | Telemetry inspection | Reads `refs/fractal/telemetry/*`, validates HMAC-SHA1 chain continuity, and prints manifold summary |

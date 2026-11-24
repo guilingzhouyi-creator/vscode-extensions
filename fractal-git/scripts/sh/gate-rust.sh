@@ -60,12 +60,10 @@ echo "=== [gate:rust 2/4] Linter & Static Audit (clippy -D warnings) ==="
 cargo clippy --workspace --all-targets --manifest-path "${MANIFEST}" -- -D warnings
 echo "✔ clippy clean with zero warnings."
 
-# 零分配与并发边界扫描
+# 零分配与并发边界扫描（纯 Rust 原生内核自审）
 echo ""
-echo "=== [gate:rust 3/4] Zero-Allocation & Safety Proof Scanner ==="
-if command -v node >/dev/null 2>&1; then
-    node "${PROJECT_ROOT}/scripts/common/check-zero-alloc-boundary.js"
-fi
+echo "=== [gate:rust 3/4] Native Topology & Zero-Allocation Boundary Scanner ==="
+cargo run --quiet --manifest-path "${MANIFEST}" --bin taxis -- audit kernel --topology --boundary --project-root "${PROJECT_ROOT}"
 
 # 单元与集成测试
 echo ""

@@ -61,18 +61,12 @@ if ($procClippy.ExitCode -ne 0) {
 }
 Write-Host "✔ clippy clean with zero warnings." -ForegroundColor Green
 
-# 零分配与并发边界扫描
-Write-Host "`n=== [gate:rust 3/4] Zero-Allocation & Safety Proof Scanner ===" -ForegroundColor Gray
-$nodeCmd = if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
-$zeroAllocScript = Join-Path $ProjectRoot "scripts\common\check-zero-alloc-boundary.js"
-if (-not $nodeCmd) {
-    Write-Host "↷ SKIP  node runtime unavailable; zero-allocation boundary scanner skipped." -ForegroundColor Yellow
-} elseif (Test-Path $zeroAllocScript) {
-    $procAlloc = Start-Process -FilePath $nodeCmd -ArgumentList $zeroAllocScript -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
-    if ($procAlloc.ExitCode -ne 0) {
-        Write-Error "✖ BLOCK Zero-allocation or safety proof audit failed."
-        exit 1
-    }
+# 零分配与并发边界扫描（纯 Rust 原生内核自审）
+Write-Host "`n=== [gate:rust 3/4] Native Topology & Zero-Allocation Boundary Scanner ===" -ForegroundColor Gray
+$procAlloc = Start-Process -FilePath $cargoCmd -ArgumentList @("run", "--quiet", "--manifest-path", $manifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--project-root", $ProjectRoot) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+if ($procAlloc.ExitCode -ne 0) {
+    Write-Error "✖ BLOCK Native kernel topology or zero-allocation boundary audit failed."
+    exit 1
 }
 
 # 单元与集成测试
