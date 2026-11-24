@@ -143,7 +143,7 @@ pub fn handle_fetch(ctx: &CliContext) {
             fail_fatal("no remotes configured for fetch --all");
         }
         for remote_entry in &remotes {
-            require_local_transport(ctx, "fetch", &remote_entry.name, &remote_entry.url);
+            require_local_transport(ctx, ("fetch", &remote_entry.name), &remote_entry.url);
             execute_local_fetch(ctx, &remote_entry.name, &remote_entry.url);
         }
         return;
@@ -151,7 +151,7 @@ pub fn handle_fetch(ctx: &CliContext) {
 
     let remote_target = positional.first().copied().unwrap_or("origin");
     let target_url = resolve_remote_url(&config_path, remote_target);
-    require_local_transport(ctx, "fetch", remote_target, &target_url);
+    require_local_transport(ctx, ("fetch", remote_target), &target_url);
     execute_local_fetch(ctx, remote_target, &target_url);
 }
 
@@ -160,7 +160,7 @@ pub fn handle_push(ctx: &CliContext) {
     let mut dry_run = false;
     let mut force = false;
     let mut set_upstream = false;
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
     for arg in &ctx.args {
         match arg.as_str() {
             "-n" | "--dry-run" => dry_run = true,
@@ -169,26 +169,27 @@ pub fn handle_push(ctx: &CliContext) {
             other if other.starts_with('-') => {
                 reject(CliTag::ERROR, format!("push: unknown option '{other}'"));
             }
-            other => positional.push(other.to_string()),
+            other => positional.push(other),
         }
     }
-    let remote_target = positional.first().map(String::as_str).unwrap_or("origin");
-    let refspecs: &[String] = if positional.len() > 1 {
-        &positional[1..]
-    } else {
-        &[]
-    };
+    let remote_target = positional.first().copied().unwrap_or("origin");
+    let refspecs: Vec<String> = positional
+        .iter()
+        .skip(1)
+        .copied()
+        .map(str::to_owned)
+        .collect();
     let config_path = ctx.git_dir.join("config");
     let target_url = resolve_remote_url(&config_path, remote_target);
 
-    require_local_transport(ctx, "push", remote_target, &target_url);
+    require_local_transport(ctx, ("push", remote_target), &target_url);
     let Some(dest_git_dir) = super::remote_sync::resolve_source_git_dir(&target_url) else {
         fail_fatal(format!(
             "'{remote_target}' does not appear to be a repository ({target_url})"
         ));
     };
     if dry_run {
-        report_local_push_dry_run(ctx, remote_target, &target_url, refspecs);
+        report_local_push_dry_run(ctx, remote_target, &target_url, &refspecs);
         return;
     }
     super::remote_sync::sync_local_repository_push(&super::remote_sync::LocalPushParams {
@@ -196,11 +197,11 @@ pub fn handle_push(ctx: &CliContext) {
         dest_git_dir: &dest_git_dir,
         remote_target,
         target_url: &target_url,
-        refspecs,
+        refspecs: &refspecs,
         force,
     });
     if set_upstream {
-        super::remote_upstream::configure_upstream_tracking(ctx, remote_target, refspecs);
+        super::remote_upstream::configure_upstream_tracking(ctx, remote_target, &refspecs);
     }
 }
 
@@ -223,7 +224,7 @@ pub fn handle_pull(ctx: &CliContext) {
     let config_path = ctx.git_dir.join("config");
     let target_url = resolve_remote_url(&config_path, remote_target);
 
-    require_local_transport(ctx, "pull", remote_target, &target_url);
+    require_local_transport(ctx, ("pull", remote_target), &target_url);
     execute_local_pull_with_flags(ctx, remote_target, &target_url, &merge_flags);
 }
 
@@ -236,17 +237,19 @@ pub(crate) fn load_configured_remotes(config_path: &Path) -> Vec<ConfiguredRemot
 
     let mut configured_list: Vec<ConfiguredRemote> = Vec::new();
     for entry in entries {
-        let config_key = entry.key();
-        if config_key.section() == "remote" && config_key.name() == "url" {
-            let remote_name = config_key.subsection().unwrap_or("origin").to_string();
-            let remote_url = entry.value().unwrap_or("").to_string();
-            configured_list.push(ConfiguredRemote {
-                name: remote_name,
-                url: remote_url,
-            });
-        }
+        push_configured_remote(&mut configured_list, &entry);
     }
     configured_list
+}
+
+fn push_configured_remote(configured_list: &mut Vec<ConfiguredRemote>, entry: &ConfigEntry) {
+    let config_key = entry.key();
+    if config_key.section() == "remote" && config_key.name() == "url" {
+        configured_list.push(ConfiguredRemote {
+            name: config_key.subsection().unwrap_or("origin").to_owned(),
+            url: entry.value().unwrap_or("").to_owned(),
+        });
+    }
 }
 
 /// Lists all configured remotes in text or JSON format.
@@ -480,20 +483,25 @@ fn resolve_transport(url: &str) -> ResolvedTransport {
     let trimmed = url.trim();
     let lowered = trimmed.to_ascii_lowercase();
 
-    for network_scheme in ["https://", "http://", "ssh://", "git://"] {
-        if lowered.starts_with(network_scheme) {
+    for (prefix, scheme) in [
+        ("https://", "https"),
+        ("http://", "http"),
+        ("ssh://", "ssh"),
+        ("git://", "git"),
+    ] {
+        if lowered.starts_with(prefix) {
             return ResolvedTransport::NetworkDisabled {
-                scheme: network_scheme.trim_end_matches("://").to_string(),
+                scheme: scheme.to_owned(),
             };
         }
     }
     if looks_like_scp_remote(trimmed) {
         return ResolvedTransport::NetworkDisabled {
-            scheme: "ssh".to_string(),
+            scheme: "ssh".to_owned(),
         };
     }
 
-    let local_path = strip_file_url_prefix(trimmed).to_string();
+    let local_path = strip_file_url_prefix(trimmed).to_owned();
     if Path::new(&local_path).exists() {
         return ResolvedTransport::LocalFile;
     }
@@ -501,7 +509,8 @@ fn resolve_transport(url: &str) -> ResolvedTransport {
 }
 
 /// Verifies that `url` resolves to an existing local repository path, or terminates honestly.
-fn require_local_transport(ctx: &CliContext, operation: &str, remote_target: &str, url: &str) {
+fn require_local_transport(ctx: &CliContext, target: (&str, &str), url: &str) {
+    let (operation, remote_target) = target;
     match resolve_transport(url) {
         ResolvedTransport::LocalFile => {}
         ResolvedTransport::NetworkDisabled { .. } => {
@@ -555,13 +564,7 @@ fn report_local_push_dry_run(
         });
     } else {
         for spec in refspecs {
-            let clean = spec.strip_prefix('+').unwrap_or(spec.as_str());
-            let dst = clean.split_once(':').map(|(_, d)| d).unwrap_or(clean);
-            targets.push(if dst.starts_with("refs/") {
-                dst.to_string()
-            } else {
-                format!("refs/heads/{dst}")
-            });
+            push_dry_run_target(&mut targets, spec);
         }
     }
 
@@ -687,4 +690,14 @@ fn try_pull_into_unborn_head(ctx: &CliContext, target_oid: fg_core::models::Oid)
         );
     }
     true
+}
+
+fn push_dry_run_target(targets: &mut Vec<String>, spec: &str) {
+    let clean = spec.strip_prefix('+').unwrap_or(spec);
+    let dst = clean.split_once(':').map(|(_, d)| d).unwrap_or(clean);
+    if dst.starts_with("refs/") {
+        targets.push(dst.to_owned());
+    } else {
+        targets.push(format!("refs/heads/{dst}"));
+    }
 }

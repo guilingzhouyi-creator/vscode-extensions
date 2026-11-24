@@ -32,28 +32,30 @@ use fg_core::models::{ProjectionScope, ProjectionTier};
 pub(crate) fn strip_scope(
     args: &[String],
 ) -> Result<(Vec<String>, Option<ProjectionScope>), String> {
-    let mut remainder: Vec<String> = Vec::with_capacity(args.len());
-    let mut scope_args: Vec<String> = Vec::new();
+    let mut raw_remainder: Vec<&str> = Vec::with_capacity(args.len());
+    let mut raw_scope: Vec<&str> = Vec::new();
     let mut cursor = 0usize;
     while cursor < args.len() {
         let argument = args[cursor].as_str();
         cursor += 1;
         match argument {
             "--scope" | "--tier" => {
-                scope_args.push(argument.to_string());
+                raw_scope.push(argument);
                 // The value moves with the flag. A missing value is reported by `take_scope_from`,
                 // so it is copied as-is rather than diagnosed twice.
                 if let Some(value) = args.get(cursor) {
-                    scope_args.push(value.clone());
+                    raw_scope.push(value.as_str());
                     cursor += 1;
                 }
             }
             other if other.starts_with("--scope=") || other.starts_with("--tier=") => {
-                scope_args.push(other.to_string());
+                raw_scope.push(other);
             }
-            _ => remainder.push(argument.to_string()),
+            _ => raw_remainder.push(argument),
         }
     }
+    let scope_args: Vec<String> = raw_scope.into_iter().map(str::to_owned).collect();
+    let remainder: Vec<String> = raw_remainder.into_iter().map(str::to_owned).collect();
     let scope = take_scope_from(&scope_args)?;
     Ok((remainder, scope))
 }

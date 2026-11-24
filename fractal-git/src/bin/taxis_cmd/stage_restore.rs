@@ -173,9 +173,14 @@ fn apply_restore_short_flags(cluster: &str, staged: &mut bool, worktree: &mut bo
             'S' => *staged = true,
             'W' => *worktree = true,
             'q' => {}
-            _ => fail_usage(format!("restore: unknown option '-{ch}'")),
+            _ => fail_unknown_restore_flag(ch),
         }
     }
+}
+
+#[cold]
+fn fail_unknown_restore_flag(ch: char) -> ! {
+    fail_usage(format!("restore: unknown option '-{ch}'"))
 }
 
 /// Restores matching index entries from a tree-ish revision (`taxis restore --staged`).

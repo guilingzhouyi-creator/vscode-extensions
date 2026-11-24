@@ -132,7 +132,7 @@ fn append_single_refspec_updates(
     updates: &mut Vec<(String, Oid, bool)>,
 ) {
     if let Some((src, dst)) = spec.split_once(':') {
-        let src_oid = resolve_push_source(view, effective_ref, src, head_oid);
+        let src_oid = resolve_push_source((view, effective_ref), src, head_oid);
         let dst_ref = normalize_dest_ref(dst);
         updates.push((dst_ref.clone(), src_oid, force));
         if let Some(branch) = dst_ref.strip_prefix("refs/heads/") {
@@ -144,7 +144,7 @@ fn append_single_refspec_updates(
         return;
     }
 
-    let src_oid = resolve_push_source(view, effective_ref, spec, head_oid);
+    let src_oid = resolve_push_source((view, effective_ref), spec, head_oid);
     let branch = spec
         .strip_prefix("refs/heads/")
         .unwrap_or_else(|| extract_branch_short_name(spec));
@@ -156,7 +156,8 @@ fn append_single_refspec_updates(
     }
 }
 
-fn resolve_push_source(view: &RepoView, effective_ref: &str, src: &str, fallback_head: Oid) -> Oid {
+fn resolve_push_source(origin: (&RepoView, &str), src: &str, fallback_head: Oid) -> Oid {
+    let (view, effective_ref) = origin;
     if src.is_empty() || src == "HEAD" || src == "@" {
         return fallback_head;
     }
@@ -305,7 +306,7 @@ fn apply_remote_ref_updates(
         let existing = match dest_store.get_ref(dst_ref) {
             Ok(val) => val,
             Err(read_err) => {
-                results.push((dst_ref.clone(), Err(read_err.to_string())));
+                push_push_err(&mut results, dst_ref, &read_err);
                 continue;
             }
         };
@@ -324,27 +325,36 @@ fn apply_remote_ref_updates(
             if let Err(policy_err) =
                 fractal_ref.verify_telemetry_update_policy(existing, Some(*new_oid), *force)
             {
-                results.push((dst_ref.clone(), Err(policy_err.to_string())));
+                push_push_err(&mut results, dst_ref, &policy_err);
                 continue;
             }
         }
         if let Some(old_oid) = existing {
             if old_oid != *new_oid && !*force && !is_ancestor(view, old_oid, *new_oid) {
-                results.push((dst_ref.clone(), Err("non-fast-forward".to_string())));
+                push_push_err(&mut results, dst_ref, &"non-fast-forward");
                 continue;
             }
         }
         if let Err(update_err) = dest_store.update_ref(dst_ref, new_oid, existing.as_ref()) {
-            results.push((dst_ref.clone(), Err(update_err.to_string())));
+            push_push_err(&mut results, dst_ref, &update_err);
             continue;
         }
         if let Some(branch) = dst_ref.strip_prefix("refs/heads/") {
-            update_local_tracking_ref(view.git_dir(), remote_target, branch, *new_oid);
+            update_local_tracking_ref(view.git_dir(), (remote_target, branch), *new_oid);
             ensure_remote_head_resolvable(dest_git_dir, dst_ref);
         }
         results.push((dst_ref.clone(), Ok(())));
     }
     results
+}
+
+#[cold]
+fn push_push_err(
+    results: &mut Vec<(String, Result<(), String>)>,
+    dst_ref: &str,
+    err: &dyn std::fmt::Display,
+) {
+    results.push((dst_ref.to_owned(), Err(err.to_string())));
 }
 
 fn is_ancestor(view: &RepoView, ancestor: Oid, descendant: Oid) -> bool {
@@ -371,7 +381,8 @@ fn is_ancestor(view: &RepoView, ancestor: Oid, descendant: Oid) -> bool {
     false
 }
 
-fn update_local_tracking_ref(git_dir: &Path, remote_target: &str, branch: &str, oid: Oid) {
+fn update_local_tracking_ref(git_dir: &Path, target: (&str, &str), oid: Oid) {
+    let (remote_target, branch) = target;
     let tracking_ref = format!("refs/remotes/{remote_target}/{branch}");
     let _ = DiskRefStore::new(git_dir).update_ref(&tracking_ref, &oid, None);
 }

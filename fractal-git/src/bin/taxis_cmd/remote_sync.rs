@@ -64,9 +64,10 @@ fn discover_local_remote_refs(source_git_dir: &Path) -> Vec<(String, Oid)> {
     let ref_store = DiskRefStore::new(source_git_dir);
     let mut discovered_refs: Vec<(String, Oid)> = Vec::new();
     if let Ok(all_refs) = ref_store.list_all() {
-        for (full_name, oid) in all_refs {
-            if let Some(branch) = full_name.strip_prefix("refs/heads/") {
-                discovered_refs.push((branch.to_string(), oid));
+        for (mut full_name, oid) in all_refs {
+            if full_name.starts_with("refs/heads/") {
+                full_name.drain(.."refs/heads/".len());
+                discovered_refs.push((full_name, oid));
             }
         }
     }
@@ -181,25 +182,26 @@ fn record_fetched_tracking_refs(
         }
     }
     let ref_store = DiskRefStore::new(git_dir);
-    let mut fetch_head_lines = Vec::new();
+    let mut fetch_head_body = String::with_capacity(discovered_refs.len() * 96);
+    let mut tracking_ref_buf = String::with_capacity(remote_ref_prefix.len() + 64);
     let mut report_refs = Vec::new();
 
     for (branch, oid) in discovered_refs {
-        let full_tracking_ref = format!("{remote_ref_prefix}/{branch}");
-        if let Err(err) = fg_topology::refs::validate_ref_name(&full_tracking_ref) {
-            super::common::reject(
-                fractal_git::constants::cli::CliTag::ERROR,
-                format!("unsafe remote branch ref '{full_tracking_ref}': {err}"),
-            );
+        tracking_ref_buf.clear();
+        tracking_ref_buf.push_str(&remote_ref_prefix);
+        tracking_ref_buf.push('/');
+        tracking_ref_buf.push_str(branch);
+        if let Err(err) = fg_topology::refs::validate_ref_name(&tracking_ref_buf) {
+            reject_unsafe_remote_ref(&tracking_ref_buf, &err);
         }
-        let was_old = ref_store.get_ref(&full_tracking_ref).ok().flatten();
-        if let Err(io_err) = ref_store.update_ref(&full_tracking_ref, oid, None) {
-            super::common::fail_io(format!("write tracking ref '{full_tracking_ref}'"), io_err);
+        let was_old = ref_store.get_ref(&tracking_ref_buf).ok().flatten();
+        if let Err(io_err) = ref_store.update_ref(&tracking_ref_buf, oid, None) {
+            fail_write_tracking_ref(&tracking_ref_buf, io_err);
         }
-        fetch_head_lines.push(format!(
-            "{}\t\tbranch '{branch}' of {target_url}\n",
-            oid.to_hex()
-        ));
+        let _ = std::fmt::Write::write_fmt(
+            &mut fetch_head_body,
+            format_args!("{}\t\tbranch '{branch}' of {target_url}\n", oid.to_hex()),
+        );
 
         let status_desc = match was_old {
             None => "[new branch]",
@@ -215,12 +217,23 @@ fn record_fetched_tracking_refs(
                 super::common::fail_io("write FETCH_HEAD", io_err);
             }
         }
-    } else if let Err(io_err) =
-        std::fs::write(git_dir.join("FETCH_HEAD"), fetch_head_lines.join(""))
-    {
+    } else if let Err(io_err) = std::fs::write(git_dir.join("FETCH_HEAD"), &fetch_head_body) {
         super::common::fail_io("write FETCH_HEAD", io_err);
     }
     report_refs
+}
+
+#[cold]
+fn reject_unsafe_remote_ref(full_ref: &str, err: &dyn std::fmt::Display) -> ! {
+    super::common::reject(
+        fractal_git::constants::cli::CliTag::ERROR,
+        format!("unsafe remote branch ref '{full_ref}': {err}"),
+    )
+}
+
+#[cold]
+fn fail_write_tracking_ref(full_ref: &str, err: impl std::fmt::Display) -> ! {
+    super::common::fail_io(format!("write tracking ref '{full_ref}'"), err)
 }
 
 fn report_fetch_outcome(

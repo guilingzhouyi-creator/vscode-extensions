@@ -82,7 +82,7 @@ pub fn print_merge_base_help() {
 /// Dispatches `taxis update-ref`.
 pub fn handle_update_ref(ctx: &CliContext) {
     let mut delete = false;
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
     let mut cursor = 0;
     while cursor < ctx.args.len() {
         let argument = ctx.args[cursor].as_str();
@@ -102,12 +102,12 @@ pub fn handle_update_ref(ctx: &CliContext) {
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("update-ref: unknown option '{other}'"));
             }
-            other => positional.push(other.to_string()),
+            other => positional.push(other),
         }
         cursor += 1;
     }
 
-    let Some(ref_name) = positional.first() else {
+    let Some(ref_name) = positional.first().copied() else {
         fail_usage("update-ref requires a reference name");
     };
     if let Err(reason) = validate_ref_name(ref_name) {
@@ -118,17 +118,23 @@ pub fn handle_update_ref(ctx: &CliContext) {
 
     if delete {
         assert_ref_mutation_allowed(&ctx.git_dir, &ctx.args, ref_name, true);
-        delete_ref(&ref_store, ref_name, positional.get(1));
+        delete_ref(&ref_store, ref_name, positional.get(1).copied());
     }
 
-    let Some(new_value) = positional.get(1) else {
+    let Some(new_value) = positional.get(1).copied() else {
         // With no value Git prints the current one; that is a read, not a no-op, and returning
         // silently would look identical to a successful update.
         print_current_ref(&ref_store, ref_name);
     };
 
     assert_ref_mutation_allowed(&ctx.git_dir, &ctx.args, ref_name, false);
-    write_ref(ctx, &ref_store, ref_name, new_value, positional.get(2));
+    write_ref(
+        ctx,
+        &ref_store,
+        ref_name,
+        new_value,
+        positional.get(2).copied(),
+    );
 }
 
 fn extract_token_arg(args: &[String]) -> Option<&str> {
@@ -182,8 +188,8 @@ fn assert_ref_mutation_allowed(
 }
 
 /// Deletes a ref, enforcing compare-and-swap inside `DiskRefStore` lock.
-fn delete_ref(ref_store: &DiskRefStore, ref_name: &str, expected: Option<&String>) -> ! {
-    let expected_oid = expected.map(|expected_text| parse_expected_oid(expected_text));
+fn delete_ref(ref_store: &DiskRefStore, ref_name: &str, expected: Option<&str>) -> ! {
+    let expected_oid = expected.map(parse_expected_oid);
     match ref_store.delete_ref_cas(ref_name, expected_oid.as_ref()) {
         Ok(true) => {
             fg_core::diag_info!("refs", "deleted ref {ref_name}");
@@ -212,7 +218,7 @@ fn write_ref(
     ref_store: &DiskRefStore,
     ref_name: &str,
     new_value: &str,
-    expected: Option<&String>,
+    expected: Option<&str>,
 ) -> ! {
     let view = RepoView::open_or_exit(ctx);
     let target = match resolve_any_object(&view, new_value) {
@@ -220,7 +226,7 @@ fn write_ref(
         Err(resolve_err) => fail_fatal(format!("{new_value}: {resolve_err}")),
     };
 
-    let expected_oid = expected.map(|expected_text| parse_expected_oid(expected_text));
+    let expected_oid = expected.map(parse_expected_oid);
     match ref_store.update_ref(ref_name, &target, expected_oid.as_ref()) {
         Ok(()) => {
             fg_core::diag_info!(
@@ -299,19 +305,17 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
 
 /// Parses command-line options for `taxis symbolic-ref`, returning `None` if `--help` was requested.
 fn parse_symbolic_ref_args(args: &[String]) -> Option<SymbolicRefOptions> {
-    let mut opts = SymbolicRefOptions {
-        quiet: false,
-        short: false,
-        delete: false,
-        positional: Vec::new(),
-    };
+    let mut quiet = false;
+    let mut short = false;
+    let mut delete = false;
+    let mut raw_positional: Vec<&str> = Vec::new();
     let mut cursor = 0;
     while cursor < args.len() {
         match args[cursor].as_str() {
             "-h" | "--help" => return None,
-            "-q" | "--quiet" => opts.quiet = true,
-            "--short" => opts.short = true,
-            "-d" | "--delete" => opts.delete = true,
+            "-q" | "--quiet" => quiet = true,
+            "--short" => short = true,
+            "-d" | "--delete" => delete = true,
             "-m" if cursor + 1 < args.len() => cursor += 1,
             "--token" => {
                 if cursor + 1 >= args.len() {
@@ -323,11 +327,16 @@ fn parse_symbolic_ref_args(args: &[String]) -> Option<SymbolicRefOptions> {
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("symbolic-ref: unknown option '{other}'"));
             }
-            other => opts.positional.push(other.to_string()),
+            other => raw_positional.push(other),
         }
         cursor += 1;
     }
-    Some(opts)
+    Some(SymbolicRefOptions {
+        quiet,
+        short,
+        delete,
+        positional: raw_positional.into_iter().map(str::to_owned).collect(),
+    })
 }
 
 /// Deletes a symbolic reference, honouring `-q`.
@@ -368,7 +377,7 @@ fn read_and_print_symbolic_ref(ref_store: &DiskRefStore, name: &str, flags: (boo
 /// Dispatches `taxis merge-base`.
 pub fn handle_merge_base(ctx: &CliContext) {
     let mut is_ancestor = false;
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
     for argument in &ctx.args {
         match argument.as_str() {
             "-h" | "--help" => {
@@ -379,7 +388,7 @@ pub fn handle_merge_base(ctx: &CliContext) {
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("merge-base: unknown option '{other}'"));
             }
-            other => positional.push(other.to_string()),
+            other => positional.push(other),
         }
     }
 
@@ -388,8 +397,8 @@ pub fn handle_merge_base(ctx: &CliContext) {
     }
 
     let view = RepoView::open_or_exit(ctx);
-    let left = resolve_commit(&view, &positional[0]);
-    let right = resolve_commit(&view, &positional[1]);
+    let left = resolve_commit(&view, positional[0]);
+    let right = resolve_commit(&view, positional[1]);
 
     if is_ancestor {
         // A predicate reported through the exit status and nothing else. Printing the ref name here

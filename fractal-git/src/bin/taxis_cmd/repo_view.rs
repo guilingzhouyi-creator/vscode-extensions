@@ -318,32 +318,34 @@ impl RepoView {
         );
         let has_native_container = self.taxc.has_container();
         let all_refs = self.cached_list_all_refs()?;
-        let mut by_name: std::collections::BTreeMap<String, Oid> =
-            std::collections::BTreeMap::new();
+        let mut by_name: std::collections::BTreeMap<&str, Oid> = std::collections::BTreeMap::new();
         if has_native_container {
             for (name, oid) in &all_refs {
                 if let Some(short) = name.strip_prefix(&compat_cell_prefix) {
-                    by_name.insert(short.to_string(), *oid);
+                    by_name.insert(short, *oid);
                 }
             }
         }
-        for (name, oid) in all_refs {
+        for (name, oid) in &all_refs {
             if let Some(short) = name.strip_prefix(prefix) {
                 if has_native_container {
                     if let Some(cell_oid) = by_name.get(short).copied() {
-                        if cell_oid != oid
+                        if cell_oid != *oid
                             && self
                                 .commit_parents(&cell_oid)
-                                .is_ok_and(|p| p.contains(&oid))
+                                .is_ok_and(|p| p.contains(oid))
                         {
                             continue;
                         }
                     }
                 }
-                by_name.insert(short.to_string(), oid);
+                by_name.insert(short, *oid);
             }
         }
-        Ok(by_name.into_iter().collect())
+        Ok(by_name
+            .into_iter()
+            .map(|(short, oid)| (short.to_owned(), oid))
+            .collect())
     }
 
     /// Name of the branch `HEAD` points at, and the commit it resolves to.

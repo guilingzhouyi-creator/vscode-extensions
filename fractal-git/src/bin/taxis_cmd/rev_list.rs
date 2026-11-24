@@ -114,10 +114,7 @@ fn parse_rev_list_args(args: &[String]) -> RevListArgs {
                 let digits = other.strip_prefix("-n").unwrap_or(&other[1..]);
                 match digits.parse::<usize>() {
                     Ok(val) => parsed.limit = Some(val),
-                    Err(_) => reject(
-                        CliTag::ERROR,
-                        format!("rev-list does not support the flag '{other}'"),
-                    ),
+                    Err(_) => reject_unknown_rev_list_flag(other),
                 }
             }
             spec => classify_revision(
@@ -128,6 +125,14 @@ fn parse_rev_list_args(args: &[String]) -> RevListArgs {
         }
     }
     parsed
+}
+
+#[cold]
+fn reject_unknown_rev_list_flag(other: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("rev-list does not support the flag '{other}'"),
+    )
 }
 
 /// Parses a numeric limit flag value or exits with an error.

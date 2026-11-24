@@ -52,8 +52,8 @@ pub fn handle_stash(ctx: &CliContext) {
 
     match subcmd {
         "push" | "save" => handle_stash_push(&view, ctx, &ctx.args[1..]),
-        "pop" => handle_stash_pop(&view, true, ctx, &ctx.args[1..]),
-        "apply" => handle_stash_pop(&view, false, ctx, &ctx.args[1..]),
+        "pop" => handle_stash_pop(ctx, (&view, true), &ctx.args[1..]),
+        "apply" => handle_stash_pop(ctx, (&view, false), &ctx.args[1..]),
         "list" => handle_stash_list(&view, ctx),
         "drop" => handle_stash_drop(&view, ctx, &ctx.args[1..]),
         "clear" => handle_stash_clear(&view, ctx),
@@ -276,7 +276,8 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
 }
 
 /// Restores stashed modifications back to the worktree via 3-way merge and optionally drops the slot.
-fn handle_stash_pop(view: &RepoView, drop_after: bool, ctx: &CliContext, args: &[String]) {
+fn handle_stash_pop(ctx: &CliContext, view_mode: (&RepoView, bool), args: &[String]) {
+    let (view, drop_after) = view_mode;
     let slot_index = parse_stash_slot_arg(args);
     let stack = read_stash_stack(view);
     let Some(slot) = stack.get(slot_index) else {
