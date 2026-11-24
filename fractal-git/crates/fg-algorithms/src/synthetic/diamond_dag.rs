@@ -60,9 +60,11 @@ pub fn generate_diamond_dag(steps: usize) -> SyntheticDag {
         let merge_oid = make_oid(3 + i * 3);
 
         let ccd_base = (i as u64 + 1) * 100;
-        parents_map.insert(left_oid, vec![prev_commit]);
-        parents_map.insert(right_oid, vec![prev_commit]);
-        parents_map.insert(merge_oid, vec![left_oid, right_oid]);
+        insert_diamond_edges(
+            &mut parents_map,
+            (left_oid, right_oid, merge_oid),
+            prev_commit,
+        );
 
         ccd_map.insert(left_oid, CorrectedCommitDate(ccd_base + 10));
         ccd_map.insert(right_oid, CorrectedCommitDate(ccd_base + 10));
@@ -84,6 +86,17 @@ pub fn generate_diamond_dag(steps: usize) -> SyntheticDag {
         parents_map,
         ccd_map,
     }
+}
+
+fn insert_diamond_edges(
+    parents_map: &mut HashMap<Oid, Vec<Oid>>,
+    triad: (Oid, Oid, Oid),
+    prev_commit: Oid,
+) {
+    let (left_oid, right_oid, merge_oid) = triad;
+    parents_map.insert(left_oid, vec![prev_commit]);
+    parents_map.insert(right_oid, vec![prev_commit]);
+    parents_map.insert(merge_oid, vec![left_oid, right_oid]);
 }
 
 #[cfg(test)]

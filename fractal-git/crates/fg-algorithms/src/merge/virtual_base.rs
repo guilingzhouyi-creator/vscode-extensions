@@ -221,7 +221,7 @@ impl VirtualMergeBaseSynthesizer {
         let mut result = BTreeMap::new();
         for (path_id, oid) in merged_compact {
             if let Some(&path) = interned_paths.get(path_id as usize) {
-                result.insert(path.to_string(), oid);
+                result.insert(path.to_owned(), oid);
             }
         }
         result

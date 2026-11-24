@@ -88,6 +88,12 @@ struct Engine {
     cost_limit: isize,
 }
 
+struct FrontierGrow {
+    base: isize,
+    bounds: Range,
+    seed: isize,
+}
+
 impl Engine {
     /// Builds an engine for a prepared pair of sides.
     fn new(old: &PreparedSide, new: &PreparedSide) -> Self {
@@ -194,12 +200,13 @@ impl Engine {
         }
     }
 
-    /// Extends one frontier by one diagonal on each side of its middle, seeding the new borders.
+    /// Grows one frontier by one diagonal on each side of its middle, seeding the new borders.
     ///
     /// A range that cannot grow in one direction shrinks in the other, because it must stay symmetric
     /// about its middle. The dropped diagonals lie outside the box and never contribute, which is why
     /// shrinking instead of stopping is safe.
-    fn grow(buffer: &mut [isize], base: isize, bounds: Range, range: &mut Range, seed: isize) {
+    fn grow(buffer: &mut [isize], range: &mut Range, spec: FrontierGrow) {
+        let FrontierGrow { base, bounds, seed } = spec;
         let (lowest, highest) = bounds;
         if range.0 > lowest {
             range.0 -= 1;
@@ -307,10 +314,12 @@ impl Engine {
         loop {
             Self::grow(
                 &mut self.frontiers,
-                base_forward,
-                bounds,
                 &mut forward_range,
-                FORWARD_SEED,
+                FrontierGrow {
+                    base: base_forward,
+                    bounds,
+                    seed: FORWARD_SEED,
+                },
             );
             if let Some(split) = self.step_forward(box_, forward_range, backward_range, odd) {
                 return split;
@@ -318,10 +327,12 @@ impl Engine {
 
             Self::grow(
                 &mut self.frontiers,
-                base_backward,
-                bounds,
                 &mut backward_range,
-                BACKWARD_SEED,
+                FrontierGrow {
+                    base: base_backward,
+                    bounds,
+                    seed: BACKWARD_SEED,
+                },
             );
             if let Some(split) = self.step_backward(box_, backward_range, forward_range, !odd) {
                 return split;

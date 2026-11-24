@@ -71,16 +71,21 @@ pub fn generate_monorepo_trees(
     let mut base_subtrees = Vec::with_capacity(subdirs);
     let mut base_root_entries = Vec::with_capacity(subdirs);
     let mut mod_root_entries = Vec::with_capacity(subdirs);
+    let mut name_buf = String::with_capacity(16);
 
     for dir_idx in 0..subdirs {
         let mut entries = Vec::with_capacity(files_per_dir);
         for file_idx in 0..files_per_dir {
+            use std::fmt::Write as _;
+
             let mut oid_bytes = [0u8; 20];
             oid_bytes[0..2].copy_from_slice(&(dir_idx as u16).to_le_bytes());
             oid_bytes[2..4].copy_from_slice(&(file_idx as u16).to_le_bytes());
+            name_buf.clear();
+            let _ = write!(name_buf, "f_{file_idx}.rs");
             entries.push(GitTreeEntry::new(
                 FileMode::RegularFile,
-                format!("f_{}.rs", file_idx),
+                &name_buf,
                 Oid::from_bytes(oid_bytes),
             ));
         }
@@ -95,15 +100,19 @@ pub fn generate_monorepo_trees(
 
     let mut mod_entries = Vec::with_capacity(files_per_dir);
     for file_idx in 0..files_per_dir {
+        use std::fmt::Write as _;
+
         let mut oid_bytes = [0u8; 20];
         oid_bytes[0..2].copy_from_slice(&(target_mod_idx as u16).to_le_bytes());
         oid_bytes[2..4].copy_from_slice(&(file_idx as u16).to_le_bytes());
         if file_idx < mutated_count {
             oid_bytes[19] = 0xff;
         }
+        name_buf.clear();
+        let _ = write!(name_buf, "f_{file_idx}.rs");
         mod_entries.push(GitTreeEntry::new(
             FileMode::RegularFile,
-            format!("f_{}.rs", file_idx),
+            &name_buf,
             Oid::from_bytes(oid_bytes),
         ));
     }

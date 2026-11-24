@@ -489,7 +489,7 @@ impl RepackEngine {
         let count = loose_objects.len();
         let delta_items: Vec<PackDeltaItem> = loose_objects
             .into_iter()
-            .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload, None))
+            .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload))
             .collect();
         let chains = find_pack_deltas(delta_items, options.window_size, options.max_depth);
 
@@ -565,16 +565,25 @@ impl RepackEngine {
         let mut artifacts: Vec<RepackArtifact> = Vec::with_capacity(slices.len());
 
         let process_id = std::process::id();
+        let mut staging_tag = String::with_capacity(32);
+        let mut replay_ctx = String::with_capacity(64);
 
         for (slice_idx, slice) in slices.into_iter().enumerate() {
+            use std::fmt::Write as _;
+
             let delta_items: Vec<PackDeltaItem> = slice
                 .into_iter()
-                .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload, None))
+                .map(|(oid, kind, payload)| PackDeltaItem::new(oid, kind, payload))
                 .collect();
             let chains = find_pack_deltas(delta_items, options.window_size, options.max_depth);
 
-            let staging_tag = format!("{process_id}_{slice_idx}");
-            let replay_ctx = format!("repack replay failed in micro-pack slice {slice_idx}");
+            staging_tag.clear();
+            let _ = write!(staging_tag, "{process_id}_{slice_idx}");
+            replay_ctx.clear();
+            let _ = write!(
+                replay_ctx,
+                "repack replay failed in micro-pack slice {slice_idx}"
+            );
             let (artifact, verified, slice_pruned) = finalize_and_publish_slice(
                 git_dir,
                 &pack_dir,

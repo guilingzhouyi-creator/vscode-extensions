@@ -209,7 +209,7 @@ impl BlockThreeWayMerge {
     /// Splits a source file into (module_doc/header, import_lines, remaining_body).
     fn split_imports_and_body(text: &str) -> (String, Vec<String>, String) {
         let mut header_lines = Vec::new();
-        let mut import_lines = Vec::new();
+        let mut import_lines: Vec<&str> = Vec::new();
         let mut body_lines = Vec::new();
         let mut in_imports = false;
         let mut imports_finished = false;
@@ -219,7 +219,7 @@ impl BlockThreeWayMerge {
 
             if !imports_finished && Self::is_import_line(trimmed) {
                 in_imports = true;
-                import_lines.push(line.to_string());
+                import_lines.push(line);
                 continue;
             }
 
@@ -243,7 +243,8 @@ impl BlockThreeWayMerge {
 
         let header = header_lines.join("\n");
         let body = body_lines.join("\n");
-        (header, import_lines, body)
+        let imports = import_lines.into_iter().map(str::to_owned).collect();
+        (header, imports, body)
     }
 
     /// Detects whether a line represents an import/use statement in Rust, TS, Python, Go.
@@ -439,7 +440,7 @@ impl BlockThreeWayMerge {
 
             if current_key.is_empty() {
                 // Preamble before any top-level block
-                current_key = "__preamble__".to_string();
+                current_key.push_str("__preamble__");
             }
             current_lines.push(line);
         }

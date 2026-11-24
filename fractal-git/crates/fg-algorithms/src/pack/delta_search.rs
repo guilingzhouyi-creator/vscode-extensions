@@ -49,15 +49,22 @@ pub struct PackDeltaItem {
 }
 
 impl PackDeltaItem {
-    /// Constructs a new packable delta item.
-    pub fn new(oid: Oid, kind: ObjectKind, payload: Vec<u8>, path: Option<&str>) -> Self {
-        let basename_hash = path.map_or(0, compute_basename_hash);
+    /// Constructs a new packable delta item without basename hint (`basename_hash = 0`).
+    #[must_use]
+    pub fn new(oid: Oid, kind: ObjectKind, payload: Vec<u8>) -> Self {
         Self {
             oid,
             kind,
             payload,
-            basename_hash,
+            basename_hash: 0,
         }
+    }
+
+    /// Associates a path basename hash so similarly named files prefer delta pairing.
+    #[must_use]
+    pub fn with_path(mut self, path: &str) -> Self {
+        self.basename_hash = compute_basename_hash(path);
+        self
     }
 }
 
@@ -331,12 +338,10 @@ mod tests {
                 format!("version {i} of common file with identical footer\n").into_bytes();
             let mut oid_bytes = [0u8; 20];
             oid_bytes[0] = i as u8;
-            items.push(PackDeltaItem::new(
-                Oid::from_bytes(oid_bytes),
-                ObjectKind::Blob,
-                payload,
-                Some("test.txt"),
-            ));
+            items.push(
+                PackDeltaItem::new(Oid::from_bytes(oid_bytes), ObjectKind::Blob, payload)
+                    .with_path("test.txt"),
+            );
         }
 
         let chains = find_pack_deltas(items, 5, 2);

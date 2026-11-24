@@ -122,23 +122,17 @@ fn test_pack_and_idx_generation_roundtrip() {
     let base_blob =
         b"line 1: initial content\nline 2: shared header\nline 3: common footer\n".to_vec();
     let base_oid = compute_object_oid(ObjectKind::Blob, &base_blob);
-    items.push(PackDeltaItem::new(
-        base_oid,
-        ObjectKind::Blob,
-        base_blob.clone(),
-        Some("file.txt"),
-    ));
+    items.push(
+        PackDeltaItem::new(base_oid, ObjectKind::Blob, base_blob.clone()).with_path("file.txt"),
+    );
 
     // 2. Delta blob (similar to base to trigger OFS_DELTA)
     let delta_blob =
         b"line 1: modified content\nline 2: shared header\nline 3: common footer\n".to_vec();
     let delta_oid = compute_object_oid(ObjectKind::Blob, &delta_blob);
-    items.push(PackDeltaItem::new(
-        delta_oid,
-        ObjectKind::Blob,
-        delta_blob.clone(),
-        Some("file.txt"),
-    ));
+    items.push(
+        PackDeltaItem::new(delta_oid, ObjectKind::Blob, delta_blob.clone()).with_path("file.txt"),
+    );
 
     // 3. Tree object
     let tree_payload = b"100644 file.txt\0\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14".to_vec();
@@ -147,7 +141,6 @@ fn test_pack_and_idx_generation_roundtrip() {
         tree_oid,
         ObjectKind::Tree,
         tree_payload.clone(),
-        None,
     ));
 
     // 4. Commit object
@@ -160,7 +153,6 @@ fn test_pack_and_idx_generation_roundtrip() {
         commit_oid,
         ObjectKind::Commit,
         commit_payload.clone(),
-        None,
     ));
 
     // Resolve delta chains
@@ -386,8 +378,8 @@ fn test_large_copy_delta_roundtrip_with_system_git() {
     let base_oid = compute_object_oid(ObjectKind::Blob, &base);
     let target_oid = compute_object_oid(ObjectKind::Blob, &target);
     let items = vec![
-        PackDeltaItem::new(base_oid, ObjectKind::Blob, base, Some("big.bin")),
-        PackDeltaItem::new(target_oid, ObjectKind::Blob, target, Some("big.bin")),
+        PackDeltaItem::new(base_oid, ObjectKind::Blob, base).with_path("big.bin"),
+        PackDeltaItem::new(target_oid, ObjectKind::Blob, target).with_path("big.bin"),
     ];
     let chains = find_pack_deltas(items, 10, 50);
     assert_eq!(chains.len(), 2);
@@ -426,12 +418,8 @@ fn test_verify_written_pack_rejects_oid_mismatch() {
 
     let payload = b"object stored under a deliberately wrong id\n".to_vec();
     let wrong_oid = Oid::from_bytes([0x42; 20]);
-    let items = vec![PackDeltaItem::new(
-        wrong_oid,
-        ObjectKind::Blob,
-        payload,
-        Some("wrong.txt"),
-    )];
+    let items =
+        vec![PackDeltaItem::new(wrong_oid, ObjectKind::Blob, payload).with_path("wrong.txt")];
     let chains = find_pack_deltas(items, 10, 50);
     let entries = write_pack_pair(&pack_path, &idx_path, &chains);
 

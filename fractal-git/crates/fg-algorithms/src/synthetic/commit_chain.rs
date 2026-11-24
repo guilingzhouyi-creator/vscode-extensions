@@ -35,15 +35,20 @@ pub struct SyntheticCommitChain {
 /// Generates a synthetic commit chain of length `commit_count`
 /// with deterministic path bloom filters.
 pub fn generate_commit_chain(commit_count: usize) -> SyntheticCommitChain {
+    use std::fmt::Write as _;
+
     let commit_count = commit_count.max(1);
     let mut filters = Vec::with_capacity(commit_count);
+    let mut path_buf = String::with_capacity(32);
 
     for i in 0..commit_count {
         let mut filter = PathBloomFilter::empty();
-        let path_code = format!("src/module_{}/file_{}.rs", i % 20, i % 5);
-        let path_doc = format!("docs/spec_{}.md", i % 10);
-        filter.insert(&path_code);
-        filter.insert(&path_doc);
+        path_buf.clear();
+        let _ = write!(path_buf, "src/module_{}/file_{}.rs", i % 20, i % 5);
+        filter.insert(&path_buf);
+        path_buf.clear();
+        let _ = write!(path_buf, "docs/spec_{}.md", i % 10);
+        filter.insert(&path_buf);
         filter.insert("Cargo.toml");
         filters.push(filter);
     }

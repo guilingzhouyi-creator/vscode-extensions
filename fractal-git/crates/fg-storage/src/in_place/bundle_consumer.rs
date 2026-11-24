@@ -541,7 +541,7 @@ fn read_ref_oid(git_dir: &Path, name: &str) -> FractalResult<Option<Oid>> {
         }
         return Ok(refs.get(name).map(|r| r.oid));
     }
-    let mut current_name = name.to_string();
+    let mut current_name = String::from(name);
     for _ in 0..MAX_SYMBOLIC_HOPS {
         let loose_path = ref_path_inside(git_dir, &current_name)?;
         match fs::read_to_string(&loose_path) {
@@ -550,7 +550,8 @@ fn read_ref_oid(git_dir: &Path, name: &str) -> FractalResult<Option<Oid>> {
                 if let Some(target) = trimmed.strip_prefix("ref:") {
                     let target_name = target.trim();
                     validate_ref_name_like(target_name)?;
-                    current_name = target_name.to_string();
+                    current_name.clear();
+                    current_name.push_str(target_name);
                     continue;
                 }
                 let oid = Oid::from_hex(trimmed).map_err(|_| {
@@ -812,12 +813,8 @@ mod tests {
 
     /// Writes a one-object bundle and returns its on-disk length.
     fn write_synthetic_bundle(bundle_path: &Path, oid: Oid, ref_name: &str) -> u64 {
-        let delta_item = PackDeltaItem::new(
-            oid,
-            ObjectKind::Blob,
-            b"Sample blob inside bundle".to_vec(),
-            None,
-        );
+        let delta_item =
+            PackDeltaItem::new(oid, ObjectKind::Blob, b"Sample blob inside bundle".to_vec());
         let chains = fg_algorithms::pack::find_pack_deltas(vec![delta_item], 10, 50);
         let mut bundle_file = File::create(bundle_path).expect("create bundle");
         let references = vec![(oid, ref_name.to_string())];
