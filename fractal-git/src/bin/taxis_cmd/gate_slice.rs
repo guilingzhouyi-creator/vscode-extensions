@@ -492,6 +492,7 @@ fn evaluate_staged_pair(
         path: String::from(rel_path),
         file_bytes,
         is_binary,
+        is_deleted: is_whole_file_deletion,
     };
     let slice = build_evaluated_slice_entry(
         String::from(rel_path),
@@ -543,6 +544,7 @@ fn evaluate_cli_target(
         path: rel_path.clone(),
         file_bytes,
         is_binary,
+        is_deleted: is_whole_file_deletion,
     };
     let slice = build_evaluated_slice_entry(
         rel_path,

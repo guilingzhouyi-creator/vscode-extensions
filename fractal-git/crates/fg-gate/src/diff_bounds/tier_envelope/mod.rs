@@ -44,6 +44,8 @@ pub struct EvaluatedArtifactEntry<'a> {
     pub bounds: Option<SingleFile5dBounds>,
     /// Explicit per-file refactor deletion witness.
     pub is_refactor_witness: bool,
+    /// Whether this staged entry deletes the file from the index/tree.
+    pub is_deleted: bool,
 }
 
 /// Complete tiered input evaluated by [`DiffBoundsGovernor::evaluate_for_tier`].
@@ -108,14 +110,16 @@ impl DiffBoundsGovernor {
             if !entry.resolved_policy.min_batch_turnover_exempt {
                 all_min_exempt = false;
             }
-            if input.is_strict && !entry.resolved_policy.allow_commit_in_strict {
+            if input.is_strict && !entry.is_deleted && !entry.resolved_policy.allow_commit_in_strict
+            {
                 file_violations.push(build_disallowed_artifact_violation(
                     entry.path,
                     entry.resolved_policy.kind,
                     entry.is_binary,
                 ));
             }
-            if entry.resolved_policy.max_file_bytes > 0
+            if !entry.is_deleted
+                && entry.resolved_policy.max_file_bytes > 0
                 && entry.file_bytes > entry.resolved_policy.max_file_bytes
             {
                 file_violations.push(build_file_bytes_violation(
@@ -146,7 +150,9 @@ impl DiffBoundsGovernor {
                 }
                 evaluate_entry_envelope(entry, &bounds, has_batch_refactor, &mut file_violations);
             } else {
-                all_retired = false;
+                if !entry.is_deleted {
+                    all_retired = false;
+                }
                 if entry.resolved_policy.kind != FileArtifactKind::Documentation {
                     all_doc_backfill = false;
                 }

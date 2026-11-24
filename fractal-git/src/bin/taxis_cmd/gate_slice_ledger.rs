@@ -24,6 +24,7 @@ pub(super) struct StagedArtifactMeta {
     pub(super) path: String,
     pub(super) file_bytes: u64,
     pub(super) is_binary: bool,
+    pub(super) is_deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +113,7 @@ pub(super) fn evaluate_tiered_slice_verdict(
                 resolved_policy: resolved,
                 bounds: Some(slice.bounds),
                 is_refactor_witness: witness,
+                is_deleted: slice.is_whole_file_deletion,
             });
         }
     } else {
@@ -134,6 +136,7 @@ pub(super) fn evaluate_tiered_slice_verdict(
                 resolved_policy: resolved,
                 bounds: bounds_opt,
                 is_refactor_witness: matched.is_some_and(|(_, witness)| witness),
+                is_deleted: meta.is_deleted,
             });
         }
     }

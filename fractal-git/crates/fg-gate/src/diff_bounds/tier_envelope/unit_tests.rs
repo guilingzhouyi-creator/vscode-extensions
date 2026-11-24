@@ -41,6 +41,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(bounds_with(true, 135.0, 0.0)),
             is_refactor_witness: false,
+            is_deleted: false,
         },
         EvaluatedArtifactEntry {
             path: "src/b.rs",
@@ -49,6 +50,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(bounds_with(true, 135.0, 0.0)),
             is_refactor_witness: false,
+            is_deleted: false,
         },
     ];
     let totals_270 = CommitBatchTotals::new(280, 0, 270.0, 0.0, 270.0);
@@ -116,6 +118,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(e_180),
             is_refactor_witness: false,
+            is_deleted: false,
         },
         EvaluatedArtifactEntry {
             path: "src/f2.rs",
@@ -124,6 +127,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(e_180),
             is_refactor_witness: false,
+            is_deleted: false,
         },
         EvaluatedArtifactEntry {
             path: "src/f3.rs",
@@ -132,6 +136,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(e_180),
             is_refactor_witness: false,
+            is_deleted: false,
         },
         EvaluatedArtifactEntry {
             path: "src/f4.rs",
@@ -140,6 +145,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(e_180),
             is_refactor_witness: false,
+            is_deleted: false,
         },
         EvaluatedArtifactEntry {
             path: "src/f5.rs",
@@ -148,6 +154,7 @@ fn enforces_tiered_50_percent_scaled_eloc_bounds() {
             resolved_policy: rp,
             bounds: Some(bounds_with(true, 90.0, 0.0)),
             is_refactor_witness: false,
+            is_deleted: false,
         },
     ];
     let v_cell_810 = DiffBoundsGovernor::evaluate_for_tier(&TierBatchInput {
@@ -177,6 +184,7 @@ fn enforces_doc_exemption_invalid_blocking_and_micro_spam_streak() {
         resolved_policy: md_policy,
         bounds: Some(SingleFile5dBounds::new(false, 4, 0, 1.0, 0.0, 0.0, 0.0)),
         is_refactor_witness: false,
+        is_deleted: false,
     }];
     let v_doc = DiffBoundsGovernor::evaluate_for_tier(&TierBatchInput {
         tier: ProjectionTier::SubAgent,
@@ -190,7 +198,7 @@ fn enforces_doc_exemption_invalid_blocking_and_micro_spam_streak() {
     });
     assert!(v_doc.is_admitted);
 
-    // .js under Strict defaults to InvalidOther disallowing strict commit
+    // .js addition under Strict defaults to InvalidOther disallowing strict commit
     let js_policy = taxonomy.classify_path("scripts/legacy.js", false);
     let js_entries = [EvaluatedArtifactEntry {
         path: "scripts/legacy.js",
@@ -199,6 +207,7 @@ fn enforces_doc_exemption_invalid_blocking_and_micro_spam_streak() {
         resolved_policy: js_policy,
         bounds: None,
         is_refactor_witness: false,
+        is_deleted: false,
     }];
     let v_js = DiffBoundsGovernor::evaluate_for_tier(&TierBatchInput {
         tier: ProjectionTier::SubAgent,
@@ -216,6 +225,27 @@ fn enforces_doc_exemption_invalid_blocking_and_micro_spam_streak() {
         Some("BLOCK_DISALLOWED_ARTIFACT_KIND")
     );
 
+    // Deleting a disallowed .js/.tmp artifact under Strict must be admitted cleanly
+    let del_entries = [EvaluatedArtifactEntry {
+        is_deleted: true,
+        file_bytes: 0,
+        ..js_entries[0]
+    }];
+    let v_js_del = DiffBoundsGovernor::evaluate_for_tier(&TierBatchInput {
+        tier: ProjectionTier::SubAgent,
+        commit_type: "refactor",
+        is_strict: true,
+        entries: &del_entries,
+        totals: &CommitBatchTotals::new(0, 120, 0.0, 90.0, 72.0),
+        history_samples: &[],
+        consecutive_low_turnover_commits: 0,
+        overrides: &overrides,
+    });
+    assert!(
+        v_js_del.is_admitted,
+        "deleting a disallowed artifact under Strict must pass"
+    );
+
     // Consecutive low-turnover non-fix commits >= 3 trigger anti-micro-spam
     let rs_p = taxonomy.classify_path("src/a.rs", false);
     let micro_entries = [EvaluatedArtifactEntry {
@@ -225,6 +255,7 @@ fn enforces_doc_exemption_invalid_blocking_and_micro_spam_streak() {
         resolved_policy: rs_p,
         bounds: Some(bounds_with(false, 5.0, 0.0)),
         is_refactor_witness: false,
+        is_deleted: false,
     }];
     let v_spam = DiffBoundsGovernor::evaluate_for_tier(&TierBatchInput {
         tier: ProjectionTier::SubAgent,

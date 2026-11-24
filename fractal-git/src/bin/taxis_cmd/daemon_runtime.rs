@@ -555,6 +555,7 @@ fn enforce_inline_entry_hygiene(
             resolved_policy,
             bounds: bounds_store.get(bounds_idx).copied(),
             is_refactor_witness: false,
+            is_deleted: false,
         });
     }
     let verdict = DiffBoundsGovernor::evaluate_for_tier(&fg_gate::TierBatchInput {

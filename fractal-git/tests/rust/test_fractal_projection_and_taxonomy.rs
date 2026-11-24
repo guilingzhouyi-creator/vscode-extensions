@@ -379,3 +379,229 @@ fn native_kernel_self_audit_passes_on_workspace_without_node() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("PASS"));
 }
+
+#[test]
+fn strict_allows_deleting_disallowed_artifact_while_blocking_add_and_escape() {
+    let guard = scratch_scoped_dir("proj_tax", "strict_del_js");
+    let repo = guard.path();
+    let secret = TEST_SECRET_HEX;
+    seed_strict_repo(repo, secret);
+
+    // Seed an existing `.js` script before tightening/enforcing or via a temporary override
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &[
+                "policy",
+                "ext",
+                "set",
+                ".js",
+                "--kind",
+                "doc",
+                "--allow-strict",
+                "true",
+                "--ast-audit",
+                "false",
+                "--max-bytes",
+                "65536",
+            ],
+            Some(secret),
+        ),
+        "temporarily allow .js seed",
+    );
+    fs::create_dir_all(repo.join("mod_a/scripts")).expect("mkdir mod_a/scripts");
+    fs::write(
+        repo.join("mod_a/scripts/retired.js"),
+        "export const legacy = () => 1;\n",
+    )
+    .expect("write retired.js");
+    fs::write(repo.join("mod_a/core.rs"), make_rust_module(6, "core_seed")).expect("write core.rs");
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &["add", "mod_a/scripts/retired.js", "mod_a/core.rs"],
+            None,
+        ),
+        "stage seed",
+    );
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &[
+                "commit",
+                "-m",
+                "feat(mod_a): seed initial helper and core module\n\n[Project]\nfractal-git\n\n[Why]\nSeed tracked script to verify deletion under Strict defaults.\n\n[Added]\n- Add `mod_a/scripts/retired.js` and `core_seed_0` in `mod_a/core.rs`.\n\n[Verification]\nVerified `core_seed_0` in `mod_a/core.rs` and `mod_a/scripts/retired.js` via cargo test.",
+            ],
+            Some(secret),
+        ),
+        "commit seed",
+    );
+
+    // Advance `main` to the seeded commit so removing `retired.js` diffs cleanly against HEAD.
+    let gov_out_seed = run_taxis_with_secret(
+        repo,
+        &["rev-parse", "refs/fractal/cell/governance/main"],
+        None,
+    );
+    assert_ok(&gov_out_seed, "rev-parse seeded governance main");
+    let first_sha = String::from_utf8_lossy(&gov_out_seed.stdout)
+        .trim()
+        .to_owned();
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &["update-ref", "refs/heads/main", &first_sha],
+            Some(secret),
+        ),
+        "update-ref main to seed",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["symbolic-ref", "HEAD", "refs/heads/main"], None),
+        "symbolic-ref main",
+    );
+
+    // Restore strict default taxonomy so `.js` is now InvalidOther (`allow_commit_in_strict=false`)
+    assert_ok(
+        &run_taxis_with_secret(repo, &["policy", "ext", "remove", ".js"], Some(secret)),
+        "remove .js override",
+    );
+
+    // Adding a new `.js` file under Strict must still be blocked
+    fs::write(repo.join("mod_a/scripts/added.js"), "console.log(1);\n").expect("write added.js");
+    let blocked_add = run_taxis_with_secret(repo, &["add", "mod_a/scripts/added.js"], None);
+    assert_err(&blocked_add, "adding .js under Strict must reject");
+    let _ = fs::remove_file(repo.join("mod_a/scripts/added.js"));
+
+    // Deleting the tracked `.js` file under Strict must succeed cleanly
+    assert_ok(
+        &run_taxis_with_secret(repo, &["rm", "mod_a/scripts/retired.js"], None),
+        "taxis rm retired.js",
+    );
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &[
+                "commit",
+                "-m",
+                "refactor(mod_a): remove retired.js script cleanly\n\n[Project]\nfractal-git\n\n[Why]\nRetire obsolete script once pure-Rust replacement landed.\n\n[Changed]\n- Remove `mod_a/scripts/retired.js` from tracked repository index via `taxis rm`.\n\n[Removed]\n- Deleted `mod_a/scripts/retired.js`.\n\n[Verification]\nVerified removal under Strict taxonomy via `core_seed_0` fixture and cargo test.",
+            ],
+            Some(secret),
+        ),
+        "commit deleting banned .js under Strict must succeed",
+    );
+
+    // Deleting an out-of-scope `.js` file from a scoped SubAgent worktree must stay blocked even under --no-verify
+    let gov_out = run_taxis_with_secret(
+        repo,
+        &["rev-parse", "refs/fractal/cell/governance/main"],
+        None,
+    );
+    assert_ok(&gov_out, "rev-parse governance main");
+    let seed_sha = String::from_utf8_lossy(&gov_out.stdout).trim().to_owned();
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &["update-ref", "refs/heads/main", &seed_sha],
+            Some(secret),
+        ),
+        "update-ref main",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["symbolic-ref", "HEAD", "refs/heads/main"], None),
+        "symbolic-ref main",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["branch", "--cascade", "integration"], None),
+        "cascade integration",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["checkout", "integration"], None),
+        "checkout integration",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["branch", "--cascade", "core"], None),
+        "cascade core",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["checkout", "cell/core/main"], None),
+        "checkout cell core",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["branch", "--cascade", "arch"], None),
+        "cascade arch",
+    );
+    assert_ok(
+        &run_taxis_with_secret(repo, &["checkout", "cell/core/card/arch/main"], None),
+        "checkout card arch",
+    );
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "wt-sub",
+                "--cascade",
+                "worker",
+                "--scope",
+                "mod_a",
+            ],
+            Some(secret),
+        ),
+        "add scoped worktree mod_a",
+    );
+
+    // Seed an out-of-scope `.js` on trunk first so removing it affects a file outside `mod_a/`
+    assert_ok(
+        &run_taxis_with_secret(
+            repo,
+            &[
+                "policy",
+                "ext",
+                "set",
+                ".js",
+                "--kind",
+                "doc",
+                "--allow-strict",
+                "true",
+                "--ast-audit",
+                "false",
+                "--max-bytes",
+                "65536",
+            ],
+            Some(secret),
+        ),
+        "allow temporary scripts/extra.js",
+    );
+    fs::create_dir_all(repo.join("outside_scripts")).expect("mkdir outside_scripts");
+    fs::write(
+        repo.join("outside_scripts/extra.js"),
+        "export const x = 2;\n",
+    )
+    .expect("write extra.js");
+    assert_ok(
+        &run_taxis_with_secret(repo, &["add", "outside_scripts/extra.js"], None),
+        "stage extra.js",
+    );
+    let wt_dir = repo.join("wt-sub");
+    let blocked_wt_commit = run_taxis_with_secret(
+        &wt_dir,
+        &[
+            "commit",
+            "--no-verify",
+            "--cell",
+            "core",
+            "--card",
+            "arch",
+            "--sub",
+            "worker",
+            "-m",
+            "refactor(outside_scripts): attempt out-of-scope removal\n\n[Project]\nfractal-git\n\n[Why]\nVerify deleting out-of-scope file inside scoped worktree is blocked.\n\n[Removed]\n- Removed out-of-scope outside_scripts/extra.js.\n\n[Verification]\nChecked WorktreeScopeHook blocks out-of-scope deletion even under --no-verify.",
+        ],
+        Some(secret),
+    );
+    assert_err(
+        &blocked_wt_commit,
+        "deleting/modifying out-of-scope file from scoped worktree must block even under --no-verify",
+    );
+}

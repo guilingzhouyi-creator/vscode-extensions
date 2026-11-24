@@ -3,11 +3,12 @@
 //! Architecture Role: Resolves the active non-full worktree record for `add` / `commit` / `daemon`
 //!   and enforces scope projection + native binary taxonomy rules on staged paths.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use fg_core::models::ProjectionTier;
 use fg_gate::WorktreeScopeInput;
-use fg_native::WorktreeRecord;
+use fg_native::{RepoDocument, WorktreeRecord};
 use fg_topology::{PolicyVaultStore, ScopeProjection};
 
 use super::load_policy_taxonomy_and_limits;
@@ -83,10 +84,26 @@ pub fn build_active_worktree_scope_input(
         ),
     };
 
+    let index_paths: Option<HashSet<String>> =
+        RepoDocument::load_indx_section(&fg_native::container_path(git_dir))
+            .ok()
+            .map(|indx| {
+                indx.entries()
+                    .iter()
+                    .map(|entry| entry.path.replace('\\', "/"))
+                    .collect()
+            });
+
     let mut staged_file_meta = Vec::with_capacity(staged_files.len());
     for rel_path in staged_files {
-        let (bytes_len, is_bin) = inspect_worktree_file_meta(work_root, rel_path);
-        push_file_meta(&mut staged_file_meta, rel_path, bytes_len, is_bin);
+        let is_deleted = index_paths
+            .as_ref()
+            .is_some_and(|set| !set.contains(rel_path.as_str()))
+            || (index_paths.is_none() && !work_root.join(rel_path).is_file());
+        if !is_deleted {
+            let (bytes_len, is_bin) = inspect_worktree_file_meta(work_root, rel_path);
+            push_file_meta(&mut staged_file_meta, rel_path, bytes_len, is_bin);
+        }
     }
 
     Some(WorktreeScopeInput {
