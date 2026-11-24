@@ -112,3 +112,9 @@ mod test_wave3_native_transactions;
 mod test_wave4_hotpath_and_daemon;
 #[path = "rust/test_worktree_checkout_parity.rs"]
 mod test_worktree_checkout_parity;
+
+#[path = "rust/test_linked_worktree_isolation.rs"]
+mod test_linked_worktree_isolation;
+
+#[path = "rust/test_worktree_lifecycle.rs"]
+mod test_worktree_lifecycle;
