@@ -122,11 +122,63 @@ pub const fn decode_git_offset_varint(bytes: &[u8]) -> Option<(u64, usize)> {
     Some((value, idx))
 }
 
+/// Computes Shannon entropy (bits per character, rounded to 2 decimal places)
+/// using a stack-allocated ASCII fast path and deterministic Unicode fallback.
+#[must_use]
+pub fn compute_shannon_entropy(text: &str) -> f64 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let entropy = if text.is_ascii() {
+        compute_ascii_shannon_entropy(text.as_bytes())
+    } else {
+        compute_unicode_shannon_entropy(text)
+    };
+    (entropy * 100.0).round() / 100.0
+}
+
+fn compute_ascii_shannon_entropy(bytes: &[u8]) -> f64 {
+    let mut counts = [0u32; 128];
+    for &byte in bytes {
+        if let Some(slot) = counts.get_mut(usize::from(byte)) {
+            *slot += 1;
+        }
+    }
+    let len = bytes.len() as f64;
+    let mut entropy = 0.0_f64;
+    for count in counts {
+        if count > 0 {
+            let probability = f64::from(count) / len;
+            entropy -= probability * probability.log2();
+        }
+    }
+    entropy
+}
+
+fn compute_unicode_shannon_entropy(text: &str) -> f64 {
+    let mut counts = std::collections::BTreeMap::<char, u32>::new();
+    let mut total = 0u32;
+    for ch in text.chars() {
+        *counts.entry(ch).or_insert(0) += 1;
+        total += 1;
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let len = f64::from(total);
+    let mut entropy = 0.0_f64;
+    for count in counts.into_values() {
+        let probability = f64::from(count) / len;
+        entropy -= probability * probability.log2();
+    }
+    entropy
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_git_offset_varint, encode_git_offset_varint, jeffreys_beta_from_counts,
-        jeffreys_beta_trials,
+        compute_shannon_entropy, decode_git_offset_varint, encode_git_offset_varint,
+        jeffreys_beta_from_counts, jeffreys_beta_trials,
     };
 
     #[test]
@@ -167,5 +219,14 @@ mod tests {
 
         assert!(decode_git_offset_varint(&[]).is_none());
         assert!(decode_git_offset_varint(&[0x80]).is_none());
+    }
+
+    #[test]
+    fn shannon_entropy_matches_expected_distribution_bounds() {
+        assert!((compute_shannon_entropy("") - 0.0).abs() < 1e-12);
+        assert!((compute_shannon_entropy("aaaaaaa") - 0.0).abs() < 1e-12);
+        assert!((compute_shannon_entropy("abababab") - 1.0).abs() < 1e-12);
+        assert!((compute_shannon_entropy("你好世界") - 2.0).abs() < 1e-12);
+        assert!(compute_shannon_entropy("aB3$kP9!qR7@wX2#zM5%") > 3.5);
     }
 }

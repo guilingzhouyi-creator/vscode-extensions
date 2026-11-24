@@ -30,8 +30,8 @@ pub use crypto::{hmac_sm3, sm3_hash, Sm3Hasher};
 pub use error::{FractalError, FractalResult};
 pub use fs_atomic::write_file_atomic;
 pub use math::{
-    decode_git_offset_varint, encode_git_offset_varint, jeffreys_beta_from_counts,
-    jeffreys_beta_trials, JeffreysPosterior,
+    compute_shannon_entropy, decode_git_offset_varint, encode_git_offset_varint,
+    jeffreys_beta_from_counts, jeffreys_beta_trials, JeffreysPosterior,
 };
 pub use models::{ct_eq_bytes, path_matches_scope, safe_join, validate_repo_relative_path};
 pub use models::{

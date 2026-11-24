@@ -85,4 +85,35 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn oxc_cycle_detector_handles_acyclic_multi_cycle_and_self_loop() {
+        let a_imports = vec!["./b".to_string()];
+        let b_imports = vec!["./c".to_string()];
+        let c_empty = Vec::new();
+        let acyclic = analyze_ts_dependency_cycles(&[
+            ("src/a.ts", &a_imports),
+            ("src/b.ts", &b_imports),
+            ("src/c.ts", &c_empty),
+        ])
+        .expect("acyclic check");
+        assert!(acyclic.is_empty());
+
+        let c_back = vec!["./a".to_string()];
+        let cyclic = analyze_ts_dependency_cycles(&[
+            ("src/a.ts", &a_imports),
+            ("src/b.ts", &b_imports),
+            ("src/c.ts", &c_back),
+        ])
+        .expect("multi-node cycle");
+        assert_eq!(cyclic.len(), 1);
+        assert_eq!(cyclic[0].rule_id, "import-cycle");
+        assert!(cyclic[0].message.contains("src/a.ts"));
+
+        let self_imports = vec!["./self".to_string()];
+        let self_cycle = analyze_ts_dependency_cycles(&[("src/self.ts", &self_imports)])
+            .expect("self loop cycle");
+        assert_eq!(self_cycle.len(), 1);
+        assert_eq!(self_cycle[0].file, "src/self.ts");
+    }
 }

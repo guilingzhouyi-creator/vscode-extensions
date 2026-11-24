@@ -21,8 +21,6 @@ ast-gate = [
 [dependencies]
 fg-core = { path = "../fg-core" }
 fg-topology = { path = "../fg-topology" }
-ops-graph = { path = "../../../auto-refactor/crates/ops-graph" }
-ops-math = { path = "../../../auto-refactor/crates/ops-math" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"

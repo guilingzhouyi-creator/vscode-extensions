@@ -1,21 +1,130 @@
 //! Module: fg-gate — Cross-File TS/JS Import Graph & Cycle Expert
 //! File Path: crates/fg-gate/src/audit_engine/oxc_ts_experts/cycles.rs
-//! Architecture Role: Resolves relative ES/TS import paths across snapshot files and invokes
-//!   `ops_graph::run_analyze_dependency_graph` to emit verified `import-cycle` findings.
-//! Dependencies & Triggers: Uses `ops_graph::run_analyze_dependency_graph`.
+//! Architecture Role: Resolves relative ES/TS import paths across snapshot files and runs
+//!   native Tarjan SCC analysis to emit verified `import-cycle` findings.
+//! Dependencies & Triggers: Self-contained within `fg-gate` (`fg_core::error` only).
 //! Responsibilities: Group TS internal imports cleanly and detect circular dependency SCCs.
 //! Exit Semantics & Design Rationale: Operates strictly over immutable snapshot maps in memory.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use fg_core::error::FractalResult;
-use ops_graph::run_analyze_dependency_graph;
 
 use crate::audit_engine::rule_registry::{
     build_registered_finding, AuditFinding, AuditSeverity, FileAuditOutcome, SourceLanguage,
 };
 
-/// Evaluates cross-file TypeScript/JS circular imports using `ops_graph::run_analyze_dependency_graph`.
+struct GraphIndex<'a> {
+    nodes: Vec<&'a str>,
+    known: HashSet<&'a str>,
+}
+
+impl<'a> GraphIndex<'a> {
+    fn from_imports(file_imports: &[(&'a str, &[String])]) -> Self {
+        let mut node_set = BTreeSet::new();
+        for &(path, _) in file_imports {
+            node_set.insert(path);
+        }
+        let nodes: Vec<&'a str> = node_set.into_iter().collect();
+        let known: HashSet<&'a str> = nodes.iter().copied().collect();
+        Self { nodes, known }
+    }
+
+    fn collect_edges_for_source(
+        &self,
+        source_file: &str,
+        imports: &[String],
+        adjacency: &mut [Vec<usize>],
+    ) {
+        let Ok(src_id) = self.nodes.binary_search(&source_file) else {
+            return;
+        };
+        for specifier in imports {
+            let Some(target_file) = resolve_relative_ts_import(source_file, specifier, &self.known)
+            else {
+                continue;
+            };
+            if let Ok(dst_id) = self.nodes.binary_search(&target_file) {
+                if !adjacency[src_id].contains(&dst_id) {
+                    adjacency[src_id].push(dst_id);
+                }
+            }
+        }
+    }
+}
+
+struct TarjanRunner {
+    indices: Vec<Option<usize>>,
+    lowlink: Vec<usize>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    next_index: usize,
+    cycles: Vec<Vec<usize>>,
+}
+
+impl TarjanRunner {
+    fn with_node_count(node_count: usize) -> Self {
+        Self {
+            indices: vec![None; node_count],
+            lowlink: vec![0; node_count],
+            on_stack: vec![false; node_count],
+            stack: Vec::with_capacity(node_count),
+            next_index: 0,
+            cycles: Vec::new(),
+        }
+    }
+
+    fn find_cycles(mut self, adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
+        for v in 0..adjacency.len() {
+            if self.indices[v].is_none() {
+                self.strong_connect(v, adjacency);
+            }
+        }
+        self.cycles
+    }
+
+    fn strong_connect(&mut self, v: usize, adjacency: &[Vec<usize>]) {
+        let current = self.next_index;
+        self.indices[v] = Some(current);
+        self.lowlink[v] = current;
+        self.next_index += 1;
+        self.stack.push(v);
+        self.on_stack[v] = true;
+
+        for &w in &adjacency[v] {
+            if self.indices[w].is_none() {
+                self.strong_connect(w, adjacency);
+                self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+            } else if self.on_stack[w] {
+                if let Some(w_idx) = self.indices[w] {
+                    self.lowlink[v] = self.lowlink[v].min(w_idx);
+                }
+            }
+        }
+
+        if self.lowlink[v] == current {
+            self.pop_component(v, adjacency);
+        }
+    }
+
+    fn pop_component(&mut self, root: usize, adjacency: &[Vec<usize>]) {
+        let mut component = Vec::new();
+        while let Some(w) = self.stack.pop() {
+            self.on_stack[w] = false;
+            component.push(w);
+            if w == root {
+                break;
+            }
+        }
+        let is_cycle = component.len() > 1 || adjacency[root].contains(&root);
+        if is_cycle {
+            component.reverse();
+            self.cycles.push(component);
+        }
+    }
+}
+
+/// Evaluates cross-file TypeScript/JS circular imports using native Tarjan SCC analysis.
 ///
 /// # Errors
 ///
@@ -23,59 +132,51 @@ use crate::audit_engine::rule_registry::{
 pub fn analyze_ts_dependency_cycles(
     file_imports: &[(&str, &[String])],
 ) -> FractalResult<Vec<AuditFinding>> {
-    let mut known_files = HashSet::with_capacity(file_imports.len());
-    for &(path, _) in file_imports {
-        known_files.insert(path);
-    }
-
-    let mut edge_list = Vec::with_capacity(file_imports.len() * 2);
-    for &(source_file, imports) in file_imports {
-        collect_resolved_edges(source_file, imports, &known_files, &mut edge_list);
-    }
-
-    let analysis = run_analyze_dependency_graph(&edge_list);
-    if analysis.is_acyclic || analysis.cycles.is_empty() {
+    let index = GraphIndex::from_imports(file_imports);
+    if index.nodes.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut findings = Vec::with_capacity(analysis.cycles.len());
-    for cycle in &analysis.cycles {
-        append_cycle_finding(cycle, &mut findings)?;
+    let mut adjacency = vec![Vec::new(); index.nodes.len()];
+    for &(source_file, imports) in file_imports {
+        index.collect_edges_for_source(source_file, imports, &mut adjacency);
+    }
+
+    let cycles = TarjanRunner::with_node_count(index.nodes.len()).find_cycles(&adjacency);
+    if cycles.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut findings = Vec::with_capacity(cycles.len());
+    for cycle in &cycles {
+        append_cycle_finding(cycle, &index.nodes, &mut findings)?;
     }
     Ok(findings)
 }
 
-fn collect_resolved_edges(
-    source_file: &str,
-    imports: &[String],
-    known_files: &HashSet<&str>,
-    edge_list: &mut Vec<Vec<String>>,
-) {
-    for specifier in imports {
-        if let Some(target_file) = resolve_relative_ts_import(source_file, specifier, known_files) {
-            push_resolved_edge(source_file, target_file, edge_list);
+fn append_cycle_finding(
+    cycle: &[usize],
+    nodes: &[&str],
+    findings: &mut Vec<AuditFinding>,
+) -> FractalResult<()> {
+    let Some(&root_idx) = cycle.first() else {
+        return Ok(());
+    };
+    let mut chain = String::new();
+    for (pos, &node_idx) in cycle.iter().enumerate() {
+        if pos > 0 {
+            chain.push_str(" -> ");
         }
+        chain.push_str(nodes[node_idx]);
     }
-}
-
-fn push_resolved_edge(source_file: &str, target_file: &str, edge_list: &mut Vec<Vec<String>>) {
-    edge_list.push(vec![String::from(source_file), String::from(target_file)]);
-}
-
-fn append_cycle_finding(cycle: &[String], findings: &mut Vec<AuditFinding>) -> FractalResult<()> {
-    if let Some(root_file) = cycle.first() {
-        findings.push(build_registered_finding(
-            "import-cycle",
-            "dependency-graph",
-            AuditSeverity::Warning,
-            root_file,
-            1,
-            format!(
-                "Circular module dependency cycle detected: {}",
-                cycle.join(" -> ")
-            ),
-        )?);
-    }
+    findings.push(build_registered_finding(
+        "import-cycle",
+        "dependency-graph",
+        AuditSeverity::Warning,
+        nodes[root_idx],
+        1,
+        format!("Circular module dependency cycle detected: {chain}"),
+    )?);
     Ok(())
 }
 

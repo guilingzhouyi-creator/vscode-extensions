@@ -147,10 +147,6 @@ opt-level = "s"
 opt-level = "s"
 [profile.release.package."syn:2.0.119"]
 opt-level = "s"
-[profile.release.package.ops-graph]
-opt-level = "s"
-[profile.release.package.ops-math]
-opt-level = "s"
 
 # Maximum-compactness CLI distribution profile: root CLI at `opt-level = "s"` + `panic = "abort"`,
 # while explicitly keeping all hot Git kernel, storage, crypto, compression, diff, hash, and

@@ -2,7 +2,7 @@
 //! File Path: crates/fg-gate/src/audit_engine/hygiene_expert/mod.rs
 //! Architecture Role: Pure-Rust static evaluator enforcing UTF-8 / BOM / EOL / indentation
 //!   hygiene, conflict marker guards, local path bans, secret leakage, and ELOC/LOC budgets.
-//! Dependencies & Triggers: Uses `ops_math::compute_shannon_entropy` and
+//! Dependencies & Triggers: Uses `fg_core::math::compute_shannon_entropy` and
 //!   `crate::audit_engine::rule_registry`.
 //! Responsibilities: Produce SSOT-verified hygiene/volume/secret findings and basic line counts.
 //! Exit Semantics & Design Rationale: Zero filesystem access, zero transient loop allocations.
@@ -16,7 +16,7 @@ use crate::audit_engine::rule_registry::{
     SourceLanguage,
 };
 use fg_core::error::FractalResult;
-use ops_math::compute_shannon_entropy;
+use fg_core::math::compute_shannon_entropy;
 use patterns::{inspect_single_line_patterns, is_pure_comment_line, LineScanContext};
 
 /// Summary counts derived during single-pass byte & line scanning.
