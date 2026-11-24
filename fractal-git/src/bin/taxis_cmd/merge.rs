@@ -24,9 +24,14 @@ use fg_algorithms::merge::{
     BlockThreeWayMerge, ConflictEntry, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
 };
 use fg_core::constants::git::OBJ_BLOB;
-use fg_core::models::{ConflictPresentationMode, FileMode, GitSignature, Oid};
+use fg_core::models::{
+    parse_loose_header, ConflictPresentationMode, EnforcementTier, FileMode, GitSignature,
+    ObjectKind, Oid,
+};
 use fg_core::traits::OdbStore;
-use fg_gate::{BranchGovernanceFloor, BranchGuard};
+use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
+use fg_gate::audit_engine::{scan_content_secrets, scan_destructive_taint};
+use fg_gate::{BranchGovernanceFloor, BranchGuard, ConflictGuard};
 use fg_index::InMemoryIndexTree;
 use fg_object::GitCommit;
 use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree};
@@ -40,7 +45,7 @@ use super::checkout::{
     update_references,
 };
 use super::checkout_refs::compat_cell_ref_for_branch;
-use super::common::{fail_io, print_json, reject, CliContext};
+use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
     CheckoutPatch,
@@ -114,7 +119,10 @@ pub fn handle_merge(ctx: &CliContext) {
 
     let floor = BranchGovernanceFloor::resolve(view.git_dir());
     let dest_label = effective_branch.as_deref().unwrap_or("HEAD");
-    match BranchGuard::check_merge_or_rebase(&floor, &opts.target, dest_label, false) {
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    let human_authorized =
+        fg_gate::authority::verify_human_authority(view.git_dir(), token_arg).is_ok();
+    match BranchGuard::check_merge_or_rebase(&floor, &opts.target, dest_label, human_authorized) {
         Ok(warnings) => {
             for warning in warnings {
                 eprintln!("[ADVISORY] {warning}");
@@ -726,10 +734,16 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     } else {
         fg_gate::commit_guard::rewrite::MessageOrigin::Synthesized
     };
-    let merge_policy = fg_gate::policy_floor::preset_for_tier(
-        fg_gate::PolicyFloor::resolve(m_ctx.view.git_dir()).tier,
-    );
     let merge_floor = fg_gate::PolicyFloor::resolve(m_ctx.view.git_dir());
+    if let Err(health_err) = merge_floor.assert_healthy() {
+        reject(CliTag::VERIFY_FAIL, health_err.to_string());
+    }
+    let merge_policy = fg_gate::policy_floor::preset_for_tier(merge_floor.tier);
+    if merge_policy.enforcement_tier() == EnforcementTier::Strict {
+        if let Err(reason) = verify_clean_merge_blobs(&odb, m_ctx.ours_files, merged_tree) {
+            reject(CliTag::VERIFY_FAIL, reason);
+        }
+    }
     if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
         &merge_policy,
         &merge_floor,
@@ -867,6 +881,60 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             commit_msg
         );
     }
+}
+
+/// Audits changed or added blobs in `merged` for conflict markers, secret leaks, and shell taint
+/// without re-scanning untouched files carried unchanged from `ours`.
+fn verify_clean_merge_blobs(
+    odb: &LooseOdb,
+    ours: &BTreeMap<String, TreeEntry>,
+    merged: &BTreeMap<String, Oid>,
+) -> Result<(), String> {
+    for (path, oid) in merged {
+        if ours.get(path).is_some_and(|entry| entry.oid == *oid) {
+            continue;
+        }
+        if let Some(reason) = check_single_merge_blob(odb, path, oid) {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+/// Inspects one changed merge blob payload outside loop bodies to satisfy FGT-PRF-001.
+fn check_single_merge_blob(odb: &LooseOdb, path: &str, oid: &Oid) -> Option<String> {
+    let raw = match odb.read_object(oid) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return Some(format!(
+                "merge security audit failed reading '{path}' ({}): {err}",
+                oid.to_hex()
+            ));
+        }
+    };
+    let (kind, payload) = match parse_loose_header(&raw) {
+        Ok(parsed) => parsed,
+        Err(err) => return Some(format!("corrupt merge blob header for '{path}': {err}")),
+    };
+    if kind != ObjectKind::Blob || payload.iter().take(8000).any(|&b| b == 0) {
+        return None;
+    }
+    if let Err(err) = ConflictGuard::assert_clean_content(path, payload) {
+        return Some(format!("merge conflict/hygiene failure on '{path}': {err}"));
+    }
+    if !is_test_or_fixture_path(path) {
+        if let Ok(text) = std::str::from_utf8(payload) {
+            if let Some((line, reason)) = scan_content_secrets(text).into_iter().next() {
+                return Some(format!("[HC-SECRET] {path}:{line} {reason}"));
+            }
+            if let Some((line, rule_id, msg)) =
+                scan_destructive_taint(path, text).into_iter().next()
+            {
+                return Some(format!("[{rule_id}] {path}:{line} {msg}"));
+            }
+        }
+    }
+    None
 }
 
 #[cold]

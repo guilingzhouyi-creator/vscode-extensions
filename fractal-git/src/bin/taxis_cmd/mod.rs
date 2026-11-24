@@ -150,6 +150,7 @@ pub mod uninstall;
 pub mod verify;
 pub mod verify_exec;
 mod verify_exec_isolate;
+mod verify_exec_job;
 mod verify_exec_runner;
 pub(crate) mod workflow_state;
 pub mod worktree;

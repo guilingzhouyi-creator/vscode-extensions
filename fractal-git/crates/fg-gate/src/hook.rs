@@ -17,6 +17,7 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -92,6 +93,8 @@ pub struct HookContext<'a> {
     pub policy: &'a TaxisPolicy,
     pub staged_files: &'a [String],
     pub commit_message: Option<&'a str>,
+    pub work_root: Option<&'a Path>,
+    pub staged_blobs: Option<&'a BTreeMap<String, Vec<u8>>>,
 }
 
 /// Extensible hook interface supporting custom multi-agent review injections.
@@ -162,11 +165,38 @@ fn inspect_staged_file_hygiene(
         }
     }
     let bytes = std::fs::read(&joined)?;
-    match ConflictGuard::assert_clean_content(path, &bytes) {
-        Ok(()) => Ok(None),
-        Err(FractalError::GateRejection { violations, .. }) => Ok(Some(violations.join("; "))),
-        Err(other) => Ok(Some(other.to_string())),
+    Ok(assert_conflict_clean_bytes(path, &bytes))
+}
+
+/// Validates a staged byte payload with `ConflictGuard` and returns any rejection reason.
+fn assert_conflict_clean_bytes(path: &str, bytes: &[u8]) -> Option<String> {
+    match ConflictGuard::assert_clean_content(path, bytes) {
+        Ok(()) => None,
+        Err(FractalError::GateRejection { violations, .. }) => Some(violations.join("; ")),
+        Err(other) => Some(other.to_string()),
     }
+}
+
+/// Validates a staged path and optional in-memory blob payload without reading from worktree disk.
+fn inspect_staged_blob_hygiene(
+    path: &str,
+    blobs: &std::collections::BTreeMap<String, Vec<u8>>,
+    enforce_content: bool,
+) -> Option<String> {
+    if path.is_empty() {
+        return Some("FGT-GAT-001: Attempted to stage empty path entry".into());
+    }
+    if let Err(jail_err) = fg_core::validate_repo_relative_path(path) {
+        return Some(format!(
+            "FGT-GAT-001: Path jail violation for '{path}': {jail_err}"
+        ));
+    }
+    if !enforce_content {
+        return None;
+    }
+    blobs
+        .get(path)
+        .and_then(|bytes| assert_conflict_clean_bytes(path, bytes))
 }
 
 impl FractalHook for HygieneConflictHook {
@@ -179,7 +209,16 @@ impl FractalHook for HygieneConflictHook {
     }
 
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
-        self.evaluate_in_worktree(Path::new("."), ctx)
+        let enforce_content = ctx.policy.enforcement_tier() != EnforcementTier::Native;
+        if let Some(blobs) = ctx.staged_blobs {
+            for path in ctx.staged_files {
+                if let Some(reason) = inspect_staged_blob_hygiene(path, blobs, enforce_content) {
+                    return Ok(HookVerdict::Block { reason });
+                }
+            }
+            return Ok(HookVerdict::Pass);
+        }
+        self.evaluate_in_worktree(ctx.work_root.unwrap_or_else(|| Path::new(".")), ctx)
     }
 }
 
@@ -666,6 +705,8 @@ mod tests {
             policy: &policy,
             staged_files: &staged_empty,
             commit_message: None,
+            work_root: None,
+            staged_blobs: None,
         };
         let verdict_empty = hook.evaluate_in_worktree(&scratch, &ctx_empty).unwrap();
         assert!(!verdict_empty.is_passing());
@@ -715,6 +756,8 @@ mod tests {
                 policy: &policy,
                 staged_files: &staged,
                 commit_message: None,
+                work_root: None,
+                staged_blobs: None,
             };
             let verdict = hook.evaluate_in_worktree(&scratch, &ctx).unwrap();
             assert!(!verdict.is_passing(), "must reject {bad_path}");
@@ -739,6 +782,8 @@ mod tests {
             policy: &strict_policy,
             staged_files: &[],
             commit_message: None,
+            work_root: None,
+            staged_blobs: None,
         };
         let verdict = hook.evaluate(&ctx_bad_fractal).unwrap();
         assert!(!verdict.is_passing());
@@ -776,6 +821,8 @@ mod tests {
             policy: &strict_policy,
             staged_files: &staged,
             commit_message: None,
+            work_root: None,
+            staged_blobs: None,
         };
         let blocked = overflow_hook.evaluate(&ctx).unwrap();
         assert!(!blocked.is_passing());
@@ -829,6 +876,8 @@ mod tests {
             policy: &native_policy,
             staged_files: &staged,
             commit_message: None,
+            work_root: None,
+            staged_blobs: None,
         };
         assert_eq!(hook.evaluate(&base_ctx).unwrap(), HookVerdict::Pass);
 

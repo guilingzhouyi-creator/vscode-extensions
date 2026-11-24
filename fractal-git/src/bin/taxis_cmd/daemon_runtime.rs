@@ -28,6 +28,8 @@ use fg_core::models::{
     TaxisPolicy,
 };
 use fg_core::traits::{OdbStore, RefStore};
+use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
+use fg_gate::audit_engine::{scan_content_secrets, scan_destructive_taint};
 use fg_gate::diff_bounds::{
     CommitBatchTotals, DiffBoundsGovernor, SingleFile5dBounds, DELETION_TURNOVER_WEIGHT,
 };
@@ -462,8 +464,8 @@ impl DaemonHotCore {
         }
         if policy.enforcement_tier() != EnforcementTier::Native && !e.is_empty() {
             let commit_type = msg.split(['(', ':', ' ']).next().unwrap_or("feat");
-            let is_strict = policy.enforcement_tier() == EnforcementTier::Strict;
-            enforce_inline_entry_hygiene(&self.git_dir, active_tier, commit_type, is_strict, e)?;
+            let strict_vault = branch_floor.tier == BranchEnforcementTier::Strict;
+            enforce_inline_entry_hygiene(&self.git_dir, active_tier, commit_type, strict_vault, e)?;
         }
         Ok(())
     }
@@ -501,6 +503,9 @@ fn enforce_inline_entry_hygiene(
             )
         {
             ConflictGuard::assert_clean_content(&entry.path, bytes)?;
+            if !is_test_or_fixture_path(&entry.path) {
+                check_inline_security_guards(&entry.path, content)?;
+            }
             let delta = evaluate_file_diff_5d_eloc_for_path(&entry.path, "", content);
             let bounds = SingleFile5dBounds::new(
                 true,
@@ -568,14 +573,36 @@ fn enforce_inline_entry_hygiene(
         consecutive_low_turnover_commits: 0,
         overrides: &overrides,
     });
-    if !verdict.file_violations.is_empty() || verdict.batch_violation.is_some() {
+    let has_admission_block = is_strict && verdict.admission_violation.is_some();
+    if !verdict.file_violations.is_empty()
+        || verdict.batch_violation.is_some()
+        || has_admission_block
+    {
         return Err(FractalError::GateRejection {
             score: 0.0,
             violations: vec![format!(
-                "FGT-GAT-001: inline commit exceeded differential/taxonomy bounds (files={}, batch={})",
+                "FGT-GAT-001: inline commit exceeded differential/taxonomy bounds (files={}, batch={}, admission={})",
                 verdict.file_violations.len(),
-                verdict.batch_violation.is_some()
+                verdict.batch_violation.is_some(),
+                has_admission_block
             )],
+        });
+    }
+    Ok(())
+}
+
+/// Audits one inline staged text entry under strict enforcement for credential leaks and shell taint.
+fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> {
+    if let Some((line, reason)) = scan_content_secrets(content).into_iter().next() {
+        return Err(FractalError::GateRejection {
+            score: 0.0,
+            violations: vec![format!("[HC-SECRET] {path}:{line} {reason}")],
+        });
+    }
+    if let Some((line, rule_id, msg)) = scan_destructive_taint(path, content).into_iter().next() {
+        return Err(FractalError::GateRejection {
+            score: 0.0,
+            violations: vec![format!("[{rule_id}] {path}:{line} {msg}")],
         });
     }
     Ok(())

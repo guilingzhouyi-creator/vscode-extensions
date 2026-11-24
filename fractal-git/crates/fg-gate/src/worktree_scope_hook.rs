@@ -196,6 +196,8 @@ mod tests {
             policy,
             staged_files: staged,
             commit_message: Some("feat(core): update lib"),
+            work_root: None,
+            staged_blobs: None,
         }
     }
 

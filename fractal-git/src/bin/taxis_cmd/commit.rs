@@ -206,6 +206,17 @@ pub fn handle_commit(ctx: &CliContext) {
         allow_empty,
     );
 
+    let staged_blobs = collect_staged_hook_blobs(
+        &staged_files,
+        &HookBlobRequest {
+            ctx,
+            work_root: &work_root,
+            repo_view: repo_view.as_ref(),
+            cached_index: cached_index.as_ref(),
+            declared_add: &declared_add,
+        },
+    );
+
     let pipeline_ctx = fg_gate::HookContext {
         tier: fg_gate::HookTier::SubToCard,
         source_ref: &source_ref,
@@ -218,6 +229,8 @@ pub fn handle_commit(ctx: &CliContext) {
         } else {
             Some(&message)
         },
+        work_root: Some(&work_root),
+        staged_blobs: Some(&staged_blobs),
     };
     super::pipeline_hooks::assert_pipeline_context_approved_full(
         &pipeline_ctx,
@@ -680,6 +693,105 @@ fn diff_index_entries_against_tree(
             _ => Some(entry.path.clone()),
         })
         .collect()
+}
+
+struct HookBlobRequest<'a> {
+    ctx: &'a CliContext,
+    work_root: &'a Path,
+    repo_view: Option<&'a super::repo_view::RepoView>,
+    cached_index: Option<&'a super::native_index::StagingIndex>,
+    declared_add: &'a [&'a str],
+}
+
+fn collect_staged_hook_blobs(
+    staged_files: &[String],
+    req: &HookBlobRequest<'_>,
+) -> std::collections::BTreeMap<String, Vec<u8>> {
+    const MAX_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
+    let mut blobs = std::collections::BTreeMap::new();
+    let index_map: std::collections::BTreeMap<&str, &fg_index::IndexEntry> = req
+        .cached_index
+        .map(|idx| {
+            idx.entries_at_stage(IndexStage::Normal)
+                .map(|entry| (entry.path.as_str(), entry))
+                .collect()
+        })
+        .unwrap_or_default();
+    let fallback_odb = LooseOdb::new(&req.ctx.git_dir);
+
+    for path in staged_files {
+        insert_single_staged_blob(
+            path,
+            (&index_map, req, &fallback_odb, MAX_HOOK_BLOB_BYTES),
+            &mut blobs,
+        );
+    }
+    blobs
+}
+
+fn insert_single_staged_blob(
+    path: &str,
+    lookup: (
+        &std::collections::BTreeMap<&str, &fg_index::IndexEntry>,
+        &HookBlobRequest<'_>,
+        &LooseOdb,
+        usize,
+    ),
+    out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+) {
+    let (index_map, req, fallback_odb, max_bytes) = lookup;
+    if let Some(entry) = index_map.get(path) {
+        if !matches!(
+            entry.mode,
+            fg_core::models::FileMode::RegularFile | fg_core::models::FileMode::ExecutableFile
+        ) {
+            return;
+        }
+        if let Some(bytes) =
+            read_odb_blob_bounded(req.repo_view, fallback_odb, &entry.oid, max_bytes)
+        {
+            out.insert(path.to_owned(), bytes);
+        }
+        return;
+    }
+    let from_worktree = req.declared_add.contains(&path)
+        || (req.cached_index.is_none() && path == DEFAULT_COMMIT_FILE);
+    if !from_worktree {
+        return;
+    }
+    if let Ok(full_path) = fg_core::safe_join(req.work_root, path) {
+        if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
+            if meta.is_file() && meta.len() <= max_bytes as u64 {
+                if let Ok(bytes) = std::fs::read(&full_path) {
+                    out.insert(path.to_owned(), bytes);
+                }
+            }
+        }
+    }
+}
+
+fn read_odb_blob_bounded(
+    repo_view: Option<&super::repo_view::RepoView>,
+    fallback_odb: &LooseOdb,
+    oid: &fractal_git::Oid,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    if let Some(view) = repo_view {
+        if let Ok(Some(sz)) = view.object_size(oid) {
+            if sz > max_bytes as u64 {
+                return None;
+            }
+        }
+        if let Ok(Some((_, shared))) = view.object_shared(oid) {
+            return (shared.len() <= max_bytes).then(|| shared.as_ref().to_vec());
+        }
+    }
+    if let Ok(raw) = fg_core::traits::OdbStore::read_object(fallback_odb, oid) {
+        if let Ok((_, body)) = fg_core::models::parse_loose_header(&raw) {
+            return (body.len() <= max_bytes).then(|| body.to_vec());
+        }
+    }
+    None
 }
 
 /// Resolves the symbolic reference currently pointed to by HEAD.

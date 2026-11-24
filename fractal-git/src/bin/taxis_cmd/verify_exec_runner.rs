@@ -20,6 +20,7 @@ use fg_core::models::AuditRecord;
 
 use super::common::CliContext;
 use super::verify::VERIFY_RECEIPT_FILENAME;
+use super::verify_exec_job::ProcessTreeGuard;
 
 const TAIL_CHAR_LIMIT: usize = 3000;
 
@@ -64,8 +65,8 @@ pub(super) fn run_shell_command_with_logs(
         };
     };
 
-    let mut child = match spawn_shell(work_root, cmd_str, out_file, err_file) {
-        Ok(c) => c,
+    let (mut child, guard) = match spawn_shell(work_root, cmd_str, out_file, err_file) {
+        Ok(spawned) => spawned,
         Err(err) => {
             let _ = fs::remove_dir_all(&log_dir);
             return ExecOutcome {
@@ -77,7 +78,8 @@ pub(super) fn run_shell_command_with_logs(
         }
     };
 
-    let (exit_code, timed_out) = wait_with_timeout(&mut child, timeout);
+    let (exit_code, timed_out) = wait_with_timeout(&mut child, &guard, timeout);
+    drop(guard);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let raw = fs::read_to_string(&out_path).unwrap_or_default();
     let _ = fs::remove_dir_all(&log_dir);
@@ -95,7 +97,7 @@ fn spawn_shell(
     cmd_str: &str,
     stdout_f: File,
     stderr_f: File,
-) -> std::io::Result<Child> {
+) -> std::io::Result<(Child, ProcessTreeGuard)> {
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd.exe");
@@ -111,18 +113,25 @@ fn spawn_shell(
     cmd.current_dir(work_root)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_f))
-        .stderr(Stdio::from(stderr_f))
-        .spawn()
+        .stderr(Stdio::from(stderr_f));
+    let mut guard = ProcessTreeGuard::prepare(&mut cmd);
+    let child = cmd.spawn()?;
+    guard.attach(&child);
+    Ok((child, guard))
 }
 
-fn wait_with_timeout(child: &mut Child, timeout: Duration) -> (i32, bool) {
+fn wait_with_timeout(
+    child: &mut Child,
+    guard: &ProcessTreeGuard,
+    timeout: Duration,
+) -> (i32, bool) {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return (status.code().unwrap_or(1), false),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
+                    guard.terminate(child);
                     let _ = child.wait();
                     return (124, true);
                 }

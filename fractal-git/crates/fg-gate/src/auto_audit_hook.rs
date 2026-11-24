@@ -294,7 +294,7 @@ impl FractalHook for AutoAuditHook {
         let enforce_source = ctx.policy.enforcement_tier() != EnforcementTier::Native;
 
         for path in ctx.staged_files {
-            if let Some(reason) = self.inspect_staged_path(path, enforce_source) {
+            if let Some(reason) = self.inspect_staged_path(path, enforce_source, ctx) {
                 return Ok(HookVerdict::Block { reason });
             }
         }
@@ -304,8 +304,13 @@ impl FractalHook for AutoAuditHook {
 }
 
 impl AutoAuditHook {
-    /// Inspects a single staged path for Path Jail confinement and source-level TKCV invariants.
-    fn inspect_staged_path(&self, path: &str, enforce_source: bool) -> Option<String> {
+    /// Inspects a staged path for Path Jail confinement and source-level invariants over staged blobs.
+    fn inspect_staged_path(
+        &self,
+        path: &str,
+        enforce_source: bool,
+        ctx: &HookContext<'_>,
+    ) -> Option<String> {
         if let Some(jail_violation) = self.verifier.verify_path_jail(path) {
             return Some(format!(
                 "[{}] {}",
@@ -318,7 +323,19 @@ impl AutoAuditHook {
         {
             return None;
         }
-        let file_path = Path::new(path);
+        if let Some(blobs) = ctx.staged_blobs {
+            let raw_bytes = blobs.get(path)?;
+            return self.audit_utf8_source_slice(path, raw_bytes);
+        }
+        let file_path = match ctx.work_root {
+            Some(root) => match fg_core::safe_join(root, path) {
+                Ok(safe) => safe,
+                Err(jail_err) => {
+                    return Some(format!("[GUARD-JAIL-001] {jail_err}"));
+                }
+            },
+            None => Path::new(path).to_path_buf(),
+        };
         if !file_path.exists() {
             return Some(format!(
                 "[FGT-GAT-001] Staged path '{path}' does not exist on disk"
@@ -329,7 +346,7 @@ impl AutoAuditHook {
                 "[FGT-GAT-001] Staged path '{path}' is not a regular file"
             ));
         }
-        let raw_bytes = match std::fs::read(file_path) {
+        let raw_bytes = match std::fs::read(&file_path) {
             Ok(bytes) => bytes,
             Err(err) => {
                 return Some(format!(
@@ -337,13 +354,33 @@ impl AutoAuditHook {
                 ));
             }
         };
-        let Ok(source_code) = std::str::from_utf8(&raw_bytes) else {
+        self.audit_utf8_source_slice(path, &raw_bytes)
+    }
+
+    fn audit_utf8_source_slice(&self, path: &str, raw_bytes: &[u8]) -> Option<String> {
+        let Ok(source_code) = std::str::from_utf8(raw_bytes) else {
             return Some(format!(
                 "[FGT-GAT-001] Staged file '{path}' contains invalid UTF-8"
             ));
         };
         let violations = self.verifier.verify_source_slice(path, source_code);
-        let (summary, _) = collect_verifier_blocks(&violations);
+        let (mut summary, _) = collect_verifier_blocks(&violations);
+        if !crate::audit_engine::rule_registry::is_test_or_fixture_path(path) {
+            for (line, reason) in crate::audit_engine::scan_content_secrets(source_code) {
+                if !summary.is_empty() {
+                    summary.push_str("; ");
+                }
+                let _ = write!(summary, "[HC-SECRET] {path}:{line}: {reason}");
+            }
+            for (line, rule_id, message) in
+                crate::audit_engine::scan_destructive_taint(path, source_code)
+            {
+                if !summary.is_empty() {
+                    summary.push_str("; ");
+                }
+                let _ = write!(summary, "[{rule_id}] {path}:{line}: {message}");
+            }
+        }
         (!summary.is_empty()).then_some(summary)
     }
 }
@@ -544,6 +581,8 @@ mod tests {
             policy: &policy,
             staged_files: &missing_files,
             commit_message: None,
+            work_root: None,
+            staged_blobs: None,
         };
         assert!(!hook.evaluate(&ctx_missing).expect("eval").is_passing());
 
@@ -581,6 +620,8 @@ mod tests {
             policy: &policy,
             staged_files: &allowed,
             commit_message: None,
+            work_root: None,
+            staged_blobs: None,
         };
         assert!(hook.evaluate(&ctx_ok).expect("eval").is_passing());
 

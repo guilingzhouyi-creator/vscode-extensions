@@ -50,7 +50,11 @@ pub fn handle_promotion(ctx: &CliContext) {
             format!("cannot load staged promotion ledger: {}", load_err),
         ),
     };
-    let policy = TaxisPolicy::default();
+    let floor = fg_gate::PolicyFloor::resolve(&ctx.git_dir);
+    if let Err(err) = floor.assert_healthy() {
+        reject(CliTag::VERIFY_FAIL, err.to_string());
+    }
+    let policy = fg_gate::policy_floor::preset_for_tier(floor.tier);
 
     let action = ctx
         .args
@@ -63,7 +67,7 @@ pub fn handle_promotion(ctx: &CliContext) {
             handle_stage_request(ctx, &mut ledger, &policy, current_time_ms);
         }
         "authorize-gui-bridge" | "approve" => {
-            handle_elevation_approval(ctx, &mut ledger, current_time_ms);
+            handle_elevation_approval(ctx, &mut ledger, (&policy, current_time_ms));
         }
         "reject" => {
             handle_elevation_rejection(ctx, &mut ledger, current_time_ms);
@@ -494,8 +498,9 @@ fn require_operator_flag(ctx: &CliContext, tag: &str) -> String {
 fn handle_elevation_approval(
     ctx: &CliContext,
     ledger: &mut PromotionStagingLedger,
-    current_time_ms: i64,
+    gate: (&TaxisPolicy, i64),
 ) {
+    let (policy, current_time_ms) = gate;
     let req_id_opt = find_arg_value(&ctx.args, &["--id"]).map(|val| val.to_string());
     let operator = require_operator_flag(ctx, CliTag::ELEVATION_APPROVAL_FAILED);
     let email = match find_arg_value(&ctx.args, &["--email"]) {
@@ -548,6 +553,10 @@ fn handle_elevation_approval(
             format!("AuthoritySecret required for elevation approval: {secret_err}"),
         ),
     };
+    let floor = fg_gate::PolicyFloor::resolve(&ctx.git_dir);
+    if let Err(floor_err) = floor.assert_permits(policy) {
+        reject(CliTag::ELEVATION_APPROVAL_FAILED, floor_err.to_string());
+    }
     let authorizer = StandardNonceAuthorizer::new().with_authority_secret(authority_secret);
     let ref_store = DiskRefStore::new(&ctx.git_dir);
     let odb = LooseOdb::without_cache(&ctx.git_dir);

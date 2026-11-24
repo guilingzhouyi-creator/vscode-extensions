@@ -33,6 +33,8 @@ pub fn assert_pipeline_approved(
         policy,
         staged_files,
         commit_message: Some(message),
+        work_root: None,
+        staged_blobs: None,
     };
     assert_pipeline_context_approved_full(&context, None, None, false);
 }

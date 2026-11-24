@@ -261,6 +261,8 @@ Assert all hook pipeline assertions succeed."#;
         policy: &policy,
         staged_files: &staged_clean,
         commit_message: Some(valid_msg),
+        work_root: None,
+        staged_blobs: None,
     };
 
     // SubToCard evaluation should pass
@@ -282,6 +284,8 @@ Assert all hook pipeline assertions succeed."#;
         policy: &policy,
         staged_files: &staged_dirty,
         commit_message: Some(valid_msg),
+        work_root: None,
+        staged_blobs: None,
     };
     let verdict_dirty = pipeline.assert_tier_approved(HookTier::SubToCard, &ctx_dirty);
     assert!(

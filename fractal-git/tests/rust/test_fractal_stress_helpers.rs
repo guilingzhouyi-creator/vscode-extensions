@@ -310,6 +310,8 @@ pub(super) fn run_tiered_bounds_and_scope_hook_stress() {
             policy: &policy,
             staged_files: &staged,
             commit_message: Some("feat(fg-core): noop"),
+            work_root: None,
+            staged_blobs: None,
         };
         assert!(pipe
             .assert_tier_approved(HookTier::SubToCard, &hctx)

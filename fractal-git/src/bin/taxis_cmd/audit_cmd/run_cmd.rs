@@ -14,8 +14,8 @@ use fractal_git::IpcMessage;
 
 use crate::taxis_cmd::common::{find_arg_value, print_json, reject, CliContext};
 use crate::taxis_cmd::daemon::daemon_scheduler::{
-    execute_background_audit_cycle, execute_ref_audit_cycle, parse_archetype_flag,
-    resolve_audit_target_ref, SchedulerTelemetry,
+    bootstrap_scheduler_telemetry, execute_background_audit_cycle, execute_ref_audit_cycle,
+    parse_archetype_flag, resolve_audit_target_ref,
 };
 use crate::taxis_cmd::daemon::daemon_transport::{probe_daemon_alive, send_daemon_ipc_request};
 use crate::taxis_cmd::daemon::DaemonHotSession;
@@ -74,7 +74,7 @@ pub(super) fn handle_audit_run(ctx: &CliContext) {
     }
 
     let archetype = parse_archetype_flag(&ctx.args);
-    let telemetry = Arc::new(Mutex::new(SchedulerTelemetry::default()));
+    let telemetry = Arc::new(Mutex::new(bootstrap_scheduler_telemetry(&ctx.git_dir)));
     let audit_commit_oid = match target_ref {
         Some(ref_name) => execute_ref_audit_cycle(&ctx.git_dir, ref_name, &telemetry, archetype),
         None => {
