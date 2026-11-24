@@ -157,6 +157,74 @@ pub(crate) fn inflate_pack_stream(
     Ok(decomp.total_in() as usize)
 }
 
+/// Location parameters for [`inflate_pack_prefix`].
+pub(crate) struct PackPrefixQuery<'a> {
+    pub(crate) path: &'a Path,
+    pub(crate) start: usize,
+    pub(crate) offset: u64,
+}
+
+/// Inflates at most 32 uncompressed header bytes of a zlib stream into a fixed stack buffer.
+pub(crate) fn inflate_pack_prefix(
+    buffer: &PackBuffer,
+    query: PackPrefixQuery<'_>,
+    scratch: &mut InflateScratch,
+) -> FractalResult<(usize, [u8; 32])> {
+    const PREFIX_CAP: usize = 32;
+    let InflateScratch { decomp, in_buf, .. } = scratch;
+    decomp.reset(true);
+    let mut out_prefix = [0u8; PREFIX_CAP];
+    let mut out_len = 0usize;
+    let mut file_cursor = query.start as u64;
+    let mut buf_pos = 0usize;
+    let mut buf_len = 0usize;
+    loop {
+        let input: &[u8] = match buffer {
+            PackBuffer::Memory(bytes) => {
+                let tail = bytes
+                    .get(query.start..)
+                    .ok_or_else(|| corrupt_pack(query.path, query.offset, "no payload region"))?;
+                &tail[decomp.total_in() as usize..]
+            }
+            PackBuffer::Windowed(reader) => {
+                if buf_pos == buf_len {
+                    buf_len = reader.read_into_at(file_cursor, in_buf)?;
+                    buf_pos = 0;
+                    if buf_len == 0 {
+                        return Err(corrupt_pack(
+                            query.path,
+                            query.offset,
+                            "truncated zlib stream",
+                        ));
+                    }
+                    file_cursor += buf_len as u64;
+                }
+                &in_buf[buf_pos..buf_len]
+            }
+        };
+        let before_in = decomp.total_in();
+        let before_out = decomp.total_out();
+        let status = decomp
+            .decompress(input, &mut out_prefix[out_len..], FlushDecompress::None)
+            .map_err(|err| corrupt_pack(query.path, query.offset, err))?;
+        let used = (decomp.total_in() - before_in) as usize;
+        let produced = (decomp.total_out() - before_out) as usize;
+        buf_pos += used;
+        out_len += produced;
+        if status == Status::StreamEnd || out_len == PREFIX_CAP {
+            break;
+        }
+        if used == 0 && produced == 0 {
+            return Err(corrupt_pack(
+                query.path,
+                query.offset,
+                "truncated zlib stream",
+            ));
+        }
+    }
+    Ok((out_len, out_prefix))
+}
+
 /// Resolves evicted intra-pack `REF_DELTA` bases via indexed offset before hitting external stores.
 pub(crate) struct IndexDeltaSource<'a> {
     pub(crate) pack: &'a PackFile,

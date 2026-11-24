@@ -147,6 +147,41 @@ pub fn clone_file_cow(src: &Path, dst: &Path) -> FractalResult<ReflinkKind> {
 
 /// Projects `src` to `dst` assuming `dst`'s parent directory already exists.
 pub fn clone_file_cow_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<ReflinkKind> {
+    let src_meta = validate_source_file_meta(src)?;
+    if let Some(kind) = try_block_clone_in_prepared_dir(src, dst, &src_meta) {
+        return Ok(kind);
+    }
+
+    // Tier 2: Ghost Linking — read-only hardlink to backing file
+    if let Ok(()) = fs::hard_link(src, dst) {
+        let _ = set_readonly(dst, true);
+        return Ok(ReflinkKind::GhostHardlink);
+    }
+
+    // Tier 3: Deep copy fallback across filesystem boundaries
+    fs::copy(src, dst)?;
+    Ok(ReflinkKind::DeepCopied)
+}
+
+/// Materializes a writable private copy of `src` at `dst` without creating a hardlink or
+/// mutating source permissions.
+///
+/// Uses OS block cloning on copy-on-write filesystems and otherwise falls back directly to an
+/// isolated copy with a writable `dst`, preventing NTFS/POSIX shared-inode read-only pollution.
+pub fn clone_file_writable_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<ReflinkKind> {
+    let src_meta = validate_source_file_meta(src)?;
+    if let Some(kind) = try_block_clone_in_prepared_dir(src, dst, &src_meta) {
+        return Ok(kind);
+    }
+
+    fs::copy(src, dst)?;
+    if src_meta.permissions().readonly() {
+        let _ = set_readonly(dst, false);
+    }
+    Ok(ReflinkKind::DeepCopied)
+}
+
+fn validate_source_file_meta(src: &Path) -> FractalResult<fs::Metadata> {
     let src_meta = fs::metadata(src)?;
     if !src_meta.is_file() {
         return Err(FractalError::CorruptStore(format!(
@@ -154,7 +189,15 @@ pub fn clone_file_cow_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<R
             src.display()
         )));
     }
+    Ok(src_meta)
+}
 
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_variables))]
+fn try_block_clone_in_prepared_dir(
+    src: &Path,
+    dst: &Path,
+    src_meta: &fs::Metadata,
+) -> Option<ReflinkKind> {
     // Tier 1: Try OS-level block cloning (ReFS / Dev Drive / Btrfs / XFS), skipping volumes
     // already known not to support extent duplication.
     #[cfg(windows)]
@@ -166,7 +209,7 @@ pub fn clone_file_cow_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<R
                     if win_reflink_supported(&volume_key).is_none() {
                         cache_win_reflink(volume_key, true);
                     }
-                    return Ok(ReflinkKind::BlockCloned);
+                    return Some(ReflinkKind::BlockCloned);
                 }
                 Err(err) if is_win_unsupported_ioctl(&err) => {
                     cache_win_reflink(volume_key, false);
@@ -186,7 +229,7 @@ pub fn clone_file_cow_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<R
                     if linux_reflink_supported(dev_id).is_none() {
                         cache_linux_reflink(dev_id, true);
                     }
-                    return Ok(ReflinkKind::BlockCloned);
+                    return Some(ReflinkKind::BlockCloned);
                 }
                 Err(err) if is_linux_unsupported_ioctl(&err) => {
                     cache_linux_reflink(dev_id, false);
@@ -196,15 +239,7 @@ pub fn clone_file_cow_in_prepared_dir(src: &Path, dst: &Path) -> FractalResult<R
         }
     }
 
-    // Tier 2: Ghost Linking — read-only hardlink to backing file
-    if let Ok(()) = fs::hard_link(src, dst) {
-        let _ = set_readonly(dst, true);
-        return Ok(ReflinkKind::GhostHardlink);
-    }
-
-    // Tier 3: Deep copy fallback across filesystem boundaries
-    fs::copy(src, dst)?;
-    Ok(ReflinkKind::DeepCopied)
+    None
 }
 
 struct DetachStageGuard<'a> {
@@ -499,6 +534,45 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).expect("create scratch directory");
         path
+    }
+
+    #[test]
+    fn clone_file_writable_preserves_source_and_clears_readonly_on_dest() {
+        let temp_dir = scratch_dir("writable_clone");
+        let writable_src = temp_dir.join("writable_src.txt");
+        let writable_dst = temp_dir.join("writable_dst.txt");
+        fs::write(&writable_src, "writable content\n").expect("write writable src");
+
+        let kind =
+            clone_file_writable_in_prepared_dir(&writable_src, &writable_dst).expect("clone");
+        assert!(matches!(
+            kind,
+            ReflinkKind::BlockCloned | ReflinkKind::DeepCopied
+        ));
+        assert!(!is_readonly(&writable_src));
+        assert!(!is_readonly(&writable_dst));
+        fs::write(&writable_dst, "edited copy\n").expect("mutate dst");
+        assert_eq!(
+            fs::read_to_string(&writable_src).expect("read writable src"),
+            "writable content\n"
+        );
+
+        let readonly_src = temp_dir.join("readonly_src.txt");
+        let readonly_dst = temp_dir.join("readonly_dst.txt");
+        fs::write(&readonly_src, "readonly content\n").expect("write readonly src");
+        set_readonly(&readonly_src, true).expect("mark src readonly");
+        let _ = clone_file_writable_in_prepared_dir(&readonly_src, &readonly_dst)
+            .expect("clone from readonly src");
+        assert!(is_readonly(&readonly_src));
+        assert!(!is_readonly(&readonly_dst));
+        fs::write(&readonly_dst, "mutated readonly copy\n").expect("write readonly dst");
+        assert_eq!(
+            fs::read_to_string(&readonly_src).expect("read readonly src"),
+            "readonly content\n"
+        );
+
+        let _ = set_readonly(&readonly_src, false);
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

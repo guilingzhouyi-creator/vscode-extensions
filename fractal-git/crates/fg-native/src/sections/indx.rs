@@ -162,6 +162,51 @@ impl IndxSection {
         &self.entries
     }
 
+    /// Builds an index from an unordered entry batch in `O(N log N)` (or `O(N)` when already
+    /// strictly ascending), validating paths and flags and retaining the last duplicate per key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::CountExceeded`] when input exceeds [`MAX_RECORD_COUNT`], and
+    /// propagates [`NativeError::InvalidPath`] or [`NativeError::UnknownDiscriminant`].
+    pub fn from_entries(mut entries: Vec<IndexEntry>) -> NativeResult<Self> {
+        if entries.len() > MAX_RECORD_COUNT {
+            return Err(NativeError::CountExceeded {
+                field: "index",
+                declared: entries.len(),
+                ceiling: MAX_RECORD_COUNT,
+            });
+        }
+        for entry in &entries {
+            validate_path(entry.path.as_str(), entry.mode)?;
+            validate_flags(entry.flags)?;
+        }
+        let mut sorted_unique = true;
+        for pair in entries.windows(2) {
+            if pair[0].sort_key() >= pair[1].sort_key() {
+                sorted_unique = false;
+                break;
+            }
+        }
+        if !sorted_unique {
+            entries.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
+            let len = entries.len();
+            let mut write_idx = 0usize;
+            for read_idx in 0..len {
+                let keep = read_idx + 1 == len
+                    || entries[read_idx].sort_key() != entries[read_idx + 1].sort_key();
+                if keep {
+                    if write_idx != read_idx {
+                        entries.swap(write_idx, read_idx);
+                    }
+                    write_idx += 1;
+                }
+            }
+            entries.truncate(write_idx);
+        }
+        Ok(Self { entries })
+    }
+
     /// Inserts or replaces an entry, preserving ascending order.
     ///
     /// # Errors
@@ -786,6 +831,40 @@ mod tests {
                 tag: "INDX",
                 remaining: 1
             }
+        ));
+    }
+
+    #[test]
+    fn from_entries_sorts_deduplicates_and_validates() {
+        let first_a = entry("a.txt", 0x01);
+        let mut last_a = entry("a.txt", 0x02);
+        last_a.flags = FLAG_SKIP_WORKTREE;
+        let b = entry("b.txt", 0x03);
+        let c = entry("c.txt", 0x04);
+
+        let built = IndxSection::from_entries(vec![c.clone(), first_a, b.clone(), last_a.clone()])
+            .expect("from_entries must succeed");
+        let mut expected = IndxSection::new();
+        expected.upsert(entry("a.txt", 0x01)).expect("upsert 1");
+        expected.upsert(c.clone()).expect("upsert 2");
+        expected.upsert(b.clone()).expect("upsert 3");
+        expected.upsert(last_a.clone()).expect("upsert 4");
+        assert_eq!(built, expected);
+
+        let fast_sorted = IndxSection::from_entries(vec![last_a, b, c]).expect("sorted fast path");
+        assert_eq!(fast_sorted, expected);
+        let encoded = fast_sorted.encode().expect("encode");
+        assert_eq!(IndxSection::decode(&encoded).expect("decode"), expected);
+
+        let invalid_path = IndxSection::from_entries(vec![entry("../escape", 0x05)]);
+        assert!(matches!(invalid_path, Err(NativeError::InvalidPath { .. })));
+
+        let mut bad_flag = entry("d.txt", 0x06);
+        bad_flag.flags = 0x80;
+        let invalid_flag = IndxSection::from_entries(vec![bad_flag]);
+        assert!(matches!(
+            invalid_flag,
+            Err(NativeError::UnknownDiscriminant { .. })
         ));
     }
 

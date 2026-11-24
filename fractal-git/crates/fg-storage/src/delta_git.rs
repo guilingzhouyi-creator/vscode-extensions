@@ -110,6 +110,21 @@ fn read_varint(bytes: &[u8]) -> FractalResult<(usize, usize)> {
     ))
 }
 
+/// Decodes only the reconstructed target size (`base_size`, `target_size` varint pair)
+/// from the leading bytes of an uncompressed Git delta instruction stream.
+///
+/// Callers inflating delta headers from packfiles can feed a bounded `<= 32`-byte prefix
+/// instead of decompressing the full delta stream when only the target byte length is needed.
+///
+/// # Errors
+///
+/// Returns [`FractalError::ObjectCodec`] if either varint is truncated or overflows `usize`.
+pub fn read_git_delta_target_size(delta_prefix: &[u8]) -> FractalResult<usize> {
+    let (_base_size, consumed) = read_varint(delta_prefix)?;
+    let (target_size, _) = read_varint(&delta_prefix[consumed..])?;
+    Ok(target_size)
+}
+
 /// Decodes a Git delta stream into its declared sizes and instruction list.
 ///
 /// # Errors
@@ -399,6 +414,20 @@ mod tests {
         // base 4, target 9, copy 2 -> reconstructs 2.
         let delta = [0x04, 0x09, 0x91, 0x00, 0x02];
         assert!(apply_git_delta(b"abcd", &delta).is_err());
+    }
+
+    #[test]
+    fn reads_target_size_from_delta_header_prefix() {
+        let base = vec![b'a'; 300];
+        let target = vec![b'b'; 16_500];
+        let delta = fg_algorithms::pack::encode_fossil_git_delta(&base, &target).expect("encode");
+        assert!(delta.len() > 8);
+        assert_eq!(
+            super::read_git_delta_target_size(&delta[..8.min(delta.len())]).expect("prefix"),
+            16_500
+        );
+        assert!(super::read_git_delta_target_size(&[]).is_err());
+        assert!(super::read_git_delta_target_size(&[0x80]).is_err());
     }
 
     #[test]

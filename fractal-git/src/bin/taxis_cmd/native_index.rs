@@ -141,7 +141,7 @@ impl StagingIndex {
     ///
     /// Returns [`FractalError::CorruptStore`] if any entry violates `IndxSection` path invariants.
     pub fn to_native_section(entries: &[IndexEntry]) -> FractalResult<IndxSection> {
-        let mut section = IndxSection::new();
+        let mut native_entries = Vec::with_capacity(entries.len());
         for entry in entries {
             let mut flags = 0u8;
             if entry.assume_valid {
@@ -153,28 +153,26 @@ impl StagingIndex {
             if entry.intent_to_add {
                 flags |= FLAG_INTENT_TO_ADD;
             }
-            section
-                .upsert(NativeIndexEntry {
-                    path: entry.path.clone(),
-                    mode: entry.mode,
-                    oid: entry.oid,
-                    stage: entry.stage,
-                    flags,
-                    stat: StatCache {
-                        size: u64::from(entry.size),
-                        mtime_secs: i64::from(entry.mtime_seconds),
-                        mtime_nanos: entry.mtime_nanos,
-                        ctime_secs: i64::from(entry.mtime_seconds),
-                        ctime_nanos: entry.mtime_nanos,
-                        dev: 0,
-                        ino: 0,
-                        uid: 0,
-                        gid: 0,
-                    },
-                })
-                .map_err(map_native_err)?;
+            native_entries.push(NativeIndexEntry {
+                path: entry.path.clone(),
+                mode: entry.mode,
+                oid: entry.oid,
+                stage: entry.stage,
+                flags,
+                stat: StatCache {
+                    size: u64::from(entry.size),
+                    mtime_secs: i64::from(entry.mtime_seconds),
+                    mtime_nanos: entry.mtime_nanos,
+                    ctime_secs: i64::from(entry.mtime_seconds),
+                    ctime_nanos: entry.mtime_nanos,
+                    dev: 0,
+                    ino: 0,
+                    uid: 0,
+                    gid: 0,
+                },
+            });
         }
-        Ok(section)
+        IndxSection::from_entries(native_entries).map_err(map_native_err)
     }
 }
 

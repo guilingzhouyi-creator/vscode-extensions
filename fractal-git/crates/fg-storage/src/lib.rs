@@ -40,7 +40,9 @@ pub use commit_materializer::{
     serialize_tree_payload, write_index_commit_objects_with_parents, CommitMaterializationRequest,
     IndexCommitRequest, MaterializedCommit,
 };
-pub use delta_git::{apply_git_delta, decode_git_delta, GitDelta, GitDeltaOp};
+pub use delta_git::{
+    apply_git_delta, decode_git_delta, read_git_delta_target_size, GitDelta, GitDeltaOp,
+};
 #[cfg(feature = "archive")]
 pub use in_place::{
     extract_tar_in_place, extract_tar_in_place_with_journal, extract_targz_forward_hole_punch,
@@ -50,7 +52,10 @@ pub use in_place::{
 };
 pub use in_place::{BundleConsumeReport, InPlaceBundleConsumer, TailTruncator};
 pub use loose::{write_loose_object, LooseOdb};
-pub use reflink::{clone_file_cow, detach_for_write, is_readonly, set_readonly, ReflinkKind};
+pub use reflink::{
+    clone_file_cow, clone_file_writable_in_prepared_dir, detach_for_write, is_readonly,
+    set_readonly, ReflinkKind,
+};
 pub use repack::{scan_loose_objects, RepackEngine, RepackOptions, RepackReport};
 #[cfg(any(test, feature = "bench"))]
 pub use synth_spec::{SynthRepo, SynthRepoSpec, SynthRepoStats};

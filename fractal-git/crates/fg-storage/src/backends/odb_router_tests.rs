@@ -350,6 +350,146 @@ fn falls_back_to_pack_idx_when_midx_offset_is_stale() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+fn push_pack_entry_header(out: &mut Vec<u8>, kind: u8, mut size: usize) {
+    let first = (kind << 4) | ((size & 0x0f) as u8);
+    size >>= 4;
+    if size == 0 {
+        out.push(first);
+        return;
+    }
+    out.push(first | 0x80);
+    while size > 0 {
+        let low = (size & 0x7f) as u8;
+        size >>= 7;
+        out.push(if size > 0 { low | 0x80 } else { low });
+    }
+}
+
+fn compress_zlib(bytes: &[u8]) -> Vec<u8> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(bytes).expect("zlib");
+    enc.finish().expect("finish")
+}
+
+#[test]
+fn read_object_size_covers_packed_deltas_loose_and_lazy_shard_mask() {
+    let dir = scratch_dir("read_object_size_and_lazy_shards");
+    let pack_dir = dir.join("pack");
+    fs::create_dir_all(&pack_dir).expect("create pack dir");
+
+    let base_payload = b"base object payload for delta sizing\n".repeat(4);
+    let base_oid = compute_object_oid(ObjectKind::Blob, &base_payload);
+
+    let ofs_target = b"ofs delta target payload with extra bytes for testing!\n".repeat(60);
+    let ofs_oid = compute_object_oid(ObjectKind::Blob, &ofs_target);
+    let ofs_delta = fg_algorithms::pack::encode_fossil_git_delta(&base_payload, &ofs_target)
+        .expect("encode ofs delta");
+
+    let ref_target = b"ref delta target payload different content\n".repeat(40);
+    let ref_oid = compute_object_oid(ObjectKind::Blob, &ref_target);
+    let ref_delta = fg_algorithms::pack::encode_fossil_git_delta(&base_payload, &ref_target)
+        .expect("encode ref delta");
+
+    let mut pack_bytes = Vec::new();
+    pack_bytes.extend_from_slice(b"PACK");
+    pack_bytes.extend_from_slice(&2u32.to_be_bytes());
+    pack_bytes.extend_from_slice(&3u32.to_be_bytes());
+
+    let base_offset = pack_bytes.len() as u64;
+    push_pack_entry_header(&mut pack_bytes, 3, base_payload.len());
+    pack_bytes.extend_from_slice(&compress_zlib(&base_payload));
+
+    let ofs_offset = pack_bytes.len() as u64;
+    push_pack_entry_header(&mut pack_bytes, 6, ofs_delta.len());
+    let distance = (ofs_offset - base_offset) as usize;
+    let mut encoded_dist = Vec::new();
+    let mut d = distance;
+    encoded_dist.push((d & 0x7f) as u8);
+    d >>= 7;
+    while d > 0 {
+        d -= 1;
+        encoded_dist.push(0x80 | ((d & 0x7f) as u8));
+        d >>= 7;
+    }
+    encoded_dist.reverse();
+    pack_bytes.extend_from_slice(&encoded_dist);
+    pack_bytes.extend_from_slice(&compress_zlib(&ofs_delta));
+
+    let ref_offset = pack_bytes.len() as u64;
+    push_pack_entry_header(&mut pack_bytes, 7, ref_delta.len());
+    pack_bytes.extend_from_slice(base_oid.as_bytes());
+    pack_bytes.extend_from_slice(&compress_zlib(&ref_delta));
+
+    let trailer: [u8; 20] = Sha1::digest(&pack_bytes).into();
+    pack_bytes.extend_from_slice(&trailer);
+
+    let stem = "pack-size-test";
+    fs::write(pack_dir.join(format!("{stem}.pack")), &pack_bytes).expect("write pack");
+    let mut entries = vec![
+        PackEntryMeta {
+            oid: base_oid,
+            crc32: 0,
+            offset: base_offset,
+        },
+        PackEntryMeta {
+            oid: ofs_oid,
+            crc32: 0,
+            offset: ofs_offset,
+        },
+        PackEntryMeta {
+            oid: ref_oid,
+            crc32: 0,
+            offset: ref_offset,
+        },
+    ];
+    entries.sort_by_key(|meta| meta.oid);
+    let idx_file = fs::File::create(pack_dir.join(format!("{stem}.idx"))).expect("create idx");
+    IdxWriter::write_idx(entries, &Oid::from_bytes(trailer), idx_file).expect("write idx");
+
+    let router = OdbRouter::with_cache_budget(&dir, 0).expect("open router");
+    assert_eq!(
+        router.read_object_size(&base_oid).expect("base size"),
+        Some(base_payload.len() as u64)
+    );
+    assert_eq!(
+        router.read_object_size(&ofs_oid).expect("ofs size"),
+        Some(ofs_target.len() as u64)
+    );
+    assert_eq!(
+        router.read_object_size(&ref_oid).expect("ref size"),
+        Some(ref_target.len() as u64)
+    );
+
+    // Loose shard scan is deferred until the first non-pack lookup miss.
+    let loose_payload = vec![b'z'; 4096];
+    let loose_oid = compute_object_oid(ObjectKind::Blob, &loose_payload);
+    let mut framed_loose = format!("blob {}\0", loose_payload.len()).into_bytes();
+    framed_loose.extend_from_slice(&loose_payload);
+    write_loose_blob(&dir, &loose_oid, &compress_zlib(&framed_loose));
+
+    assert_eq!(
+        router.read_object_size(&loose_oid).expect("loose size"),
+        Some(loose_payload.len() as u64)
+    );
+
+    // Subsequent shards created after the lazy scan remain ignored by the cached shard mask.
+    let later_shard_oid = Oid::from_bytes([loose_oid.as_bytes()[0].wrapping_add(1); 20]);
+    write_loose_blob(&dir, &later_shard_oid, &compress_zlib(b"blob 4\0post"));
+    assert_eq!(
+        router
+            .read_object_size(&later_shard_oid)
+            .expect("post-scan miss"),
+        None
+    );
+
+    let missing_oid = Oid::from_bytes([0xee; 20]);
+    assert_eq!(
+        router.read_object_size(&missing_oid).expect("missing"),
+        None
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn odb_router_contains_checks_pack_idx_and_loose_without_decoding() {
     let dir = scratch_dir("contains_check");

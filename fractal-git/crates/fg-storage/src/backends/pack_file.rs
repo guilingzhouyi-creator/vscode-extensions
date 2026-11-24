@@ -37,12 +37,13 @@ use fg_core::models::{compute_object_oid, FastOidMap, ObjectKind, Oid};
 use fg_pools::ByteLruCache;
 
 use crate::backends::pack_inflate_cache::{
-    corrupt_pack, inflate_pack_stream, new_delta_cache, with_pack_scratch, CachedDeltaEntry,
-    IndexDeltaSource, InflateScratch, INDEX_CACHE_BUDGET_BYTES, MAX_CACHED_DELTA_BASE_BYTES,
+    corrupt_pack, inflate_pack_prefix, inflate_pack_stream, new_delta_cache, with_pack_scratch,
+    CachedDeltaEntry, IndexDeltaSource, InflateScratch, PackPrefixQuery, INDEX_CACHE_BUDGET_BYTES,
+    MAX_CACHED_DELTA_BASE_BYTES,
 };
 use crate::backends::pack_window::{PackWindowReader, DEFAULT_PACK_WINDOW_SIZE};
 use crate::backends::pack_writer::PackEntryMeta;
-use crate::delta_git::apply_git_delta;
+use crate::delta_git::{apply_git_delta, read_git_delta_target_size};
 
 /// Magic at the head of a packfile, ASCII `PACK`.
 const PACK_MAGIC: [u8; 4] = *b"PACK";
@@ -553,6 +554,53 @@ impl PackFile {
             .checked_add(consumed)
             .ok_or_else(|| corrupt_pack(&self.path, start_offset, "offset overflow"))?;
         Ok((kind, Arc::from(reconstructed), end_offset))
+    }
+
+    /// Reads only the uncompressed payload byte length for the object at `offset`.
+    ///
+    /// Direct pack entries carry their exact size in the pack header with zero zlib inflation;
+    /// delta entries inflate only the varint size prefix (`<= 32` bytes).
+    pub(crate) fn read_object_size_at(&self, offset: u64) -> FractalResult<u64> {
+        let start = self.check_offset(offset)?;
+        let (type_code, declared_size, cursor) = self.decode_header(start)?;
+        match type_code {
+            TYPE_OFS_DELTA => {
+                let (_base_offset, delta_start) = self.decode_ofs_offset(cursor, offset)?;
+                self.inflate_delta_target_size(delta_start, offset)
+            }
+            TYPE_REF_DELTA => {
+                let base_oid = self.read_base_oid(cursor, offset)?;
+                let delta_start = cursor + base_oid.as_bytes().len();
+                self.inflate_delta_target_size(delta_start, offset)
+            }
+            other => {
+                if type_from_code(other).is_none() {
+                    return Err(corrupt_pack(
+                        &self.path,
+                        offset,
+                        format!("unknown type {other}"),
+                    ));
+                }
+                Ok(declared_size as u64)
+            }
+        }
+    }
+
+    fn inflate_delta_target_size(&self, start: usize, offset: u64) -> FractalResult<u64> {
+        let (prefix_len, prefix) = with_pack_scratch(|scratch| {
+            inflate_pack_prefix(
+                &self.buffer,
+                PackPrefixQuery {
+                    path: &self.path,
+                    start,
+                    offset,
+                },
+                scratch,
+            )
+        })?;
+        let target_size = read_git_delta_target_size(&prefix[..prefix_len])
+            .map_err(|err| corrupt_pack(&self.path, offset, err))?;
+        Ok(target_size as u64)
     }
 
     /// Reads one object, decrementing the shared chain budget for every delta followed.

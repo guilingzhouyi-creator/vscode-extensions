@@ -21,9 +21,11 @@
 //! Domain Governance Rules: FGT-STO-001 (storage hierarchy), FGT-PRF-001.
 
 use std::cell::RefCell;
+use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use flate2::{Decompress, FlushDecompress, Status};
 
@@ -62,7 +64,7 @@ pub struct OdbRouter {
     midx_pack_to_slot: Vec<Option<usize>>,
     packs: Vec<LoadedPack>,
     cache: Option<ByteLruCache<Oid, CachedObject>>,
-    loose_shard_mask: [u64; 4],
+    loose_shard_mask: OnceLock<[u64; 4]>,
     pool: PageBufferPool,
 }
 
@@ -127,7 +129,6 @@ impl OdbRouter {
             Err(io_err) => return Err(FractalError::Io(io_err)),
         }
 
-        let loose_shard_mask = Self::scan_loose_shards(&objects_dir);
         let midx_pack_to_slot = match midx.as_ref() {
             Some(index) => index
                 .pack_names()
@@ -152,7 +153,7 @@ impl OdbRouter {
             } else {
                 None
             },
-            loose_shard_mask,
+            loose_shard_mask: OnceLock::new(),
             pool: PageBufferPool::default(),
         })
     }
@@ -185,7 +186,10 @@ impl OdbRouter {
 
     #[inline]
     fn has_loose_shard(&self, first_byte: u8) -> bool {
-        (self.loose_shard_mask[(first_byte >> 6) as usize] & (1u64 << (first_byte & 63))) != 0
+        let mask = self
+            .loose_shard_mask
+            .get_or_init(|| Self::scan_loose_shards(&self.objects_dir));
+        (mask[(first_byte >> 6) as usize] & (1u64 << (first_byte & 63))) != 0
     }
 
     /// Loads every `*.idx` that has a matching `*.pack`.
@@ -398,6 +402,30 @@ impl OdbRouter {
         self.read_with_depth(oid, MAX_CHAIN_DEPTH)
     }
 
+    /// Reads the uncompressed payload byte size for `oid` without inflating non-delta pack blobs
+    /// or loose payloads.
+    ///
+    /// Returns `None` when `oid` is not stored in packs or loose shards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`], [`FractalError::ObjectCodec`], or
+    /// [`FractalError::Io`] when a matching pack or loose object header cannot be decoded.
+    pub fn read_object_size(&self, oid: &Oid) -> FractalResult<Option<u64>> {
+        if let Some(cached) = self.cache.as_ref().and_then(|cache| cache.get(oid)) {
+            return Ok(Some(cached.payload.len() as u64));
+        }
+        if let Some(size) =
+            self.lookup_packed(oid, |pack, offset| pack.read_object_size_at(offset))?
+        {
+            return Ok(Some(size));
+        }
+        if self.has_loose_shard(oid.as_bytes()[0]) {
+            return self.read_loose_header_size(oid);
+        }
+        Ok(None)
+    }
+
     /// Returns a zero-copy reference-counted `(kind, Arc<[u8]>)` handle for `oid`, or `None` when absent.
     ///
     /// # Errors
@@ -505,6 +533,16 @@ impl OdbRouter {
         oid: &Oid,
         remaining_depth: usize,
     ) -> FractalResult<Option<PackedObject>> {
+        self.lookup_packed(oid, |pack, offset| {
+            pack.read_at_with_depth(offset, self, remaining_depth)
+        })
+    }
+
+    fn lookup_packed<T>(
+        &self,
+        oid: &Oid,
+        read_at: impl Fn(&crate::backends::pack_file::PackFile, u64) -> FractalResult<T>,
+    ) -> FractalResult<Option<T>> {
         let mut midx_err = None;
         if let Some(midx) = self.midx.as_ref() {
             if let Some(location) = midx.lookup(oid) {
@@ -514,11 +552,8 @@ impl OdbRouter {
                     .copied()
                     .flatten();
                 if let Some(pack) = slot.and_then(|idx| self.packs.get(idx)) {
-                    match pack
-                        .pack
-                        .read_at_with_depth(location.offset, self, remaining_depth)
-                    {
-                        Ok(object) => return Ok(Some(object)),
+                    match read_at(&pack.pack, location.offset) {
+                        Ok(result) => return Ok(Some(result)),
                         Err(err) => midx_err = Some(err),
                     }
                 }
@@ -526,16 +561,37 @@ impl OdbRouter {
         }
         for pack in &self.packs {
             if let Some(offset) = pack.index.lookup(oid) {
-                return pack
-                    .pack
-                    .read_at_with_depth(offset, self, remaining_depth)
-                    .map(Some);
+                return read_at(&pack.pack, offset).map(Some);
             }
         }
         match midx_err {
             Some(err) => Err(err),
             None => Ok(None),
         }
+    }
+
+    /// Reads only `<kind> <decimal-size>\0` for a loose object using a stack-allocated buffer.
+    fn read_loose_header_size(&self, oid: &Oid) -> FractalResult<Option<u64>> {
+        let path = self.loose_object_path(oid);
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(io_err) => return Err(FractalError::Io(io_err)),
+        };
+        let header = LOOSE_DECOMPRESSOR.with(|cell| {
+            if let Ok(mut decomp) = cell.try_borrow_mut() {
+                inflate_loose_header(&mut decomp, &mut file, &path)
+            } else {
+                let mut decomp = Decompress::new(true);
+                inflate_loose_header(&mut decomp, &mut file, &path)
+            }
+        })?;
+        let Some((nul_pos, buf)) = header else {
+            return self
+                .read_loose(oid)
+                .map(|opt| opt.map(|obj| obj.payload.len() as u64));
+        };
+        parse_loose_header_prefix(&buf[..nul_pos], oid).map(Some)
     }
 
     /// Resolves `oid` through the object store with an explicit remaining delta-chain budget.
@@ -714,6 +770,91 @@ fn err_loose_inflate(path: &Path, reason: &str) -> FractalError {
         "loose object '{}' failed to inflate: {reason}",
         path.display()
     ))
+}
+
+#[cold]
+fn err_loose_header(path: &Path, reason: impl fmt::Display) -> FractalError {
+    FractalError::ObjectCodec(format!(
+        "loose object '{}' failed to decode header: {reason}",
+        path.display()
+    ))
+}
+
+fn inflate_loose_header(
+    decomp: &mut Decompress,
+    file: &mut fs::File,
+    path: &Path,
+) -> FractalResult<Option<(usize, [u8; 64])>> {
+    decomp.reset(true);
+    let mut in_buf = [0u8; 256];
+    let mut out_buf = [0u8; 64];
+    let mut out_len = 0usize;
+    loop {
+        let read_len = file.read(&mut in_buf)?;
+        if read_len == 0 {
+            if let Some(nul_pos) = out_buf[..out_len].iter().position(|&byte| byte == 0) {
+                return Ok(Some((nul_pos, out_buf)));
+            }
+            return Err(err_loose_header(path, "truncated zlib stream"));
+        }
+        let mut in_pos = 0usize;
+        while in_pos < read_len {
+            let before_in = decomp.total_in();
+            let before_out = decomp.total_out();
+            let status = decomp
+                .decompress(
+                    &in_buf[in_pos..read_len],
+                    &mut out_buf[out_len..],
+                    FlushDecompress::None,
+                )
+                .map_err(|err| err_loose_header(path, err))?;
+            let used = (decomp.total_in() - before_in) as usize;
+            let produced = (decomp.total_out() - before_out) as usize;
+            in_pos += used;
+            out_len += produced;
+            if let Some(nul_pos) = out_buf[..out_len].iter().position(|&byte| byte == 0) {
+                return Ok(Some((nul_pos, out_buf)));
+            }
+            if status == Status::StreamEnd {
+                return Err(FractalError::ObjectCodec(
+                    "missing NUL delimiter in loose object header".into(),
+                ));
+            }
+            if out_len == out_buf.len() {
+                return Ok(None);
+            }
+            if used == 0 && produced == 0 {
+                return Err(err_loose_header(path, "truncated zlib stream"));
+            }
+        }
+    }
+}
+
+fn parse_loose_header_prefix(header_bytes: &[u8], oid: &Oid) -> FractalResult<u64> {
+    let header = std::str::from_utf8(header_bytes).map_err(|_| {
+        FractalError::ObjectCodec(format!(
+            "loose object {}: invalid UTF-8 header",
+            oid.to_hex()
+        ))
+    })?;
+    let (type_str, len_str) = header.split_once(' ').ok_or_else(|| {
+        FractalError::ObjectCodec(format!(
+            "loose object {}: missing space in header",
+            oid.to_hex()
+        ))
+    })?;
+    if ObjectKind::from_header_name(type_str).is_none() {
+        return Err(FractalError::ObjectCodec(format!(
+            "loose object {}: unknown object type '{type_str}'",
+            oid.to_hex()
+        )));
+    }
+    len_str.parse::<u64>().map_err(|_| {
+        FractalError::ObjectCodec(format!(
+            "loose object {}: invalid header length '{len_str}'",
+            oid.to_hex()
+        ))
+    })
 }
 
 /// Splits `"<type> <len>\0"` from a loose object's uncompressed bytes.
