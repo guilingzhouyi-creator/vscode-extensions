@@ -15,9 +15,15 @@ mod rust_visit_impl;
 #[cfg(feature = "ast-gate")]
 mod rust_visitor;
 mod shell_gdscript_experts;
+pub mod shell_taint;
+mod shell_taint_operands;
+#[cfg(test)]
+mod shell_taint_tests;
 
 #[cfg(test)]
 mod unit_tests;
+
+pub use shell_taint::scan_destructive_taint;
 
 #[cfg(not(feature = "ast-gate"))]
 use fg_core::error::FractalError;

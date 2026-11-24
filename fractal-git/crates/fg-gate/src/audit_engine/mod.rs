@@ -17,12 +17,12 @@ pub mod rule_registry;
 
 use fg_core::error::FractalResult;
 
-pub use hygiene_expert::{inspect_file_hygiene, HygieneMeasurement};
+pub use hygiene_expert::{inspect_file_hygiene, scan_content_secrets, HygieneMeasurement};
 pub use oxc_ts_experts::{
     analyze_ts_dependency_cycles, analyze_typescript_ast, group_ts_imports,
     scan_ts_tautological_calls, TsAstAnalysis,
 };
-pub use polyglot_experts::{analyze_polyglot_slice, PolyglotAstAnalysis};
+pub use polyglot_experts::{analyze_polyglot_slice, scan_destructive_taint, PolyglotAstAnalysis};
 pub use rule_registry::{
     build_registered_finding, is_test_code_path, is_test_or_fixture_path, record_finding,
     AuditFinding, AuditSeverity, FileAuditOutcome, SnapshotFileSlice, SourceLanguage,

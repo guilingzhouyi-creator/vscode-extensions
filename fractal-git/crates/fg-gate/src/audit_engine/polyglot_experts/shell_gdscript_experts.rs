@@ -41,33 +41,31 @@ pub(super) fn analyze_shell_slice(
             String::from("POSIX/Bash script missing strict `set -euo pipefail` header"),
         )?;
     }
-    for (line_num, raw_line) in (1usize..).zip(source.split('\n')) {
-        let trimmed = raw_line.trim();
-        if !trimmed.starts_with('#')
-            && (trimmed.contains(concat!("rm -rf ", "/"))
-                || (trimmed.contains("Remove-Item")
-                    && trimmed.contains("-Recurse")
-                    && !trimmed.contains("Test-Path")))
-        {
-            emit_destructive_finding(rel_path, line_num, &mut analysis)?;
-        }
+    for hit in super::shell_taint::scan_destructive_taint(rel_path, source) {
+        push_taint_finding(&mut analysis.findings, rel_path, hit)?;
     }
     Ok(analysis)
 }
 
-fn emit_destructive_finding(
+fn push_taint_finding(
+    findings: &mut Vec<crate::audit_engine::rule_registry::AuditFinding>,
     rel_path: &str,
-    line_num: usize,
-    analysis: &mut PolyglotAstAnalysis,
+    hit: (usize, &'static str, &'static str),
 ) -> FractalResult<()> {
+    let (line_num, rule_id, message) = hit;
+    let analyzer = if rule_id == "GUARD-VAR-001" {
+        "shell-safety"
+    } else {
+        "security"
+    };
     record_finding(
-        &mut analysis.findings,
-        "GUARD-DESTR-001",
-        "security",
+        findings,
+        rule_id,
+        analyzer,
         AuditSeverity::Error,
         rel_path,
         line_num,
-        String::from("Unbounded recursive delete detected"),
+        String::from(message),
     )
 }
 

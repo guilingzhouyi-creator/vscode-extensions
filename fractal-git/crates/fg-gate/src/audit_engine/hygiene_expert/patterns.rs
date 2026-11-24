@@ -111,26 +111,7 @@ fn contains_forbidden_absolute_path(trimmed: &str) -> bool {
 }
 
 fn contains_credential_leak(trimmed: &str) -> bool {
-    if is_pure_comment_line(trimmed) {
-        return false;
-    }
-    let priv_hdr = concat!("-----BEG", "IN ");
-    let priv_ftr = concat!("PRIVATE KE", "Y-----");
-    if trimmed.contains(priv_hdr) && trimmed.contains(priv_ftr) {
-        return true;
-    }
-    let prefixes = [
-        concat!("ghp", "_"),
-        concat!("gho", "_"),
-        concat!("sk_", "live_"),
-        concat!("AK", "IA"),
-    ];
-    prefixes.iter().any(|marker| {
-        trimmed.find(marker).is_some_and(|pos| {
-            let tail = &trimmed[pos + marker.len()..];
-            tail.len() >= 12 && tail.chars().take(12).all(|ch| ch.is_ascii_alphanumeric())
-        })
-    })
+    super::secrets::detect_line_secret(trimmed).is_some()
 }
 
 fn contains_banned_marker(trimmed: &str) -> bool {

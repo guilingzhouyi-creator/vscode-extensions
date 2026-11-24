@@ -8,8 +8,14 @@
 //! Exit Semantics & Design Rationale: Zero filesystem access, zero transient loop allocations.
 
 mod patterns;
+pub mod secrets;
+mod secrets_rules;
+#[cfg(test)]
+mod secrets_tests;
 #[cfg(test)]
 mod unit_tests;
+
+pub use secrets::scan_content_secrets;
 
 use crate::audit_engine::rule_registry::{
     is_test_or_fixture_path, record_finding, AuditFinding, AuditSeverity, SnapshotFileSlice,

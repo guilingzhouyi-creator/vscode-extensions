@@ -84,7 +84,7 @@ impl AcMatcher {
         let mut state = ROOT_STATE;
         for &byte in bytes {
             state = self.dfa.next_state[state][byte as usize] as usize;
-            if self.dfa.out_head[state] != OUT_NONE {
+            if self.dfa.out_head[state] != OUT_NONE || self.dfa.dict_link[state] != OUT_NONE {
                 return true;
             }
         }
