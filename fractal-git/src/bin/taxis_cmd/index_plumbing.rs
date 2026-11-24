@@ -70,8 +70,8 @@ pub fn handle_write_tree(ctx: &CliContext) {
 
 /// Dispatches `taxis commit-tree`.
 pub fn handle_commit_tree(ctx: &CliContext) {
-    let mut tree_arg: Option<String> = None;
-    let mut parent_args: Vec<String> = Vec::new();
+    let mut tree_arg: Option<&str> = None;
+    let mut parent_args: Vec<&str> = Vec::new();
     let mut message_parts: Vec<String> = Vec::new();
     let mut cursor = 0;
 
@@ -83,7 +83,7 @@ pub fn handle_commit_tree(ctx: &CliContext) {
                 let Some(parent_str) = ctx.args.get(cursor) else {
                     fail_usage("commit-tree: -p requires a parent commit id");
                 };
-                parent_args.push(parent_str.clone());
+                parent_args.push(parent_str.as_str());
             }
             "-m" => {
                 cursor += 1;
@@ -99,7 +99,7 @@ pub fn handle_commit_tree(ctx: &CliContext) {
                 if tree_arg.is_some() {
                     fail_usage("commit-tree: multiple tree arguments supplied");
                 }
-                tree_arg = Some(other.to_string());
+                tree_arg = Some(other);
             }
         }
         cursor += 1;
@@ -110,7 +110,7 @@ pub fn handle_commit_tree(ctx: &CliContext) {
     };
 
     let view = RepoView::open_or_exit(ctx);
-    let (_, tree_oid) = match view.resolve_tree(&raw_tree) {
+    let (_, tree_oid) = match view.resolve_tree(raw_tree) {
         Ok(resolved) => resolved,
         Err(err) => fail_fatal(err),
     };
@@ -390,7 +390,7 @@ pub fn handle_rev_parse(ctx: &CliContext) {
     let mut quiet = false;
     let mut abbrev_ref = false;
     let mut short_len: Option<usize> = None;
-    let mut revisions: Vec<String> = Vec::new();
+    let mut revisions: Vec<&str> = Vec::new();
 
     for arg in &ctx.args {
         match arg.as_str() {
@@ -413,7 +413,7 @@ pub fn handle_rev_parse(ctx: &CliContext) {
             other if other.starts_with('-') => {
                 fail_usage(format!("rev-parse: unknown option '{other}'"));
             }
-            rev => revisions.push(rev.to_string()),
+            rev => revisions.push(rev),
         }
     }
 
@@ -424,7 +424,7 @@ pub fn handle_rev_parse(ctx: &CliContext) {
         fail_fatal("Needed a single revision");
     }
 
-    for rev in &revisions {
+    for rev in revisions {
         resolve_and_print_rev(&view, rev, (abbrev_ref, short_len, verify, quiet));
     }
 }

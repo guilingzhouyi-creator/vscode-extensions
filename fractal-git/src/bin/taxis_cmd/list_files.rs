@@ -46,6 +46,7 @@ impl LsFilesOptions {
     fn parse(args: &[String]) -> Result<Self, String> {
         let mut opts = Self::default();
         let mut explicit_selection = false;
+        let mut raw_filters: Vec<&str> = Vec::new();
 
         for arg in args {
             match arg.as_str() {
@@ -80,12 +81,10 @@ impl LsFilesOptions {
                 other if other.starts_with('-') => {
                     return Err(format!("ls-files does not support the flag '{other}'"));
                 }
-                other => {
-                    opts.path_filters
-                        .push(other.trim_end_matches('/').to_string());
-                }
+                other => raw_filters.push(other.trim_end_matches('/')),
             }
         }
+        opts.path_filters = raw_filters.into_iter().map(str::to_owned).collect();
 
         if !explicit_selection {
             opts.show_cached = true;
@@ -305,16 +304,20 @@ fn render_ls_files_json(results: &[OutputEntry]) {
 }
 
 fn render_ls_files_text(results: &[OutputEntry], opts: &LsFilesOptions) {
+    use std::fmt::Write as _;
+
     let stdout = std::io::stdout();
     let mut sink = BufWriter::with_capacity(64 * 1024, stdout.lock());
+    let mut line_buf = String::with_capacity(128);
     for entry in results {
-        let line = match &entry.stage_info {
+        line_buf.clear();
+        match &entry.stage_info {
             Some((mode, oid, stage)) if opts.show_stage || opts.show_unmerged => {
-                format!("{:06o} {} {}\t{}", mode, oid, stage, entry.path)
+                let _ = write!(line_buf, "{mode:06o} {oid} {stage}\t{}", entry.path);
             }
-            _ => entry.path.clone(),
-        };
-        let _ = write_record(&mut sink, &line, opts.nul_terminated);
+            _ => line_buf.push_str(&entry.path),
+        }
+        let _ = write_record(&mut sink, &line_buf, opts.nul_terminated);
     }
     let _ = sink.flush();
 }

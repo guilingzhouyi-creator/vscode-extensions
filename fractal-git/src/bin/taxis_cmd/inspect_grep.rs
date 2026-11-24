@@ -34,13 +34,13 @@ pub fn print_grep_help() {
 /// Dispatches `taxis grep`.
 pub fn handle_grep(ctx: &CliContext) {
     let mut ignore_case = false;
-    let mut pattern: Option<String> = None;
-    let mut pathspecs: Vec<String> = Vec::new();
+    let mut raw_pattern: Option<&str> = None;
+    let mut raw_pathspecs: Vec<&str> = Vec::new();
     let mut after_separator = false;
 
     for argument in &ctx.args {
         if after_separator {
-            pathspecs.push(argument.clone());
+            raw_pathspecs.push(argument.as_str());
             continue;
         }
         match argument.as_str() {
@@ -54,10 +54,12 @@ pub fn handle_grep(ctx: &CliContext) {
             other if other.starts_with('-') && other.len() > 1 => {
                 fail_usage(format!("grep: unknown option '{other}'"));
             }
-            other if pattern.is_none() => pattern = Some(other.to_string()),
-            other => pathspecs.push(other.to_string()),
+            other if raw_pattern.is_none() => raw_pattern = Some(other),
+            other => raw_pathspecs.push(other),
         }
     }
+    let pattern = raw_pattern.map(str::to_owned);
+    let pathspecs: Vec<String> = raw_pathspecs.into_iter().map(str::to_owned).collect();
 
     let Some(pattern) = pattern else {
         fail_usage("grep requires a pattern");
@@ -92,10 +94,10 @@ pub fn handle_grep(ctx: &CliContext) {
             continue;
         };
         for (line_index, line) in text.lines().enumerate() {
-            let haystack = if ignore_case {
-                line.to_lowercase()
+            let haystack: std::borrow::Cow<'_, str> = if ignore_case {
+                std::borrow::Cow::Owned(line.to_lowercase())
             } else {
-                line.to_string()
+                std::borrow::Cow::Borrowed(line)
             };
             if !haystack.contains(&needle) {
                 continue;

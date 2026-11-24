@@ -627,13 +627,8 @@ fn parse_show_args(args: &[String]) -> ShowRequest {
                 context = other[2..].parse().unwrap_or(3);
             }
 
-            other if other.starts_with('-') => {
-                reject(
-                    CliTag::ERROR,
-                    format!("show does not support the flag '{other}'"),
-                );
-            }
-            other => revision = other.to_string(),
+            other if other.starts_with('-') => reject_unsupported_show_flag(other),
+            other => set_show_revision(&mut revision, other),
         }
     }
     ShowRequest {
@@ -641,6 +636,19 @@ fn parse_show_args(args: &[String]) -> ShowRequest {
         part,
         context,
     }
+}
+
+#[cold]
+fn reject_unsupported_show_flag(other: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("show does not support the flag '{other}'"),
+    );
+}
+
+fn set_show_revision(slot: &mut String, rev: &str) {
+    slot.clear();
+    slot.push_str(rev);
 }
 
 fn try_show_blob_spec(view: &RepoView, revision: &str) -> bool {

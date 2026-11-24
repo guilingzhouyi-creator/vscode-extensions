@@ -74,11 +74,14 @@ pub fn handle_install(ctx: &CliContext) {
                     "no writable directory on PATH; pass --dir <directory> to choose one. Checked:",
                 );
                 for dir in &path_dirs {
-                    detail.push_str(&format!(
+                    use std::fmt::Write as _;
+
+                    let _ = write!(
+                        detail,
                         "\n  {} ({})",
                         dir.display(),
                         writability_verdict(dir)
-                    ));
+                    );
                 }
                 reject(CliTag::ERROR, detail)
             }

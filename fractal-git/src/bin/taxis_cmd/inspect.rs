@@ -78,7 +78,7 @@ pub fn handle_shortlog(ctx: &CliContext) {
         authors
             .entry(record.author_name)
             .or_default()
-            .push(record.message.lines().next().unwrap_or("").to_string());
+            .push(first_line_owned(&record.message));
         stack.extend(record.parents.iter().copied());
     }
 
@@ -107,7 +107,7 @@ pub fn handle_shortlog(ctx: &CliContext) {
 
 /// Parses `describe` CLI arguments, returning `None` if `--help` was printed.
 fn parse_describe_args(args: &[String]) -> Option<Option<String>> {
-    let mut revision: Option<String> = None;
+    let mut revision: Option<&str> = None;
     for argument in args {
         let token = argument.as_str();
         if token == "-h" || token == "--help" {
@@ -127,12 +127,16 @@ fn parse_describe_args(args: &[String]) -> Option<Option<String>> {
             fail_usage(format!("describe: unknown option '{token}'"));
         }
         if revision.is_none() {
-            revision = Some(token.to_string());
+            revision = Some(token);
         } else {
             fail_usage(format!("describe: unexpected argument '{token}'"));
         }
     }
-    Some(revision)
+    Some(revision.map(str::to_owned))
+}
+
+fn first_line_owned(msg: &str) -> String {
+    msg.lines().next().unwrap_or("").to_owned()
 }
 
 /// Resolves the target commit OID for `describe`.
@@ -172,10 +176,11 @@ fn nearest_tag(view: &RepoView, target: Oid) -> Option<(String, usize)> {
         .list_all()
         .ok()?;
     let mut tags: Vec<(String, Oid)> = Vec::new();
-    for (name, oid) in references {
-        if let Some(short) = name.strip_prefix("refs/tags/") {
+    for (mut name, oid) in references {
+        if name.starts_with("refs/tags/") {
+            name.drain(.."refs/tags/".len());
             let peeled = view.peel(&oid).unwrap_or(oid);
-            tags.push((short.to_string(), peeled));
+            tags.push((name, peeled));
         }
     }
     if tags.is_empty() {
@@ -223,7 +228,8 @@ pub fn handle_count_objects(ctx: &CliContext) {
     let mut loose_bytes = 0u64;
     if let Ok(entries) = std::fs::read_dir(&objects_dir) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
             // Loose objects live in two-character fan-out directories; anything else (`pack`, `info`)
             // is accounted for separately.
             if name.len() != 2 || !entry.path().is_dir() {
@@ -243,7 +249,8 @@ pub fn handle_count_objects(ctx: &CliContext) {
     let mut pack_bytes = 0u64;
     if let Ok(entries) = std::fs::read_dir(&pack_dir) {
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
             if name.ends_with(".pack") {
                 pack_count += 1;
                 pack_bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);

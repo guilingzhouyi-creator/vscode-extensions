@@ -125,9 +125,17 @@ fn decode_tree_into(
     let tree_object = view.object(tree_oid)?;
     for entry in fg_object::GitTreeRef::from_bytes(&tree_object.payload).iter() {
         let entry = entry?;
-        out.push((entry.name.to_string(), entry.mode, entry.oid));
+        push_decoded_tree_entry(out, entry.name, (entry.mode, entry.oid));
     }
     Ok(())
+}
+
+fn push_decoded_tree_entry(
+    out: &mut Vec<(String, FileMode, Oid)>,
+    name: &str,
+    meta: (FileMode, Oid),
+) {
+    out.push((name.to_owned(), meta.0, meta.1));
 }
 
 fn join_tree_path(prefix: &str, name: &str) -> String {

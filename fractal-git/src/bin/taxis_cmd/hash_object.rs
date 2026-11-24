@@ -90,6 +90,7 @@ fn parse_hash_object_args(args: &[String]) -> HashObjectOptions {
         files: Vec::new(),
     };
 
+    let mut raw_files: Vec<&str> = Vec::new();
     let mut cursor = 0;
     while cursor < args.len() {
         match args[cursor].as_str() {
@@ -108,10 +109,11 @@ fn parse_hash_object_args(args: &[String]) -> HashObjectOptions {
             other if other.starts_with('-') => {
                 fail_usage(format!("hash-object: unknown option '{other}'"));
             }
-            other => opts.files.push(other.to_string()),
+            other => raw_files.push(other),
         }
         cursor += 1;
     }
+    opts.files = raw_files.into_iter().map(str::to_owned).collect();
     opts
 }
 

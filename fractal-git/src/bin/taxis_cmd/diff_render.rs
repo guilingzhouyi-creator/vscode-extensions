@@ -54,15 +54,24 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
     width: usize,
 ) {
     let layout = measure_stat_layout(comparisons, terminal_columns());
+    let mut scratch = String::with_capacity(128);
     for comparison in comparisons {
+        use std::fmt::Write as _;
+
         if request.name_only {
             let _ = write_record(sink, comparison.path(), request.nul_terminated);
             continue;
         }
 
         if request.name_status {
-            let line = format!("{}\t{}", comparison.status_code(), comparison.path());
-            let _ = write_record(sink, &line, request.nul_terminated);
+            scratch.clear();
+            let _ = write!(
+                scratch,
+                "{}\t{}",
+                comparison.status_code(),
+                comparison.path()
+            );
+            let _ = write_record(sink, &scratch, request.nul_terminated);
             continue;
         }
 
@@ -75,16 +84,23 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
         }
 
         // --no-prefix drops the a/ and b/ components from every path the patch prints.
-        let header = match request.no_prefix {
-            true => format!("diff --git {} {}", comparison.old_path, comparison.new_path),
-            false => format!(
+        scratch.clear();
+        if request.no_prefix {
+            let _ = write!(
+                scratch,
+                "diff --git {} {}",
+                comparison.old_path, comparison.new_path
+            );
+        } else {
+            let _ = write!(
+                scratch,
                 "diff --git a/{} b/{}",
                 comparison.old_path, comparison.new_path
-            ),
-        };
+            );
+        }
         // -z terminates path lists with NUL for --name-only and --name-status only. Git keeps
         // newlines in the patch body, so a patch consumer can still read it line by line.
-        let _ = write_record(sink, &header, false);
+        let _ = write_record(sink, &scratch, false);
 
         // A pure mode change has no content difference, so Git prints the metadata and stops.
         if comparison.mode_changed()
@@ -97,15 +113,14 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
 
         if comparison.is_binary() {
             write_file_header(sink, comparison, width, request.nul_terminated);
-            let _ = write_record(
-                sink,
-                &format!(
-                    "Binary files {} and {} differ",
-                    side_label(comparison, true, request.no_prefix),
-                    side_label(comparison, false, request.no_prefix)
-                ),
-                request.nul_terminated,
+            scratch.clear();
+            let _ = write!(
+                scratch,
+                "Binary files {} and {} differ",
+                side_label(comparison, true, request.no_prefix),
+                side_label(comparison, false, request.no_prefix)
             );
+            let _ = write_record(sink, &scratch, request.nul_terminated);
             continue;
         }
 
@@ -321,7 +336,10 @@ fn render_patch(
     // at `-1` is what lets the first hunk search all the way to the top of the file.
     let mut funclineprev: isize = -1;
     let mut heading: Option<&str> = None;
+    let mut scratch = String::with_capacity(128);
     for hunk in &patch.hunks {
+        use std::fmt::Write as _;
+
         // Git searches from `s1 - 1`, one line above the hunk's first old line, and remembers that
         // same value as the next hunk's exclusive lower bound.
         let search_start = heading_search_start(hunk.old_start, hunk.old_count) - 1;
@@ -334,32 +352,38 @@ fn render_patch(
         // every single-line change, which is most of them.
         let old_range = render_range(hunk.old_start, hunk.old_count);
         let new_range = render_range(hunk.new_start, hunk.new_count);
-        let header = format!(
-            "@@ -{old_range} +{new_range} @@{}",
-            heading.map(|text| format!(" {text}")).unwrap_or_default()
-        );
-        let _ = write_record(sink, &header, nul_terminated);
+        scratch.clear();
+        let _ = write!(scratch, "@@ -{old_range} +{new_range} @@");
+        if let Some(text) = heading {
+            scratch.push(' ');
+            scratch.push_str(text);
+        }
+        let _ = write_record(sink, &scratch, nul_terminated);
         let mut old_cursor = hunk.old_start;
         let mut new_cursor = hunk.new_start;
         for line in &hunk.lines {
-            let (rendered, missing_old, missing_new) = match line {
-                PatchLineRef::Context(text) => (
-                    format!(" {text}"),
-                    old_cursor == old_total && !old_terminated,
-                    new_cursor == new_total && !new_terminated,
-                ),
-                PatchLineRef::Addition(text) => (
-                    format!("+{text}"),
-                    false,
-                    new_cursor == new_total && !new_terminated,
-                ),
-                PatchLineRef::Deletion(text) => (
-                    format!("-{text}"),
-                    old_cursor == old_total && !old_terminated,
-                    false,
-                ),
+            scratch.clear();
+            let (missing_old, missing_new) = match line {
+                PatchLineRef::Context(text) => {
+                    scratch.push(' ');
+                    scratch.push_str(text);
+                    (
+                        old_cursor == old_total && !old_terminated,
+                        new_cursor == new_total && !new_terminated,
+                    )
+                }
+                PatchLineRef::Addition(text) => {
+                    scratch.push('+');
+                    scratch.push_str(text);
+                    (false, new_cursor == new_total && !new_terminated)
+                }
+                PatchLineRef::Deletion(text) => {
+                    scratch.push('-');
+                    scratch.push_str(text);
+                    (old_cursor == old_total && !old_terminated, false)
+                }
             };
-            let _ = write_record(sink, &rendered, nul_terminated);
+            let _ = write_record(sink, &scratch, nul_terminated);
             // A context line at the end of both files satisfies both conditions at once, and Git
             // prints the marker once. Emitting it per side would duplicate the line.
             if missing_old || missing_new {

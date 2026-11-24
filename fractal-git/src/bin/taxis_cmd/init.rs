@@ -186,9 +186,7 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
                     "--conflict-mode requires a mode (agent-algebraic, git-compat, diff3)"
                         .to_owned()
                 })?;
-                conflict_mode = Some(ConflictPresentationMode::parse_str(value).ok_or_else(|| {
-                    format!("invalid conflict mode '{value}'; expected agent-algebraic, git-compat, or diff3")
-                })?);
+                conflict_mode = Some(parse_conflict_mode_arg(value)?);
                 argument_cursor += 1;
             }
             "--workspace" => {
@@ -266,6 +264,12 @@ fn parse_request(ctx: &CliContext) -> Result<InitRequest, String> {
         lock_policy,
         authority_secret,
         home_root,
+    })
+}
+
+fn parse_conflict_mode_arg(value: &str) -> Result<ConflictPresentationMode, String> {
+    ConflictPresentationMode::parse_str(value).ok_or_else(|| {
+        format!("invalid conflict mode '{value}'; expected agent-algebraic, git-compat, or diff3")
     })
 }
 
