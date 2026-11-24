@@ -6,6 +6,7 @@
 pub mod admission;
 pub mod batch_envelope;
 pub mod micro_envelope;
+pub mod tier_envelope;
 
 pub use admission::{
     calculate_empirical_admission_threshold, calculate_empirical_admission_threshold_samples,
@@ -37,6 +38,7 @@ pub use micro_envelope::{
     TARGET_TEST_REFACTOR_FILE_ADD_5D_ELOC, TARGET_WITNESSED_FILE_DEL_5D_ELOC, TSPR_FLOOR,
     TSPR_HARD_CEILING, TSPR_VOUCH_FOR_DENSITY, WITNESS_COVERAGE_RATIO,
 };
+pub use tier_envelope::{EvaluatedArtifactEntry, TierBatchInput};
 
 /// Composite report emitted by the unified differential bounds governor.
 #[derive(Debug, Clone, PartialEq)]

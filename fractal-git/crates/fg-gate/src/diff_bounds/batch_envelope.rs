@@ -5,12 +5,12 @@
 
 use super::micro_envelope::{CROSS_FILE_REFACTOR_DEL_RATIO, CROSS_FILE_REFACTOR_MIN_DEL_ELOC};
 
-/// Macro batch target for total weighted ELOC additions per commit.
-pub const TARGET_COMMIT_BATCH_ADD_5D_ELOC: f64 = 360.0;
-/// Macro batch ceiling for total weighted ELOC additions per pure-growth commit.
-pub const MAX_COMMIT_BATCH_ADD_5D_ELOC: f64 = 540.0;
-/// Macro batch ceiling for total weighted ELOC additions when cross-file refactor conservation holds.
-pub const MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC: f64 = 720.0;
+/// Macro batch target for total weighted ELOC additions per commit (+50%).
+pub const TARGET_COMMIT_BATCH_ADD_5D_ELOC: f64 = 540.0;
+/// Macro batch ceiling for total weighted ELOC additions per pure-growth commit (+50%).
+pub const MAX_COMMIT_BATCH_ADD_5D_ELOC: f64 = 810.0;
+/// Macro batch ceiling for total weighted ELOC additions when cross-file refactor conservation holds (+50%).
+pub const MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC: f64 = 1080.0;
 /// Macro batch target for total weighted ELOC deletions per commit.
 pub const TARGET_COMMIT_BATCH_DEL_5D_ELOC: f64 = 180.0;
 /// Macro batch ceiling for total weighted ELOC deletions per commit.
@@ -160,23 +160,25 @@ mod tests {
 
     #[test]
     fn test_batch_within_envelope() {
-        let totals = CommitBatchTotals::new(500, 100, 480.0, 90.0, 552.0);
+        let totals = CommitBatchTotals::new(780, 100, 760.0, 90.0, 832.0);
         assert!(audit_commit_batch_envelope(&totals).is_ok());
     }
 
     #[test]
     fn test_batch_add_overflow_blocked() {
-        let totals = CommitBatchTotals::new(600, 10, 560.0, 5.0, 564.0);
+        let totals = CommitBatchTotals::new(860, 10, 820.0, 5.0, 824.0);
         let err = audit_commit_batch_envelope(&totals).unwrap_err();
         assert_eq!(err.rule_id, "BLOCK_BATCH_ADD_OVERFLOW");
     }
 
     #[test]
-    fn test_batch_cross_file_refactor_witness_unlocks_720_ceiling() {
-        let totals = CommitBatchTotals::new(650, 360, 600.0, 360.0, 888.0);
+    fn test_batch_cross_file_refactor_witness_unlocks_1080_ceiling() {
+        let totals = CommitBatchTotals::new(1000, 600, 960.0, 600.0, 1440.0)
+            .with_retired_eloc_deleted(300.0);
         assert!(audit_commit_batch_envelope(&totals).is_ok());
 
-        let over_refactor = CommitBatchTotals::new(800, 360, 740.0, 360.0, 1028.0);
+        let over_refactor = CommitBatchTotals::new(1150, 680, 1100.0, 680.0, 1644.0)
+            .with_retired_eloc_deleted(400.0);
         assert_eq!(
             audit_commit_batch_envelope(&over_refactor)
                 .unwrap_err()

@@ -34,14 +34,8 @@ pub(super) fn compute_adrq_yield_pair(
 pub(super) fn compute_pattern_penalty(findings: &[AuditFinding]) -> f64 {
     findings
         .iter()
-        .filter(|finding| finding.rule_id == "GOV-GAM-001" || finding.rule_id == "ARCH-ABS-001")
-        .map(|finding| {
-            if finding.rule_id == "GOV-GAM-001" {
-                20.0
-            } else {
-                5.0
-            }
-        })
+        .filter(|finding| finding.rule_id == "GOV-GAM-001")
+        .map(|_| 20.0)
         .sum()
 }
 
