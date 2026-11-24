@@ -111,11 +111,19 @@ pub(crate) fn sync_linked_commit_state(
             );
         }
     }
-    let existing = cached_index.cloned().or_else(|| {
-        super::native_index::StagingIndex::load(&ctx.git_dir)
-            .ok()
-            .flatten()
-    });
+    let view_index;
+    let existing = match cached_index {
+        Some(idx) => Some(idx.clone()),
+        None => match repo_view.and_then(|v| v.index().ok().flatten()) {
+            Some(idx) => Some(idx),
+            None => {
+                view_index = super::native_index::StagingIndex::load(&ctx.git_dir)
+                    .ok()
+                    .flatten();
+                view_index
+            }
+        },
+    };
     let base_indx = existing
         .as_ref()
         .and_then(|idx| super::native_index::StagingIndex::to_native_section(idx.entries()).ok())
@@ -134,6 +142,12 @@ pub(crate) fn sync_linked_commit_state(
         {
             fail_io("update linked staging index", err);
         }
+    }
+    if let Err(err) = super::workflow_state::mutate_wkfl_section(
+        &ctx.git_dir,
+        super::workflow_state::clear_merge_and_transplant_wkfl,
+    ) {
+        fail_io("clear linked workflow state after commit", err);
     }
 }
 
@@ -186,7 +200,7 @@ pub(crate) fn sync_committed_index_and_container_cached(
     finalize_commit_wal(tx_id, wal, target_ref, commit_oid);
 }
 
-/// Inserts newly materialized staged files into the DIRC map and native index section.
+/// Inserts newly materialized staged files into the staging map and native index section.
 pub(crate) fn upsert_staged_entries_after_commit(
     env_ctx: (&Path, &str, Option<&WalJournal>),
     staged_data: (&[String], &[Oid], &[FileMode]),
@@ -510,16 +524,22 @@ pub(crate) fn materialize_from_git_index(
     odb: &LooseOdb,
     params: &GitIndexCommitParams<'_>,
 ) -> fractal_git::MaterializedCommit {
+    let cow_index;
     let owned_index;
     let loaded = match params.cached_index {
         Some(idx) => idx,
         None => {
-            owned_index = match super::native_index::StagingIndex::load(params.git_dir) {
-                Ok(Some(idx)) => idx,
-                Ok(None) => super::native_index::StagingIndex::empty(),
-                Err(err) => fail_io("load staging index", err),
-            };
-            &owned_index
+            if let Some(view_idx) = params.repo_view.and_then(|v| v.index_cow().ok().flatten()) {
+                cow_index = view_idx;
+                &*cow_index
+            } else {
+                owned_index = match super::native_index::StagingIndex::load(params.git_dir) {
+                    Ok(Some(idx)) => idx,
+                    Ok(None) => super::native_index::StagingIndex::empty(),
+                    Err(err) => fail_io("load staging index", err),
+                };
+                &owned_index
+            }
         }
     };
     let entries: Vec<(String, FileMode, Oid)> = loaded
@@ -727,7 +747,7 @@ pub(crate) fn resolve_commit_committer(
                 "GIT_COMMITTER_DATE",
             );
         }
-        return resolve_git_native_signature(ctx, repo_view);
+        return GitSignature::new("Taxis User", "taxis@local", current_unix_seconds());
     }
     match human_author {
         Some(human_name) => GitSignature::new(

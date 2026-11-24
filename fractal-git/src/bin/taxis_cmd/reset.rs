@@ -1,7 +1,7 @@
 //! Module: taxis_cmd::reset — Native 'reset' Command Dispatcher
 //! File Path: src/bin/taxis_cmd/reset.rs
 //! Architecture Role: Implements Git-compatible reset mechanics (--soft, --mixed, --hard)
-//!   with atomic reference updates, DIRC v2 index synchronization, worktree materialization,
+//!   with atomic reference updates, native staging index sync, worktree materialization,
 //!   and OperationGraph time-travel recording.
 //! Dependencies & Triggers: Dispatched by `taxis reset`.
 //! Responsibilities: Parse reset mode and target, update branch/HEAD pointer, synchronize
@@ -28,14 +28,18 @@ use fractal_git::DiskRefStore;
 
 use super::checkout::{
     load_index_entries, materialize_files, plan_worktree_path, preflight_worktree_paths,
-    remove_stale_files, update_dirc_index, update_references,
+    remove_stale_files, save_staging_index, update_references,
 };
 use super::checkout_refs::compat_cell_ref_for_branch;
 use super::common::{fail_fatal, print_json, reject, CliContext};
-use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+    CheckoutPatch,
+};
 use super::native_index::StagingIndex;
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
 use super::workflow_state::has_native_container;
 
@@ -110,9 +114,10 @@ pub fn handle_reset(ctx: &CliContext) {
         .is_some_and(|name| name.starts_with("refs/fractal/cell/"))
         && effective_branch.is_some();
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
         let index_entries = match opts.mode {
             ResetMode::Soft => None,
-            ResetMode::Mixed => Some(build_mixed_dirc_entries(&view, &target_files)),
+            ResetMode::Mixed => Some(build_mixed_staging_entries(&view, &target_files)),
             ResetMode::Hard => {
                 remove_stale_files(view.work_root(), &current_files, &target_files);
                 remove_index_only_files(&view, &target_files);
@@ -122,6 +127,13 @@ pub fn handle_reset(ctx: &CliContext) {
         let compat_cell = effective_branch
             .as_deref()
             .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit,
+            branch_name: effective_branch.as_deref(),
+            index_entries: index_entries.as_deref(),
+            linked_worktree: is_linked,
+        };
         let reset_desc = format!("reset ({:?}): {}", opts.mode, opts.target);
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             if let Some(prev_oid) = previous_head {
@@ -145,20 +157,18 @@ pub fn handle_reset(ctx: &CliContext) {
                         return Ok(MutationOutcome::Unchanged(Err(err.to_string())));
                     }
                 }
-                if let Some(entries) = index_entries.as_deref() {
-                    let encoded = match StagingIndex::to_native_section(entries) {
-                        Ok(sec) => sec,
-                        Err(err) => return Ok(MutationOutcome::Unchanged(Err(err.to_string()))),
-                    };
-                    *txn.indx_mut()? = encoded;
+                if !is_linked {
+                    if let Some(entries) = index_entries.as_deref() {
+                        let encoded = match StagingIndex::to_native_section(entries) {
+                            Ok(sec) => sec,
+                            Err(err) => {
+                                return Ok(MutationOutcome::Unchanged(Err(err.to_string())))
+                            }
+                        };
+                        *txn.indx_mut()? = encoded;
+                    }
                 }
-            } else if let Err(detail) = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                target_commit,
-                effective_branch.as_deref(),
-                index_entries.as_deref(),
-            ) {
+            } else if let Err(detail) = apply_checkout_in_txn(txn, &checkout_patch) {
                 return Ok(MutationOutcome::Unchanged(Err(detail)));
             }
             if let Some(prev_oid) = previous_head {
@@ -176,6 +186,17 @@ pub fn handle_reset(ctx: &CliContext) {
             Ok(MutationOutcome::Commit(Ok(())))
         }) {
             fail_fatal(format!("atomic reset failed: {err}"));
+        }
+        if is_linked {
+            if active_cell_sandbox {
+                if let Some(entries) = index_entries.as_deref() {
+                    if let Err(err) = StagingIndex::save_atomic(view.git_dir(), entries) {
+                        fail_fatal(format!("write linked staging index failed: {err}"));
+                    }
+                }
+            } else if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+                fail_fatal(format!("sync linked reset state failed: {err}"));
+            }
         }
     } else {
         if let Some(previous) = previous_head.as_ref() {
@@ -297,7 +318,7 @@ fn assert_reset_trunk_allowed(
     if let Err(err) = fg_gate::BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::AUTHORITY_BREACH, err.to_string());
     }
-    if !fg_native::container_path(view.git_dir()).is_file()
+    if !has_native_container(view.git_dir())
         && floor.tier != fg_core::models::BranchEnforcementTier::Strict
     {
         return;
@@ -352,13 +373,13 @@ fn apply_reset_mode(
                 target_commit,
                 effective_branch,
             );
-            rebuild_mixed_dirc_index(view, target_files);
+            rebuild_mixed_staging_index(view, target_files);
         }
         ResetMode::Hard => {
             remove_stale_files(view.work_root(), current_files, target_files);
             remove_index_only_files(view, target_files);
             let index_entries = materialize_files(view, target_files);
-            update_dirc_index(view.git_dir(), &index_entries);
+            save_staging_index(view.git_dir(), &index_entries);
             update_references(
                 view.git_dir(),
                 view.work_root(),
@@ -454,8 +475,8 @@ fn remove_index_only_files(view: &RepoView, target_files: &BTreeMap<String, Tree
     }
 }
 
-/// Builds DIRC index entries for mixed reset without touching working files or container.
-fn build_mixed_dirc_entries(
+/// Builds staging index entries for mixed reset without touching working files or container.
+fn build_mixed_staging_entries(
     view: &RepoView,
     target_files: &BTreeMap<String, TreeEntry>,
 ) -> Vec<IndexEntry> {
@@ -483,10 +504,10 @@ fn build_mixed_dirc_entries(
     index_entries
 }
 
-/// Rebuilds DIRC index entries for mixed reset without touching working files.
-fn rebuild_mixed_dirc_index(view: &RepoView, target_files: &BTreeMap<String, TreeEntry>) {
-    let index_entries = build_mixed_dirc_entries(view, target_files);
-    update_dirc_index(view.git_dir(), &index_entries);
+/// Rebuilds staging index entries for mixed reset without touching working files.
+fn rebuild_mixed_staging_index(view: &RepoView, target_files: &BTreeMap<String, TreeEntry>) {
+    let index_entries = build_mixed_staging_entries(view, target_files);
+    save_staging_index(view.git_dir(), &index_entries);
 }
 
 /// Records the reset operation in the OperationGraph for `undo` capability.
@@ -604,7 +625,7 @@ fn handle_path_reset(view: &RepoView, commit_rev: &str, paths: &[String]) {
     }
 
     let final_entries: Vec<IndexEntry> = index_entries.into_values().collect();
-    update_dirc_index(view.git_dir(), &final_entries);
+    save_staging_index(view.git_dir(), &final_entries);
 
     if !unstaged_files.is_empty() {
         println!("Unstaged changes after reset:");

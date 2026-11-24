@@ -38,13 +38,16 @@ use fractal_git::constants::cli::CliTag;
 use fractal_git::FractalRef;
 
 use super::checkout::{
-    assert_worktree_cleanliness_for, materialize_files, remove_stale_files, update_dirc_index,
+    assert_worktree_cleanliness_for, materialize_files, remove_stale_files, save_staging_index,
     update_references,
 };
 use super::checkout_refs::compat_cell_ref_for_branch;
 use super::commit_walk::{parse_commit_record, walk_commits, CommitRecord};
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext};
-use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+    CheckoutPatch,
+};
 use super::fractal_context::{extract_ref_coordinates, strip_branch_prefixes};
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::rebase_state::{
@@ -53,6 +56,7 @@ use super::rebase_state::{
     ReplayOutcome, StopKind,
 };
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff};
 use super::workflow_state::{has_native_container, has_rebase_in_progress, write_rebase_head};
 
@@ -593,19 +597,20 @@ fn execute_fast_forward_rebase(
     json_mode: bool,
 ) {
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
         let index_entries = materialize_rebase_worktree(view, ours_commit, upstream_commit);
         let compat_cell =
             effective_branch.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit: upstream_commit,
+            branch_name: effective_branch,
+            index_entries: Some(&index_entries),
+            linked_worktree: is_linked,
+        };
         let desc = format!("rebase onto {upstream_arg}");
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                upstream_commit,
-                effective_branch,
-                Some(&index_entries),
-            )
-            .and_then(|()| {
+            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
                 record_op_in_txn(txn, upstream_commit, "operator", "rebase", desc).map(|_| ())
             });
             Ok(match outcome {
@@ -614,6 +619,9 @@ fn execute_fast_forward_rebase(
             })
         }) {
             fail_io("fast-forward rebase container transaction", err);
+        }
+        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+            fail_io("sync linked fast-forward rebase state", err);
         }
         record_rebase_lineage(view, upstream_commit, upstream_arg, effective_branch);
     } else {
@@ -702,25 +710,32 @@ pub(crate) fn project_worktree(
 ) {
     let index_entries = materialize_rebase_worktree(view, from_commit, target_commit);
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
         let compat_cell = branch.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                target_commit,
-                branch,
-                Some(&index_entries),
-            );
-            Ok(match outcome {
-                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("project rebase worktree container", err);
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit,
+            branch_name: branch,
+            index_entries: Some(&index_entries),
+            linked_worktree: is_linked,
+        };
+        if !(is_linked && branch.is_none()) {
+            if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+                let outcome = apply_checkout_in_txn(txn, &checkout_patch);
+                Ok(match outcome {
+                    Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                    Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+                })
+            }) {
+                fail_io("project rebase worktree container", err);
+            }
+        }
+        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+            fail_io("sync linked rebase worktree state", err);
         }
         return;
     }
-    update_dirc_index(view.git_dir(), &index_entries);
+    save_staging_index(view.git_dir(), &index_entries);
     update_references(view.git_dir(), view.work_root(), target_commit, branch);
 }
 

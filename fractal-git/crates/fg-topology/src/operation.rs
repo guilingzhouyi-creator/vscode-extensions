@@ -152,7 +152,8 @@ impl OperationGraph {
     /// Returns [`FractalError::CorruptStore`] when the container exists but cannot be decoded, and
     /// [`FractalError::Io`] for a filesystem failure other than absence.
     pub fn load_or_init(git_dir: &Path) -> FractalResult<Self> {
-        let disk_path = fg_native::container_path(git_dir);
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir);
+        let disk_path = fg_native::container_path(&common_dir);
         if !disk_path.exists() {
             return Ok(Self {
                 current_head: None,

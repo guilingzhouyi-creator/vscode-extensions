@@ -26,11 +26,13 @@ use fractal_git::{DiskRefStore, Operation, OperationGraph, RefStore};
 
 use super::checkout::{
     build_native_index_section, materialize_files, preflight_worktree_paths, remove_stale_files,
-    update_dirc_index,
+    save_staging_index,
 };
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext};
 use super::container_transaction::{run_container_txn, OPHEAD_CONF_SECTION};
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
+use super::repo_view_locate::{is_linked_worktree, resolve_common_dir};
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 
 /// Peeks the target predecessor operation without mutating or persisting the operation graph.
@@ -121,11 +123,13 @@ fn is_protected_ref(name: &str) -> bool {
         || name.starts_with("refs/fractal/audit/")
 }
 
-fn apply_undo_in_txn(
-    txn: &mut SectionTxn<'_>,
+struct UndoTxnPatch {
     expected_restored_op_id: Oid,
     prepared_index: Option<IndxSection>,
-) -> Result<Operation, String> {
+    linked_worktree: bool,
+}
+
+fn apply_undo_in_txn(txn: &mut SectionTxn<'_>, patch: UndoTxnPatch) -> Result<Operation, String> {
     let mut graph = OperationGraph::from_oplog_section(
         txn.oplog().map_err(|err| format!("read OPLG: {err}"))?,
         None,
@@ -134,7 +138,7 @@ fn apply_undo_in_txn(
         .undo_in_memory()
         .map_err(|err| format!("pop operation graph: {err}"))?
         .ok_or_else(|| "No previous operation to undo.".to_owned())?;
-    if restored_op.op_id != expected_restored_op_id {
+    if restored_op.op_id != patch.expected_restored_op_id {
         return Err("Operation log changed concurrently; retry `taxis undo`.".to_owned());
     }
     let next_oplog = graph
@@ -169,11 +173,30 @@ fn apply_undo_in_txn(
     }
 
     reconcile_refs_in_txn(txn, &restored_op.view.branches)?;
-    restore_head_in_txn(txn, &restored_op, ophead_hint.as_deref())?;
-    if let Some(indx) = prepared_index {
-        *txn.indx_mut().map_err(|err| format!("write INDX: {err}"))? = indx;
+    if !patch.linked_worktree {
+        restore_head_in_txn(txn, &restored_op, ophead_hint.as_deref())?;
+        if let Some(indx) = patch.prepared_index {
+            *txn.indx_mut().map_err(|err| format!("write INDX: {err}"))? = indx;
+        }
     }
     Ok(restored_op)
+}
+
+fn restore_linked_head_after_undo(git_dir: &std::path::Path, restored_op: &Operation) {
+    let Some(oid) = restored_op.view.head_oid else {
+        return;
+    };
+    let ref_store = DiskRefStore::new(git_dir);
+    let keep_symbolic = matches!(
+        ref_store.head(),
+        Ok(fg_topology::HeadState::Symbolic { ref name, .. })
+            if restored_op.view.branches.get(name) == Some(&oid)
+    );
+    if !keep_symbolic {
+        if let Err(head_err) = ref_store.update_head_detached(&oid) {
+            fail_io("restore linked detached HEAD", head_err);
+        }
+    }
 }
 
 fn reconcile_refs_in_txn(
@@ -346,7 +369,9 @@ pub fn handle_undo(ctx: &CliContext) {
     };
 
     let view = RepoView::open_or_exit(ctx);
-    let container_path = fg_native::container_path(&ctx.git_dir);
+    let common_dir = resolve_common_dir(&ctx.git_dir);
+    let is_linked = is_linked_worktree(&ctx.git_dir);
+    let container_path = fg_native::container_path(&common_dir);
     let prepared_trees = prepare_undo_trees(&view, &restored_op);
 
     if let Some((ref current_files, ref target_files)) = prepared_trees {
@@ -386,24 +411,45 @@ pub fn handle_undo(ctx: &CliContext) {
         }
     }
 
-    let prepared_index = prepared_trees.map(|(current_files, target_files)| {
+    let materialized_entries = prepared_trees.map(|(current_files, target_files)| {
         remove_stale_files(view.work_root(), &current_files, &target_files);
-        let index_entries = materialize_files(&view, &target_files);
-        if !is_native {
-            update_dirc_index(view.git_dir(), &index_entries);
-        }
-        build_native_index_section(&index_entries)
+        materialize_files(&view, &target_files)
     });
+    if !is_native {
+        if let Some(ref entries) = materialized_entries {
+            save_staging_index(view.git_dir(), entries);
+        }
+    }
 
     if is_native {
         let expected_id = restored_op.op_id;
+        let prepared_index = (!is_linked)
+            .then(|| {
+                materialized_entries
+                    .as_deref()
+                    .map(build_native_index_section)
+            })
+            .flatten();
         if let Err(err) = run_container_txn(&ctx.git_dir, |txn| {
-            Ok(match apply_undo_in_txn(txn, expected_id, prepared_index) {
+            let patch = UndoTxnPatch {
+                expected_restored_op_id: expected_id,
+                prepared_index,
+                linked_worktree: is_linked,
+            };
+            Ok(match apply_undo_in_txn(txn, patch) {
                 Ok(op) => MutationOutcome::Commit(Ok(op)),
                 Err(detail) => MutationOutcome::Unchanged(Err(detail)),
             })
         }) {
             fail_io("execute atomic undo container transaction", err);
+        }
+        if is_linked {
+            if let Some(ref entries) = materialized_entries {
+                if let Err(err) = StagingIndex::save_atomic(view.git_dir(), entries) {
+                    fail_io("write linked staging index after undo", err);
+                }
+            }
+            restore_linked_head_after_undo(view.git_dir(), &restored_op);
         }
     } else {
         restore_fallback_refs_and_oplog(ctx, &mut op_graph, &restored_op);

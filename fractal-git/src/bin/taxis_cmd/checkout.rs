@@ -1,15 +1,15 @@
 //! Module: taxis_cmd::checkout — Worktree Materialization & Branch Switching
 //! File Path: src/bin/taxis_cmd/checkout.rs
 //! Architecture Role: Full worktree checkout engine: parses target revisions and branch flags,
-//!   validates worktree cleanliness, materializes tree payloads to disk, updates the binary DIRC v2
-//!   index, and synchronizes HEAD and branch references across native and git backends.
+//!   validates worktree cleanliness, materializes tree payloads to disk, updates the staging
+//!   index (`INDX` / `index.txi`), and synchronizes HEAD and branch references cleanly.
 //! Dependencies & Triggers: Dispatched by `taxis checkout`.
-//! Responsibilities: Worktree materialization, uncommitted change guard, DIRC index synchronization,
+//! Responsibilities: Worktree materialization, uncommitted change guard, staging index sync,
 //!   and atomic reference updating.
 //! Exit Semantics & Design Rationale:
 //!   - Carries uncommitted changes across a switch when the path is identical in both trees and
 //!     refuses only when the switch would overwrite them, matching Git; `--force` / `-f` overrides.
-//!   - Atomically updates worktree files, DIRC index, and HEAD references.
+//!   - Atomically updates worktree files, staging index, and HEAD references.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
@@ -728,8 +728,8 @@ pub(crate) fn build_native_index_section(entries: &[IndexEntry]) -> fg_native::I
     super::native_index::StagingIndex::to_native_section(entries).unwrap_or_default()
 }
 
-/// Atomically persists staged entries into the native container `INDX` section.
-pub(crate) fn update_dirc_index(git_dir: &Path, entries: &[IndexEntry]) {
+/// Atomically persists staged entries into the native container `INDX` section (or linked `index.txi`).
+pub(crate) fn save_staging_index(git_dir: &Path, entries: &[IndexEntry]) {
     if let Err(err) = super::native_index::StagingIndex::save_atomic(git_dir, entries) {
         fail_io(
             format!("write staging index in '{}'", git_dir.display()),

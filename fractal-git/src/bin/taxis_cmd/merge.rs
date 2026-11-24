@@ -2,14 +2,14 @@
 //! File Path: src/bin/taxis_cmd/merge.rs
 //! Architecture Role: Full native three-way branch merge operator: DAG lowest-common-ancestor
 //!   (LCA) resolution, fast-forward detection, merge-ort 3-way tree reconciliation,
-//!   2-parent merge commit creation, conflict marker rendering, and DIRC multi-stage indexing.
+//!   2-parent merge commit creation, conflict marker rendering, and multi-stage staging index.
 //! Dependencies & Triggers: Dispatched by `taxis merge`.
 //! Responsibilities: Resolve LCA merge base, fast-forward or 3-way reconcile trees, synthesize
-//!   clean merge commits or record conflict slots in DIRC index, and persist to OperationGraph.
+//!   clean merge commits or record conflict slots in staging index, and persist to OperationGraph.
 //! Exit Semantics & Design Rationale:
 //!   - Fast-forwards avoid unnecessary merge commits by default, matching Git convention.
 //!   - Criss-cross and multi-parent branch points use DagWalker's CCD v2 LCA algorithm.
-//!   - Unresolved conflicts write standard conflict markers and DIRC stages 1/2/3 without silent loss.
+//!   - Unresolved conflicts write standard conflict markers and stages 1/2/3 without silent loss.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
@@ -36,22 +36,28 @@ use fractal_git::constants::cli::CliTag;
 
 use super::checkout::{
     assert_worktree_cleanliness_for, load_index_entries, materialize_files,
-    materialize_files_preserving, preflight_worktree_paths, remove_stale_files, update_dirc_index,
+    materialize_files_preserving, preflight_worktree_paths, remove_stale_files, save_staging_index,
     update_references,
 };
 use super::checkout_refs::compat_cell_ref_for_branch;
 use super::common::{fail_io, print_json, reject, CliContext};
-use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+    CheckoutPatch,
+};
 use super::merge_finish::{
     finish_conflicted_merge, record_merge_operation, ConflictedMergeContext,
 };
 use super::merge_lineage::{
     maybe_reclaim_merged_source, record_merge_lineage, MergeLineageContext,
 };
-use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
-use super::workflow_state::{clear_merge_state, has_merge_in_progress, has_native_container};
+use super::workflow_state::{
+    clear_merge_and_transplant_wkfl, clear_merge_state, has_merge_in_progress,
+    has_native_container, mutate_wkfl_section, persist_index_and_wkfl,
+};
 
 /// Options for `taxis merge`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,26 +321,16 @@ fn handle_merge_abort(view: &RepoView) {
     let index_entries =
         (!current_files.is_empty()).then(|| materialize_files(view, &current_files));
     if has_native_container(view.git_dir()) {
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            txn.wkfl_mut()?.clear_merge();
-            if let Some(ref entries) = index_entries {
-                match StagingIndex::to_native_section(entries) {
-                    Ok(section) => *txn.indx_mut()? = section,
-                    Err(detail) => {
-                        return Ok(fg_native::MutationOutcome::Unchanged(Err(
-                            detail.to_string()
-                        )))
-                    }
-                }
-            }
-            Ok(fg_native::MutationOutcome::Commit(Ok(())))
+        if let Err(err) = persist_index_and_wkfl(view.git_dir(), index_entries.as_deref(), |wkfl| {
+            wkfl.clear_merge();
+            true
         }) {
             fail_io("abort merge container transaction", err);
         }
     } else {
         clear_merge_state(view.git_dir(), true);
         if let Some(ref entries) = index_entries {
-            update_dirc_index(view.git_dir(), entries);
+            save_staging_index(view.git_dir(), entries);
         }
     }
 
@@ -436,17 +432,18 @@ fn execute_fast_forward(
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(view, &new_files, &carried, &existing_index);
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
         let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit: theirs_commit,
+            branch_name,
+            index_entries: Some(&index_entries),
+            linked_worktree: is_linked,
+        };
         let desc = format!("merge: {}", opts.target);
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                theirs_commit,
-                branch_name,
-                Some(&index_entries),
-            )
-            .and_then(|()| {
+            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
                 record_op_in_txn(txn, theirs_commit, "operator", "merge", desc).map(|_| ())
             });
             Ok(match outcome {
@@ -455,6 +452,9 @@ fn execute_fast_forward(
             })
         }) {
             fail_io("finalize fast-forward merge", err);
+        }
+        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+            fail_io("sync linked fast-forward merge state", err);
         }
         record_merge_lineage(
             view,
@@ -465,7 +465,7 @@ fn execute_fast_forward(
             },
         );
     } else {
-        update_dirc_index(view.git_dir(), &index_entries);
+        save_staging_index(view.git_dir(), &index_entries);
         update_references(view.git_dir(), view.work_root(), theirs_commit, branch_name);
         record_merge_operation(view, theirs_commit, &opts.target, branch_name);
     }
@@ -779,19 +779,25 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     let index_entries =
         materialize_files_preserving(m_ctx.view, &new_files, &carried, &existing_index);
     if has_native_container(m_ctx.view.git_dir()) {
+        let is_linked = is_linked_worktree(m_ctx.view.git_dir());
         let compat_cell = m_ctx
             .branch_name
             .and_then(|b| compat_cell_ref_for_branch(m_ctx.view.git_dir(), b));
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit: commit_oid,
+            branch_name: m_ctx.branch_name,
+            index_entries: Some(&index_entries),
+            linked_worktree: is_linked,
+        };
         let desc = format!("merge: {}", m_ctx.opts.target);
         if let Err(err) = run_container_txn(m_ctx.view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                commit_oid,
-                m_ctx.branch_name,
-                Some(&index_entries),
-            )
-            .and_then(|()| {
+            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+                if !is_linked {
+                    clear_merge_and_transplant_wkfl(
+                        txn.wkfl_mut().map_err(|e| format!("write WKFL: {e}"))?,
+                    );
+                }
                 record_op_in_txn(txn, commit_oid, "operator", "merge", desc).map(|_| ())
             });
             Ok(match outcome {
@@ -800,6 +806,16 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             })
         }) {
             fail_io("finalize clean merge", err);
+        }
+        if is_linked {
+            if let Err(err) = sync_linked_checkout_state(m_ctx.view.git_dir(), &checkout_patch) {
+                fail_io("sync linked clean merge state", err);
+            }
+            if let Err(err) =
+                mutate_wkfl_section(m_ctx.view.git_dir(), clear_merge_and_transplant_wkfl)
+            {
+                fail_io("clear linked workflow state after clean merge", err);
+            }
         }
         record_merge_lineage(
             m_ctx.view,
@@ -810,7 +826,7 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             },
         );
     } else {
-        update_dirc_index(m_ctx.view.git_dir(), &index_entries);
+        save_staging_index(m_ctx.view.git_dir(), &index_entries);
         update_references(
             m_ctx.view.git_dir(),
             m_ctx.view.work_root(),

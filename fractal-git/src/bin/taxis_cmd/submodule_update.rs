@@ -27,7 +27,7 @@ use fg_topology::submodule::SubmoduleController;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskRefStore;
 
-use super::checkout::{materialize_files, remove_stale_files, update_dirc_index};
+use super::checkout::{materialize_files, remove_stale_files, save_staging_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, reject, CliContext};
 use super::config::{
     read_repo_config as read_config, set_repo_value as set_value, write_config_entry,
@@ -406,7 +406,7 @@ fn checkout_submodule_commit(sub_view: &RepoView, target_oid: Oid) {
         remove_stale_files(sub_view.work_root(), &previous_files, &files);
     }
     let entries = materialize_files(sub_view, &files);
-    update_dirc_index(sub_view.git_dir(), &entries);
+    save_staging_index(sub_view.git_dir(), &entries);
     if let Err(err) = DiskRefStore::new(sub_view.git_dir()).update_head_detached(&target_oid) {
         fail_io("update submodule HEAD", err);
     }

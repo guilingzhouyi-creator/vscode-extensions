@@ -183,7 +183,8 @@ pub(crate) fn push_stash_slot(git_dir: &Path, oid: Oid, message: &str) {
 
 /// Reads the stash stack in reverse chronological order (`stash@{0}` first).
 pub(crate) fn read_stash_stack(view: &RepoView) -> Vec<StashSlot> {
-    let container_path = fg_native::container_path(view.git_dir());
+    let common_dir = super::repo_view_locate::resolve_common_dir(view.git_dir());
+    let container_path = fg_native::container_path(&common_dir);
     if container_path.is_file() {
         if let Ok(conf) = RepoDocument::load_conf_section(&container_path) {
             let mut parsed: Vec<StashSlot> = conf

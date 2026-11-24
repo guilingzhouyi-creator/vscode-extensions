@@ -658,7 +658,7 @@ fn try_pull_into_unborn_head(ctx: &CliContext, target_oid: fg_core::models::Oid)
         return false;
     };
     let index_entries = super::checkout::materialize_files(&view, &files);
-    super::checkout::update_dirc_index(view.git_dir(), &index_entries);
+    super::checkout::save_staging_index(view.git_dir(), &index_entries);
     let branch = view
         .head_branch()
         .ok()

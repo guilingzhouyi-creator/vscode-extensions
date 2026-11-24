@@ -123,7 +123,7 @@ pub fn cleanup_linked_worktree_metadata(common_dir: &Path, normalized_target: &s
     let projections_root = common_dir.join(PROJECTIONS_DIR_NAME);
     let wt_git_dir = projections_root.join(wt_id);
     if wt_git_dir.exists() {
-        let _ = std::fs::remove_dir_all(wt_git_dir);
+        let _ = super::super::worktree_lifecycle::remove_tree_clearing_readonly(&wt_git_dir);
         let _ = std::fs::remove_dir(projections_root);
     }
 }

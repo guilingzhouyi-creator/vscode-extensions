@@ -12,14 +12,14 @@ use std::path::Path;
 
 use fg_core::models::Oid;
 use fg_index::IndexEntry;
-use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, RefStore};
 
 use super::checkout::CheckoutOptions;
 use super::common::{fail_io, reject};
-use super::container_transaction::{apply_checkout_in_txn, run_container_txn};
+use super::container_transaction::{commit_checkout_txn, CheckoutPatch};
 use super::native_index::StagingIndex;
+use super::repo_view_locate::is_linked_worktree;
 use super::switch::record_prev_head;
 use super::workflow_state::has_native_container;
 
@@ -97,19 +97,14 @@ pub(super) fn write_references_with_hooks(
 ) {
     if has_native_container(git_dir) {
         let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
-        if let Err(err) = run_container_txn(git_dir, |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                target_commit,
-                branch_name,
-                None,
-            );
-            Ok(match outcome {
-                Ok(()) => MutationOutcome::Commit(Ok(())),
-                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
+        let patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit,
+            branch_name,
+            index_entries: None,
+            linked_worktree: is_linked_worktree(git_dir),
+        };
+        if let Err(err) = commit_checkout_txn(git_dir, &patch) {
             reject(CliTag::ERROR, err);
         }
         return;
@@ -121,7 +116,7 @@ pub(super) fn write_references_with_hooks(
     }
 }
 
-/// Atomically updates `WKFL.prev_head`, `REFS`, `HEAD`, and `INDX` in one container transaction.
+/// Atomically updates `WKFL.prev_head`, `REFS`, `HEAD`, and `INDX` (or linked `HEAD`/`index.txi`/`workflow.txw`).
 pub(super) fn sync_container_index_and_refs(
     git_dir: &Path,
     entries: &[IndexEntry],
@@ -130,19 +125,14 @@ pub(super) fn sync_container_index_and_refs(
 ) {
     if has_native_container(git_dir) {
         let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
-        if let Err(err) = run_container_txn(git_dir, |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                target_commit,
-                branch_name,
-                Some(entries),
-            );
-            Ok(match outcome {
-                Ok(()) => MutationOutcome::Commit(Ok(())),
-                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
+        let patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit,
+            branch_name,
+            index_entries: Some(entries),
+            linked_worktree: is_linked_worktree(git_dir),
+        };
+        if let Err(err) = commit_checkout_txn(git_dir, &patch) {
             fail_io(
                 format!("write checkout state in '{}'", git_dir.display()),
                 err,

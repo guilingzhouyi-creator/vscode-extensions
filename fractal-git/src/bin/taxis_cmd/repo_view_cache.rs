@@ -295,7 +295,7 @@ impl ContainerBlob {
     fn indx(&self) -> FractalResult<&StagingIndex> {
         self.decode_cached(&self.indx, |view| {
             let sec = decode_opt_section(view.payload(SectionTag::Indx), IndxSection::decode)?;
-            Ok(StagingIndex::from_native_section(&sec))
+            Ok(StagingIndex::from_native_section_owned(sec))
         })
     }
 

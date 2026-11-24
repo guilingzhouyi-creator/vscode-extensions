@@ -19,10 +19,14 @@ use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::sections::indx::IndxSection;
 use fg_native::sections::refs::{RefRecord, RefsSection};
 use fg_native::{MutationOutcome, RepoDocument, SectionTxn};
+use fg_topology::DiskRefStore;
 use fg_topology::{OperationGraph, RepoViewSnapshot};
 
 use super::native_index::StagingIndex;
-use super::workflow_state::{clear_merge_and_transplant_wkfl, prev_head_from_native};
+use super::workflow_state::{
+    clear_merge_and_transplant_wkfl, mutate_wkfl_section, prev_head_from_disk,
+    prev_head_from_native,
+};
 
 /// Internal `CONF` section recording `HEAD` symbolic/detached mode per operation ID.
 pub(crate) const OPHEAD_CONF_SECTION: &str = "ophead";
@@ -93,65 +97,145 @@ pub(crate) fn record_op_in_txn(
     Ok(op_id)
 }
 
-/// Updates `WKFL.prev_head`, `REFS`, `HEAD`, and optionally `INDX` inside one `SectionTxn`.
+/// Normalized checkout/reset/merge/rebase state patch applied across `REFS` and worktree state.
+pub(crate) struct CheckoutPatch<'a> {
+    pub(crate) compat_cell_ref: Option<&'a str>,
+    pub(crate) target_commit: Oid,
+    pub(crate) branch_name: Option<&'a str>,
+    pub(crate) index_entries: Option<&'a [IndexEntry]>,
+    pub(crate) linked_worktree: bool,
+}
+
+fn normalize_branch_ref(branch: &str) -> String {
+    if branch.starts_with("refs/") {
+        branch.to_owned()
+    } else {
+        format!("refs/heads/{branch}")
+    }
+}
+
+/// Updates shared `REFS`, and updates primary `WKFL.prev_head`, `HEAD`, and `INDX` when `!patch.linked_worktree`.
 pub(crate) fn apply_checkout_in_txn(
     txn: &mut SectionTxn<'_>,
-    compat_cell_ref: Option<&str>,
-    target_commit: Oid,
-    branch_name: Option<&str>,
-    index_entries: Option<&[IndexEntry]>,
+    patch: &CheckoutPatch<'_>,
 ) -> Result<(), String> {
-    if let Some(prev) = prev_head_from_native(
-        txn.head().map_err(|e| txn_err("read HEAD", e))?,
-        branch_name,
-        Some(target_commit),
-    ) {
-        txn.wkfl_mut()
-            .map_err(|e| txn_err("write WKFL prev_head", e))?
-            .prev_head = Some(prev);
+    if !patch.linked_worktree {
+        if let Some(prev) = prev_head_from_native(
+            txn.head().map_err(|e| txn_err("read HEAD", e))?,
+            patch.branch_name,
+            Some(patch.target_commit),
+        ) {
+            txn.wkfl_mut()
+                .map_err(|e| txn_err("write WKFL prev_head", e))?
+                .prev_head = Some(prev);
+        }
     }
 
-    match branch_name {
+    match patch.branch_name {
         Some(branch) => {
-            let reference = if branch.starts_with("refs/") {
-                branch.to_owned()
-            } else {
-                format!("refs/heads/{branch}")
-            };
+            let reference = normalize_branch_ref(branch);
             let (head_exists, cell_exists) = {
                 let refs = txn.refs().map_err(|e| txn_err("read REFS", e))?;
                 (
                     refs.get(&reference).is_some(),
-                    compat_cell_ref.is_some_and(|cell| refs.get(cell).is_some()),
+                    patch
+                        .compat_cell_ref
+                        .is_some_and(|cell| refs.get(cell).is_some()),
                 )
             };
             let refs_mut = txn.refs_mut().map_err(|e| txn_err("write REFS", e))?;
             if !head_exists && cell_exists {
-                if let Some(cell) = compat_cell_ref {
-                    upsert_ref(refs_mut, cell.to_owned(), target_commit)?;
+                if let Some(cell) = patch.compat_cell_ref {
+                    upsert_ref(refs_mut, cell.to_owned(), patch.target_commit)?;
                 }
             } else {
-                upsert_ref(refs_mut, reference.clone(), target_commit)?;
+                upsert_ref(refs_mut, reference.clone(), patch.target_commit)?;
                 if cell_exists {
-                    if let Some(cell) = compat_cell_ref {
-                        let _ = upsert_ref(refs_mut, cell.to_owned(), target_commit);
+                    if let Some(cell) = patch.compat_cell_ref {
+                        let _ = upsert_ref(refs_mut, cell.to_owned(), patch.target_commit);
                     }
                 }
             }
-            *txn.head_mut().map_err(|e| txn_err("write HEAD", e))? =
-                NativeHeadState::Symbolic { target: reference };
+            if !patch.linked_worktree {
+                *txn.head_mut().map_err(|e| txn_err("write HEAD", e))? =
+                    NativeHeadState::Symbolic { target: reference };
+            }
         }
         None => {
-            *txn.head_mut().map_err(|e| txn_err("write HEAD", e))? =
-                NativeHeadState::Detached { oid: target_commit };
+            if !patch.linked_worktree {
+                *txn.head_mut().map_err(|e| txn_err("write HEAD", e))? =
+                    NativeHeadState::Detached {
+                        oid: patch.target_commit,
+                    };
+            }
         }
     }
 
-    if let Some(entries) = index_entries {
-        *txn.indx_mut().map_err(|e| txn_err("write INDX", e))? =
-            StagingIndex::to_native_section(entries).map_err(|e| txn_err("encode INDX", e))?;
+    if !patch.linked_worktree {
+        if let Some(entries) = patch.index_entries {
+            *txn.indx_mut().map_err(|e| txn_err("write INDX", e))? =
+                StagingIndex::to_native_section(entries).map_err(|e| txn_err("encode INDX", e))?;
+        }
     }
     Ok(())
+}
+
+/// Persists isolated `workflow.txw` (`prev_head`), `<git_dir>/HEAD`, and `<git_dir>/index.txi` for linked worktrees.
+pub(crate) fn sync_linked_checkout_state(
+    git_dir: &Path,
+    patch: &CheckoutPatch<'_>,
+) -> Result<(), String> {
+    if !patch.linked_worktree {
+        return Ok(());
+    }
+    let ref_store = DiskRefStore::new(git_dir);
+    if let Ok(current_head) = ref_store.head() {
+        if let Some(prev) =
+            prev_head_from_disk(&current_head, patch.branch_name, Some(patch.target_commit))
+        {
+            mutate_wkfl_section(git_dir, |wkfl| {
+                let changed = wkfl.prev_head.as_deref() != Some(prev.as_str());
+                if changed {
+                    wkfl.prev_head = Some(prev);
+                }
+                changed
+            })?;
+        }
+    }
+
+    match patch.branch_name {
+        Some(branch) => {
+            let reference = normalize_branch_ref(branch);
+            ref_store
+                .update_head_symbolic(&reference)
+                .map_err(|e| txn_err("update linked symbolic HEAD", e))?;
+        }
+        None => {
+            ref_store
+                .update_head_detached(&patch.target_commit)
+                .map_err(|e| txn_err("update linked detached HEAD", e))?;
+        }
+    }
+
+    if let Some(entries) = patch.index_entries {
+        StagingIndex::save_atomic(git_dir, entries)
+            .map_err(|e| txn_err("write linked staging index", e))?;
+    }
+    Ok(())
+}
+
+/// Executes an atomic checkout/switch container update plus linked-worktree `HEAD`/`index.txi`/`workflow.txw` sync.
+pub(crate) fn commit_checkout_txn(git_dir: &Path, patch: &CheckoutPatch<'_>) -> Result<(), String> {
+    if !(patch.linked_worktree && patch.branch_name.is_none()) {
+        run_container_txn(git_dir, |txn| {
+            let outcome = apply_checkout_in_txn(txn, patch);
+            Ok(match outcome {
+                Ok(()) => MutationOutcome::Commit(Ok(())),
+                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+            })
+        })?;
+    }
+    sync_linked_checkout_state(git_dir, patch)
 }
 
 /// Parameters for finalizing a commit transaction across `REFS`, `HEAD`, `INDX`, `WKFL`, `OPLG`, `CONF`.
@@ -199,15 +283,17 @@ pub(crate) fn apply_commit_in_txn(
         *txn.indx_mut().map_err(|e| txn_err("write INDX", e))? = indx;
     }
 
-    let needs_wkfl_clear = {
-        let wkfl = txn.wkfl().map_err(|e| txn_err("read WKFL", e))?;
-        !wkfl.merge_heads.is_empty()
-            || wkfl.merge_msg.is_some()
-            || wkfl.cherry_pick_head.is_some()
-            || wkfl.revert_head.is_some()
-    };
-    if needs_wkfl_clear {
-        clear_merge_and_transplant_wkfl(txn.wkfl_mut().map_err(|e| txn_err("write WKFL", e))?);
+    if !patch.linked_worktree {
+        let needs_wkfl_clear = {
+            let wkfl = txn.wkfl().map_err(|e| txn_err("read WKFL", e))?;
+            !wkfl.merge_heads.is_empty()
+                || wkfl.merge_msg.is_some()
+                || wkfl.cherry_pick_head.is_some()
+                || wkfl.revert_head.is_some()
+        };
+        if needs_wkfl_clear {
+            clear_merge_and_transplant_wkfl(txn.wkfl_mut().map_err(|e| txn_err("write WKFL", e))?);
+        }
     }
 
     record_op_in_txn(

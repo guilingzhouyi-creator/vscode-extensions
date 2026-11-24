@@ -137,7 +137,7 @@ Native Fractal Commands (with Git Alias Mappings):
   submodule, sub     Initialize, update, inspect, or sync submodules (status, init, sync, add)
   project,  pj       Manage controlled project leases and hierarchical TTL (list, register, renew, evict)
   quarantine, quar   Manage elastic quarantine stash for unauthorized changes (list, show, restore, discard)
-  worktree, wt       Display or allocate scoped projection worktree (--scope / --full)
+  worktree, wt       List, add, remove, lock, unlock, or prune scoped worktree projections
   blackboard, bb     Manage concurrent SubAgent intent leases (claim, check, release, list)
   promotion, pm      Manage staged promotions to System Trunk with Human Elevation gate
   bench,    benchmark Run performance benchmarks (--level <1|2|3|all>, -m <mult>)

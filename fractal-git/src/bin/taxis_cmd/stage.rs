@@ -1,14 +1,14 @@
 //! Module: taxis_cmd::stage — Working Tree & Index Staging Commands
 //! File Path: src/bin/taxis_cmd/stage.rs
 //! Architecture Role: Implements native Git staging and working-copy porcelain commands (`add`,
-//!   `rm`, `mv`, and `restore`) directly over the binary DIRC v2 index and loose object store.
+//!   `rm`, `mv`, and `restore`) directly over the native staging index (`INDX`/`index.txi`) and object store.
 //! Dependencies & Triggers: Dispatched by `src/bin/taxis.rs` for `add`, `rm`, `mv`, and `restore`.
-//! Responsibilities: Stage working-tree additions/modifications/deletions into `.git/index`,
+//! Responsibilities: Stage working-tree additions/modifications/deletions into `INDX`/`index.txi`,
 //!   remove or rename tracked entries, and restore working-tree or index state from tree snapshots.
 //! Exit Semantics & Design Rationale:
 //!   - Exits 128 on fatal pathspec or repository errors, matching Git's error contract.
 //!   - Exits 129 on malformed command-line usage.
-//!   - Synchronizes both `.git/index` and the native `repo.txc` container index when present.
+//!   - Persists mutations atomically into `repo.txc` `INDX` or linked `index.txi`.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-IDX-001`: DIRC v2 index binary framing and stage-0 ordering guard
@@ -26,7 +26,7 @@ use fg_index::{AttributeSet, IgnoreMatcher, IndexEntry};
 use fractal_git::LooseOdb;
 
 use super::blackboard::assert_blackboard_paths_permitted;
-use super::checkout::{load_index_entries, plan_worktree_path, update_dirc_index, worktree_stat};
+use super::checkout::{load_index_entries, plan_worktree_path, save_staging_index, worktree_stat};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
 use super::repo_view::RepoView;
 pub use super::stage_restore::handle_restore;
@@ -805,10 +805,10 @@ fn remove_worktree_file_and_empty_parents(work_root: &Path, rel_path: &str) {
     }
 }
 
-/// Persists `index_map` to `.git/index` and synchronizes `repo.txc` when present.
+/// Persists `index_map` into native `INDX` (or linked `index.txi`).
 pub(crate) fn persist_index_state(git_dir: &Path, index_map: &BTreeMap<String, IndexEntry>) {
     let entries: Vec<IndexEntry> = index_map.values().cloned().collect();
-    update_dirc_index(git_dir, &entries);
+    save_staging_index(git_dir, &entries);
 }
 
 /// Normalizes a CLI pathspec to forward slashes and strips leading `./` or trailing `/`.

@@ -56,13 +56,19 @@ fn move_target_to_trash(target: &Path, trash_dir: &Path) -> std::io::Result<Recl
     if std::fs::rename(target, &trash_entry).is_ok() {
         return Ok(ReclaimMoveOutcome::MovedToTrash(trash_entry));
     }
-    match std::fs::remove_dir_all(target) {
+    match super::worktree_lifecycle::remove_tree_clearing_readonly(target) {
         Ok(()) => Ok(ReclaimMoveOutcome::RemovedDirectly),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Ok(ReclaimMoveOutcome::AlreadyAbsent)
         }
         Err(err) => Err(err),
     }
+}
+
+struct ReclaimCounts {
+    reclaimed: usize,
+    retained: usize,
+    skipped_locked: usize,
 }
 
 /// Reclaims worktree directories or lineage-verified ephemeral branches (`--branch <ref>`).
@@ -84,7 +90,15 @@ pub fn handle_reclaim(ctx: &CliContext) {
     let common_dir = super::repo_view::resolve_common_dir(&ctx.git_dir);
     let container_path = fg_native::container_path(&common_dir);
     if !container_path.is_file() {
-        report_reclaim(ctx, (0, 0), &[]);
+        report_reclaim(
+            ctx,
+            ReclaimCounts {
+                reclaimed: 0,
+                retained: 0,
+                skipped_locked: 0,
+            },
+            &[],
+        );
         return;
     }
     let initial_wktr = match RepoDocument::load_wktr_section(&container_path) {
@@ -99,12 +113,17 @@ pub fn handle_reclaim(ctx: &CliContext) {
     let work_root = super::repo_view::resolve_work_root(&common_dir);
     let trash_dir = common_dir.join("trash");
     let mut reclaimed = 0usize;
+    let mut skipped_locked = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut reclaimed_paths: BTreeSet<String> = BTreeSet::new();
     let mut trashed_paths: Vec<PathBuf> = Vec::new();
 
     for record in registered {
         if record.path.is_empty() {
+            continue;
+        }
+        if record.locked {
+            skipped_locked += 1;
             continue;
         }
         let target = match validate_reclaim_target(&common_dir, &work_root, &record.path) {
@@ -169,24 +188,32 @@ pub fn handle_reclaim(ctx: &CliContext) {
     }
 
     for trashed in trashed_paths {
-        let _ = std::fs::remove_dir_all(&trashed);
+        let _ = super::worktree_lifecycle::remove_tree_clearing_readonly(&trashed);
     }
 
-    report_reclaim(ctx, (reclaimed, retained), &failed);
+    report_reclaim(
+        ctx,
+        ReclaimCounts {
+            reclaimed,
+            retained,
+            skipped_locked,
+        },
+        &failed,
+    );
     if !failed.is_empty() {
         std::process::exit(1);
     }
 }
 
 /// Prints the reclamation outcome in the requested format.
-fn report_reclaim(ctx: &CliContext, counts: (usize, usize), failures: &[String]) {
-    let (reclaimed, retained) = counts;
+fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) {
     if ctx.json_mode {
         let reclaim_payload = serde_json::json!({
             "engine": "taxis",
             "operation": "reclaim",
-            "reclaimed_worktrees": reclaimed,
-            "retained_worktrees": retained,
+            "reclaimed_worktrees": counts.reclaimed,
+            "retained_worktrees": counts.retained,
+            "skipped_locked": counts.skipped_locked,
             "failures": failures,
         });
         print_json(&reclaim_payload);
@@ -194,8 +221,20 @@ fn report_reclaim(ctx: &CliContext, counts: (usize, usize), failures: &[String])
     }
 
     println!("=== Taxis Worktree & Sandbox Reclaimer ===");
-    println!("[RECLAIM] Reclaimed worktree directories: {}", reclaimed);
-    println!("[RECLAIM] Retained after failure      : {}", retained);
+    println!(
+        "[RECLAIM] Reclaimed worktree directories: {}",
+        counts.reclaimed
+    );
+    println!(
+        "[RECLAIM] Retained after failure      : {}",
+        counts.retained
+    );
+    if counts.skipped_locked > 0 {
+        println!(
+            "[RECLAIM] Skipped locked worktrees    : {}",
+            counts.skipped_locked
+        );
+    }
     for failure in failures {
         eprintln!("[RECLAIM] Retained '{}'", failure);
     }

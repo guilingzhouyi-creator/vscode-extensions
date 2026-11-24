@@ -29,7 +29,7 @@ use fg_storage::LooseOdb;
 use fractal_git::constants::cli::CliTag;
 
 use super::checkout::{
-    assert_worktree_cleanliness, materialize_files, remove_stale_files, update_dirc_index,
+    assert_worktree_cleanliness, materialize_files, remove_stale_files, save_staging_index,
     update_references,
 };
 use super::checkout_refs::compat_cell_ref_for_branch;
@@ -39,9 +39,13 @@ use super::cherry_pick_state::{
 };
 use super::commit_walk::{parse_commit_record, CommitRecord};
 use super::common::{fail_io, print_json, reject, CliContext};
-use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+    CheckoutPatch,
+};
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 use super::workflow_state::has_native_container;
 
@@ -199,19 +203,22 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
     remove_stale_files(view.work_root(), &trees.ours_files, &new_files);
     let index_entries = materialize_files(&view, &new_files);
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
         let compat_cell = effective_branch
             .as_deref()
             .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit: new_commit_oid,
+            branch_name: effective_branch.as_deref(),
+            index_entries: Some(&index_entries),
+            linked_worktree: is_linked,
+        };
         let desc = format!("{op}: {target_rev}");
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                new_commit_oid,
-                effective_branch.as_deref(),
-                Some(&index_entries),
-            )
-            .and_then(|()| record_op_in_txn(txn, new_commit_oid, "operator", op, desc).map(|_| ()));
+            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+                record_op_in_txn(txn, new_commit_oid, "operator", op, desc).map(|_| ())
+            });
             Ok(match outcome {
                 Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
                 Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
@@ -219,8 +226,11 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
         }) {
             fail_io(format!("finalize {op}"), err);
         }
+        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+            fail_io(format!("sync linked {op} state"), err);
+        }
     } else {
-        update_dirc_index(view.git_dir(), &index_entries);
+        save_staging_index(view.git_dir(), &index_entries);
         update_references(
             view.git_dir(),
             view.work_root(),

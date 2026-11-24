@@ -1,6 +1,6 @@
 //! Module: taxis_cmd::merge_finish — Conflict Materialization & Merge Lineage Finalization
 //! File Path: src/bin/taxis_cmd/merge_finish.rs
-//! Architecture Role: Finalizes conflicted three-way merges by populating DIRC stages 1/2/3,
+//! Architecture Role: Finalizes conflicted three-way merges by populating staging stages 1/2/3,
 //!   rendering conflict markers according to active presentation mode, writing `MERGE_HEAD`/
 //!   `MERGE_MSG`, emitting agent conflict slices, and recording clean merge lineage operations.
 //! Dependencies & Triggers: Invoked by `taxis_cmd::merge`.
@@ -26,16 +26,16 @@ use fg_index::IndexEntry;
 use fg_topology::conflict_tree::{ConflictSlice, ConflictTreeManager};
 use fractal_git::constants::cli::CliTag;
 
-use super::checkout::update_dirc_index;
+use super::checkout::save_staging_index;
 use super::common::{fail_io, print_json, reject, CliContext};
-use super::container_transaction::run_container_txn;
 use super::merge::MergeOptions;
 use super::merge_lineage::{record_merge_lineage, MergeLineageContext};
-use super::native_index::StagingIndex;
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::TreeEntry;
-use super::workflow_state::{has_native_container, set_merge_wkfl, write_merge_state_fallback};
+use super::workflow_state::{
+    has_native_container, persist_index_and_wkfl, set_merge_wkfl, write_merge_state_fallback,
+};
 
 /// Context parameter object for completing a conflicted merge.
 pub(super) struct ConflictedMergeContext<'a> {
@@ -49,7 +49,7 @@ pub(super) struct ConflictedMergeContext<'a> {
     pub(super) ctx: &'a CliContext,
 }
 
-/// Renders conflict markers and populates DIRC multi-stage index slots.
+/// Renders conflict markers and populates multi-stage staging index slots.
 pub(super) fn finish_conflicted_merge(
     c_ctx: &ConflictedMergeContext<'_>,
     merged_tree: &BTreeMap<String, Oid>,
@@ -147,23 +147,16 @@ pub(super) fn finish_conflicted_merge(
             .join("\n#\t")
     );
     if has_native_container(c_ctx.view.git_dir()) {
-        if let Err(err) = run_container_txn(c_ctx.view.git_dir(), |txn| {
-            let section = match StagingIndex::to_native_section(&index_entries) {
-                Ok(s) => s,
-                Err(detail) => {
-                    return Ok(fg_native::MutationOutcome::Unchanged(Err(
-                        detail.to_string()
-                    )))
-                }
-            };
-            *txn.indx_mut()? = section;
-            set_merge_wkfl(txn.wkfl_mut()?, &[c_ctx.theirs_commit], &merge_msg);
-            Ok(fg_native::MutationOutcome::Commit(Ok(())))
-        }) {
+        if let Err(err) =
+            persist_index_and_wkfl(c_ctx.view.git_dir(), Some(&index_entries), |wkfl| {
+                set_merge_wkfl(wkfl, &[c_ctx.theirs_commit], &merge_msg);
+                true
+            })
+        {
             fail_io("persist conflicted merge state", err);
         }
     } else {
-        update_dirc_index(c_ctx.view.git_dir(), &index_entries);
+        save_staging_index(c_ctx.view.git_dir(), &index_entries);
         write_merge_state_fallback(c_ctx.view.git_dir(), &[c_ctx.theirs_commit], &merge_msg);
     }
 

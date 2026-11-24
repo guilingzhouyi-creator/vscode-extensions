@@ -28,7 +28,7 @@ use fractal_git::constants::cli::CliTag;
 pub(crate) use super::checkout::preflight_worktree_paths;
 use super::checkout::{
     load_index_entries, materialize_files, plan_worktree_path, remove_stale_files,
-    update_dirc_index,
+    save_staging_index,
 };
 use super::common::{print_json, reject, CliContext};
 use super::repo_view::RepoView;
@@ -249,7 +249,7 @@ pub(crate) fn write_conflicted_stash_state(
         println!("CONFLICT (content): Merge conflict in {}", conflict.path);
         push_stash_conflict_slots(view, &trees, conflict, mode, &mut index_entries);
     }
-    update_dirc_index(view.git_dir(), &index_entries);
+    save_staging_index(view.git_dir(), &index_entries);
 
     if ctx.json_mode {
         let paths: Vec<&str> = conflicts.iter().map(|c| c.path.as_str()).collect();

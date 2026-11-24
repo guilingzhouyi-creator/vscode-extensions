@@ -71,14 +71,14 @@ impl StagingIndex {
                 Err(err) => return Err(FractalError::Io(err)),
             };
             let section = IndxSection::decode(&bytes).map_err(map_native_err)?;
-            return Ok(Some(Self::from_native_section(&section)));
+            return Ok(Some(Self::from_native_section_owned(section)));
         }
         let container_path = fg_native::container_path(git_dir);
         if !container_path.is_file() {
             return Ok(None);
         }
         let section = RepoDocument::load_indx_section(&container_path).map_err(map_native_err)?;
-        Ok(Some(Self::from_native_section(&section)))
+        Ok(Some(Self::from_native_section_owned(section)))
     }
 
     /// Atomically replaces linked `index.txi` or `<git_dir>/repo.txc` `INDX` under file lock.
@@ -121,6 +121,28 @@ impl StagingIndex {
             .iter()
             .map(|entry| IndexEntry {
                 path: entry.path.clone(),
+                mode: entry.mode,
+                oid: entry.oid,
+                stage: entry.stage,
+                size: u32::try_from(entry.stat.size).unwrap_or(u32::MAX),
+                mtime_seconds: u32::try_from(entry.stat.mtime_secs.max(0)).unwrap_or(u32::MAX),
+                mtime_nanos: entry.stat.mtime_nanos,
+                assume_valid: (entry.flags & FLAG_ASSUME_VALID) != 0,
+                skip_worktree: (entry.flags & FLAG_SKIP_WORKTREE) != 0,
+                intent_to_add: (entry.flags & FLAG_INTENT_TO_ADD) != 0,
+            })
+            .collect();
+        Self { entries }
+    }
+
+    /// Consumes a decoded TAXC `IndxSection` into `StagingIndex` without cloning paths.
+    #[must_use]
+    pub fn from_native_section_owned(section: IndxSection) -> Self {
+        let entries = section
+            .into_entries()
+            .into_iter()
+            .map(|entry| IndexEntry {
+                path: entry.path,
                 mode: entry.mode,
                 oid: entry.oid,
                 stage: entry.stage,

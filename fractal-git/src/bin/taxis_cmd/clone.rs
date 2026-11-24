@@ -6,7 +6,7 @@
 //! Dependencies & Triggers: Dispatched by `src/bin/taxis.rs` for `clone`.
 //! Responsibilities: Clone local `.git` / bare / `.taxis` repositories or offline Git Bundle v2
 //!   packages into a new bare or non-bare repository, configure `remote.<origin>`, and materialize
-//!   the checked-out working tree and DIRC v2 index.
+//!   the checked-out working tree and native staging index.
 //! Exit Semantics & Design Rationale:
 //!   - Local packfiles are projected via OS-level CoW (`clone_file_cow`) with loose ODB fallback.
 //!   - Bundle sources are ingested via `InPlaceBundleConsumer::consume_bundle` without mutating
@@ -30,7 +30,7 @@ use fg_storage::in_place::{BundleConsumeOptions, InPlaceBundleConsumer};
 use fg_storage::{clone_file_cow, LooseOdb, OdbRouter};
 use fractal_git::DiskRefStore;
 
-use super::checkout::{materialize_files, update_dirc_index};
+use super::checkout::{materialize_files, save_staging_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
 use super::config::set_repo_value as set_value;
 use super::repo_view::RepoView;
@@ -659,7 +659,7 @@ fn write_cloned_head(ref_store: &DiskRefStore, branch: &str, head_oid: Option<Oi
     let _ = ref_store.update_head_symbolic(&branch_ref);
 }
 
-/// Materializes the checked-out working tree and writes `.git/index` via `checkout` helpers.
+/// Materializes the checked-out working tree and writes native staging index via `checkout` helpers.
 fn checkout_cloned_worktree(git_dir: &Path, commit_oid: Oid) {
     let clone_ctx = CliContext {
         git_dir: git_dir.to_path_buf(),
@@ -675,5 +675,5 @@ fn checkout_cloned_worktree(git_dir: &Path, commit_oid: Oid) {
         Err(err) => fail_fatal(err),
     };
     let index_entries = materialize_files(&view, &files);
-    update_dirc_index(view.git_dir(), &index_entries);
+    save_staging_index(view.git_dir(), &index_entries);
 }

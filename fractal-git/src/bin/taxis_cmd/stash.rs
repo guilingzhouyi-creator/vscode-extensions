@@ -28,11 +28,13 @@ use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree}
 use fg_storage::LooseOdb;
 use fractal_git::constants::cli::CliTag;
 
-use super::checkout::{materialize_files, remove_stale_files, update_dirc_index};
+use super::checkout::{materialize_files, remove_stale_files, save_staging_index};
 use super::commit_walk::parse_commit_record;
 use super::common::{fail_io, fail_usage, print_json, reject, CliContext};
 use super::container_transaction::run_container_txn;
+use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
+use super::repo_view_locate::is_linked_worktree;
 use super::stash_merge::{
     apply_clean_stash_to_worktree, merge_stash_trees, preflight_worktree_paths,
     reject_if_local_changes_collide, write_conflicted_stash_state, StashConflictTrees,
@@ -235,6 +237,8 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
     remove_stale_files(view.work_root(), &stashed_worktree, &target_files);
     let index_entries = materialize_files(view, &target_files);
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
+        let txn_index = (!is_linked).then_some(index_entries.as_slice());
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             let mut entries = super::stash_stack::parse_stash_entries_from_conf(txn.conf()?);
             entries.insert(0, (stash_commit_oid, stash_msg.clone()));
@@ -242,7 +246,7 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
                 .iter()
                 .map(|(entry_oid, msg)| (*entry_oid, msg.as_str()))
                 .collect();
-            let outcome = mutate_stash_in_txn(txn, Some(&refs_arg), Some(&index_entries));
+            let outcome = mutate_stash_in_txn(txn, Some(&refs_arg), txn_index);
             Ok(match outcome {
                 Ok(true) => MutationOutcome::Commit(Ok(())),
                 Ok(false) => MutationOutcome::Unchanged(Ok(())),
@@ -251,10 +255,15 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
         }) {
             fail_io("push stash slot and update index", err);
         }
+        if is_linked {
+            if let Err(err) = StagingIndex::save_atomic(view.git_dir(), &index_entries) {
+                fail_io("update linked staging index after stash push", err);
+            }
+        }
     } else {
         // Update refs/stash and push onto the multi-slot stash stack.
         super::stash_stack::push_stash_slot(view.git_dir(), stash_commit_oid, &stash_msg);
-        update_dirc_index(view.git_dir(), &index_entries);
+        save_staging_index(view.git_dir(), &index_entries);
     }
     fg_core::diag_debug!(
         "stash",
@@ -356,6 +365,8 @@ fn handle_stash_pop(ctx: &CliContext, view_mode: (&RepoView, bool), args: &[Stri
 
     let index_entries = apply_clean_stash_to_worktree(view, &head_files, &merged_files);
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
+        let txn_index = (!is_linked).then_some(index_entries.as_slice());
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             let mut entries;
             let stack_slice;
@@ -372,7 +383,7 @@ fn handle_stash_pop(ctx: &CliContext, view_mode: (&RepoView, bool), args: &[Stri
             } else {
                 None
             };
-            let outcome = mutate_stash_in_txn(txn, stack_opt, Some(&index_entries));
+            let outcome = mutate_stash_in_txn(txn, stack_opt, txn_index);
             Ok(match outcome {
                 Ok(true) => MutationOutcome::Commit(Ok(())),
                 Ok(false) => MutationOutcome::Unchanged(Ok(())),
@@ -381,8 +392,13 @@ fn handle_stash_pop(ctx: &CliContext, view_mode: (&RepoView, bool), args: &[Stri
         }) {
             fail_io("apply stash and update container", err);
         }
+        if is_linked {
+            if let Err(err) = StagingIndex::save_atomic(view.git_dir(), &index_entries) {
+                fail_io("update linked staging index after stash pop", err);
+            }
+        }
     } else {
-        update_dirc_index(view.git_dir(), &index_entries);
+        save_staging_index(view.git_dir(), &index_entries);
         if drop_after {
             remove_stash_slot(view.git_dir(), stack, slot_index);
         }

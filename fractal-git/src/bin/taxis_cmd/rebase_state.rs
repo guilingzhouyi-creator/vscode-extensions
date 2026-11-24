@@ -28,19 +28,23 @@ use std::path::{Path, PathBuf};
 use fg_core::models::{GitSignature, Oid, RebaseItem, RebasePlan};
 use fg_index::IndexEntry;
 use fg_native::sections::refs::RefRecord;
-use fg_native::{MutationOutcome, RepoDocument};
+use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use serde::{Deserialize, Serialize};
 
 use super::checkout_refs::compat_cell_ref_for_branch;
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext, EXIT_REJECTED};
-use super::container_transaction::{apply_checkout_in_txn, record_op_in_txn, run_container_txn};
+use super::container_transaction::{
+    apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
+    CheckoutPatch,
+};
 use super::rebase::{
     materialize_rebase_worktree, project_worktree, record_rebase_lineage, record_rebase_op,
     ReplaySession,
 };
 use super::repo_view::RepoView;
-use super::workflow_state::has_native_container;
+use super::repo_view_locate::is_linked_worktree;
+use super::workflow_state::{has_native_container, load_wkfl_section, mutate_wkfl_section};
 
 /// Directory under the git directory that carries an in-progress rebase.
 const REBASE_STATE_DIR: &str = "rebase-merge";
@@ -106,6 +110,7 @@ pub(crate) fn rebase_state_dir(git_dir: &Path) -> PathBuf {
 /// Persists initial `ORIG_HEAD` and rebase state atomically before replay begins.
 pub(crate) fn persist_initial_rebase_state(git_dir: &Path, orig_head: Oid, state: &RebaseState) {
     if has_native_container(git_dir) {
+        let is_linked = is_linked_worktree(git_dir);
         let state_bytes = match serde_json::to_vec(state) {
             Ok(bytes) => bytes,
             Err(err) => fail_io("encode rebase state", err),
@@ -116,10 +121,15 @@ pub(crate) fn persist_initial_rebase_state(git_dir: &Path, orig_head: Oid, state
                 oid: orig_head,
                 peeled: None,
             })?;
-            txn.wkfl_mut()?.rebase_state = Some(state_bytes);
+            if !is_linked {
+                txn.wkfl_mut()?.rebase_state = Some(state_bytes);
+            }
             Ok(MutationOutcome::Commit(Ok(())))
         }) {
             fail_io("persist initial rebase state", err);
+        }
+        if is_linked {
+            persist_state(git_dir, state);
         }
         return;
     }
@@ -127,16 +137,16 @@ pub(crate) fn persist_initial_rebase_state(git_dir: &Path, orig_head: Oid, state
     persist_state(git_dir, state);
 }
 
-/// Writes the authoritative resume record into `WKFL` (TAXC) or `rebase-merge/` (non-TAXC).
+/// Writes the authoritative resume record into `WKFL` (`workflow.txw` / `repo.txc`) or `rebase-merge/` (non-TAXC).
 pub(crate) fn persist_state(git_dir: &Path, state: &RebaseState) {
     if has_native_container(git_dir) {
         let state_bytes = match serde_json::to_vec(state) {
             Ok(bytes) => bytes,
             Err(err) => fail_io("encode rebase state", err),
         };
-        if let Err(err) = run_container_txn(git_dir, |txn| {
-            txn.wkfl_mut()?.rebase_state = Some(state_bytes);
-            Ok(MutationOutcome::Commit(Ok(())))
+        if let Err(err) = mutate_wkfl_section(git_dir, |wkfl| {
+            wkfl.rebase_state = Some(state_bytes);
+            true
         }) {
             fail_io("persist rebase state in WKFL", err);
         }
@@ -183,12 +193,9 @@ fn write_state_file(path: &Path, content: &str) {
     }
 }
 
-/// Reads the authoritative resume record from `WKFL` (TAXC) or `rebase-merge/`, distinguishing absence from corruption.
+/// Reads the authoritative resume record from `WKFL` (`workflow.txw` / `repo.txc`) or `rebase-merge/`, distinguishing absence from corruption.
 fn load_rebase_state(git_dir: &Path) -> Result<Option<RebaseState>, String> {
-    if has_native_container(git_dir) {
-        let container = fg_native::container_path(git_dir);
-        let wkfl = RepoDocument::load_wkfl_section(&container)
-            .map_err(|err| format!("read WKFL rebase state: {err}"))?;
+    if let Some(wkfl) = load_wkfl_section(git_dir)? {
         return match wkfl.rebase_state {
             Some(bytes) => serde_json::from_slice(&bytes)
                 .map(Some)
@@ -211,14 +218,12 @@ fn load_rebase_state(git_dir: &Path) -> Result<Option<RebaseState>, String> {
 /// Removes persisted rebase state after completion or abort.
 fn clear_state(git_dir: &Path) {
     if has_native_container(git_dir) {
-        let _ = run_container_txn(git_dir, |txn| {
-            let has_rebase =
-                txn.wkfl()?.rebase_state.is_some() || txn.wkfl()?.rebase_head.is_some();
-            if !has_rebase {
-                return Ok(MutationOutcome::Unchanged(Ok(())));
+        let _ = mutate_wkfl_section(git_dir, |wkfl| {
+            let has_rebase = wkfl.rebase_state.is_some() || wkfl.rebase_head.is_some();
+            if has_rebase {
+                wkfl.clear_rebase();
             }
-            txn.wkfl_mut()?.clear_rebase();
-            Ok(MutationOutcome::Commit(Ok(())))
+            has_rebase
         });
         return;
     }
@@ -371,21 +376,22 @@ pub(crate) fn handle_rebase_abort(ctx: &CliContext) {
         _ => state.current_tip,
     };
     if has_native_container(view.git_dir()) {
+        let is_linked = is_linked_worktree(view.git_dir());
         let index_entries: Vec<IndexEntry> =
             materialize_rebase_worktree(&view, from_commit, state.orig_head);
         let compat_cell = state
             .head_name
             .as_deref()
             .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
+        let checkout_patch = CheckoutPatch {
+            compat_cell_ref: compat_cell.as_deref(),
+            target_commit: state.orig_head,
+            branch_name: state.head_name.as_deref(),
+            index_entries: Some(&index_entries),
+            linked_worktree: is_linked,
+        };
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(
-                txn,
-                compat_cell.as_deref(),
-                state.orig_head,
-                state.head_name.as_deref(),
-                Some(&index_entries),
-            );
-            if let Err(detail) = outcome {
+            if let Err(detail) = apply_checkout_in_txn(txn, &checkout_patch) {
                 return Ok(MutationOutcome::Unchanged(Err(detail)));
             }
             txn.refs_mut()?.upsert(RefRecord {
@@ -393,10 +399,18 @@ pub(crate) fn handle_rebase_abort(ctx: &CliContext) {
                 oid: state.orig_head,
                 peeled: None,
             })?;
-            txn.wkfl_mut()?.clear_rebase();
+            if !is_linked {
+                txn.wkfl_mut()?.clear_rebase();
+            }
             Ok(MutationOutcome::Commit(Ok(())))
         }) {
             fail_io("abort rebase container transaction", err);
+        }
+        if is_linked {
+            if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+                fail_io("sync linked rebase abort state", err);
+            }
+            clear_state(view.git_dir());
         }
     } else {
         project_worktree(
@@ -424,6 +438,7 @@ pub(crate) fn conclude_rebase(
         ReplayOutcome::Completed => {
             let _ = rewritten_pairs;
             if has_native_container(view.git_dir()) {
+                let is_linked = is_linked_worktree(view.git_dir());
                 let index_entries =
                     materialize_rebase_worktree(view, context.from_commit, state.current_tip);
                 let compat_cell = context
@@ -432,24 +447,32 @@ pub(crate) fn conclude_rebase(
                     .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
                 let desc = format!("rebase onto {}", context.upstream_label);
                 let new_tip = state.current_tip;
+                let checkout_patch = CheckoutPatch {
+                    compat_cell_ref: compat_cell.as_deref(),
+                    target_commit: new_tip,
+                    branch_name: context.branch.as_deref(),
+                    index_entries: Some(&index_entries),
+                    linked_worktree: is_linked,
+                };
                 if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-                    let outcome = apply_checkout_in_txn(
-                        txn,
-                        compat_cell.as_deref(),
-                        new_tip,
-                        context.branch.as_deref(),
-                        Some(&index_entries),
-                    )
-                    .and_then(|()| {
+                    let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
                         record_op_in_txn(txn, new_tip, "operator", "rebase", desc).map(|_| ())
                     });
                     if let Err(detail) = outcome {
                         return Ok(MutationOutcome::Unchanged(Err(detail)));
                     }
-                    txn.wkfl_mut()?.clear_rebase();
+                    if !is_linked {
+                        txn.wkfl_mut()?.clear_rebase();
+                    }
                     Ok(MutationOutcome::Commit(Ok(())))
                 }) {
                     fail_io("conclude rebase container transaction", err);
+                }
+                if is_linked {
+                    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+                        fail_io("sync linked rebase conclude state", err);
+                    }
+                    clear_state(view.git_dir());
                 }
                 record_rebase_lineage(
                     view,
