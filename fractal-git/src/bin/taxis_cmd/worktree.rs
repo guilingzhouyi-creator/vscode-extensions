@@ -526,8 +526,18 @@ fn clone_workspace_plan_item(src: &Path, dst: &Path, in_scope: bool) -> bool {
     let Ok(kind) = fg_storage::reflink::clone_file_cow_in_prepared_dir(src, dst) else {
         return false;
     };
-    if !in_scope && kind != fg_storage::ReflinkKind::GhostHardlink {
-        let _ = fg_storage::reflink::set_readonly(dst, true);
+    if !in_scope {
+        if kind != fg_storage::ReflinkKind::GhostHardlink {
+            let _ = fg_storage::reflink::set_readonly(dst, true);
+        }
+        return true;
+    }
+    if kind == fg_storage::ReflinkKind::GhostHardlink {
+        let _ = std::fs::remove_file(dst);
+        if std::fs::copy(src, dst).is_err() {
+            return false;
+        }
+        let _ = fg_storage::reflink::set_readonly(dst, false);
     }
     true
 }

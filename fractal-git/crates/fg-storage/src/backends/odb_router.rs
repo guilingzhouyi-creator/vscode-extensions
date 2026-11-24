@@ -361,6 +361,31 @@ impl OdbRouter {
         Ok(matches)
     }
 
+    /// Reports whether `oid` exists in the in-memory pack indexes or loose shard directory without
+    /// inflating pack entries or resolving delta chains.
+    pub fn contains(&self, oid: &Oid) -> bool {
+        if let Some(cache) = self.cache.as_ref() {
+            if cache.get(oid).is_some() {
+                return true;
+            }
+        }
+        if self
+            .midx
+            .as_ref()
+            .is_some_and(|midx| midx.lookup(oid).is_some())
+        {
+            return true;
+        }
+        if self
+            .packs
+            .iter()
+            .any(|pack| pack.index.lookup(oid).is_some())
+        {
+            return true;
+        }
+        self.has_loose_shard(oid.as_bytes()[0]) && self.loose_object_path(oid).is_file()
+    }
+
     /// Returns `(kind, payload)` for `oid`, or `None` when the object is absent.
     ///
     /// # Errors

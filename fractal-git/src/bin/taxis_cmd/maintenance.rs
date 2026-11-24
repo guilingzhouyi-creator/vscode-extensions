@@ -15,7 +15,7 @@
 //! - `FGT-OBJ-001`: Git object SHA-1 digest and framing verification guard
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -274,11 +274,11 @@ pub fn handle_fsck(ctx: &CliContext) {
     let mut errors: Vec<String> = Vec::new();
     let mut verified_objects = 0usize;
 
-    verify_odb_objects(&view, &mut verified_objects, &mut errors);
+    let known_oids = verify_odb_objects(&view, &mut verified_objects, &mut errors);
 
     let decoded_loose = scan_loose_objects(view.git_dir()).map_or(0, |list| list.len());
     check_corrupt_loose_files(view.git_dir(), decoded_loose, &mut errors);
-    verify_references(&view, &mut errors, &mut verified_objects);
+    verify_references(&view, &known_oids, (&mut errors, &mut verified_objects));
     verify_native_container(view.git_dir(), &mut errors);
 
     if ctx.json_mode {
@@ -300,107 +300,225 @@ pub fn handle_fsck(ctx: &CliContext) {
     }
 }
 
-/// Enumerates and verifies every object in the repository object store.
-fn verify_odb_objects(view: &RepoView, verified_objects: &mut usize, errors: &mut Vec<String>) {
-    let router = match OdbRouter::open(view.git_dir().join("objects")) {
+/// Enumerates and verifies every object in the repository object store across bounded worker threads.
+fn verify_odb_objects(
+    view: &RepoView,
+    verified_objects: &mut usize,
+    errors: &mut Vec<String>,
+) -> HashSet<Oid> {
+    let objects_dir = view.git_dir().join("objects");
+    let router = match OdbRouter::open(&objects_dir) {
         Ok(opened) => opened,
         Err(err) => {
-            errors.push(format!("open object router: {err}"));
-            return;
+            push_fsck_msg(errors, format!("open object router: {err}"));
+            return HashSet::new();
         }
     };
     let oids = match router.all_oids() {
         Ok(list) => list,
         Err(err) => {
-            errors.push(format!("enumerate object store: {err}"));
-            return;
+            push_fsck_msg(errors, format!("enumerate object store: {err}"));
+            return HashSet::new();
         }
     };
-    for oid in oids {
-        match router.read(&oid) {
-            Ok(Some(packed)) => {
-                *verified_objects += 1;
-                verify_single_object(view, (oid, packed.kind, &packed.payload), errors);
-            }
-            Ok(None) => errors.push(format!("missing object {}", oid.to_hex())),
-            Err(err) => errors.push(format!("corrupt object {}: {err}", oid.to_hex())),
-        }
+    if oids.is_empty() {
+        return HashSet::new();
     }
+
+    let known_oids: HashSet<Oid> = oids.iter().copied().collect();
+    let workers = fsck_worker_count(oids.len());
+    if workers <= 1 {
+        let (count, mut local_errors) = verify_odb_chunk(&objects_dir, &known_oids, &oids);
+        *verified_objects += count;
+        errors.append(&mut local_errors);
+        return known_oids;
+    }
+
+    let chunk_size = oids.len().div_ceil(workers);
+    let mut chunk_results = Vec::with_capacity(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = oids
+            .chunks(chunk_size)
+            .map(|chunk| {
+                let objects_ref = &objects_dir;
+                let known_ref = &known_oids;
+                scope.spawn(move || verify_odb_chunk(objects_ref, known_ref, chunk))
+            })
+            .collect();
+        for handle in handles {
+            if let Ok(result) = handle.join() {
+                chunk_results.push(result);
+            } else {
+                push_fsck_msg(
+                    errors,
+                    "fsck worker panicked while verifying objects".to_owned(),
+                );
+            }
+        }
+    });
+
+    for (count, mut chunk_errors) in chunk_results {
+        *verified_objects += count;
+        errors.append(&mut chunk_errors);
+    }
+    known_oids
 }
 
-/// Verifies one object's SHA-1 digest and outgoing references.
+fn fsck_worker_count(object_count: usize) -> usize {
+    const PARALLEL_FSCK_THRESHOLD: usize = 256;
+    const MAX_FSCK_WORKERS: usize = 8;
+    if object_count < PARALLEL_FSCK_THRESHOLD {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_FSCK_WORKERS)
+}
+
+fn verify_odb_chunk(
+    objects_dir: &Path,
+    known_oids: &HashSet<Oid>,
+    oids: &[Oid],
+) -> (usize, Vec<String>) {
+    const WORKER_CACHE_BYTES: usize = 8 * 1024 * 1024;
+    let router = match OdbRouter::with_cache_budget(objects_dir, WORKER_CACHE_BYTES) {
+        Ok(opened) => opened,
+        Err(err) => return (0, vec![format!("open worker object router: {err}")]),
+    };
+    let mut verified = 0usize;
+    let mut errors = Vec::new();
+    for &oid in oids {
+        match router.read_shared(&oid) {
+            Ok(Some((kind, payload))) => {
+                verified += 1;
+                verify_single_object(known_oids, (oid, kind, payload.as_ref()), &mut errors);
+            }
+            Ok(None) => push_missing_object(&mut errors, &oid),
+            Err(err) => push_corrupt_object(&mut errors, &oid, &err),
+        }
+    }
+    (verified, errors)
+}
+
+/// Verifies one object's SHA-1 digest and outgoing references against the pre-indexed OID set.
 fn verify_single_object(
-    view: &RepoView,
+    known_oids: &HashSet<Oid>,
     object_data: (Oid, ObjectKind, &[u8]),
     errors: &mut Vec<String>,
 ) {
     let (oid, kind, payload) = object_data;
     let actual = compute_object_oid(kind, payload);
     if actual != oid {
-        errors.push(format!(
-            "hash mismatch for object {}: computed {}",
-            oid.to_hex(),
-            actual.to_hex()
-        ));
+        push_hash_mismatch(errors, &oid, &actual);
         return;
     }
     match kind {
-        ObjectKind::Commit => verify_commit_links(view, (oid, payload), errors),
-        ObjectKind::Tree => verify_tree_links(view, (oid, payload), errors),
+        ObjectKind::Commit => verify_commit_links(known_oids, (oid, payload), errors),
+        ObjectKind::Tree => verify_tree_links(known_oids, (oid, payload), errors),
         ObjectKind::Blob | ObjectKind::Tag => {}
     }
 }
 
-/// Verifies that a commit payload parses cleanly and its tree and parents exist.
-fn verify_commit_links(view: &RepoView, commit_data: (Oid, &[u8]), errors: &mut Vec<String>) {
+/// Verifies that a commit payload parses cleanly and its tree and parents exist in `known_oids`.
+fn verify_commit_links(
+    known_oids: &HashSet<Oid>,
+    commit_data: (Oid, &[u8]),
+    errors: &mut Vec<String>,
+) {
     let (commit_oid, payload) = commit_data;
     let Ok(commit_ref) = GitCommitRef::parse(payload) else {
-        errors.push(format!(
-            "commit {}: malformed commit payload",
-            commit_oid.to_hex()
-        ));
+        push_malformed_commit(errors, &commit_oid);
         return;
     };
     let tree_oid = commit_ref.tree_oid();
-    if view.object(tree_oid).is_err() {
-        errors.push(format!(
-            "commit {}: missing tree {}",
-            commit_oid.to_hex(),
-            tree_oid.to_hex()
-        ));
+    if !known_oids.contains(tree_oid) {
+        push_missing_commit_link(errors, "tree", &commit_oid, tree_oid);
     }
     for parent in commit_ref.parents() {
-        if view.object(&parent).is_err() {
-            errors.push(format!(
-                "commit {}: missing parent {}",
-                commit_oid.to_hex(),
-                parent.to_hex()
-            ));
+        if !known_oids.contains(&parent) {
+            push_missing_commit_link(errors, "parent", &commit_oid, &parent);
         }
     }
 }
 
-/// Verifies that a tree payload parses cleanly and all non-gitlink children exist.
-fn verify_tree_links(view: &RepoView, tree_data: (Oid, &[u8]), errors: &mut Vec<String>) {
+/// Verifies that a tree payload parses cleanly and all non-gitlink children exist in `known_oids`.
+fn verify_tree_links(known_oids: &HashSet<Oid>, tree_data: (Oid, &[u8]), errors: &mut Vec<String>) {
     let (tree_oid, payload) = tree_data;
     let tree_ref = GitTreeRef::from_bytes(payload);
     for entry_result in tree_ref.iter() {
         match entry_result {
             Ok(entry) => {
-                if entry.mode != FileMode::Gitlink && view.object(&entry.oid).is_err() {
-                    errors.push(format!(
-                        "tree {}: missing entry '{}' ({})",
-                        tree_oid.to_hex(),
-                        entry.name,
-                        entry.oid.to_hex()
-                    ));
+                if entry.mode != FileMode::Gitlink && !known_oids.contains(&entry.oid) {
+                    push_missing_tree_entry(errors, &tree_oid, entry.name, &entry.oid);
                 }
             }
             Err(err) => {
-                errors.push(format!("tree {}: corrupt entry ({err})", tree_oid.to_hex()));
+                push_corrupt_tree_entry(errors, &tree_oid, &err);
             }
         }
     }
+}
+
+#[cold]
+fn push_fsck_msg(errors: &mut Vec<String>, message: String) {
+    errors.push(message);
+}
+
+#[cold]
+fn push_missing_object(errors: &mut Vec<String>, oid: &Oid) {
+    errors.push(format!("missing object {}", oid.to_hex()));
+}
+
+#[cold]
+fn push_corrupt_object(errors: &mut Vec<String>, oid: &Oid, err: &dyn std::fmt::Display) {
+    errors.push(format!("corrupt object {}: {err}", oid.to_hex()));
+}
+
+#[cold]
+fn push_hash_mismatch(errors: &mut Vec<String>, oid: &Oid, actual: &Oid) {
+    errors.push(format!(
+        "hash mismatch for object {}: computed {}",
+        oid.to_hex(),
+        actual.to_hex()
+    ));
+}
+
+#[cold]
+fn push_malformed_commit(errors: &mut Vec<String>, commit_oid: &Oid) {
+    errors.push(format!(
+        "commit {}: malformed commit payload",
+        commit_oid.to_hex()
+    ));
+}
+
+#[cold]
+fn push_missing_commit_link(
+    errors: &mut Vec<String>,
+    kind: &str,
+    commit_oid: &Oid,
+    target_oid: &Oid,
+) {
+    errors.push(format!(
+        "commit {}: missing {kind} {}",
+        commit_oid.to_hex(),
+        target_oid.to_hex()
+    ));
+}
+
+#[cold]
+fn push_missing_tree_entry(errors: &mut Vec<String>, tree_oid: &Oid, name: &str, entry_oid: &Oid) {
+    errors.push(format!(
+        "tree {}: missing entry '{}' ({})",
+        tree_oid.to_hex(),
+        name,
+        entry_oid.to_hex()
+    ));
+}
+
+#[cold]
+fn push_corrupt_tree_entry(errors: &mut Vec<String>, tree_oid: &Oid, err: &dyn std::fmt::Display) {
+    errors.push(format!("tree {}: corrupt entry ({err})", tree_oid.to_hex()));
 }
 
 /// Detects loose object files under `objects/??/*` that failed zlib/header decoding.
@@ -441,26 +559,38 @@ fn check_corrupt_loose_files(git_dir: &Path, decoded_count: usize, errors: &mut 
     }
 }
 
-/// Verifies that every reference in the repository resolves to a readable object.
-fn verify_references(view: &RepoView, errors: &mut Vec<String>, verified: &mut usize) {
+/// Verifies that every reference in the repository resolves to a readable, already-verified object.
+fn verify_references(
+    view: &RepoView,
+    known_oids: &HashSet<Oid>,
+    state: (&mut Vec<String>, &mut usize),
+) {
+    let (errors, verified) = state;
     let ref_store = DiskRefStore::new(view.git_dir());
     let Ok(all_refs) = ref_store.list_all() else {
         return;
     };
     for (ref_name, oid) in all_refs {
+        if known_oids.contains(&oid) {
+            *verified += 1;
+            continue;
+        }
         match view.object(&oid) {
             Ok(loaded) => {
                 *verified += 1;
-                verify_single_object(view, (oid, loaded.kind, &loaded.payload), errors);
+                verify_single_object(known_oids, (oid, loaded.kind, &loaded.payload), errors);
             }
-            Err(_) => {
-                errors.push(format!(
-                    "broken ref {ref_name}: points to missing object {}",
-                    oid.to_hex()
-                ));
-            }
+            Err(_) => push_broken_ref(errors, &ref_name, &oid),
         }
     }
+}
+
+#[cold]
+fn push_broken_ref(errors: &mut Vec<String>, ref_name: &str, oid: &Oid) {
+    errors.push(format!(
+        "broken ref {ref_name}: points to missing object {}",
+        oid.to_hex()
+    ));
 }
 
 /// Verifies native `repo.txc` container section integrity when present.

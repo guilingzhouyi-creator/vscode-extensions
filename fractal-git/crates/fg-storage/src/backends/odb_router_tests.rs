@@ -349,3 +349,20 @@ fn falls_back_to_pack_idx_when_midx_offset_is_stale() {
     assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn odb_router_contains_checks_pack_idx_and_loose_without_decoding() {
+    let dir = scratch_dir("contains_check");
+    let pack_dir = dir.join("pack");
+    fs::create_dir_all(&pack_dir).expect("create pack dir");
+    let loose_oid = compute_object_oid(ObjectKind::Blob, b"loose check");
+    write_loose_blob(&dir, &loose_oid, b"loose raw");
+    let (packed_oid, _) = write_single_blob_pack(&pack_dir, "pack-contains", b"packed check");
+    let missing_oid = compute_object_oid(ObjectKind::Blob, b"missing check");
+
+    let router = OdbRouter::open(&dir).expect("open router");
+    assert!(router.contains(&loose_oid));
+    assert!(router.contains(&packed_oid));
+    assert!(!router.contains(&missing_oid));
+    let _ = fs::remove_dir_all(&dir);
+}
