@@ -105,7 +105,7 @@ impl TaxisBenchmarkSuite {
 
         // Build the rule through the same parser production uses, so the benchmark cannot drift
         // from the real matcher's rule shape.
-        let Some(rule) = parse_line(&pattern, Path::new(".gitignore"), 1, "") else {
+        let Some(rule) = parse_line(&pattern, (Path::new(".gitignore"), 1), "") else {
             return empty_metric(METRIC_IGNORE_GLOB_ADVERSARIAL);
         };
         let matcher = IgnoreMatcher::from_rules(vec![rule]);
@@ -220,7 +220,7 @@ impl TaxisBenchmarkSuite {
         let rules: Vec<_> = RULES
             .iter()
             .enumerate()
-            .filter_map(|(idx, line)| parse_line(line, Path::new(".gitignore"), idx + 1, ""))
+            .filter_map(|(idx, line)| parse_line(line, (Path::new(".gitignore"), idx + 1), ""))
             .collect();
         let matcher = IgnoreMatcher::from_rules(rules);
         let (start, mut ignored_count) = (Instant::now(), 0usize);

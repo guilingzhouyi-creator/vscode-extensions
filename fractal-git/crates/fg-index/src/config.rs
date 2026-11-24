@@ -460,10 +460,10 @@ fn included_path(
 fn include_condition(condition: &str, from: &Path, git_dir: &Path) -> bool {
     match condition.split_once(':') {
         Some((kind, pattern)) if kind.eq_ignore_ascii_case("gitdir") => {
-            gitdir_matches(pattern, from, git_dir, false)
+            gitdir_matches(pattern, (from, git_dir), false)
         }
         Some((kind, pattern)) if kind.eq_ignore_ascii_case("gitdir/i") => {
-            gitdir_matches(pattern, from, git_dir, true)
+            gitdir_matches(pattern, (from, git_dir), true)
         }
         _ => false,
     }
@@ -484,7 +484,8 @@ fn resolve_include(value: &str, from: &Path) -> Option<PathBuf> {
 }
 
 /// Matches a gitdir includeIf pattern against the repository's Git directory.
-fn gitdir_matches(pattern: &str, from: &Path, git_dir: &Path, ignore_case: bool) -> bool {
+fn gitdir_matches(pattern: &str, dirs: (&Path, &Path), ignore_case: bool) -> bool {
+    let (from, git_dir) = dirs;
     let pattern = expand_home(pattern.trim());
     let pattern_path = if let Some(relative) = pattern.strip_prefix("./") {
         from.parent().unwrap_or(Path::new(".")).join(relative)
@@ -548,7 +549,8 @@ fn normalize_glob_text(path: &Path) -> String {
 }
 
 /// Advances reachability states for one glob token with zero transient `Vec<bool>` allocation.
-fn step_glob_token(pattern_char: char, text_chars: &[char], reachable: &[bool], next: &mut [bool]) {
+fn step_glob_token(pattern_char: char, text_chars: &[char], state: (&[bool], &mut [bool])) {
+    let (reachable, next) = state;
     let length = text_chars.len();
     match pattern_char {
         '*' => {
@@ -604,7 +606,7 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
                 index += 1;
             }
         } else {
-            step_glob_token(pattern_char, &text_chars, &reachable, &mut next);
+            step_glob_token(pattern_char, &text_chars, (&reachable, &mut next));
             index += 1;
         }
         std::mem::swap(&mut reachable, &mut next);
@@ -862,7 +864,8 @@ mod tests {
             "plain", "a b", " a ", "a#b", "a;b", "a\"b", "a\\b", "a\nb", "a\tb", "",
         ];
         for sample in samples {
-            let rendered = render_entry("", &ConfigKey::parse("core.k").expect("key"), sample, "");
+            let rendered =
+                render_entry(&ConfigKey::parse("core.k").expect("key"), sample, ("", ""));
             let document = format!("[core]\n\t{}\n", rendered.trim());
             let file = parse_file(&document);
             let entries = collect_entries(&file);

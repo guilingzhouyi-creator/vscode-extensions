@@ -146,20 +146,20 @@ impl AttributeSet {
         work_root: &Path,
         paths: impl IntoIterator<Item = &'a str>,
     ) -> FractalResult<Self> {
-        let mut ancestors: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        ancestors.insert(String::new());
+        let mut ancestors: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        ancestors.insert("");
         for rel in paths {
             let trimmed = rel.trim_matches('/');
             let mut cursor = trimmed;
             while let Some((parent, _)) = cursor.rsplit_once('/') {
-                if !ancestors.insert(parent.to_string()) {
+                if !ancestors.insert(parent) {
                     break;
                 }
                 cursor = parent;
             }
         }
 
-        let mut ordered: Vec<String> = ancestors.into_iter().collect();
+        let mut ordered: Vec<&str> = ancestors.into_iter().collect();
         ordered.sort_by_key(|base| base.matches('/').count() + usize::from(!base.is_empty()));
 
         let mut rules = Vec::new();
@@ -167,9 +167,9 @@ impl AttributeSet {
             let attr_path = if base.is_empty() {
                 work_root.join(ATTRIBUTE_FILE)
             } else {
-                work_root.join(&base).join(ATTRIBUTE_FILE)
+                work_root.join(base).join(ATTRIBUTE_FILE)
             };
-            load_file(&attr_path, &base, &mut rules)?;
+            load_file(&attr_path, base, &mut rules)?;
         }
         load_file(&git_dir.join("info").join("attributes"), "", &mut rules)?;
         Ok(Self { rules })
@@ -191,24 +191,23 @@ impl AttributeSet {
     /// Later matching rules win, consistent with [`Self::crlf_action`] and with Git's precedence: a
     /// deeper attribute file overrides a shallower one, and `info/attributes` overrides both.
     pub fn lookup(&self, relative_path: &str, attribute: &str) -> Option<String> {
-        let mut found: Option<String> = None;
+        let mut found: Option<&AttributeValue> = None;
         for rule in &self.rules {
             if !pattern_matches(&rule.segments, rule.anchored, &rule.base, relative_path) {
                 continue;
             }
             for assignment in &rule.assignments {
-                if assignment.name != attribute {
-                    continue;
+                if assignment.name == attribute {
+                    found = Some(&assignment.value);
                 }
-                found = Some(match &assignment.value {
-                    AttributeValue::Set => "set".to_string(),
-                    AttributeValue::Unset => "unset".to_string(),
-                    AttributeValue::Unspecified => "unspecified".to_string(),
-                    AttributeValue::Value(text) => text.clone(),
-                });
             }
         }
-        found
+        found.map(|value| match value {
+            AttributeValue::Set => "set".to_string(),
+            AttributeValue::Unset => "unset".to_string(),
+            AttributeValue::Unspecified => "unspecified".to_string(),
+            AttributeValue::Value(text) => text.clone(),
+        })
     }
 
     /// Resolves the conversion action for `relative_path`.

@@ -87,7 +87,8 @@ fn render_value(value: &str) -> String {
     }
 }
 
-pub(crate) fn render_entry(indent: &str, key: &ConfigKey, value: &str, suffix: &str) -> String {
+pub(crate) fn render_entry(key: &ConfigKey, value: &str, affixes: (&str, &str)) -> String {
+    let (indent, suffix) = affixes;
     format!("{indent}{} = {}{suffix}", key.name(), render_value(value))
 }
 
@@ -140,16 +141,21 @@ pub(crate) fn parse_file(text: &str) -> ParsedFile {
             None => (chunk, false),
         };
         let kind = parse_line(line, &mut current);
-        lines.push(ParsedLine {
-            text: line.to_string(),
-            crlf,
-            kind,
-        });
+        push_parsed_line(&mut lines, line, (crlf, kind));
     }
     ParsedFile {
         lines,
         trailing_newline,
     }
+}
+
+fn push_parsed_line(lines: &mut Vec<ParsedLine>, line: &str, meta: (bool, ParsedKind)) {
+    let (crlf, kind) = meta;
+    lines.push(ParsedLine {
+        text: line.to_owned(),
+        crlf,
+        kind,
+    });
 }
 
 fn parse_line(text: &str, current: &mut Option<(String, Option<String>)>) -> ParsedKind {
@@ -346,7 +352,7 @@ pub(crate) fn rewrite_entries(
         {
             if in_target && !placed {
                 rendered.push((
-                    render_entry(default_indent(&inserted_indent), key, value, ""),
+                    render_entry(key, value, (default_indent(&inserted_indent), "")),
                     line.crlf,
                 ));
                 placed = true;
@@ -371,7 +377,7 @@ pub(crate) fn rewrite_entries(
                 match mode {
                     ConfigWriteMode::Replace => {
                         if !placed {
-                            rendered.push((render_entry(indent, key, value, suffix), line.crlf));
+                            rendered.push((render_entry(key, value, (indent, suffix)), line.crlf));
                             placed = true;
                         }
                         continue;
@@ -391,7 +397,7 @@ pub(crate) fn rewrite_entries(
             .map(|line| line.crlf)
             .unwrap_or(default_crlf);
         rendered.push((
-            render_entry(default_indent(&inserted_indent), key, value, ""),
+            render_entry(key, value, (default_indent(&inserted_indent), "")),
             crlf,
         ));
     }
@@ -403,7 +409,7 @@ pub(crate) fn rewrite_entries(
             }
         }
         rendered.push((key.section_header(), default_crlf));
-        rendered.push((render_entry("\t", key, value, ""), default_crlf));
+        rendered.push((render_entry(key, value, ("\t", "")), default_crlf));
     }
 
     rendered

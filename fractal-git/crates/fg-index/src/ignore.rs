@@ -147,19 +147,19 @@ impl IgnoreMatcher {
         work_root: &Path,
         paths: impl IntoIterator<Item = &'a str>,
     ) -> FractalResult<Self> {
-        let mut ancestors: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        ancestors.insert(String::new());
+        let mut ancestors: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        ancestors.insert("");
         for rel in paths {
             let trimmed = rel.trim_matches('/');
             let mut cursor = trimmed;
             while let Some((parent, _)) = cursor.rsplit_once('/') {
-                if !ancestors.insert(parent.to_string()) {
+                if !ancestors.insert(parent) {
                     break;
                 }
                 cursor = parent;
             }
         }
-        let mut ordered: Vec<String> = ancestors.into_iter().collect();
+        let mut ordered: Vec<&str> = ancestors.into_iter().collect();
         ordered.sort_by_key(|base| base.matches('/').count() + usize::from(!base.is_empty()));
 
         let mut rules = Vec::new();
@@ -168,9 +168,9 @@ impl IgnoreMatcher {
             let ignore_path = if base.is_empty() {
                 work_root.join(".gitignore")
             } else {
-                work_root.join(&base).join(".gitignore")
+                work_root.join(base).join(".gitignore")
             };
-            load_file(&ignore_path, &base, &mut rules)?;
+            load_file(&ignore_path, base, &mut rules)?;
         }
         Ok(Self { rules })
     }
@@ -609,15 +609,16 @@ fn load_file(path: &Path, base: &str, rules: &mut Vec<IgnorePattern>) -> Fractal
     }
     let text = fs::read_to_string(path)?;
     for (index, raw_line) in text.lines().enumerate() {
-        if let Some(rule) = parse_line(raw_line, path, index + 1, base) {
+        if let Some(rule) = parse_line(raw_line, (path, index + 1), base) {
             rules.push(rule);
         }
     }
     Ok(())
 }
 
-/// Parses one line, returning `None` for blanks and comments.
-pub fn parse_line(raw_line: &str, source: &Path, line: usize, base: &str) -> Option<IgnorePattern> {
+/// Parses one line (`origin = (source_file, 1_based_line)`), returning `None` for blanks and comments.
+pub fn parse_line(raw_line: &str, origin: (&Path, usize), base: &str) -> Option<IgnorePattern> {
+    let (source, line) = origin;
     let trimmed = raw_line.trim_end_matches(['\r', ' ', '\t']);
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
@@ -698,23 +699,23 @@ mod tests {
     use std::path::Path;
 
     fn rule(text: &str) -> IgnorePattern {
-        parse_line(text, Path::new(".gitignore"), 1, "").expect("parse")
+        parse_line(text, (Path::new(".gitignore"), 1), "").expect("parse")
     }
 
     fn matcher(lines: &[&str]) -> IgnoreMatcher {
         let rules = lines
             .iter()
             .enumerate()
-            .filter_map(|(index, line)| parse_line(line, Path::new(".gitignore"), index + 1, ""))
+            .filter_map(|(index, line)| parse_line(line, (Path::new(".gitignore"), index + 1), ""))
             .collect();
         IgnoreMatcher::from_rules(rules)
     }
 
     #[test]
     fn skips_blanks_and_comments() {
-        assert!(parse_line("", Path::new("f"), 1, "").is_none());
-        assert!(parse_line("   ", Path::new("f"), 1, "").is_none());
-        assert!(parse_line("# note", Path::new("f"), 1, "").is_none());
+        assert!(parse_line("", (Path::new("f"), 1), "").is_none());
+        assert!(parse_line("   ", (Path::new("f"), 1), "").is_none());
+        assert!(parse_line("# note", (Path::new("f"), 1), "").is_none());
     }
 
     #[test]
@@ -777,7 +778,8 @@ mod tests {
 
     #[test]
     fn a_nested_file_scopes_its_rules_to_its_own_directory() {
-        let nested = parse_line("local.txt", Path::new("sub/.gitignore"), 1, "sub").expect("parse");
+        let nested =
+            parse_line("local.txt", (Path::new("sub/.gitignore"), 1), "sub").expect("parse");
         let matcher = IgnoreMatcher::from_rules(vec![nested]);
         assert!(matcher.is_ignored("sub/local.txt", false));
         assert!(!matcher.is_ignored("local.txt", false));

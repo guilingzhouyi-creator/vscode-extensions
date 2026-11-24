@@ -57,11 +57,7 @@ impl GitModules {
     /// Parses `.gitmodules` file content.
     pub fn parse(text: &str) -> FractalResult<Self> {
         let mut modules = Self::new();
-        let mut current_name: Option<String> = None;
-        let mut current_path: Option<String> = None;
-        let mut current_url: Option<String> = None;
-        let mut current_branch: Option<String> = None;
-        let mut current_update: Option<SubmoduleUpdateStrategy> = None;
+        let mut pending = PendingSubmodule::default();
 
         for raw_line in text.lines() {
             let line = raw_line.trim();
@@ -70,71 +66,33 @@ impl GitModules {
             }
 
             if line.starts_with('[') && line.ends_with(']') {
-                // Flush previous entry if completed
-                Self::flush_entry(
-                    &mut modules,
-                    &mut current_name,
-                    &mut current_path,
-                    &mut current_url,
-                    &mut current_branch,
-                    &mut current_update,
-                )?;
-
-                let inner = &line[1..line.len() - 1].trim();
-                if let Some(sub_name) = parse_submodule_section_header(inner) {
-                    current_name = Some(sub_name);
-                }
+                pending.flush_into(&mut modules)?;
+                let inner = line[1..line.len() - 1].trim();
+                pending.name = parse_submodule_section_header(inner);
                 continue;
             }
 
-            if current_name.is_none() {
+            if pending.name.is_none() {
                 continue;
             }
 
             if let Some((key, val)) = line.split_once('=') {
                 let k = key.trim();
                 let v = val.trim();
-                match k.to_ascii_lowercase().as_str() {
-                    "path" => current_path = Some(v.to_string()),
-                    "url" => current_url = Some(v.to_string()),
-                    "branch" => current_branch = Some(v.to_string()),
-                    "update" => current_update = SubmoduleUpdateStrategy::parse_str(v),
-                    _ => {}
+                if k.eq_ignore_ascii_case("path") {
+                    pending.path = Some(v);
+                } else if k.eq_ignore_ascii_case("url") {
+                    pending.url = Some(v);
+                } else if k.eq_ignore_ascii_case("branch") {
+                    pending.branch = Some(v);
+                } else if k.eq_ignore_ascii_case("update") {
+                    pending.update = SubmoduleUpdateStrategy::parse_str(v);
                 }
             }
         }
 
-        Self::flush_entry(
-            &mut modules,
-            &mut current_name,
-            &mut current_path,
-            &mut current_url,
-            &mut current_branch,
-            &mut current_update,
-        )?;
-
+        pending.flush_into(&mut modules)?;
         Ok(modules)
-    }
-
-    fn flush_entry(
-        modules: &mut GitModules,
-        name: &mut Option<String>,
-        path: &mut Option<String>,
-        url: &mut Option<String>,
-        branch: &mut Option<String>,
-        update: &mut Option<SubmoduleUpdateStrategy>,
-    ) -> FractalResult<()> {
-        if let (Some(n), Some(p), Some(u)) = (name.take(), path.take(), url.take()) {
-            let mut entry = SubmoduleEntry::new(n, p, u)?;
-            if let Some(b) = branch.take() {
-                entry = entry.with_branch(b);
-            }
-            if let Some(strat) = update.take() {
-                entry = entry.with_update_strategy(strat);
-            }
-            modules.insert(entry);
-        }
-        Ok(())
     }
 
     /// Inserts or replaces a submodule entry.
@@ -179,32 +137,65 @@ impl GitModules {
 
     /// Serializes registered submodules into standard `.gitmodules` string.
     pub fn serialize(&self) -> String {
+        use std::fmt::Write as _;
+
         let mut out = String::new();
         for entry in self.entries_by_path.values() {
-            out.push_str(&format!("[submodule \"{}\"]\n", entry.name));
-            out.push_str(&format!("\tpath = {}\n", entry.path));
-            out.push_str(&format!("\turl = {}\n", entry.url));
+            let _ = writeln!(out, "[submodule \"{}\"]", entry.name);
+            let _ = writeln!(out, "\tpath = {}", entry.path);
+            let _ = writeln!(out, "\turl = {}", entry.url);
             if let Some(ref branch) = entry.branch {
-                out.push_str(&format!("\tbranch = {}\n", branch));
+                let _ = writeln!(out, "\tbranch = {branch}");
             }
             if entry.update_strategy != SubmoduleUpdateStrategy::Checkout {
-                out.push_str(&format!("\tupdate = {}\n", entry.update_strategy.as_str()));
+                let _ = writeln!(out, "\tupdate = {}", entry.update_strategy.as_str());
             }
         }
         out
     }
 }
 
-fn parse_submodule_section_header(inner: &str) -> Option<String> {
-    let lower = inner.to_ascii_lowercase();
-    if !lower.starts_with("submodule") {
+#[derive(Default)]
+struct PendingSubmodule<'a> {
+    name: Option<&'a str>,
+    path: Option<&'a str>,
+    url: Option<&'a str>,
+    branch: Option<&'a str>,
+    update: Option<SubmoduleUpdateStrategy>,
+}
+
+impl<'a> PendingSubmodule<'a> {
+    fn flush_into(&mut self, modules: &mut GitModules) -> FractalResult<()> {
+        if let (Some(n), Some(p), Some(u)) = (self.name.take(), self.path.take(), self.url.take()) {
+            let mut entry = SubmoduleEntry::new(n, p, u)?;
+            if let Some(b) = self.branch.take() {
+                entry = entry.with_branch(b);
+            }
+            if let Some(strat) = self.update.take() {
+                entry = entry.with_update_strategy(strat);
+            }
+            modules.insert(entry);
+        } else {
+            self.name = None;
+            self.path = None;
+            self.url = None;
+            self.branch = None;
+            self.update = None;
+        }
+        Ok(())
+    }
+}
+
+fn parse_submodule_section_header(inner: &str) -> Option<&str> {
+    let prefix = inner.get(..9)?;
+    if !prefix.eq_ignore_ascii_case("submodule") {
         return None;
     }
-    let remainder = inner["submodule".len()..].trim();
+    let remainder = inner[9..].trim();
     if remainder.starts_with('"') && remainder.ends_with('"') && remainder.len() >= 2 {
-        Some(remainder[1..remainder.len() - 1].to_string())
+        Some(&remainder[1..remainder.len() - 1])
     } else {
-        Some(remainder.to_string())
+        Some(remainder)
     }
 }
 
