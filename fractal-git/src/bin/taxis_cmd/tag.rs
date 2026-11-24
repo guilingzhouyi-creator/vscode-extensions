@@ -86,11 +86,11 @@ pub fn handle_tag(ctx: &CliContext) {
 
 /// Parses CLI flags into structured tag options.
 fn parse_tag_options(args: &[String]) -> TagOptions {
-    let mut name = None;
-    let mut target = "HEAD".to_string();
+    let mut name: Option<&str> = None;
+    let mut target: &str = "HEAD";
     let mut annotated = false;
     let mut delete = false;
-    let mut message = None;
+    let mut message: Option<&str> = None;
 
     let mut cursor = 0;
     while cursor < args.len() {
@@ -98,23 +98,23 @@ fn parse_tag_options(args: &[String]) -> TagOptions {
         match arg.as_str() {
             "-a" if cursor + 1 < args.len() => {
                 annotated = true;
-                name = Some(args[cursor + 1].clone());
+                name = Some(args[cursor + 1].as_str());
                 cursor += 1;
             }
             "-d" | "--delete" if cursor + 1 < args.len() => {
                 delete = true;
-                name = Some(args[cursor + 1].clone());
+                name = Some(args[cursor + 1].as_str());
                 cursor += 1;
             }
             "-m" if cursor + 1 < args.len() => {
-                message = Some(args[cursor + 1].clone());
+                message = Some(args[cursor + 1].as_str());
                 cursor += 1;
             }
             other if !other.starts_with('-') => {
                 if name.is_none() {
-                    name = Some(other.to_string());
+                    name = Some(other);
                 } else if target == "HEAD" {
-                    target = other.to_string();
+                    target = other;
                 }
             }
             _ => {}
@@ -123,11 +123,11 @@ fn parse_tag_options(args: &[String]) -> TagOptions {
     }
 
     TagOptions {
-        name,
-        target,
+        name: name.map(str::to_owned),
+        target: target.to_owned(),
         annotated,
         delete,
-        message,
+        message: message.map(str::to_owned),
     }
 }
 
@@ -137,9 +137,10 @@ fn list_all_tags(view: &RepoView, ctx: &CliContext) {
     let all_refs = ref_store.list_all().unwrap_or_default();
     let mut tags = Vec::new();
 
-    for (name, oid) in all_refs {
-        if let Some(tag_sub) = name.strip_prefix("refs/tags/") {
-            tags.push((tag_sub.to_string(), oid));
+    for (mut name, oid) in all_refs {
+        if name.starts_with("refs/tags/") {
+            name.drain(.."refs/tags/".len());
+            tags.push((name, oid));
         }
     }
     tags.sort_by(|a, b| a.0.cmp(&b.0));

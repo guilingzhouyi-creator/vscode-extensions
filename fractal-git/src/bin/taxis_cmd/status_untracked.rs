@@ -82,7 +82,9 @@ pub fn find_untracked(
     Ok(untracked)
 }
 
-fn cmp_canonical_entry(a_name: &str, a_dir: bool, b_name: &str, b_dir: bool) -> std::cmp::Ordering {
+fn cmp_canonical_entry(left: (&str, bool), right: (&str, bool)) -> std::cmp::Ordering {
+    let (a_name, a_dir) = left;
+    let (b_name, b_dir) = right;
     let (a_bytes, b_bytes) = (a_name.as_bytes(), b_name.as_bytes());
     let shared = a_bytes.len().min(b_bytes.len());
     match a_bytes[..shared].cmp(&b_bytes[..shared]) {
@@ -95,7 +97,8 @@ fn cmp_canonical_entry(a_name: &str, a_dir: bool, b_name: &str, b_dir: bool) -> 
     }
 }
 
-fn advance_tracked_to(tracked: &[&str], cursor: &mut usize, end: usize, target: &str) {
+fn advance_tracked_to(tracked: &[&str], span: (&mut usize, usize), target: &str) {
+    let (cursor, end) = span;
     while *cursor < end && tracked[*cursor] < target {
         *cursor += 1;
     }
@@ -123,7 +126,7 @@ fn scan_root_level(
         let ft = entry.file_type()?;
         entries.push((file_name, entry.path(), ft.is_dir() && !ft.is_symlink()));
     }
-    entries.sort_by(|a, b| cmp_canonical_entry(&a.0, a.2, &b.0, b.2));
+    entries.sort_by(|a, b| cmp_canonical_entry((&a.0, a.2), (&b.0, b.2)));
 
     let mut prefix_buf = String::with_capacity(64);
     let mut cursor = 0usize;
@@ -136,7 +139,7 @@ fn scan_root_level(
             prefix_buf.clear();
             prefix_buf.push_str(&file_name);
             prefix_buf.push('/');
-            advance_tracked_to(tracked, &mut cursor, end, &prefix_buf);
+            advance_tracked_to(tracked, (&mut cursor, end), &prefix_buf);
             let sub_end =
                 cursor + tracked[cursor..end].partition_point(|p| p.starts_with(&prefix_buf));
             if cursor < sub_end {
@@ -146,7 +149,7 @@ fn scan_root_level(
                 untracked_paths.push(prefix_buf.clone());
             }
         } else {
-            advance_tracked_to(tracked, &mut cursor, end, &file_name);
+            advance_tracked_to(tracked, (&mut cursor, end), &file_name);
             let is_tracked = tracked
                 .get(cursor)
                 .is_some_and(|item| *item == file_name.as_str());
@@ -274,7 +277,7 @@ fn read_scoped_dir_entries(
         }
         entries_buf.push((file_name, entry.path(), is_dir));
     }
-    entries_buf.sort_by(|a, b| cmp_canonical_entry(&a.0, a.2, &b.0, b.2));
+    entries_buf.sort_by(|a, b| cmp_canonical_entry((&a.0, a.2), (&b.0, b.2)));
     if has_gitignore {
         let saved_len = matcher.rule_count();
         matcher.add_file(&directory.join(".gitignore"), relative)?;
@@ -317,7 +320,7 @@ fn process_tracked_directory(
             }
             let dir_rel = scratch.path_buf.clone();
             scratch.path_buf.push('/');
-            advance_tracked_to(tracked, &mut cursor, end, &scratch.path_buf);
+            advance_tracked_to(tracked, (&mut cursor, end), &scratch.path_buf);
             let sub_end =
                 cursor + tracked[cursor..end].partition_point(|p| p.starts_with(&scratch.path_buf));
             if cursor < sub_end {
@@ -336,7 +339,7 @@ fn process_tracked_directory(
                 scratch.untracked.push(scratch.path_buf.clone());
             }
         } else {
-            advance_tracked_to(tracked, &mut cursor, end, &scratch.path_buf);
+            advance_tracked_to(tracked, (&mut cursor, end), &scratch.path_buf);
             let is_tracked = tracked
                 .get(cursor)
                 .is_some_and(|item| *item == scratch.path_buf.as_str());

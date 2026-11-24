@@ -621,3 +621,17 @@ fn test_kernel_crates_pass_tkcv_without_blocking_violations() {
         violations.join("\n")
     );
 }
+
+#[test]
+fn test_outer_src_passes_tkcv_without_blocking_violations() {
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let verifier =
+        fg_gate::verifier::KernelAstVerifier::new(fg_gate::verifier::VerifierConfig::default());
+    let violations = verify_tree_tkcv_clean(repo_root, &[repo_root.join("src")], &verifier);
+    assert!(
+        violations.is_empty(),
+        "Outer src/ files must have zero blocking TKCV violations ({} found):\n{}",
+        violations.len(),
+        violations.join("\n")
+    );
+}

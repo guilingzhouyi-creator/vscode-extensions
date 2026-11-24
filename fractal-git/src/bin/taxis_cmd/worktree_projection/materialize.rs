@@ -80,7 +80,8 @@ fn materialize_worker_count(item_count: usize) -> usize {
         .clamp(1, MAX_MATERIALIZE_WORKERS)
 }
 
-fn write_odb_plan_item(odb: &fg_storage::OdbRouter, oid: &Oid, dst: &Path, in_scope: bool) -> bool {
+fn write_odb_plan_item(odb: &fg_storage::OdbRouter, oid: &Oid, target: (&Path, bool)) -> bool {
+    let (dst, in_scope) = target;
     let Ok(fetched) = odb.read_required(oid) else {
         return false;
     };
@@ -108,7 +109,7 @@ fn materialize_odb_entries(git_dir: &Path, destination: &Path, entries: &[OdbPla
         let mut materialized = 0usize;
         for entry in entries {
             let dst = resolve_safe_dest(destination, &entry.rel_path);
-            if write_odb_plan_item(&odb, &entry.oid, &dst, entry.in_scope) {
+            if write_odb_plan_item(&odb, &entry.oid, (&dst, entry.in_scope)) {
                 materialized += 1;
             }
         }
@@ -131,7 +132,7 @@ fn materialize_odb_entries(git_dir: &Path, destination: &Path, entries: &[OdbPla
                 let mut local_count = 0usize;
                 for entry in chunk {
                     let dst = resolve_safe_dest(destination, &entry.rel_path);
-                    if write_odb_plan_item(&odb, &entry.oid, &dst, entry.in_scope) {
+                    if write_odb_plan_item(&odb, &entry.oid, (&dst, entry.in_scope)) {
                         local_count += 1;
                     }
                 }

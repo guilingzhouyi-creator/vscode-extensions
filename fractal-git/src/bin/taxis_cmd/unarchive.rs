@@ -491,13 +491,8 @@ impl OdbIngestState {
             if member.is_dir {
                 continue;
             }
-            let payload =
-                extract_member_payload(truncator.file_mut(), member).unwrap_or_else(|err| {
-                    reject(
-                        CliTag::ERROR,
-                        format!("decompress zip member '{}': {err}", member.name),
-                    )
-                });
+            let payload = extract_member_payload(truncator.file_mut(), member)
+                .unwrap_or_else(|err| reject_zip_member_decompress(&member.name, &err));
             let executable = (member.external_attributes >> 16) & 0o111 != 0;
             self.stage_member_to_odb(&member.name, executable, &payload);
 
@@ -536,6 +531,7 @@ impl OdbIngestState {
         }
 
         let total_members = members.len();
+        let mut payload = Vec::new();
         for (idx, member) in members.iter().enumerate() {
             if member.is_dir {
                 continue;
@@ -546,13 +542,14 @@ impl OdbIngestState {
             {
                 reject(CliTag::ERROR, format!("seek to tar payload: {err}"));
             }
-            let mut payload = vec![0u8; member.size as usize];
-            if let Err(err) = truncator.file_mut().read_exact(&mut payload) {
+            let needed = member.size as usize;
+            payload.resize(needed, 0);
+            if let Err(err) = truncator.file_mut().read_exact(&mut payload[..needed]) {
                 reject(CliTag::ERROR, format!("read tar payload: {err}"));
             }
 
             let executable = (member.mode & 0o111) != 0;
-            self.stage_member_to_odb(&member.name, executable, &payload);
+            self.stage_member_to_odb(&member.name, executable, &payload[..needed]);
             self.maybe_truncate_batch(
                 &mut truncator,
                 (
@@ -864,4 +861,12 @@ fn resolve_odb_target_ref(opts: &UnarchiveOptions) -> FractalRef {
             }
         }
     })
+}
+
+#[cold]
+fn reject_zip_member_decompress(name: &str, err: impl std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("decompress zip member '{name}': {err}"),
+    )
 }

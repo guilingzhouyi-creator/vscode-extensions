@@ -59,7 +59,7 @@ pub fn handle_verify(ctx: &CliContext) {
     };
     let agent_actor = ActorIdentity::agent(agent_ctx);
     let now_secs = current_unix_seconds();
-    let token = issue_token(&secret, "Supervisor", 3600, now_secs);
+    let token = issue_token(&secret, "Supervisor", (3600, now_secs));
     let human_actor = ActorIdentity::human("Supervisor", "supervisor@internal", token.clone());
     let mut policy = TaxisPolicy::rust_strict();
     policy.authority_secret = Some(secret.clone());
@@ -88,14 +88,14 @@ pub fn handle_verify(ctx: &CliContext) {
     let expired_human = ActorIdentity::human(
         "Supervisor",
         "supervisor@internal",
-        issue_token(&secret, "Supervisor", 0, now_secs - 10),
+        issue_token(&secret, "Supervisor", (0, now_secs - 10)),
     );
     let expired_blocked =
         PreReceiveGuard::assert_actor_authorized(&trunk_ref, &expired_human, &policy).is_err();
     let mismatched_human = ActorIdentity::human(
         "Supervisor",
         "supervisor@internal",
-        issue_token(&secret, "Auditor", 3600, now_secs),
+        issue_token(&secret, "Auditor", (3600, now_secs)),
     );
     let subject_mismatch_blocked =
         PreReceiveGuard::assert_actor_authorized(&trunk_ref, &mismatched_human, &policy).is_err();
@@ -386,7 +386,8 @@ fn report_verify(
 }
 
 /// Issues a fixture token or exits with the typed authority rejection tag.
-fn issue_token(secret: &AuthoritySecret, subject: &str, ttl_secs: u64, now_secs: i64) -> String {
+fn issue_token(secret: &AuthoritySecret, subject: &str, window: (u64, i64)) -> String {
+    let (ttl_secs, now_secs) = window;
     match secret.issue(subject, ttl_secs, now_secs) {
         Ok(token) => token,
         Err(issue_err) => reject(

@@ -64,10 +64,7 @@ fn prepare_undo_trees(
 ) -> Option<(BTreeMap<String, TreeEntry>, BTreeMap<String, TreeEntry>)> {
     for ref_name in restored_op.view.branches.keys() {
         if let Err(err) = fg_topology::refs::validate_ref_name(ref_name) {
-            reject(
-                CliTag::FAIL,
-                format!("Undo aborted: invalid reference '{ref_name}': {err}"),
-            );
+            reject_undo_invalid_ref(ref_name, &err);
         }
     }
 
@@ -266,7 +263,7 @@ fn restore_fallback_refs_and_oplog(
             && !restored_op.view.branches.contains_key(&ref_name)
         {
             if let Err(del_err) = ref_store.delete_ref(&ref_name) {
-                fail_io(format!("delete branch '{ref_name}'"), del_err);
+                fail_delete_branch_io(&ref_name, del_err);
             }
         }
     }
@@ -275,7 +272,7 @@ fn restore_fallback_refs_and_oplog(
             continue;
         }
         if let Err(ref_err) = ref_store.update_ref(ref_name, ref_oid, None) {
-            fail_io(format!("restore reference '{ref_name}'"), ref_err);
+            fail_restore_ref_io(ref_name, ref_err);
         }
     }
     if let Some(oid) = restored_op.view.head_oid {
@@ -298,6 +295,24 @@ fn restore_fallback_refs_and_oplog(
         );
         std::process::exit(1);
     }
+}
+
+#[cold]
+fn reject_undo_invalid_ref(ref_name: &str, err: impl std::fmt::Display) -> ! {
+    reject(
+        CliTag::FAIL,
+        format!("Undo aborted: invalid reference '{ref_name}': {err}"),
+    );
+}
+
+#[cold]
+fn fail_delete_branch_io(ref_name: &str, err: impl std::fmt::Display) -> ! {
+    fail_io(format!("delete branch '{ref_name}'"), err)
+}
+
+#[cold]
+fn fail_restore_ref_io(ref_name: &str, err: impl std::fmt::Display) -> ! {
+    fail_io(format!("restore reference '{ref_name}'"), err)
 }
 
 /// Dispatches time-travel undo operation, restoring branch heads and worktree to previous snapshot.

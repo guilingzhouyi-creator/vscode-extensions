@@ -586,6 +586,7 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
         from_workspace: false,
     };
 
+    let mut target_commit_slice: Option<&str> = None;
     let mut cursor = 0;
     while cursor < args.len() {
         match args[cursor].as_str() {
@@ -647,12 +648,19 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
                 options.from_workspace = true;
                 cursor += 1;
             }
-            other if !other.starts_with('-') && options.target_commit.is_none() => {
-                options.target_commit = Some(other.to_string());
+            other
+                if !other.starts_with('-')
+                    && options.target_commit.is_none()
+                    && target_commit_slice.is_none() =>
+            {
+                target_commit_slice = Some(other);
                 cursor += 1;
             }
             _ => cursor += 1,
         }
+    }
+    if options.target_commit.is_none() {
+        options.target_commit = target_commit_slice.map(str::to_owned);
     }
 
     options

@@ -129,6 +129,7 @@ fn handle_init(ctx: &CliContext, args: &[String]) {
         None
     };
 
+    let mut section_buf = String::with_capacity(64);
     for entry in gitmodules.entries().values() {
         if let Some(ref targets) = target_paths {
             if !targets.contains(&entry.path.as_str()) && !targets.contains(&entry.name.as_str()) {
@@ -136,8 +137,12 @@ fn handle_init(ctx: &CliContext, args: &[String]) {
             }
         }
 
-        let section = format!("submodule \"{}\"", entry.name);
-        let _ = write_config_entry(&config_path, &section, "url", &entry.url);
+        section_buf.clear();
+        let _ = std::fmt::Write::write_fmt(
+            &mut section_buf,
+            format_args!("submodule \"{}\"", entry.name),
+        );
+        let _ = write_config_entry(&config_path, &section_buf, "url", &entry.url);
         initialized_names.push((entry.name.clone(), entry.path.clone(), entry.url.clone()));
     }
 
@@ -174,6 +179,7 @@ fn handle_sync(ctx: &CliContext, args: &[String]) {
         None
     };
 
+    let mut section_buf = String::with_capacity(64);
     for entry in gitmodules.entries().values() {
         if let Some(ref targets) = target_paths {
             if !targets.contains(&entry.path.as_str()) && !targets.contains(&entry.name.as_str()) {
@@ -181,8 +187,12 @@ fn handle_sync(ctx: &CliContext, args: &[String]) {
             }
         }
 
-        let section = format!("submodule \"{}\"", entry.name);
-        let _ = write_config_entry(&config_path, &section, "url", &entry.url);
+        section_buf.clear();
+        let _ = std::fmt::Write::write_fmt(
+            &mut section_buf,
+            format_args!("submodule \"{}\"", entry.name),
+        );
+        let _ = write_config_entry(&config_path, &section_buf, "url", &entry.url);
 
         // Also sync origin in nested submodule if present
         let sub_worktree = view.work_root().join(&entry.path);

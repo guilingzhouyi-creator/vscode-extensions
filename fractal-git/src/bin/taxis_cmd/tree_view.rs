@@ -100,11 +100,7 @@ where
         child_dirs.clear();
         for entry in fg_object::GitTreeRef::from_bytes(&tree_object.payload).iter() {
             let entry = entry?;
-            let full_path = if current_prefix.is_empty() {
-                entry.name.to_string()
-            } else {
-                format!("{current_prefix}/{}", entry.name)
-            };
+            let full_path = join_tree_path(&current_prefix, entry.name);
             if entry.mode.is_tree() {
                 if visit_dir(&full_path) {
                     child_dirs.push((entry.oid, full_path));
@@ -125,6 +121,19 @@ where
         }
     }
     Ok(())
+}
+
+#[inline]
+fn join_tree_path(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        let mut joined = String::with_capacity(prefix.len() + 1 + name.len());
+        joined.push_str(prefix);
+        joined.push('/');
+        joined.push_str(name);
+        joined
+    }
 }
 
 /// Reports whether the cached size and modification time match filesystem metadata.

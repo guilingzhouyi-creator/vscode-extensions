@@ -175,11 +175,16 @@ fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
             | "--untracked-files"
             | "--untracked-files=normal"
             | "--untracked-files=all" => flags.include_untracked = true,
-            other if other.starts_with('-') => return Err(other.to_string()),
+            other if other.starts_with('-') => return Err(unknown_status_flag_msg(other)),
             _ => {}
         }
     }
     Ok(flags)
+}
+
+#[cold]
+fn unknown_status_flag_msg(flag: &str) -> String {
+    flag.to_string()
 }
 
 fn render_status_by_format(view: &RepoView, entries: &[StatusEntry], flags: &ParsedStatusFlags) {
