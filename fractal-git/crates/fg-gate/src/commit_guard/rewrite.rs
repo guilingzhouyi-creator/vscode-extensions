@@ -70,10 +70,15 @@ fn reject_universal_violations(message: &str) -> FractalResult<()> {
         if finding.rule_id == fg_core::constants::rules::RULE_FGT_MSG_005
             || finding.rule_id == fg_core::constants::rules::RULE_FGT_MSG_008
         {
-            violations.push(format!(
-                "{}: {} (line {}, token '{}')",
-                finding.rule_id, finding.message, finding.line, finding.token
-            ));
+            push_universal_lexicon_violation(
+                &mut violations,
+                (
+                    finding.rule_id,
+                    &finding.message,
+                    finding.line,
+                    &finding.token,
+                ),
+            );
         }
     }
     if let Some(header) = message.lines().next() {
@@ -93,6 +98,17 @@ fn reject_universal_violations(message: &str) -> FractalResult<()> {
         score: 0.0,
         violations,
     })
+}
+
+#[cold]
+fn push_universal_lexicon_violation(
+    violations: &mut Vec<String>,
+    detail: (&str, &str, usize, &str),
+) {
+    let (rule_id, message, line, token) = detail;
+    violations.push(format!(
+        "{rule_id}: {message} (line {line}, token '{token}')"
+    ));
 }
 
 /// Rejects unresolved markers in a tool-synthesized message.

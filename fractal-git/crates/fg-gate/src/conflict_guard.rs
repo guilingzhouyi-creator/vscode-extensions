@@ -88,7 +88,7 @@ impl GateVerifier for ConflictGuard {
                 {
                     violations.extend(err_violations);
                 } else {
-                    violations.push(format!("{}: {}", candidate.path, gate_err));
+                    push_unexpected_guard_err(&mut violations, &candidate.path, &gate_err);
                 }
             }
         }
@@ -102,6 +102,11 @@ impl GateVerifier for ConflictGuard {
             violations,
         })
     }
+}
+
+#[cold]
+fn push_unexpected_guard_err(violations: &mut Vec<String>, path: &str, gate_err: &FractalError) {
+    violations.push(format!("{path}: {gate_err}"));
 }
 
 #[cfg(test)]

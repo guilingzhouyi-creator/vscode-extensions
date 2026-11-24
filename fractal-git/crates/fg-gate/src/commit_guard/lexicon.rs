@@ -370,7 +370,7 @@ fn mask_uppercase_rule_ids(line: &str) -> Cow<'_, str> {
         return Cow::Borrowed(line);
     }
     let bytes = line.as_bytes();
-    let mut masked: Option<Vec<u8>> = None;
+    let mut masked: Vec<u8> = Vec::new();
     let mut idx = 0usize;
     while idx < bytes.len() {
         if bytes[idx].is_ascii_uppercase() {
@@ -386,20 +386,26 @@ fn mask_uppercase_rule_ids(line: &str) -> Cow<'_, str> {
             let prev_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
             let next_ok = idx == bytes.len() || !bytes[idx].is_ascii_alphanumeric();
             if prev_ok && next_ok && is_uppercase_rule_shape(slice) {
-                let buf = masked.get_or_insert_with(|| line.as_bytes().to_vec());
-                buf[start..idx].fill(b' ');
+                mask_rule_span(&mut masked, bytes, start..idx);
             }
         } else {
             idx += 1;
         }
     }
-    match masked {
-        Some(buf) => match String::from_utf8(buf) {
-            Ok(text) => Cow::Owned(text),
-            Err(_) => Cow::Borrowed(line),
-        },
-        None => Cow::Borrowed(line),
+    if masked.is_empty() {
+        return Cow::Borrowed(line);
     }
+    match String::from_utf8(masked) {
+        Ok(text) => Cow::Owned(text),
+        Err(_) => Cow::Borrowed(line),
+    }
+}
+
+fn mask_rule_span(masked: &mut Vec<u8>, bytes: &[u8], span: std::ops::Range<usize>) {
+    if masked.is_empty() {
+        masked.extend_from_slice(bytes);
+    }
+    masked[span].fill(b' ');
 }
 
 /// Returns compiled Aho-Corasick matcher for multi-word forbidden phrases.
@@ -598,7 +604,8 @@ fn find_unresolved_marker(lower_line: &str) -> Option<String> {
 /// so each word paid the `char`-predicate trimming cost twice.
 fn find_batch_codename(lower_line: &str) -> Option<String> {
     let mut previous: Option<&str> = None;
-    let mut pairing: Option<String> = None;
+    let mut pairing: Option<(&str, &str)> = None;
+    let mut bare: Option<&str> = None;
     for raw_word in lower_line.split_whitespace() {
         let cleaned = raw_word.trim_matches(|character: char| !character.is_alphanumeric());
         if cleaned.is_empty() {
@@ -606,20 +613,24 @@ fn find_batch_codename(lower_line: &str) -> Option<String> {
         }
         // A bare codename outranks any pairing seen earlier.
         if is_batch_token(cleaned) {
-            return Some(cleaned.to_string());
+            bare = Some(cleaned);
+            break;
         }
         if pairing.is_none() {
             if let Some(first) = previous {
                 if matches!(first, "sprint" | "pass" | "phase" | "段" | "批次")
                     && cleaned.chars().all(|character| character.is_ascii_digit())
                 {
-                    pairing = Some(format!("{first} {cleaned}"));
+                    pairing = Some((first, cleaned));
                 }
             }
         }
         previous = Some(cleaned);
     }
-    pairing
+    if let Some(token) = bare {
+        return Some(token.to_owned());
+    }
+    pairing.map(|(first, second)| format!("{first} {second}"))
 }
 
 /// Whether a single token is a bare batch codename.

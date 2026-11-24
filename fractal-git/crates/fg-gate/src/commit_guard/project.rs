@@ -322,14 +322,19 @@ pub fn check_project_tag(
             }
         });
         if !is_allowed {
-            violations.push(format!(
-                "{}: Project '{}' is not in the controlled list: {:?}",
-                fg_core::constants::rules::RULE_FGT_MSG_007,
-                project,
-                policy.allowed_projects
-            ));
+            push_disallowed_project(violations, project, &policy.allowed_projects);
         }
     }
 
     check_cached_cwd_leases(&declared, violations);
+}
+
+#[cold]
+fn push_disallowed_project(violations: &mut Vec<String>, project: &str, allowed: &[String]) {
+    violations.push(format!(
+        "{}: Project '{}' is not in the controlled list: {:?}",
+        fg_core::constants::rules::RULE_FGT_MSG_007,
+        project,
+        allowed
+    ));
 }

@@ -255,9 +255,13 @@ impl KernelAstVerifier {
         violations: &mut Vec<VerifierViolation>,
     ) {
         let mut cfg_test = CfgTestBlockState::default();
+        let mut extern_abi = ExternBlockState::default();
         for (line_index, source_line) in content.lines().enumerate() {
             let trimmed = source_line.trim();
-            if is_comment_line(trimmed) || cfg_test.observe_line(trimmed) {
+            if is_comment_line(trimmed)
+                || cfg_test.observe_line(trimmed)
+                || extern_abi.observe_line(trimmed)
+            {
                 continue;
             }
             let Some(effective_params) = count_effective_fn_parameters(trimmed) else {
@@ -505,6 +509,41 @@ impl CfgTestBlockState {
     }
 }
 
+/// Tracks brace scope of foreign FFI `extern "..." { ... }` ABI blocks whose parameter lists are
+/// fixed by external C/OS conventions rather than Rust callers.
+#[derive(Default)]
+struct ExternBlockState {
+    brace_depth: usize,
+}
+
+impl ExternBlockState {
+    fn observe_line(&mut self, trimmed: &str) -> bool {
+        if self.brace_depth > 0 {
+            self.apply_braces(trimmed);
+            return true;
+        }
+        let is_extern_block = (trimmed.starts_with("extern \"")
+            || trimmed.starts_with("unsafe extern \""))
+            && !trimmed.contains(" fn ")
+            && trimmed.contains('{');
+        if is_extern_block {
+            self.apply_braces(trimmed);
+            return true;
+        }
+        false
+    }
+
+    fn apply_braces(&mut self, line: &str) {
+        for ch in line.chars() {
+            match ch {
+                '{' => self.brace_depth += 1,
+                '}' => self.brace_depth = self.brace_depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Reports whether a trimmed line is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` attribute.
 fn is_cfg_test_attribute(trimmed: &str) -> bool {
     trimmed.starts_with("#[cfg(")
@@ -520,16 +559,23 @@ fn find_forbidden_alloc_diagnosis(trimmed: &str) -> Option<&'static str> {
         .find_map(|(pattern, diagnosis)| trimmed.contains(pattern).then_some(*diagnosis))
 }
 
-/// Exempts immediate terminal error formatting paths (`return Err(...)`, `FractalError::`,
-/// `NativeError::`, `fail_fatal(`, `fail_usage(`, `reject(`) when no other heap-allocation pattern
-/// is present on the line.
+/// Exempts immediate terminal error formatting paths (`return Err(...)`, `Err(...)`,
+/// `fail_fatal(`, `fail_usage(`, `reject(`, `FractalError::`, `NativeError::`, `.map_err(`)
+/// using `format!` or `.to_string()` when no other heap-allocation pattern is present on the line.
 fn is_cold_error_return_line(trimmed: &str) -> bool {
-    if !trimmed.contains(concat!("format!", "(")) || trimmed.starts_with("let ") {
+    if trimmed.starts_with("let ") {
         return false;
     }
-    let has_other_alloc = FORBIDDEN_ALLOC_PATTERNS
-        .iter()
-        .any(|(pattern, _)| *pattern != concat!("format!", "(") && trimmed.contains(pattern));
+    let has_cold_msg_alloc =
+        trimmed.contains(concat!("format!", "(")) || trimmed.contains(concat!(".to_", "string()"));
+    if !has_cold_msg_alloc {
+        return false;
+    }
+    let has_other_alloc = FORBIDDEN_ALLOC_PATTERNS.iter().any(|(pattern, _)| {
+        *pattern != concat!("format!", "(")
+            && *pattern != concat!(".to_", "string()")
+            && trimmed.contains(pattern)
+    });
     if has_other_alloc {
         return false;
     }
@@ -540,6 +586,7 @@ fn is_cold_error_return_line(trimmed: &str) -> bool {
         || trimmed.starts_with("reject(")
         || trimmed.contains("FractalError::")
         || trimmed.contains("NativeError::")
+        || trimmed.contains(".map_err(")
 }
 
 /// Counts non-`self` parameters in a single-line Rust function signature, if present.
@@ -801,6 +848,89 @@ mod tests {
             blocks.is_empty(),
             "terminal CLI abort should be exempt: {blocks:?}"
         );
+    }
+
+    #[test]
+    fn test_loop_allocation_exempts_cold_error_to_string_paths() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub fn decode_all(items: &[&str]) -> Result<(), FractalError> {",
+            "    for item in items {",
+            "        let parsed = parse_one(item)",
+            concat!(
+                "            .map_err(|_| FractalError::ObjectCodec(\"bad\".to_",
+                "string()))?;"
+            ),
+            "        if parsed == 0 {",
+            concat!(
+                "            return Err(FractalError::Io(\"zero\".to_",
+                "string()));"
+            ),
+            "        }",
+            "    }",
+            "    Ok(())",
+            "}",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/codec.rs", &code)
+            .into_iter()
+            .filter(|v| v.severity == ViolationSeverity::Block)
+            .collect();
+        assert!(
+            blocks.is_empty(),
+            "terminal error `.to_string()` return/map_err paths should be exempt: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn test_loop_allocation_still_blocks_non_error_to_string_and_let_binding() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub fn collect_labels(items: &[usize], out: &mut Vec<String>) {",
+            "    for item in items {",
+            concat!("        let temp_label = item.to_", "string();"),
+            concat!("        out.push(item.to_", "string());"),
+            "        let _ = temp_label;",
+            "    }",
+            "}",
+        ]
+        .join("\n");
+
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/labels.rs", &code)
+            .into_iter()
+            .filter(|v| v.rule_id == "FGT-PRF-001" && v.severity == ViolationSeverity::Block)
+            .collect();
+        assert_eq!(
+            blocks.len(),
+            2,
+            "hot non-error .to_string() must still block"
+        );
+        assert_eq!(blocks[0].line, 3);
+        assert_eq!(blocks[1].line, 4);
+    }
+
+    #[test]
+    fn test_extern_c_block_exempts_ffi_signature_params() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "mod sys {",
+            "    extern \"C\" {",
+            "        fn fallocate(fd: i32, mode: i32, offset: i64, len: i64) -> i32;",
+            "    }",
+            "}",
+            "pub fn rust_too_many(a: i32, b: i32, c: i32, d: i32) -> i32 { a + b + c + d }",
+        ]
+        .join("\n");
+        let blocks: Vec<_> = verifier
+            .verify_source_slice("src/ffi.rs", &code)
+            .into_iter()
+            .filter(|v| v.rule_id == "FGT-VRF-001" && v.severity == ViolationSeverity::Block)
+            .collect();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].line, 6);
     }
 
     #[test]

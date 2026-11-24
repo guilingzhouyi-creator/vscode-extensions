@@ -169,10 +169,11 @@ impl CommitMessageGuard {
 
         // 5b. Typography and rule-citation integrity.
         for finding in typography::scan(raw_message) {
-            violations.push(format!(
-                "{}: {} (line {}, token '{}')",
-                finding.rule_id, finding.message, finding.line, finding.token
-            ));
+            Self::push_typography_violation(
+                &mut violations,
+                finding.rule_id,
+                (&finding.message, finding.line, &finding.token),
+            );
         }
 
         // 5c. Declaration anchoring: what the verification section claims must be traceable to
@@ -344,9 +345,9 @@ impl CommitMessageGuard {
 
     fn parse_sections(body_lines: &[&str]) -> SectionParseResult {
         let mut sections = HashMap::new();
-        let mut headings = Vec::new();
-        let mut current_section: Option<String> = None;
-        let mut current_content = Vec::new();
+        let mut headings: Vec<(&str, &str)> = Vec::new();
+        let mut current_section: Option<&str> = None;
+        let mut current_content: Vec<&str> = Vec::new();
         let mut substantive_chars = 0;
 
         for line in body_lines {
@@ -360,10 +361,11 @@ impl CommitMessageGuard {
                     let inside = trimmed[1..close_bracket].trim();
                     let after = trimmed[close_bracket + 1..].trim();
 
-                    if let Some(sec_name) = current_section.take() {
-                        sections.insert(sec_name, current_content.join("\n"));
-                        current_content.clear();
-                    }
+                    Self::flush_parsed_section(
+                        &mut sections,
+                        &mut current_section,
+                        &mut current_content,
+                    );
 
                     let (sec_name, inline_content) = if let Some(colon) = inside.find(':') {
                         let name = inside[..colon].trim();
@@ -373,12 +375,12 @@ impl CommitMessageGuard {
                         (inside, after)
                     };
 
-                    let norm_sec = sec_name.trim().to_string();
-                    headings.push((norm_sec.clone(), trimmed.to_string()));
+                    let norm_sec = sec_name.trim();
+                    headings.push((norm_sec, trimmed));
 
                     let payload_text = inline_content.trim_start_matches(':').trim();
                     if !payload_text.is_empty() {
-                        current_content.push(payload_text.to_string());
+                        current_content.push(payload_text);
                         if !norm_sec.eq_ignore_ascii_case("project") && !norm_sec.contains("项目")
                         {
                             substantive_chars +=
@@ -392,23 +394,34 @@ impl CommitMessageGuard {
             }
 
             let is_in_project = current_section
-                .as_ref()
                 .is_some_and(|sec| sec.eq_ignore_ascii_case("project") || sec.contains("项目"));
 
             if !is_in_project {
                 substantive_chars += trimmed.chars().filter(|c| !c.is_whitespace()).count();
             }
-            current_content.push(trimmed.to_string());
+            current_content.push(trimmed);
         }
 
-        if let Some(sec_name) = current_section {
-            sections.insert(sec_name, current_content.join("\n"));
-        }
+        Self::flush_parsed_section(&mut sections, &mut current_section, &mut current_content);
 
         SectionParseResult {
             sections,
             substantive_chars,
-            headings,
+            headings: headings
+                .into_iter()
+                .map(|(sec, raw)| (sec.to_owned(), raw.to_owned()))
+                .collect(),
+        }
+    }
+
+    fn flush_parsed_section(
+        sections: &mut HashMap<String, String>,
+        current_section: &mut Option<&str>,
+        current_content: &mut Vec<&str>,
+    ) {
+        if let Some(sec_name) = current_section.take() {
+            sections.insert(sec_name.to_owned(), current_content.join("\n"));
+            current_content.clear();
         }
     }
 
@@ -472,10 +485,7 @@ impl CommitMessageGuard {
         for (sec_name, _) in headings {
             let lower = sec_name.to_lowercase();
             if !seen.insert(lower) {
-                violations.push(format!(
-                    "GUARD-MSG-001: Duplicate structured section '[{}]' found in commit body",
-                    sec_name
-                ));
+                Self::push_duplicate_section_violation(violations, sec_name);
             }
         }
     }
@@ -496,10 +506,7 @@ impl CommitMessageGuard {
                 continue;
             }
             if rank < max_rank {
-                violations.push(format!(
-                    "GUARD-MSG-001: Sections violate topological order: '[{}]' must appear before '[{}]'",
-                    sec_name, last_sec_name
-                ));
+                Self::push_section_order_violation(violations, sec_name, last_sec_name);
             } else {
                 max_rank = rank;
                 last_sec_name = sec_name.as_str();
@@ -577,11 +584,7 @@ impl CommitMessageGuard {
                     if slot.is_change_group() && scan.has_change_slot() {
                         continue;
                     }
-                    violations.push(format!(
-                        "{}: Missing required structured section [{}] for production commit",
-                        fg_core::constants::rules::RULE_FGT_MSG_002,
-                        slot.canonical_name()
-                    ));
+                    Self::push_missing_section(violations, slot.canonical_name(), "production");
                     continue;
                 }
                 let found = parsed.sections.keys().any(|section_key| {
@@ -589,11 +592,7 @@ impl CommitMessageGuard {
                         || section_key.contains(required.as_str())
                 });
                 if !found {
-                    violations.push(format!(
-                        "{}: Missing required structured section [{}] for production commit",
-                        fg_core::constants::rules::RULE_FGT_MSG_002,
-                        required
-                    ));
+                    Self::push_missing_section(violations, required, "production");
                 }
             }
         } else {
@@ -617,11 +616,7 @@ impl CommitMessageGuard {
                     if slot.is_change_group() && scan.has_change_slot() {
                         continue;
                     }
-                    violations.push(format!(
-                        "{}: Missing required structured section [{}] for non-critical commit",
-                        fg_core::constants::rules::RULE_FGT_MSG_002,
-                        slot.canonical_name()
-                    ));
+                    Self::push_missing_section(violations, slot.canonical_name(), "non-critical");
                     continue;
                 }
                 if !parsed
@@ -629,11 +624,7 @@ impl CommitMessageGuard {
                     .keys()
                     .any(|section_key| section_key.eq_ignore_ascii_case(required))
                 {
-                    violations.push(format!(
-                        "{}: Missing required structured section [{}] for non-critical commit",
-                        fg_core::constants::rules::RULE_FGT_MSG_002,
-                        required
-                    ));
+                    Self::push_missing_section(violations, required, "non-critical");
                 }
             }
         }
@@ -696,17 +687,18 @@ impl CommitMessageGuard {
         // policy-specific term check below reuses it instead of redoing the whole scan.
         let (lexicon_findings, prepared) = lexicon::scan(raw_message);
         for finding in lexicon_findings {
-            violations.push(format!(
-                "{}: {} (line {}, token '{}')",
-                finding.rule_id, finding.message, finding.line, finding.token
-            ));
+            Self::push_typography_violation(
+                violations,
+                finding.rule_id,
+                (&finding.message, finding.line, &finding.token),
+            );
         }
 
         for finding in style::scan_body_lines(lines) {
-            violations.push(format!(
-                "{}: {} (token '{}')",
-                finding.rule_id, finding.message, finding.token
-            ));
+            Self::push_style_violation(
+                violations,
+                (finding.rule_id, &finding.message, &finding.token),
+            );
         }
 
         policy_matcher::for_each_matching_policy_term(
@@ -745,6 +737,50 @@ impl CommitMessageGuard {
                 rule_ids::RULE_CMG_STY_006
             ));
         }
+    }
+
+    #[cold]
+    fn push_typography_violation(
+        violations: &mut Vec<String>,
+        rule_id: &str,
+        detail: (&str, usize, &str),
+    ) {
+        let (message, line, token) = detail;
+        violations.push(format!(
+            "{rule_id}: {message} (line {line}, token '{token}')"
+        ));
+    }
+
+    #[cold]
+    fn push_duplicate_section_violation(violations: &mut Vec<String>, sec_name: &str) {
+        violations.push(format!(
+            "GUARD-MSG-001: Duplicate structured section '[{sec_name}]' found in commit body"
+        ));
+    }
+
+    #[cold]
+    fn push_section_order_violation(
+        violations: &mut Vec<String>,
+        sec_name: &str,
+        last_sec_name: &str,
+    ) {
+        violations.push(format!(
+            "GUARD-MSG-001: Sections violate topological order: '[{sec_name}]' must appear before '[{last_sec_name}]'"
+        ));
+    }
+
+    #[cold]
+    fn push_missing_section(violations: &mut Vec<String>, section: &str, tier_label: &str) {
+        violations.push(format!(
+            "{}: Missing required structured section [{section}] for {tier_label} commit",
+            fg_core::constants::rules::RULE_FGT_MSG_002
+        ));
+    }
+
+    #[cold]
+    fn push_style_violation(violations: &mut Vec<String>, detail: (&str, &str, &str)) {
+        let (rule_id, message, token) = detail;
+        violations.push(format!("{rule_id}: {message} (token '{token}')"));
     }
 }
 

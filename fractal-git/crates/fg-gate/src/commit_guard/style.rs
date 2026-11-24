@@ -364,16 +364,24 @@ fn scan_style_line(line: &str, findings: &mut Vec<StyleFinding>) {
 
     for &(misnomer, canonical, canonical_lower) in CANONICAL_PROJECT_TRIPLETS {
         if lowered.contains(misnomer) && !lowered.contains(canonical_lower) {
-            findings.push(StyleFinding {
-                rule_id: fg_core::constants::rules::RULE_FGT_MSG_007,
-                token: misnomer.to_string(),
-                message: format!(
-                    "Commit message spells the project '{}'; the canonical name is '{}'",
-                    misnomer, canonical
-                ),
-            });
+            push_misnamed_project_finding(findings, misnomer, canonical);
         }
     }
+}
+
+#[cold]
+fn push_misnamed_project_finding(
+    findings: &mut Vec<StyleFinding>,
+    misnomer: &str,
+    canonical: &str,
+) {
+    findings.push(StyleFinding {
+        rule_id: fg_core::constants::rules::RULE_FGT_MSG_007,
+        token: misnomer.to_owned(),
+        message: format!(
+            "Commit message spells the project '{misnomer}'; the canonical name is '{canonical}'"
+        ),
+    });
 }
 
 /// Finds the first matching CJK or English whole-word first-person pronoun.

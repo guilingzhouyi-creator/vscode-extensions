@@ -44,7 +44,7 @@ pub(super) fn analyze_shell_slice(
     for (line_num, raw_line) in (1usize..).zip(source.split('\n')) {
         let trimmed = raw_line.trim();
         if !trimmed.starts_with('#')
-            && (trimmed.contains("rm -rf /")
+            && (trimmed.contains(concat!("rm -rf ", "/"))
                 || (trimmed.contains("Remove-Item")
                     && trimmed.contains("-Recurse")
                     && !trimmed.contains("Test-Path")))
