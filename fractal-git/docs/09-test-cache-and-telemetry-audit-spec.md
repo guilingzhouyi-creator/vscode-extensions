@@ -20,32 +20,37 @@
 
 > **事实澄清**：历史架构草案中的 `WorktreePool`、`SandboxPool` 与 `DirectBypassPool` 均已从 `fg-pools` 移除（`fg-pools` 当前仅包含线程局部字节缓冲池 `PageBufferPool` 与字节预算缓存 `ByteLruCache`）。
 
-当前工作树分配由 `src/bin/taxis_cmd/worktree.rs` 与 `fg-native` `WKTR` 节实现：
-- **分配与登记**：通过 `taxis worktree add <rel-path> --mode <virtual|cow|sparse> --scope <prefix>` 创建并登记至 `.taxis/repo.txc` 的 `WKTR` 节，同时受 `QuotaGovernor` 并发配额与 `DiskBlackboardStore` 黑板路径租约冲突检查约束；
-- **路径越界阻断**：目标路径与范围前缀均经 `fg_core::validate_repo_relative_path` 与 `fg_core::safe_join` 校验，拒绝 `..`、绝对路径及 Windows 盘符；
-- **回收方式**：移除工作树目录后通过 `taxis worktree prune` 清理 `WKTR` 注册记录（实际耗时取决于文件系统与目录文件规模，不承诺固定 `<20ms` 硬上限）。
+当前工作树分配与生命周期管理由 [`worktree.rs`](../src/bin/taxis_cmd/worktree.rs)、[`worktree_lifecycle.rs`](../src/bin/taxis_cmd/worktree_lifecycle.rs) 与 `fg-native` `WKTR` 节实现：
+- **分配、隔离与登记**：通过 `taxis worktree add <rel-path> --mode <virtual|cow|sparse> --scope <prefix>` 创建并登记至 `.taxis/repo.txc` 的 `WKTR` 节，同时在 `<common_dir>/projections/<wt_id>/` 下为其分配独立的 `HEAD`、`index.txi` 与 `workflow.txw`（隔离 `merge`/`cherry-pick`/`revert`/`rebase`/`stash` 状态），并受 `QuotaGovernor` 并发配额与 `DiskBlackboardStore` 黑板路径租约冲突检查约束；
+- **锁定与只读安全回收**：`taxis worktree lock [--reason ...]` / `unlock` 在 `WKTR` v2 扩展负载持久化锁标记，阻止误删或被 `prune` 清理；`taxis worktree remove [-f]` 借助 `remove_tree_clearing_readonly` 在不跟随符号链接或 NTFS Junction 的前提下清除只读属性并清理工作树目录及 `projections/<wt_id>/`，失效目录可通过 `taxis worktree prune` 回收 `WKTR` 记录（实际耗时取决于文件系统与目录文件规模，不承诺固定 `<20ms` 硬上限）；
+- **路径越界阻断**：目标路径与范围前缀均经 `fg_core::validate_repo_relative_path` 与 `fg_core::safe_join` 校验，拒绝 `..`、绝对路径及 Windows 盘符。
 
 ---
 
 ## 三、 内核静态检查器 (TKCV) 与变异诊断引擎 (IKCE)
 
 ### 3.1 TKCV：纯内存静态词法与结构启发式检查
-[`../crates/fg-gate/src/verifier/mod.rs`](../crates/fg-gate/src/verifier/mod.rs) 中的 `KernelAstVerifier` 是**纯内存词法与结构启发式检查器**（并非形式化定理证明器或 Linux eBPF 抽象解释器），当前覆盖 5 类检查项：
+[`../crates/fg-gate/src/verifier/mod.rs`](../crates/fg-gate/src/verifier/mod.rs) 与 [`../crates/fg-gate/src/verifier/lexical.rs`](../crates/fg-gate/src/verifier/lexical.rs) 共同实现**纯内存词法与结构启发式检查器**（并非形式化定理证明器或 Linux eBPF 抽象解释器），当前覆盖 5 类检查项：
 
 | 检查项 | 关联规则 | 实际检测内容 | 默认级别 |
 | :--- | :--- | :--- | :---: |
 | **空间拓扑边界** | `GUARD-JAIL-001` | 阻断 `..` 相对路径逃逸与绝对路径/盘符；校验 Path Jail 前缀约束 | `Block` |
-| **循环瞬态堆分配模式** | `FGT-PRF-001` | 扫描 `for`/`while`/`loop` 内出现的 `Vec::new()`、`vec![`、`String::new()`、`String::from(`、`format!(`、`Box::new(`、`.to_string()`、`.to_vec()` | `Block` |
+| **循环瞬态堆分配模式** | `FGT-PRF-001` | 借助字符串/注释感知的 `LoopBraceState` 追踪 `for`/`while`/`loop`/`.for_each(` 体，拦截瞬态堆分配（豁免 `#[cfg(test)]` 块与 `=> fail_fatal`/`fail_usage`/`reject` 冷分支） | `Block` |
 | **句柄生命周期提示** | `FGT-VRF-001` | 启发式提示句柄释放与作用域闭合 | `Warn` |
-| **函数形参收敛** | `FGT-VRF-001` | 检查非 `self` 形参数量（默认上限 `max_parameters = 3`） | `Block` |
+| **函数形参收敛** | `FGT-VRF-001` | 支持跨行 Rust 签名拼接并跳过 `extern` ABI 与 `#[cfg(test)]`，非 `self` 形参 > `3` 时单行触发 `Block`、多行触发 `Warn` | `Block` / `Warn` |
 | **反破坏性删除** | `GUARD-DESTR-001` | 静态阻断 `fs::remove_dir_all` 等原语的根路径或未约束动态路径 | `Block` |
 
-此外，`crates/fg-gate/src/audit_engine/`（受 Cargo 特性 `ast-gate` 控制）提供基于 `oxc_parser` 的 JS/TS AST 规则与 Rust/Python/Shell/GDScript 静态规则检查。
+此外，[`crates/fg-gate/src/audit_engine/`](../crates/fg-gate/src/audit_engine/)（受 Cargo 特性 `ast-gate` 控制）已硬化为完整静态分析套件：
+- **Oxc JS/TS 解析**（`oxc_ts_experts/`）：覆盖 `.ts/.tsx/.mts/.cts` 及 `.js/.jsx/.mjs/.cjs`（`SourceType::unambiguous()`），识别 `*.execSync` 危险调用（`SEC-VUL-002`）与 `ExportNamed`/`ExportAll` 导入循环（Tarjan SCC）；
+- **Rust `syn` AST**（`rust_expert.rs` / `rust_visitor.rs` / `rust_visit_impl.rs`）：遍历自由函数、`visit_impl_item_fn` 与 `visit_trait_item_fn`，校验逐块邻近 `// SAFETY:`（`has_safety_comment_near`），非测试 `.rs` 解析失败报 `FGT-VRF-001` Error；
+- **密钥与 Shell 污点**：两阶段 `AcMatcher` + 香农熵（`>= 4.2`）密钥扫描（`secrets.rs` / `secrets_rules.rs`，报 `HC-SECRET`）及循环零分配、上限 `TAINT_VISIT_LIMIT = 64` 的有界 Shell 污点传播与 PowerShell 只读变量遮蔽检查（`shell_taint.rs` / `shell_taint_operands.rs`，`GUARD-DESTR-001` / `GUARD-VAR-001`）。
 
-### 3.2 IKCE：静态诊断与实测变异
+### 3.2 IKCE、外部实测隔离执行与 Ring 1 证据接入
 [`../crates/fg-gate/src/canary/mod.rs`](../crates/fg-gate/src/canary/mod.rs) 提议算子翻转、布尔取反和边界偏移等文本变异候选，并独立诊断 `assert!(true)`、`assert_eq!(1, 1)`、`assert_eq!(x, x)` 等恒真断言。候选数反映可供执行的样本数，只有带样本身份的执行结果可以形成击杀率。
 
-配置了外部 `MutationRunner` 执行适配器时，适配器负责确认基线通过并将样本身份绑定到完成的变异试验。击杀率以实际执行的变异数为分母，现有默认阈值为 60%。缺少执行证据时返回 `unmeasured`，要求执行证据的策略返回 `ReviewUnavailable`。`taxis verify` 生成的静态回执保留门禁结论，质量数值为 `null`，用于提交晋升申请时返回缺少实测证据。
+配置了外部 `MutationRunner` 执行适配器时，适配器负责确认基线通过并将样本身份绑定到完成的变异试验。击杀率以实际执行的变异数为分母，现有默认阈值为 60%。缺少执行证据时返回 `unmeasured`，要求执行证据的策略返回 `ReviewUnavailable`。`taxis verify` 生成的静态回执保留门禁结论，质量数值为 `null`，用于提交晋升申请时返回缺少实测证据；若传入 `--exec` 运行外部测试命令，[`verify_exec_job.rs`](../src/bin/taxis_cmd/verify_exec_job.rs) 会将其绑定至 Win32 Job Object（`KILL_ON_JOB_CLOSE`）或 Unix 独立进程组（`pgid`），确保超时或守卫析构时整棵子孙进程树被终止。
+
+此外，Ring 1 分析器（如 `auto-refactor` Praxis）产出的完整 schema-v1 `AnalysisEvidence` 可通过 `taxis audit ingest --evidence <path>` 校验提交 `tree_oid` 并经 `bootstrap_scheduler_telemetry` 延续 `previousEvidenceDigest` 摘要链后签发 HMAC-SM3 权威回执至 `refs/fractal/audit/...`。
 
 ### 3.3 贝叶斯信用评估与检疫隔离区 (`.taxis/quarantine/`)
 [`../crates/fg-gate/src/credit.rs`](../crates/fg-gate/src/credit.rs) 采用 Jeffreys $\text{Beta}(0.5, 0.5)$ 共轭后验计算统计信用：
@@ -105,5 +110,5 @@ taxis quarantine discard <quarantine_id>
 ---
 
 ## 六、 当前验证基线
-- **内核子系统单向无环拓扑与零分配安全契约**：纯 Rust 原生命令 `taxis audit kernel --topology --boundary` 校验 10 个 crate 拓扑与生产 `.rs` 文件全部通过（零 Node.js 依赖）；
-- **回归测试套件与静态检查**：全工作区 `cargo test --workspace`、`npm test`、双特性 `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 均纳入实测验证（具体通过计数以各次验证输出为准）。
+- **内核子系统单向无环拓扑与零分配安全契约**：纯 Rust 原生命令 `taxis audit kernel --topology --boundary` 校验 `10` 个 crate 拓扑与 `559` 个 `.rs` 文件全部通过（零 Node.js 依赖）；
+- **回归测试套件与静态检查**：全工作区 `cargo test --workspace`（`1,572` 项）、`npm test`（`83` 项）、双特性 `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 均纳入实测验证。

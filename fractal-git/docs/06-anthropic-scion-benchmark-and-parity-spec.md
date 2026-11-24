@@ -22,7 +22,7 @@ Taxis 与 Scion 面向的是**不同部署边界与基础设施前提**，二者
 | 维度 | Anthropic Scion | Taxis (`fractal-git`) 当前真实实现 |
 | :--- | :--- | :--- |
 | **部署形态** | 云端集中式服务集群（依赖 Spanner + 区域缓存 + 远端对象存储） | **本地优先单二进制内核**（纯 Rust 10-crate，零外部数据库或中心服务依赖） |
-| **工作区与隔离** | 客户端 `scion-daemon` + 远程流式虚拟文件系统 | 本地 `taxis worktree add <rel> --mode <virtual\|cow\|sparse> --scope <prefix>`，元数据写入 `.taxis/repo.txc` `WKTR` 节，结合 Path Jail 与黑板路径租约防冲突 |
+| **工作区与隔离** | 客户端 `scion-daemon` + 远程流式虚拟文件系统 | 本地 `taxis worktree add <rel> --mode <virtual\|cow\|sparse> --scope <prefix>` 分配 `projections/<wt_id>/{HEAD,index.txi,workflow.txw}` 实现独立头指针、索引区与工作流隔离；支持 `lock`/`unlock`/`remove [-f]`/`prune` 全生命周期与 `WKTR` v2 锁元数据，结合 Path Jail 与黑板路径租约防冲突 |
 | **并发与持久化** | 服务端基于 Spanner 的分布式原子指针推进 | 内存态 `InMemoryIndexTree` 无锁组装树、`.taxis/objects/` 内容寻址原子落盘；多进程修改本地 `.taxis/repo.txc` 通过 `ContainerFileLock`（`.taxis/repo.txc.lock`）串行原子提交 |
 | **历史与差分算子** | 服务端派生数据引擎 | 内嵌本地算子：CCD v2 负向剪枝（`1 ns`）、256-bit 路径 Bloom（`16 ns`）、SWAR/Myers/Histogram 差分、FastCDC 变长分块、Elias-Fano 压缩 |
 | **协议兼容边界** | 专有客户端与服务端协议 | **本地原生 `.taxis/` 布局**（非 `.git/` 目录），在**二进制数据协议层**与 Git 逐字节兼容（57 项对象向量、Packfile v2、Bundle v2、Smart Protocol v2 `fetch`/`push`） |

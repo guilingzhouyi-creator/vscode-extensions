@@ -58,8 +58,17 @@ The TypeScript validator uses `ajv` against the generated embedded schema and co
 
 The major wire version is exactly 1. Unsupported major versions must be rejected until an explicit migration exists. Existing compact audit records, static canary output, and legacy credit proportions do not contain the required bindings, execution identities, or denominators. They remain legacy diagnostic/history data and cannot be upgraded by relabeling, filling in synthetic counts, or merely verifying their old signatures. In particular, legacy history aggregation is not an authoritative evidence producer.
 
+## Ring 1 external evidence ingestion (`taxis audit ingest`)
+
+External Ring 1 analyzers (such as [`taxis-audit-bridge.ts`](../../auto-refactor/src/core/praxis/taxis-audit-bridge.ts) in `auto-refactor`) exchange quality findings with Ring 0 using `taxis audit ingest --evidence <path> [--ref <ref>] [--source-commit <oid>] [--json]` ([`ingest_cmd.rs`](../src/bin/taxis_cmd/audit_cmd/ingest_cmd.rs), [`ingest_seal.rs`](../src/bin/taxis_cmd/audit_cmd/ingest_seal.rs)):
+
+1. **Strict v1 validation**: Parses the submitted file through the strict `AnalysisEvidence` validator (`MAX_REVIEW_JSON_BYTES` bound, unknown fields and missing execution fields rejected fail-closed).
+2. **Snapshot and tree-OID parity**: Resolves the target source commit (`--source-commit` or current/target branch tip), verifies `commit.tree_oid == evidence.binding.snapshot.tree.value` against the ODB commit header, and rejects mismatched trees.
+3. **Digest chain and HMAC-SM3 sealing**: Canonicalizes `AnalysisEvidence` (RFC 8785), hashes via SM3, reads `previousEvidenceDigest` continuity from `bootstrap_scheduler_telemetry`, derives a closed `ReceiptPayloadDecision` (`Blocked` on error diagnostics or incomplete/failed execution, `NeedsReview` when `compositeScore < 50.0`, otherwise `Approved`), and signs a `TrustedReviewReceipt` with `AuthoritySecret` via HMAC-SM3.
+4. **Pure-ODB audit commit**: Materializes the canonical evidence, canonical receipt, and summary into `refs/fractal/audit/...` via `AuditTreeMaterializer` without touching working-tree files.
+
 ## Verification
 
-`npm test` checks generated contract drift, builds TypeScript, and discovers both quality test files. `cargo test -p fg-core --lib quality_evidence` validates the same structural positives, mutation negatives, duplicate-key rejection, typed round trips, and signing vector. `cargo test -p fg-core --lib quality_encoding` checks the lower-level canonical byte and cryptographic vectors. Run the existing workspace tests and Clippy checks before integration.
+`npm test` checks generated contract drift, builds TypeScript, and discovers both quality test files. `cargo test -p fg-core --lib quality_evidence` validates the same structural positives, mutation negatives, duplicate-key rejection, typed round trips, and signing vector. `cargo test -p fg-core --lib quality_encoding` checks the lower-level canonical byte and cryptographic vectors. End-to-end Ring 1 ingestion and promotion gating are covered by `tests/rust/test_kernel_review_hardening.rs` and `auto-refactor/tests/unit/praxis/taxis-ring1-bridge.test.ts`. Run the existing workspace tests and Clippy checks before integration.
 
-Trusted issuer lifecycle, receipt expiry/replay rejection, snapshot/baseline matching, semantic completion, and final promotion authority belong to the subsequent integration tasks. The structural parser and signing-byte helpers do not substitute for those checks.
+Trusted issuer lifecycle, receipt expiry/replay rejection, semantic completion, and final promotion authority are enforced by the promotion gate and external trusted issuers rather than by wire-format validation alone.

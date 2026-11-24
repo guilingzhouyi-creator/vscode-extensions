@@ -10,9 +10,9 @@
 传统 Git 的 `add` / `commit` 流程不对变更内容或测试证据做语义约束。在多智能体协作中，模型容易产出语法截断、循环内重复堆分配、恒真断言（`assert!(true)`）或越权修改受保护分支的变更。
 
 Taxis 在内核中拆分了三类职责，而非混为一谈：
-1. **本地日常提交守卫**（`taxis commit`）：执行提交信息契约检查、分支/主干权限守卫与纯 Rust 内置 `pipeline_hooks.rs` 检查（外部 `.git/hooks/*` shell 桥接已移除）。
-2. **静态检查与候选诊断**（`fg-gate`）：TKCV 词法/结构启发式检查器、可选 `audit_engine` 多语言 AST 规则集与 IKCE 静态变异候选/恒真断言检测。
-3. **可信实测与主干晋级门控**（`taxis promotion` + `quality-evidence.md`）：需要外部测试/变异执行器产出的真实试验证据，并封装为 RFC 8785 规范 JSON + SM3/HMAC-SM3 签名回执（`.taxis/verify-receipt.json` 或 Sealed Audit Tree）；缺失实测证据时必须显式标记 `unmeasured` 并闭环拒绝晋级。
+1. **零 TOCTOU 本地提交与合并守卫**（`taxis commit` / `taxis merge` / `taxis daemon`）：执行提交信息契约检查、动态 `verify_human_authority` 分支/主干权限守卫与纯 Rust 内置 `pipeline_hooks.rs` 检查（外部 `.git/hooks/*` shell 桥接已移除）。`commit` 通过 `collect_staged_hook_blobs` 提取 `HookContext::staged_blobs` 内存快照，使 `HygieneConflictHook` 与 `AutoAuditHook` 直接审查索引区已写入的对象内容而非易变磁盘文件；`merge.rs` 在严格策略下对干净合入增量对象执行同等扫描，`daemon_runtime.rs` 则对齐 `strict_vault` 判定并执行行内密钥与污点检查。
+2. **静态检查与候选诊断**（`fg-gate`）：TKCV 词法/结构启发式检查器（`verifier/mod.rs` + `verifier/lexical.rs`）、可选 `audit_engine` 多语言 AST/安全扫描器与 IKCE 静态变异候选/恒真断言检测。
+3. **可信实测、Ring 1 回流与主干晋级门控**（`taxis audit ingest` + `taxis promotion` + [`quality-evidence.md`](quality-evidence.md)）：外部测试/变异执行器或 Ring 1 `auto-refactor` Praxis 产出的实证数据封装为 RFC 8785 规范 JSON，经 `taxis audit ingest` 验证提交 `tree_oid` 并以 SM3 / HMAC-SM3 封印写入 `refs/fractal/audit/...`；缺失实测证据时必须显式标记 `unmeasured` 并闭环拒绝晋级。
 
 ```mermaid
 flowchart TD
@@ -31,17 +31,23 @@ flowchart TD
 
 > **事实澄清**：尽管历史文档曾将 TKCV 类比为 Linux eBPF Verifier 或“形式化证明”，实际实现（[`../crates/fg-gate/src/verifier/mod.rs`](../crates/fg-gate/src/verifier/mod.rs)）是一个**确定性的纯内存词法与结构启发式扫描器**，**并非**形式化定理证明器、SMT 求解器或符号执行引擎。
 
-### 2.1 当前实现的 5 类静态检查项
+### 2.1 当前实现的静态检查与内核审计引擎
+
+[`verifier/mod.rs`](../crates/fg-gate/src/verifier/mod.rs) 与 [`verifier/lexical.rs`](../crates/fg-gate/src/verifier/lexical.rs) 执行快速词法与结构检查：
 
 | 检查项 | 关联规则 | 实际检测方式 | 默认级别 |
 | :--- | :--- | :--- | :---: |
 | **路径越界防护** | `GUARD-JAIL-001` | 校验路径是否包含 `..`、绝对路径或盘符，并核对允许的 Path Jail 前缀列表 | `Block` |
-| **循环内瞬态堆分配模式** | `FGT-PRF-001` | 扫描 `for`/`while`/`loop` 作用域内是否出现 `Vec::new()`、`vec![`、`String::new()`、`String::from(`、`format!(`、`Box::new(`、`.to_string()`、`.to_vec()` | `Block` |
+| **循环内瞬态堆分配模式** | `FGT-PRF-001` | 通过跳过字符串与行尾注释的 `LoopBraceState` 追踪 `for`/`while`/`loop`/`.for_each(` 作用域，阻断瞬态堆分配模式（保留 `=> fail_fatal` / `fail_usage` / `reject` 冷错误处理豁免与 `CfgTestBlockState` 测试块豁免） | `Block` |
 | **句柄成对释放提示** | `FGT-VRF-001` | 启发式检查打开句柄与释放/作用域闭合配对 | `Warn` |
-| **函数形参数量收敛** | `FGT-VRF-001` | 检查函数非 `self` 形参数量是否超过阈值（默认 `max_parameters = 3`） | `Block` |
+| **函数形参数量收敛** | `FGT-VRF-001` | 聚合跨行 Rust 函数签名并跳过 `extern` ABI 与 `#[cfg(test)]` 块，单行非 `self` 形参超 `max_parameters`（默认 `3`）触发 `Block`，多行签名触发 `Warn` | `Block` / `Warn` |
 | **破坏性递归删除防护** | `GUARD-DESTR-001` | 拦截向 `remove_dir_all` 等删除原语传入根路径或未约束动态变量的危险模式 | `Block` |
 
-更深度的多语言语法树检查由独立模块 [`../crates/fg-gate/src/audit_engine/`](../crates/fg-gate/src/audit_engine/) 承担（受 Cargo 特性 `ast-gate` 控制，包含基于 `oxc_parser` 的 JS/TS 检查与 Rust/Python/Shell/GDScript 专家），同样属于规则驱动的静态分析。
+更深度的多语言语法树与安全规则审查由独立模块 [`../crates/fg-gate/src/audit_engine/`](../crates/fg-gate/src/audit_engine/) 承担（受 Cargo 特性 `ast-gate` 控制），包含四类内核审计组件：
+1. **JS/TS AST 专家（`oxc_ts_experts/`）**：经 `oxc_parser` 覆盖 `.ts/.tsx/.mts/.cts` 及 `.js/.jsx/.mjs/.cjs`（`SourceType::unambiguous()` 解析 `.js`），检测成员 `*.execSync` 注入（`SEC-VUL-002`）与 `ExportNamed`/`ExportAll` 重导出循环引用（`cycles.rs` Tarjan SCC）。
+2. **Rust `syn` AST 专家（`rust_expert.rs`、`rust_visitor.rs`、`rust_visit_impl.rs`）**：通过 `syn::visit::Visit` 深入自由函数、`impl` 方法（`visit_impl_item_fn`）与 `trait` 默认方法（`visit_trait_item_fn`），借助 `proc-macro2` 行号位置做逐块 `// SAFETY:` 邻近校验（`has_safety_comment_near`），并在非测试 `.rs` 文件 `syn::parse_file` 失败时闭环报 `FGT-VRF-001` Error。
+3. **两阶段密钥扫描（`hygiene_expert/{secrets.rs,secrets_rules.rs}`）**：基于完整 `dict_link` 后缀链的 $O(N)$ `AcMatcher` 预筛 16 类令牌前缀 + 上下文感知香农熵检测（阈值 `>= 4.2`、长度 `>= 20`），叠加 UUID / Hex SHA / URL / 占位符与 `taxis:allow-secret` / `gitleaks:allow` 降噪过滤，统一报告 `HC-SECRET`。
+4. **有界 Shell 污点传播（`polyglot_experts/{shell_taint.rs,shell_taint_operands.rs}`）**：采用循环零堆分配、跳数上界 `TAINT_VISIT_LIMIT = 64` 的词法来源追踪，识别动态未受控递归删除（`GUARD-DESTR-001`）与 PowerShell 只读变量遮蔽（`GUARD-VAR-001`），并对 `.rs` 内联 `#[cfg(test)]` 块做作用域豁免。
 
 ---
 

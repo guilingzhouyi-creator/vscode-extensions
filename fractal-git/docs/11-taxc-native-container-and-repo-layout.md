@@ -8,21 +8,28 @@
 
 ## 1. 设计目标与纯净布局不变量
 
-通过 `taxis init` 或 `taxis clone` 初始化的原生仓库以单一二进制容器 `.taxis/repo.txc` 承载全部仓库元数据，取代传统 Git 分散在多个松散文件与文本格式中的状态。
+通过 `taxis init` 或 `taxis clone` 初始化的原生仓库在公共 `.taxis/` 目录下以 `.taxis/repo.txc` 承载全局/主工作树元数据；由 `taxis worktree add` 派生的每个**链接工作树**则在 `<common_dir>/projections/<wt_id>/` 下持有各自私有的 `HEAD`、`index.txi` 与 `workflow.txw`，从而在不互相覆盖头指针、暂存索引或进行中 `merge`/`cherry-pick`/`revert`/`rebase`/`stash` 状态的前提下共享 `REFS`/`CONF`/`META`/`OPLG`/`PROM`/`WKTR`、`objects/` 与 `.taxis-policy.{txp,seal}`。
 
-### 1.1 原生 `.taxis/` 目录组成
+### 1.1 原生 `.taxis/` 目录组成与主从分区
 ```text
 <workspace>/
-└── .taxis/                     # Dev 模式为真实目录；Release 模式为指向外置 store 的链接
-    ├── repo.txc                # TAXC v2 二进制容器（全部结构化元数据单一真源）
-    ├── repo.txc.lock           # ContainerFileLock 跨进程独占锁文件
-    ├── .taxis-policy.txp       # 加密二进制策略保险箱（HMAC-SM3 认证）
-    ├── .taxis-policy.seal      # 策略封印（绑定 META 16 字节 repo_id）
-    ├── objects/                # 内容寻址对象库（松散对象 + pack/idx/midx）
-    ├── journal/                # 崩溃恢复预写日志目录（JOURNAL_DIR_NAME = "journal"）
-    ├── blackboard/             # （按需）Card 路径意图租约 <card_id>.intent.json
-    ├── quarantine/             # （按需）检疫隔离补丁与诊断现场
-    └── diagnostics/            # （按需）运行诊断记录
+├── .taxis                      # 主工作树为目录；链接工作树为指向 projections/<wt_id>/ 的 gitdir 指针或目录
+│   ├── repo.txc                # TAXC v2 二进制容器（共享元数据与主工作树 HEAD/INDX/WKFL 真源）
+│   ├── repo.txc.lock           # ContainerFileLock 跨进程独占锁文件
+│   ├── .taxis-policy.txp       # 加密二进制策略保险箱（HMAC-SM3 认证）
+│   ├── .taxis-policy.seal      # 策略封印（绑定 META 16 字节 repo_id）
+│   ├── objects/                # 共享内容寻址对象库（松散对象 + pack/idx/midx）
+│   ├── journal/                # 崩溃恢复预写日志目录（JOURNAL_DIR_NAME = "journal"）
+│   ├── projections/            # （按需）链接工作树私有状态分区
+│   │   └── <wt_id>/
+│   │       ├── commondir       # 指向公共 <common_dir>（统一经 resolve_common_dir 解析）
+│   │       ├── gitdir          # 指向链接工作树入口位置
+│   │       ├── HEAD            # 该工作树私有头指针（与主树 repo.txc HEAD 隔离）
+│   │       ├── index.txi       # 该工作树私有 StagingIndex（二进制 INDX 载荷）
+│   │       └── workflow.txw    # 该工作树私有 WkflSection（merge/cherry-pick/rebase/prev_head）
+│   ├── blackboard/             # （按需）Card 路径意图租约 <card_id>.intent.json
+│   ├── quarantine/             # （按需）检疫隔离补丁与诊断现场
+│   └── diagnostics/            # （按需）运行诊断记录
 ```
 
 ### 1.2 禁止产物不变量（由集成测试永久锁死）
@@ -90,7 +97,7 @@
 | **`PROM`** | 是 | `sections/prom.rs` | 主干晋级提案账本（`PromotionRecord`、32 字节 challenge nonce、留存上限校验与审批状态）。 |
 | **`REFS`** | 是 | `sections/refs.rs` | 有序引用表 `name -> (oid, peeled)`，同时承载 `refs/*` 及伪引用 `ORIG_HEAD`、`FETCH_HEAD`，支持按名删除与 CAS 原子推进（[`fg-topology/src/native_refs.rs`](../crates/fg-topology/src/native_refs.rs)）。 |
 | **`WKFL`** | 否 | `sections/workflow.rs` | 原生进行中工作流状态（`WkflSection`，可选节；容器缺省时解码为 `WkflSection::default()`）。承载 `merge_heads`（上限 `MAX_WKFL_MERGE_HEADS = 4096`）、`merge_msg`、`cherry_pick_head`、`revert_head`、`rebase_head`、`rebase_state`、`prev_head` 与 `bisect_state`，长度前缀字节块受 `MAX_FIELD_LEN` 约束。 |
-| **`WKTR`** | 是 | `sections/worktree_registry.rs` | 已分配工作树登记表（路径、`WorktreeMode::{Virtual, Cow, Sparse}`、`WorktreeTier`、范围前缀与全量标志）。 |
+| **`WKTR`** | 是 | `sections/worktree_registry.rs`<br>`sections/worktree_record_ext.rs` | 已分配工作树登记表（路径、`WorktreeMode::{Virtual, Cow, Sparse, Full}`、`WorktreeTier`、范围前缀与全量标志），扩展编码支持 v1 分形元数据（`fractal_ref`、`projection_tier`、`exclude_patterns`、物化计数字节）与 v2 管理锁定元数据（`locked: bool`、`lock_reason`）。 |
 
 ---
 
@@ -98,7 +105,7 @@
 
 [`crates/fg-native/src/container_lock.rs`](../crates/fg-native/src/container_lock.rs)、[`crates/fg-native/src/section_transaction.rs`](../crates/fg-native/src/section_transaction.rs)、[`crates/fg-native/src/document_patch.rs`](../crates/fg-native/src/document_patch.rs) 与 [`crates/fg-core/src/fs_atomic.rs`](../crates/fg-core/src/fs_atomic.rs) 共同构成并发读写、零重编码事务与崩溃安全持久化层：
 
-1. **选择性局部读取与 CLI 会话缓存**：`RepoDocument::load_{meta,head_and_refs,conf,oplog,prom,wktr,wkfl,indx}_section` 仅解析目标节载荷；CLI 热路径通过 [`CachedTaxcState`](../src/bin/taxis_cmd/repo_view_cache.rs)（基于 `OnceLock`）在单个 `RepoView` 会话内至多读取一次 `repo.txc` 并按需惰性解码 `HEAD`/`REFS`/`CONF`/`INDX`/`WKTR`。
+1. **选择性局部读取、公共目录解析与零拷贝会晤**：`RepoDocument::load_{meta,head_and_refs,conf,oplog,prom,wktr,wkfl,indx}_section` 仅解析目标节载荷；[`repo_view_locate.rs`](../src/bin/taxis_cmd/repo_view_locate.rs) 提供统一的 `resolve_common_dir` 解析公共容器目录；CLI 热路径通过 [`CachedTaxcState`](../src/bin/taxis_cmd/repo_view_cache.rs)（基于 `OnceLock`）在单个 [`RepoView`](../src/bin/taxis_cmd/repo_view.rs) 会话内至多读取一次 `repo.txc`（或链接工作树 `index.txi`），配合 `RepoView::index_cow` / `object_shared` 与 `IndxSection::into_entries` 消除冗余表克隆。
 2. **跨进程独占锁 `ContainerFileLock`**（作用于 `.taxis/repo.txc.lock`）：
    - **Windows**：调用 Win32 `CreateFileW` + `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` 轮询退避至超时，释放时关闭句柄；
    - **Unix/Linux**：调用 `flock(LOCK_EX | LOCK_NB)` 轮询至超时，`Drop` 时执行 `flock(LOCK_UN)`。

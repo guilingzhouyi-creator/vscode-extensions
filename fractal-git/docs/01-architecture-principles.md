@@ -56,7 +56,7 @@
 ## 3. 原生存储边界与一体两面提交结构
 
 ### 3.1 澄清：原生 `.taxis/` 仓库与 Git 的兼容边界
-- **本地存储不是 `.git/` 目录**：通过 `taxis init` 或 `taxis clone` 创建的原生仓库仅包含 `.taxis/repo.txc`（TAXC v2 二进制容器）、`.taxis/objects/`、`.taxis/journal/` 与加密策略库 `.taxis-policy.{txp,seal}`，**不包含** `.git`、松散 `HEAD`/`refs/`/`index`/`config`/`hooks/`，因此原生目录不能直接被外部 `git log` 或 VS Code Git 插件当作 `.git/` 仓库打开。
+- **本地存储不是 `.git/` 目录**：通过 `taxis init` 或 `taxis clone` 创建的原生仓库仅包含 `.taxis/repo.txc`（TAXC v2 二进制容器，主工作树复用其 `HEAD`/`INDX`/`WKFL`）、`.taxis/objects/`、`.taxis/journal/` 与加密策略库 `.taxis-policy.{txp,seal}`；通过 `taxis worktree add` 派生的链接工作树则将各自私有的 `HEAD`、`index.txi` 与 `workflow.txw` 隔离存放于 `<common_dir>/projections/<wt_id>/`（并受 `WKTR` v2 锁字段与生命周期管理约束）。原生目录**不包含** `.git` 或顶层松散 `HEAD`/`refs/`/`index`/`config`/`hooks/`，不能直接被外部 `git log` 或 VS Code Git 插件当作 `.git/` 仓库打开。
 - **数据协议层逐字节兼容 Git**：Taxis 的对象二进制格式（`blob`/`tree`/`commit`/`tag`，57 项向量与系统 `git` 逐字节一致）、Packfile v2、IDX/MIDX、Bundle v2、`CGPH` commit-graph 与 Smart Protocol v2 均严格遵循 Git 协议。与外部 Git 仓库交互通过 `taxis bundle` 或远程 `fetch`/`push` 完成。
 
 ### 3.2 提交载荷的一体两面
@@ -70,10 +70,12 @@
 
 ---
 
-## 4. 自动化检查与人类治理的分工边界
+## 4. Ring 0（提交内核态）与 Ring 1（演化编排层）职责分层及人类治理边界
 
-1. **微观层（自动化静态检查与隔离）**：
-   - 在 SubAgent / Card 阶段，由内置提交信息守卫、TKCV 静态词法/结构检查器、可选 `audit_engine` 多语言 AST 规则集，以及（在配置外部 `MutationRunner` 执行适配器时的）IKCE 变异测试提供快速反馈；未提供实测执行器时显式标注 `unmeasured`，不伪造通过分。
-   - 内存态 `InMemoryIndexTree` 支持无锁树组装；多进程写入 `.taxis/repo.txc` 时通过 `ContainerFileLock`（`.taxis/repo.txc.lock`）串行化原子更新。
-2. **人类第一道关卡（领域集成）**：由领域负责人审阅 Card 合入 `cell/<cell>/main` 的结构影响与跨模块契约。
-3. **人类第二道关卡（系统发布）**：由系统负责人审阅完整测试、静态检查与已签名质量回执，授权推进 `main`。
+1. **Ring 0（Taxis 版本控制与提交内核态）**：
+   - 负责单向无环分支拓扑、`projections/<wt_id>/` 工作树私有状态隔离、基于索引区快照（`HookContext::staged_blobs`）的零 TOCTOU 审查、TKCV 词法/结构检查、`audit_engine` 静态 AST/密钥熵/有界 Shell 污点扫描、`verify --exec` 进程树隔离以及加密策略下限执行；在缺少外部执行器时显式标注 `unmeasured`，不伪造通过分。
+   - 内存态 `InMemoryIndexTree` 支持独立无锁树组装；多进程写入共享 `.taxis/repo.txc` 时通过 `ContainerFileLock`（`.taxis/repo.txc.lock`）串行化原子更新。
+2. **Ring 1（`auto-refactor` / Praxis 演化编排层）**：
+   - 负责跨文件架构重构、高层语义/轨迹演化与虚拟 `LayerVFS` 预演，通过 `TaxisWorktreeBackend` 投射至 Taxis 工作树并在评估完成后借助 `taxis audit ingest` 将 schema-v1 `AnalysisEvidence` 回流至 `refs/fractal/audit/...` 封印签名，形成「提交不变式护栏 + 轨迹质量演进」互补闭环。
+3. **人类第一道关卡（领域集成）**：由领域负责人审阅 Card 合入 `cell/<cell>/main` 的结构影响与跨模块契约。
+4. **人类第二道关卡（系统发布）**：由系统负责人审阅完整测试、静态检查与已签名质量回执，授权推进 `main`。
