@@ -145,6 +145,10 @@ pub struct WorktreeRecord {
     pub materialized_file_count: u32,
     /// Total materialized byte size attributed to this worktree.
     pub materialized_bytes: u64,
+    /// Whether this worktree is administrative-locked against `remove` and `prune`.
+    pub locked: bool,
+    /// Optional human-supplied lock reason stored in `WKTR` v2 extensions.
+    pub lock_reason: Option<String>,
 }
 
 impl WorktreeRecord {
@@ -162,6 +166,8 @@ impl WorktreeRecord {
             writable_file_count: 0,
             materialized_file_count: 0,
             materialized_bytes: 0,
+            locked: false,
+            lock_reason: None,
         }
     }
 
@@ -179,6 +185,8 @@ impl WorktreeRecord {
             writable_file_count: 0,
             materialized_file_count: 0,
             materialized_bytes: 0,
+            locked: false,
+            lock_reason: None,
         }
     }
 
@@ -217,6 +225,8 @@ impl WorktreeRecord {
             || self.writable_file_count != 0
             || self.materialized_file_count != 0
             || self.materialized_bytes != 0
+            || self.locked
+            || self.lock_reason.is_some()
     }
 }
 
@@ -287,6 +297,22 @@ impl WktrSection {
             .binary_search_by(|existing| existing.path.as_str().cmp(path))
             .ok()
             .map(|position| &self.records[position])
+    }
+
+    /// Looks up a mutable worktree record by exact path.
+    pub fn get_mut(&mut self, path: &str) -> Option<&mut WorktreeRecord> {
+        self.records
+            .binary_search_by(|existing| existing.path.as_str().cmp(path))
+            .ok()
+            .map(|position| &mut self.records[position])
+    }
+
+    /// Removes and returns a registered worktree by exact path, preserving ascending order.
+    pub fn remove(&mut self, path: &str) -> Option<WorktreeRecord> {
+        self.records
+            .binary_search_by(|existing| existing.path.as_str().cmp(path))
+            .ok()
+            .map(|position| self.records.remove(position))
     }
 
     /// Returns the first record that permits writing `relative_path`.
@@ -450,6 +476,8 @@ impl WktrSection {
                 writable_file_count: ext.writable_file_count,
                 materialized_file_count: ext.materialized_file_count,
                 materialized_bytes: ext.materialized_bytes,
+                locked: ext.locked,
+                lock_reason: ext.lock_reason,
             };
             validate_record(&record)?;
             records.push(record);
@@ -465,11 +493,20 @@ impl WktrSection {
 /// # Errors
 ///
 /// Returns [`NativeError::WorktreeScopeConflict`] when a full checkout lists scopes, and
-/// [`NativeError::InvalidPath`] when a worktree path or scope is empty (for non-full worktrees),
-/// absolute, contains `..` / `.` traversal, uses a backslash, or contains a drive/NUL token.
+/// [`NativeError::InvalidPath`] when a worktree path, scope, or lock invariant is invalid.
 fn validate_record(record: &WorktreeRecord) -> NativeResult<()> {
     if record.is_full && !record.scopes.is_empty() {
         return Err(NativeError::WorktreeScopeConflict);
+    }
+    if record.lock_reason.is_some() && !record.locked {
+        return Err(NativeError::InvalidPath {
+            reason: "unlocked worktree cannot carry a lock_reason",
+        });
+    }
+    if record.path.is_empty() && record.locked {
+        return Err(NativeError::InvalidPath {
+            reason: "main worktree sentinel cannot be locked",
+        });
     }
     validate_worktree_path(&record.path, record.is_full)?;
 

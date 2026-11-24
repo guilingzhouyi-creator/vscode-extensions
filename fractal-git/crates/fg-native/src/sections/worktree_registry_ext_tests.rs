@@ -56,4 +56,53 @@ fn extended_metadata_round_trips_and_non_extended_bytes_decode_safely() {
     assert_eq!(first.projection_tier, None);
     assert!(first.exclude_patterns.is_empty());
     assert_eq!(first.materialized_file_count, 0);
+    assert!(!first.locked);
+    assert_eq!(first.lock_reason, None);
+}
+
+#[test]
+fn v2_lock_metadata_round_trips_and_supports_remove() {
+    let mut registry = WktrSection::new();
+    let mut bare_lock = sparse_ext("agents/locked-plain", &["src/"]);
+    bare_lock.locked = true;
+    registry.upsert(bare_lock).expect("insert plain lock");
+
+    let mut reasoned_lock = sparse_ext("agents/locked-reason", &["docs/"]);
+    reasoned_lock.locked = true;
+    reasoned_lock.lock_reason = Some("pinned during release cut".to_owned());
+    reasoned_lock.materialized_file_count = 3;
+    registry
+        .upsert(reasoned_lock)
+        .expect("insert reasoned lock");
+
+    let unlocked = sparse_ext("agents/unlocked", &["tests/"]);
+    registry.upsert(unlocked).expect("insert unlocked");
+
+    let encoded = registry.encode().expect("encode v2 wktr");
+    let mut decoded = WktrSection::decode(&encoded).expect("decode v2 wktr");
+    assert_eq!(decoded, registry);
+
+    let rec_a = decoded.get("agents/locked-plain").expect("plain");
+    assert!(rec_a.locked);
+    assert_eq!(rec_a.lock_reason, None);
+
+    let rec_b = decoded.get("agents/locked-reason").expect("reasoned");
+    assert!(rec_b.locked);
+    assert_eq!(
+        rec_b.lock_reason.as_deref(),
+        Some("pinned during release cut")
+    );
+
+    let rec_c = decoded.get("agents/unlocked").expect("unlocked");
+    assert!(!rec_c.locked);
+    assert_eq!(rec_c.lock_reason, None);
+
+    let mut invalid = sparse_ext("agents/bad-lock", &["src/"]);
+    invalid.lock_reason = Some("orphan reason".to_owned());
+    assert!(registry.upsert(invalid).is_err());
+
+    let removed = decoded.remove("agents/locked-plain");
+    assert!(removed.is_some());
+    assert!(decoded.get("agents/locked-plain").is_none());
+    assert_eq!(decoded.len(), 2);
 }

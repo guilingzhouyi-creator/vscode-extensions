@@ -230,6 +230,8 @@ fn assemble() -> (Fixture, Vec<u8>) {
         writable_file_count: 0,
         materialized_file_count: 0,
         materialized_bytes: 0,
+        locked: false,
+        lock_reason: None,
     })
     .expect("upsert virtual agent");
 

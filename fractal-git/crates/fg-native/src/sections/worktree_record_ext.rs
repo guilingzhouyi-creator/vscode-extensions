@@ -11,8 +11,10 @@ use crate::error::{NativeError, NativeResult};
 
 use super::WorktreeRecord;
 
-/// Extension payload version for extended `WKTR` records.
-const WKTR_EXT_VERSION: u8 = 1;
+/// Base extension payload version (v1) preserving byte-for-byte unlocked layout.
+const WKTR_EXT_VERSION_V1: u8 = 1;
+/// Extended payload version (v2) carrying administrative `locked` & `lock_reason`.
+const WKTR_EXT_VERSION_V2: u8 = 2;
 /// Sentinel byte encoding `None` for `projection_tier`.
 const PROJECTION_TIER_NONE: u8 = 0xFF;
 
@@ -24,6 +26,8 @@ pub(super) struct DecodedWorktreeExt {
     pub(super) writable_file_count: u32,
     pub(super) materialized_file_count: u32,
     pub(super) materialized_bytes: u64,
+    pub(super) locked: bool,
+    pub(super) lock_reason: Option<String>,
 }
 
 pub(super) fn to_projection_scope(record: &WorktreeRecord) -> ProjectionScope {
@@ -57,7 +61,12 @@ pub(super) fn encode_record_extensions(
     writer: &mut FieldWriter,
     record: &WorktreeRecord,
 ) -> NativeResult<()> {
-    writer.write_u8(WKTR_EXT_VERSION);
+    let is_v2 = record.locked || record.lock_reason.is_some();
+    writer.write_u8(if is_v2 {
+        WKTR_EXT_VERSION_V2
+    } else {
+        WKTR_EXT_VERSION_V1
+    });
     match record.fractal_ref.as_deref() {
         Some(fractal_ref) => {
             writer.write_u8(1);
@@ -79,29 +88,41 @@ pub(super) fn encode_record_extensions(
     writer.write_u32(record.writable_file_count);
     writer.write_u32(record.materialized_file_count);
     writer.write_u64(record.materialized_bytes);
+    if is_v2 {
+        writer.write_u8(u8::from(record.locked));
+        match record.lock_reason.as_deref() {
+            Some(reason) => {
+                writer.write_u8(1);
+                writer.write_string("worktree_lock_reason", reason)?;
+            }
+            None => writer.write_u8(0),
+        }
+    }
     Ok(())
+}
+
+fn read_flag_byte(reader: &mut FieldReader<'_>, field: &'static str) -> NativeResult<bool> {
+    match reader.read_u8(field)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(NativeError::UnknownDiscriminant {
+            field,
+            value: other,
+        }),
+    }
 }
 
 pub(super) fn decode_record_extensions(
     reader: &mut FieldReader<'_>,
 ) -> NativeResult<DecodedWorktreeExt> {
     let ext_ver = reader.read_u8("worktree_ext_version")?;
-    if ext_ver != WKTR_EXT_VERSION {
+    if ext_ver != WKTR_EXT_VERSION_V1 && ext_ver != WKTR_EXT_VERSION_V2 {
         return Err(NativeError::UnknownDiscriminant {
             field: "worktree_ext_version",
             value: ext_ver,
         });
     }
-    let has_ref = match reader.read_u8("worktree_has_fractal_ref")? {
-        0 => false,
-        1 => true,
-        other => {
-            return Err(NativeError::UnknownDiscriminant {
-                field: "worktree_has_fractal_ref",
-                value: other,
-            })
-        }
-    };
+    let has_ref = read_flag_byte(reader, "worktree_has_fractal_ref")?;
     let fractal_ref = if has_ref {
         Some(reader.read_string("worktree_fractal_ref")?)
     } else {
@@ -116,6 +137,18 @@ pub(super) fn decode_record_extensions(
     let writable_file_count = reader.read_u32("worktree_writable_file_count")?;
     let materialized_file_count = reader.read_u32("worktree_materialized_file_count")?;
     let materialized_bytes = reader.read_u64("worktree_materialized_bytes")?;
+    let (locked, lock_reason) = if ext_ver == WKTR_EXT_VERSION_V2 {
+        let is_locked = read_flag_byte(reader, "worktree_locked")?;
+        let has_reason = read_flag_byte(reader, "worktree_has_lock_reason")?;
+        let reason_text = if has_reason {
+            Some(reader.read_string("worktree_lock_reason")?)
+        } else {
+            None
+        };
+        (is_locked, reason_text)
+    } else {
+        (false, None)
+    };
     Ok(DecodedWorktreeExt {
         fractal_ref,
         projection_tier,
@@ -123,6 +156,8 @@ pub(super) fn decode_record_extensions(
         writable_file_count,
         materialized_file_count,
         materialized_bytes,
+        locked,
+        lock_reason,
     })
 }
 
