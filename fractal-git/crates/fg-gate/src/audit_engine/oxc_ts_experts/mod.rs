@@ -53,16 +53,32 @@ pub struct TsAstAnalysis {
     pub findings: Vec<AuditFinding>,
 }
 
-/// Evaluates TypeScript or JavaScript source bytes using `oxc_parser` without Node.js.
+/// Evaluates pure TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) source bytes using `oxc_parser` without Node.js.
 ///
 /// # Errors
 ///
-/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails or if
-/// the crate was compiled without the `ast-gate` feature.
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] on non-TypeScript paths, rule
+/// closure failure, or builds missing the `ast-gate` feature.
 #[cfg(feature = "ast-gate")]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
+    let ext = slice
+        .rel_path
+        .rsplit_once('.')
+        .map_or("", |(_, suffix)| suffix);
+    let source_type = if ext.eq_ignore_ascii_case("tsx") {
+        SourceType::tsx()
+    } else if ext.eq_ignore_ascii_case("ts")
+        || ext.eq_ignore_ascii_case("mts")
+        || ext.eq_ignore_ascii_case("cts")
+    {
+        SourceType::ts()
+    } else {
+        return Err(fg_core::error::FractalError::PolicyViolation(format!(
+            "AST analyzer accepts only TypeScript (.ts/.tsx/.mts/.cts); rejected '{}'",
+            slice.rel_path
+        )));
+    };
     let source = std::str::from_utf8(slice.content).unwrap_or("");
-    let source_type = SourceType::from_path(slice.rel_path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
 
@@ -74,7 +90,6 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         rel_path: slice.rel_path,
         source,
         line_starts: &line_starts,
-        is_ts: slice.rel_path.ends_with(".ts") || slice.rel_path.ends_with(".tsx"),
         is_daemon_path: slice.rel_path.contains("/daemon") || slice.rel_path.contains("server."),
         is_test_file: is_test_code_path(slice.rel_path),
         control_depth: 0,

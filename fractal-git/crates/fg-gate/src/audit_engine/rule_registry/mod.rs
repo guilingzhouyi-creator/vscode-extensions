@@ -50,7 +50,7 @@ pub struct AuditFinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceLanguage {
-    /// TypeScript or JavaScript source (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`).
+    /// Pure TypeScript source (`.ts`, `.tsx`, `.mts`, `.cts`).
     TypeScript,
     /// Rust crate source (`.rs`).
     Rust,
@@ -69,10 +69,8 @@ pub enum SourceLanguage {
 const EXT_LANGUAGE_TABLE: &[(&str, SourceLanguage)] = &[
     (".ts", SourceLanguage::TypeScript),
     (".tsx", SourceLanguage::TypeScript),
-    (".js", SourceLanguage::TypeScript),
-    (".jsx", SourceLanguage::TypeScript),
-    (".mjs", SourceLanguage::TypeScript),
-    (".cjs", SourceLanguage::TypeScript),
+    (".mts", SourceLanguage::TypeScript),
+    (".cts", SourceLanguage::TypeScript),
     (".rs", SourceLanguage::Rust),
     (".py", SourceLanguage::Python),
     (".gd", SourceLanguage::GdScript),

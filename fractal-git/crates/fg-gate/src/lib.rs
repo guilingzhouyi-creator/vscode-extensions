@@ -21,8 +21,10 @@ pub mod diff_bounds;
 pub mod hook;
 pub mod policy_floor;
 pub mod pre_receive;
+pub mod projection_quota;
 pub mod quota_governor;
 pub mod verifier;
+pub mod worktree_scope_hook;
 
 pub use authority::{
     read_core_authority_secret, resolve_authority_secret, AuthorityClaims, AuthoritySecret,
@@ -37,7 +39,8 @@ pub use commit_guard::CommitMessageGuard;
 pub use conflict_guard::ConflictGuard;
 pub use credit::{AgentCreditController, AgentCreditScore, QuarantineRequestParams};
 pub use diff_bounds::{
-    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, SingleFile5dBounds,
+    CommitBatchTotals, DiffBoundsGovernor, DiffBoundsVerdict, EvaluatedArtifactEntry,
+    SingleFile5dBounds, TierBatchInput,
 };
 pub use hook::{
     CommitGovernanceHook, DiffBoundsGovernanceHook, DiffBoundsHookInput,
@@ -47,10 +50,14 @@ pub use hook::{
 pub use policy_floor::{preset_for_tier, PolicyFloor, PolicyVaultHealth};
 pub use pre_receive::{ActorIdentity, AgentPushContext, PreReceiveGuard};
 
+pub use projection_quota::{
+    ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict,
+};
 pub use quota_governor::{
     QuotaGovernor, DEFAULT_MAX_CONCURRENT_WORKTREES, DEFAULT_MAX_WORKSPACE_DISK_BYTES,
 };
 pub use verifier::{KernelAstVerifier, VerifierConfig, VerifierViolation, ViolationSeverity};
+pub use worktree_scope_hook::{WorktreeScopeHook, WorktreeScopeInput};
 
 #[cfg(test)]
 pub(crate) mod test_support {

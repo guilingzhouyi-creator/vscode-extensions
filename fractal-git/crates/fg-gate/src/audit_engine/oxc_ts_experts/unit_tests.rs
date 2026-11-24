@@ -61,4 +61,28 @@ mod tests {
         assert!(!analysis.findings.iter().any(|f| f.rule_id == "TSM-ANY-001"));
         assert!(!analysis.findings.iter().any(|f| f.rule_id == "CMT-DOC-001"));
     }
+
+    #[test]
+    fn oxc_rejects_js_dialects_and_accepts_mts_cts() {
+        for bad in ["src/a.js", "src/a.jsx", "src/a.mjs", "src/a.cjs"] {
+            let slice = SnapshotFileSlice {
+                rel_path: bad,
+                content: b"export const ok = 1;\n",
+            };
+            assert!(
+                analyze_typescript_ast(&slice).is_err(),
+                "{bad} must fail closed"
+            );
+        }
+        for good in ["src/a.mts", "src/a.cts"] {
+            let slice = SnapshotFileSlice {
+                rel_path: good,
+                content: b"/** doc */\nexport const ok: number = 1;\n",
+            };
+            assert!(
+                analyze_typescript_ast(&slice).is_ok(),
+                "{good} must succeed"
+            );
+        }
+    }
 }

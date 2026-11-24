@@ -26,7 +26,6 @@ pub(crate) struct OxcTsVisitor<'s> {
     pub(crate) rel_path: &'s str,
     pub(crate) source: &'s str,
     pub(crate) line_starts: &'s [usize],
-    pub(crate) is_ts: bool,
     pub(crate) is_daemon_path: bool,
     pub(crate) is_test_file: bool,
     pub(crate) control_depth: usize,
@@ -198,7 +197,7 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
         walk::walk_variable_declaration(self, decl);
     }
     fn visit_ts_any_keyword(&mut self, kw: &TSAnyKeyword) {
-        if self.is_ts && !self.is_test_file {
+        if !self.is_test_file {
             self.emit(
                 "TSM-ANY-001",
                 "typescript-modern",

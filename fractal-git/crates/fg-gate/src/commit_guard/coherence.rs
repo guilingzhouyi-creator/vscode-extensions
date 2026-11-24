@@ -48,13 +48,17 @@ pub fn validate_diff_coherence(
     }
     for path in paths {
         if !path.to_lowercase().contains(&normalized_scope) {
-            violations.push(format!(
-                "FGT-GAT-001: Out-of-scope mutation: path '{}' does not match declared scope '{}'",
-                path, declared_scope
-            ));
+            push_coherence_mismatch(path, declared_scope, violations);
             break;
         }
     }
+}
+
+#[cold]
+fn push_coherence_mismatch(path: &str, declared_scope: &str, violations: &mut Vec<String>) {
+    violations.push(format!(
+        "FGT-GAT-001: Out-of-scope mutation: path '{path}' does not match declared scope '{declared_scope}'"
+    ));
 }
 
 /// Whether a declared scope intentionally covers more than one area.

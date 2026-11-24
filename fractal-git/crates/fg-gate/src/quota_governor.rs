@@ -10,6 +10,10 @@
 
 use fg_core::error::{FractalError, FractalResult};
 
+pub use crate::projection_quota::{
+    ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict,
+};
+
 /// Default upper bound for simultaneously allocated worktree slots across subagents.
 pub const DEFAULT_MAX_CONCURRENT_WORKTREES: usize = 64;
 

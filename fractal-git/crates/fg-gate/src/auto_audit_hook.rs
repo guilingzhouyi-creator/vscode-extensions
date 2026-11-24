@@ -348,17 +348,11 @@ impl AutoAuditHook {
     }
 }
 
-/// Returns true when `path` carries a source-code extension subject to TKCV slice verification.
+/// Returns true when `path` is classified by native file taxonomy as AST-auditable source code.
 fn is_source_slice_path(path: &str) -> bool {
-    const SOURCE_EXTS: &[&str] = &[
-        "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "gd", "py", "go", "sh", "ps1",
-    ];
-    let Some(ext) = Path::new(path).extension().and_then(|value| value.to_str()) else {
-        return false;
-    };
-    SOURCE_EXTS
-        .iter()
-        .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    fg_core::models::FileTaxonomyPolicy::default()
+        .classify_path(path, false)
+        .enforce_ast_audit
 }
 
 /// Collects blocking TKCV violations into one pre-allocated summary buffer without loop formatting.

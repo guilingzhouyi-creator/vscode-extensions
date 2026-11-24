@@ -275,6 +275,8 @@ pub struct DiffBoundsHookInput {
     /// Whether empirical turnover admission floor (`BLOCK_ADMISSION_TURNOVER_DEFICIT`) is enforced
     /// under `EnforcementTier::Strict`.
     pub enforce_admission_floor: bool,
+    /// Optional pre-evaluated tiered verdict (used by CLI `gate_slice` + `DiffBoundsGovernor::evaluate_for_tier`).
+    pub precomputed_verdict: Option<DiffBoundsVerdict>,
 }
 
 impl Default for DiffBoundsHookInput {
@@ -284,6 +286,7 @@ impl Default for DiffBoundsHookInput {
             batch_totals: CommitBatchTotals::default(),
             recent_samples: Vec::new(),
             enforce_admission_floor: true,
+            precomputed_verdict: None,
         }
     }
 }
@@ -409,6 +412,11 @@ impl FractalHook for DiffBoundsGovernanceHook {
             }
             borrowed.push((path.as_str(), *bounds, *has_witness));
         }
+        if let Some(ref precomputed) = bounds_input.precomputed_verdict {
+            let include_admission =
+                tier == EnforcementTier::Strict && bounds_input.enforce_admission_floor;
+            return Ok(verdict_to_hook_verdict(precomputed, include_admission));
+        }
         Ok(self.evaluate_bounds_for_tier(
             &borrowed,
             &bounds_input.batch_totals,
@@ -533,10 +541,26 @@ impl HookPipeline {
     /// Creates a pipeline with optional differential bounds and `--no-verify` bypass control.
     ///
     /// When `no_verify` is true, advisory preflight gates (`DiffBoundsGovernanceHook` and
-    /// `AutoAuditHook`) are omitted while mandatory structural guards (`HygieneConflictHook`,
-    /// `CommitGovernanceHook`, `TopologyFractalHook`, and `ElevationPromotionGateHook`) stay active.
+    /// `AutoAuditHook`) are omitted while mandatory structural guards (`WorktreeScopeHook`,
+    /// `HygieneConflictHook`, `CommitGovernanceHook`, `TopologyFractalHook`, and
+    /// `ElevationPromotionGateHook`) stay active.
     pub fn with_options(diff_bounds: Option<DiffBoundsHookInput>, no_verify: bool) -> Self {
+        Self::with_full_options(diff_bounds, None, no_verify)
+    }
+
+    /// Creates a pipeline with differential bounds, mandatory active worktree scope guard, and
+    /// `--no-verify` bypass control.
+    pub fn with_full_options(
+        diff_bounds: Option<DiffBoundsHookInput>,
+        worktree_scope: Option<crate::worktree_scope_hook::WorktreeScopeInput>,
+        no_verify: bool,
+    ) -> Self {
         let mut pipeline = Self::new();
+        if let Some(scope_input) = worktree_scope {
+            pipeline.register(Arc::new(
+                crate::worktree_scope_hook::WorktreeScopeHook::with_input(scope_input),
+            ));
+        }
         pipeline.register(Arc::new(HygieneConflictHook));
         pipeline.register(Arc::new(CommitGovernanceHook));
         if !no_verify {
@@ -742,6 +766,7 @@ mod tests {
             batch_totals: CommitBatchTotals::new(200, 0, 190.0, 0.0, 190.0),
             recent_samples: Vec::new(),
             enforce_admission_floor: true,
+            precomputed_verdict: None,
         });
         let ctx = HookContext {
             tier: HookTier::SubToCard,
@@ -768,6 +793,7 @@ mod tests {
             batch_totals: CommitBatchTotals::new(25, 5, 22.0, 4.0, 25.2),
             recent_samples: Vec::new(),
             enforce_admission_floor: true,
+            precomputed_verdict: None,
         });
         assert_eq!(clean_hook.evaluate(&ctx).unwrap(), HookVerdict::Pass);
     }
@@ -787,6 +813,7 @@ mod tests {
             batch_totals: CommitBatchTotals::new(1, 0, 1.0, 0.0, 1.0),
             recent_samples: Vec::new(),
             enforce_admission_floor: true,
+            precomputed_verdict: None,
         };
         let hook = DiffBoundsGovernanceHook::with_bounds_input(small_input.clone());
 
@@ -842,6 +869,7 @@ mod tests {
             batch_totals: CommitBatchTotals::new(200, 0, 190.0, 0.0, 190.0),
             recent_samples: Vec::new(),
             enforce_admission_floor: false,
+            precomputed_verdict: None,
         });
         let err = pipeline
             .assert_tier_approved(HookTier::SubToCard, &conv_ctx)

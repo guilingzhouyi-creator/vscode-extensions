@@ -104,6 +104,7 @@ fn load_cwd_frozen_leases() -> Vec<(String, String)> {
     frozen
 }
 
+#[cold]
 fn push_frozen_violation(raw_id: &str, violations: &mut Vec<String>) {
     violations.push(format!(
         "{}: Project '{}' TTL lease has expired and is Frozen; commit privileges locked",
@@ -165,11 +166,7 @@ fn check_single_lease_record(
     let canonical_id = normalize_project_alias(raw_id.trim());
     for candidate in declared {
         if normalize_project_alias(candidate.as_str()) == canonical_id {
-            violations.push(format!(
-                "{}: Project '{}' TTL lease has expired and is Frozen; commit privileges locked",
-                fg_core::constants::rules::RULE_FGT_MSG_007,
-                raw_id
-            ));
+            push_frozen_violation(raw_id, violations);
             break;
         }
     }

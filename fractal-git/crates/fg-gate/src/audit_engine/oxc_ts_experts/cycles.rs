@@ -105,9 +105,10 @@ fn resolve_relative_ts_import<'a>(
         base.clone(),
         format!("{base}.ts"),
         format!("{base}.tsx"),
-        format!("{base}.js"),
+        format!("{base}.mts"),
+        format!("{base}.cts"),
         format!("{base}/index.ts"),
-        format!("{base}/index.js"),
+        format!("{base}/index.tsx"),
     ];
     candidates
         .iter()
