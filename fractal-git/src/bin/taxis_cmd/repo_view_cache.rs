@@ -217,6 +217,13 @@ impl CachedTaxcState {
         blob.indx().map(|idx| Some(idx.clone()))
     }
 
+    pub(super) fn common_index(&self) -> FractalResult<Option<&StagingIndex>> {
+        let Some(blob) = self.load_blob()? else {
+            return Ok(None);
+        };
+        blob.indx().map(Some)
+    }
+
     pub(super) fn wktr_section(&self) -> FractalResult<Option<&WktrSection>> {
         let Some(blob) = self.load_blob()? else {
             return Ok(None);

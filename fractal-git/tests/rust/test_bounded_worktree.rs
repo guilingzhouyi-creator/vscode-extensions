@@ -13,6 +13,7 @@
 //! - `FGT-GAT-001`: Gate and violation boundary isolation guard
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -224,5 +225,145 @@ fn test_cow_worktree_materialization_and_path_jail_isolation() {
         std::fs::read_to_string(&dst_allowed).unwrap(),
         "pub fn do_work() { 2 }\n",
         "agent file must reflect modification"
+    );
+}
+
+fn run_taxis_cli_ok(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .current_dir(cwd)
+        .args(args)
+        .env("TAXIS_NO_DAEMON", "1")
+        .env("GIT_AUTHOR_NAME", "Taxis Harness")
+        .env("GIT_AUTHOR_EMAIL", "harness@taxis.local")
+        .env("GIT_COMMITTER_NAME", "Taxis Harness")
+        .env("GIT_COMMITTER_EMAIL", "harness@taxis.local")
+        .output()
+        .expect("spawn taxis binary");
+    assert!(
+        out.status.success(),
+        "taxis {:?} failed (exit {:?})\nstdout:\n{}\nstderr:\n{}",
+        args,
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn worktree_add_sparse_cow_and_virtual_preserve_trunk_writability_and_isolation() {
+    let test_dir = TestDir::new("wt_cli_modes");
+    let repo = test_dir.path();
+
+    run_taxis_cli_ok(repo, &["init", "--dev"]);
+    std::fs::create_dir_all(repo.join("mod_a")).expect("mkdir mod_a");
+    std::fs::create_dir_all(repo.join("mod_b")).expect("mkdir mod_b");
+    std::fs::write(repo.join("Cargo.toml"), "[package]\nname = \"wt-test\"\n").expect("manifest");
+    std::fs::write(repo.join("mod_a/a1.rs"), "pub fn alpha() -> u32 { 1 }\n").expect("a1");
+    std::fs::write(repo.join("mod_b/b1.rs"), "pub fn beta() -> u32 { 2 }\n").expect("b1");
+
+    run_taxis_cli_ok(repo, &["add", "."]);
+    let seed_msg = concat!(
+        "feat(core): seed trunk files for bounded worktree tests\n\n",
+        "[Project]\nfractal-git\n\n",
+        "[Why]\nCreate initial source and manifest files to verify worktree projection isolation.\n\n",
+        "[Added]\n- Added Cargo.toml, mod_a/a1.rs (`alpha`), and mod_b/b1.rs (`beta`) fixtures.\n\n",
+        "[Changed]\n- Seeded initial repository snapshot with `alpha` and `beta`.\n\n",
+        "[Verification]\n- Verified `alpha` and `beta` fixtures via cargo test integration_governance.\n"
+    );
+    run_taxis_cli_ok(repo, &["commit", "-m", seed_msg]);
+
+    // 1. Sparse workspace projection: trunk and worktree in-scope stay writable and isolated.
+    run_taxis_cli_ok(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-sparse",
+            "--scope",
+            "mod_a",
+            "--mode",
+            "sparse",
+            "--workspace",
+        ],
+    );
+    assert!(
+        !is_readonly(&repo.join("mod_a/a1.rs")),
+        "trunk mod_a/a1.rs must remain writable after sparse workspace worktree add"
+    );
+    let sparse_a1 = repo.join("wt-sparse/mod_a/a1.rs");
+    assert!(sparse_a1.is_file(), "wt-sparse in-scope file must exist");
+    assert!(
+        !is_readonly(&sparse_a1),
+        "wt-sparse in-scope file must be writable"
+    );
+    assert!(
+        is_readonly(&repo.join("wt-sparse/Cargo.toml")),
+        "wt-sparse root shared file must be read-only"
+    );
+    assert!(
+        !repo.join("wt-sparse/mod_b/b1.rs").exists(),
+        "wt-sparse must not materialize out-of-scope subdirectory files"
+    );
+    std::fs::write(&sparse_a1, "pub fn alpha() -> u32 { 42 }\n").expect("edit sparse in-scope");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("mod_a/a1.rs")).expect("read trunk"),
+        "pub fn alpha() -> u32 { 1 }\n"
+    );
+
+    // 2. CoW workspace projection: trunk in-scope stays writable; out-of-scope wt copy is read-only.
+    run_taxis_cli_ok(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-cow",
+            "--scope",
+            "mod_a",
+            "--mode",
+            "cow",
+            "--workspace",
+        ],
+    );
+    assert!(
+        !is_readonly(&repo.join("mod_a/a1.rs")),
+        "trunk mod_a/a1.rs must remain writable after cow workspace worktree add"
+    );
+    let cow_a1 = repo.join("wt-cow/mod_a/a1.rs");
+    assert!(
+        cow_a1.is_file() && !is_readonly(&cow_a1),
+        "wt-cow in-scope file must exist and be writable"
+    );
+    assert!(
+        repo.join("wt-cow/mod_b/b1.rs").is_file() && is_readonly(&repo.join("wt-cow/mod_b/b1.rs")),
+        "wt-cow out-of-scope shared file must exist and be read-only"
+    );
+    std::fs::write(&cow_a1, "pub fn alpha() -> u32 { 99 }\n").expect("edit cow in-scope");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("mod_a/a1.rs")).expect("read trunk"),
+        "pub fn alpha() -> u32 { 1 }\n"
+    );
+
+    // 3. ODB Virtual projection: zero materialized files, clean linked worktree index status.
+    run_taxis_cli_ok(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "wt-virt",
+            "--scope",
+            "mod_a",
+            "--mode",
+            "virtual",
+            "--commit",
+            "refs/fractal/cell/cell-default/main",
+        ],
+    );
+    assert!(repo.join("wt-virt/.taxis").is_file());
+    assert!(!repo.join("wt-virt/mod_a/a1.rs").exists());
+    let virt_status = run_taxis_cli_ok(&repo.join("wt-virt"), &["status", "--short"]);
+    assert!(
+        !virt_status.contains("mod_b/b1.rs"),
+        "virtual worktree linked index must mark out-of-scope files skip-worktree: {virt_status}"
     );
 }

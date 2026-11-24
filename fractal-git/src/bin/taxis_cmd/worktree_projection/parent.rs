@@ -21,7 +21,7 @@ pub fn load_common_wktr(git_dir: &Path) -> Option<WktrSection> {
 /// Finds a registered parent worktree in `WKTR`, inherits any parent exclusions, and enforces
 /// strict parent-to-child scope subsumption before creating directories.
 pub fn enforce_registered_parent_and_inherit_excludes(
-    git_dir: &Path,
+    store: (&Path, Option<&WktrSection>),
     fractal_ref: Option<&FractalRef>,
     child_projection: &mut ScopeProjection,
 ) -> Result<(), String> {
@@ -31,10 +31,18 @@ pub fn enforce_registered_parent_and_inherit_excludes(
     let Some(parent_ref) = derive_parent_fractal_ref(child_ref) else {
         return Ok(());
     };
-    let Some(wktr) = load_common_wktr(git_dir) else {
-        return Ok(());
+    let loaded_fallback;
+    let wktr = match store.1 {
+        Some(cached) => cached,
+        None => {
+            loaded_fallback = load_common_wktr(store.0);
+            let Some(ref loaded) = loaded_fallback else {
+                return Ok(());
+            };
+            loaded
+        }
     };
-    let Some(parent_record) = find_record_by_ref(&wktr, &parent_ref) else {
+    let Some(parent_record) = find_record_by_ref(wktr, &parent_ref) else {
         return Ok(());
     };
 

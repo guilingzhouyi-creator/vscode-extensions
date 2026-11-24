@@ -156,21 +156,84 @@ fn repository_container_path(git_dir: &Path) -> PathBuf {
     fg_native::container_path(&common_dir)
 }
 
-/// Appends a newly materialized worktree to `WKTR` (and seeds a new branch ref atomically).
-///
-/// A repository whose container is absent is reported as a failure rather than silently skipped:
-/// the caller has just created a directory on disk, and losing its registration would leak the
-/// directory with no record of it.
-fn register_worktree(
-    git_dir: &Path,
+struct RegisterWorktreeRequest<'a> {
+    common_dir: &'a Path,
+    destination: &'a Path,
     record: WorktreeRecord,
-    seed: (&[&str], Option<fg_core::models::Oid>),
-) {
-    let container_path = repository_container_path(git_dir);
+    seed_refs: &'a [&'a str],
+    base_commit_oid: Option<fg_core::models::Oid>,
+    quota: &'a QuotaGovernor,
+    overrides: &'a fg_core::models::FractalLimitOverrides,
+    preflight: &'a super::worktree_projection::ProjectionPreflightPlan,
+    mode: WorktreeMode,
+    is_full: bool,
+}
+
+fn build_atomic_quota_request<'a>(
+    req: &'a RegisterWorktreeRequest<'a>,
+    existing_usage: (u64, u64),
+) -> fg_gate::ProjectionQuotaRequest<'a> {
+    let q_mode = match req.mode {
+        WorktreeMode::Virtual => fg_gate::ProjectionMaterializationMode::Virtual,
+        WorktreeMode::Sparse => fg_gate::ProjectionMaterializationMode::Sparse,
+        WorktreeMode::Cow => fg_gate::ProjectionMaterializationMode::Cow,
+        WorktreeMode::Full => fg_gate::ProjectionMaterializationMode::Full,
+    };
+    fg_gate::ProjectionQuotaRequest {
+        tier: req.preflight.tier,
+        mode: if req.is_full {
+            fg_gate::ProjectionMaterializationMode::Full
+        } else {
+            q_mode
+        },
+        writable_file_count: req.preflight.writable_file_count as usize,
+        effective_weighted_writable_files: req.preflight.effective_weighted_writable_files,
+        sparse_root_shared_files: req.preflight.sparse_root_shared_files,
+        cow_shared_files: req.preflight.cow_shared_files,
+        new_materialized_files: req.preflight.materialized_file_count as usize,
+        new_materialized_bytes: req.preflight.materialized_bytes,
+        existing_total_materialized_files: existing_usage.0,
+        existing_total_materialized_bytes: existing_usage.1,
+        overrides: req.overrides,
+    }
+}
+
+/// Appends a newly materialized worktree to `WKTR` under container lock after re-verifying quotas.
+///
+/// If a concurrent writer consumes the remaining slot or file/disk quota before commit, this
+/// rolls back `req.destination` and linked metadata before rejecting cleanly.
+fn register_worktree(req: &RegisterWorktreeRequest<'_>) {
+    let container_path = repository_container_path(req.common_dir);
+    let mut quota_rejection: Option<String> = None;
     if let Err(err) = RepoDocument::mutate_sections_atomic(&container_path, |txn| {
-        txn.wktr_mut()?.upsert(record.clone())?;
-        if let Some(oid) = seed.1 {
-            for &ref_name in seed.0 {
+        let mut active_count = 0usize;
+        let mut existing_files = 0u64;
+        let mut existing_bytes = 0u64;
+        for existing in txn.wktr()?.records() {
+            if existing.path != req.record.path {
+                active_count += 1;
+                existing_files =
+                    existing_files.saturating_add(u64::from(existing.materialized_file_count));
+                existing_bytes = existing_bytes.saturating_add(existing.materialized_bytes);
+            }
+        }
+        if let Err(quota_err) = req.quota.assert_spawn_capacity(active_count) {
+            quota_rejection = Some(quota_err.to_string());
+            return Err(fg_native::NativeError::Io(std::io::Error::other(
+                "quota_rejected",
+            )));
+        }
+        let quota_req = build_atomic_quota_request(req, (existing_files, existing_bytes));
+        if let Err(quota_err) = req.quota.assert_projection_admitted(&quota_req) {
+            quota_rejection = Some(quota_err.to_string());
+            return Err(fg_native::NativeError::Io(std::io::Error::other(
+                "quota_rejected",
+            )));
+        }
+
+        txn.wktr_mut()?.upsert(req.record.clone())?;
+        if let Some(oid) = req.base_commit_oid {
+            for &ref_name in req.seed_refs {
                 if txn.refs()?.get(ref_name).is_none() {
                     txn.refs_mut()?.upsert(fg_native::RefRecord {
                         name: ref_name.to_owned(),
@@ -182,6 +245,14 @@ fn register_worktree(
         }
         Ok(fg_native::MutationOutcome::Commit(()))
     }) {
+        let _ = std::fs::remove_dir_all(req.destination);
+        super::worktree_projection::cleanup_linked_worktree_metadata(
+            req.common_dir,
+            &req.record.path,
+        );
+        if let Some(reason) = quota_rejection {
+            reject(CliTag::ERROR, reason);
+        }
         match err {
             fg_native::NativeError::Io(_) => fail_io(
                 format!("update repository container '{}'", container_path.display()),
@@ -216,23 +287,56 @@ fn handle_worktree_add(ctx: &CliContext) {
     }
     .with_excludes(options.excludes.clone());
 
+    let repo_view = super::repo_view::RepoView::open(ctx).ok();
+    let vault_state = fg_topology::PolicyVaultStore::load_state(&ctx.git_dir);
     let (taxonomy, limit_overrides) =
-        super::worktree_projection::load_policy_taxonomy_and_limits_checked(&ctx.git_dir)
+        super::worktree_projection::extract_taxonomy_and_limits(&vault_state)
             .unwrap_or_else(|err| reject(CliTag::AUTHORITY_BREACH, err));
+    let floor = fg_gate::BranchGovernanceFloor::from_vault_state(&ctx.git_dir, vault_state);
     let global_quota = limit_overrides.resolve_global_quota();
     let quota = QuotaGovernor::new(
         global_quota.max_concurrent_worktrees as usize,
         global_quota.max_workspace_disk_bytes,
     );
-    let existing = list_registered_worktrees(&ctx.git_dir);
-    if let Err(quota_err) = quota.assert_spawn_capacity(existing.len()) {
+    let common_dir = repo_view
+        .as_ref()
+        .map(|view| view.common_dir().to_path_buf())
+        .unwrap_or_else(|| super::repo_view::resolve_common_dir(&ctx.git_dir));
+    let work_root = repo_view
+        .as_ref()
+        .map(|view| view.work_root().to_path_buf())
+        .unwrap_or_else(|| super::repo_view::resolve_work_root(&common_dir));
+    let fallback_wktr = if repo_view
+        .as_ref()
+        .and_then(|view| view.wktr_section().ok().flatten())
+        .is_none()
+    {
+        super::worktree_projection::load_common_wktr(&common_dir)
+    } else {
+        None
+    };
+    let existing_wktr = repo_view
+        .as_ref()
+        .and_then(|view| view.wktr_section().ok().flatten())
+        .or(fallback_wktr.as_ref());
+    let existing_count = existing_wktr.map_or(0, |wktr| wktr.records().len());
+    if let Err(quota_err) = quota.assert_spawn_capacity(existing_count) {
         reject(CliTag::ERROR, quota_err);
     }
-    super::worktree_branch_guard::apply_branch_and_scope_guards(ctx, &mut options, &projection);
+    let guard_ctx = super::worktree_branch_guard::WorktreeGuardContext {
+        cli: ctx,
+        floor: &floor,
+        repo_view: repo_view.as_ref(),
+    };
+    super::worktree_branch_guard::apply_branch_and_scope_guards(
+        &guard_ctx,
+        &mut options,
+        &projection,
+    );
 
     let fractal_ref_opt = options.fractal_ref();
     if let Err(sub_err) = super::worktree_projection::enforce_registered_parent_and_inherit_excludes(
-        &ctx.git_dir,
+        (&common_dir, existing_wktr),
         fractal_ref_opt.as_ref(),
         &mut projection,
     ) {
@@ -252,25 +356,27 @@ fn handle_worktree_add(ctx: &CliContext) {
     );
 
     let started_at = Instant::now();
-    let common_dir = super::repo_view::resolve_common_dir(&ctx.git_dir);
-    let work_root = super::repo_view::resolve_work_root(&common_dir);
     let normalized_target = target_path.replace('\\', "/");
     let projection_tier = super::worktree_projection::resolve_projection_tier(
         fractal_ref_opt.as_ref(),
         projection.is_full,
     );
-    let preflight = super::worktree_projection::compute_projection_preflight(
-        &common_dir,
-        &work_root,
-        &projection,
+    let preflight_req = super::worktree_projection::ProjectionPreflightRequest {
+        common_dir: &common_dir,
+        work_root: &work_root,
+        repo_view: repo_view.as_ref(),
+        projection: &projection,
         mode,
-        projection_tier,
-        options.target_commit.as_deref(),
-        options.from_workspace,
-        &taxonomy,
-        &limit_overrides,
-    )
-    .unwrap_or_else(|err| reject(CliTag::ERROR, err));
+        tier: projection_tier,
+        target_commit_or_ref: options.target_commit.as_deref(),
+        from_workspace: options.from_workspace,
+        taxonomy: &taxonomy,
+        overrides: &limit_overrides,
+        wktr: existing_wktr,
+        quota: &quota,
+    };
+    let preflight = super::worktree_projection::compute_projection_preflight(&preflight_req)
+        .unwrap_or_else(|err| reject(CliTag::ERROR, err));
 
     if !ctx.json_mode {
         if let Some(ref warn_msg) = preflight.quota_verdict.warning_message {
@@ -289,10 +395,15 @@ fn handle_worktree_add(ctx: &CliContext) {
 
     let materialized = materialize_projection(&destination, &projection)
         + super::worktree_projection::execute_preflight_plan(
-            &common_dir,
-            &work_root,
-            &destination,
-            mode,
+            &super::worktree_projection::MaterializeContext {
+                common_dir: &common_dir,
+                work_root: &work_root,
+                destination: &destination,
+                mode,
+                odb: repo_view
+                    .as_ref()
+                    .map(super::repo_view::RepoView::odb_router),
+            },
             &preflight.plan,
         );
     let fractal_git_ref = fractal_ref_opt.as_ref().map(FractalRef::to_git_ref);
@@ -311,15 +422,27 @@ fn handle_worktree_add(ctx: &CliContext) {
             })
         });
     let linked_head_ref = head_branch_ref.as_deref().or(fractal_git_ref.as_deref());
-    let base_commit_oid = resolve_base_commit_oid(&common_dir, options.target_commit.as_deref());
+    let base_commit_oid = preflight.resolved_base_commit.or_else(|| {
+        resolve_base_commit_oid(
+            repo_view.as_ref(),
+            &common_dir,
+            options.target_commit.as_deref(),
+        )
+    });
     if let Err(link_err) = super::worktree_projection::provision_linked_worktree(
-        &common_dir,
-        &destination,
-        &normalized_target,
-        &projection,
-        linked_head_ref,
-        base_commit_oid,
+        &super::worktree_projection::LinkedProvisionSpec {
+            common_dir: &common_dir,
+            repo_view: repo_view.as_ref(),
+            destination: &destination,
+            normalized_target: &normalized_target,
+            projection: &projection,
+            mode,
+            branch_ref: linked_head_ref,
+            base_commit: base_commit_oid,
+            plan: &preflight.plan,
+        },
     ) {
+        let _ = std::fs::remove_dir_all(&destination);
         reject(CliTag::ERROR, link_err);
     }
     let creation_latency_us = started_at.elapsed().as_micros() as u64;
@@ -345,7 +468,18 @@ fn handle_worktree_add(ctx: &CliContext) {
     record.writable_file_count = preflight.writable_file_count;
     record.materialized_file_count = preflight.materialized_file_count;
     record.materialized_bytes = preflight.materialized_bytes;
-    register_worktree(&common_dir, record, (&seed_refs, base_commit_oid));
+    register_worktree(&RegisterWorktreeRequest {
+        common_dir: &common_dir,
+        destination: &destination,
+        record,
+        seed_refs: &seed_refs,
+        base_commit_oid,
+        quota: &quota,
+        overrides: &limit_overrides,
+        preflight: &preflight,
+        mode,
+        is_full: projection.is_full,
+    });
 
     if ctx.json_mode {
         let worktree_payload = serde_json::json!({
@@ -400,15 +534,23 @@ fn handle_worktree_add(ctx: &CliContext) {
 }
 
 fn resolve_base_commit_oid(
+    repo_view: Option<&super::repo_view::RepoView>,
     common_dir: &Path,
     target_commit: Option<&str>,
 ) -> Option<fg_core::models::Oid> {
-    let view_ctx = CliContext {
-        git_dir: common_dir.to_path_buf(),
-        args: Vec::new(),
-        json_mode: false,
+    let fallback_view;
+    let view = match repo_view {
+        Some(existing) => existing,
+        None => {
+            let view_ctx = CliContext {
+                git_dir: common_dir.to_path_buf(),
+                args: Vec::new(),
+                json_mode: false,
+            };
+            fallback_view = super::repo_view::RepoView::open(&view_ctx).ok()?;
+            &fallback_view
+        }
     };
-    let view = super::repo_view::RepoView::open(&view_ctx).ok()?;
     if let Some(spec) = target_commit {
         if let Ok(oid) = view.resolve(spec) {
             return Some(oid);

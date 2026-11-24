@@ -49,6 +49,7 @@ const MAX_SYMREF_DEPTH: usize = 32;
 /// One opened repository, ready for read commands.
 pub struct RepoView {
     git_dir: PathBuf,
+    common_dir: PathBuf,
     work_root: PathBuf,
     odb: OdbRouter,
     refs: DiskRefStore,
@@ -73,6 +74,7 @@ impl RepoView {
         let config = taxc.load_config(&common_dir);
         Ok(Self {
             git_dir,
+            common_dir,
             work_root,
             odb,
             refs,
@@ -99,6 +101,43 @@ impl RepoView {
     /// Root of the working tree the repository projects onto.
     pub fn work_root(&self) -> &Path {
         &self.work_root
+    }
+
+    /// Shared common metadata directory holding `objects/`, `refs/`, and `repo.txc`.
+    pub fn common_dir(&self) -> &Path {
+        &self.common_dir
+    }
+
+    /// Borrowed reference to the open shared object database router.
+    pub fn odb_router(&self) -> &OdbRouter {
+        &self.odb
+    }
+
+    /// Cached `WKTR` registry section from `repo.txc` when present.
+    ///
+    /// # Errors
+    ///
+    /// Propagates native section decode failures.
+    pub fn wktr_section(&self) -> FractalResult<Option<&fg_native::WktrSection>> {
+        self.taxc.wktr_section()
+    }
+
+    /// Borrowed common staging index decoded from `repo.txc` without touching linked disk files.
+    ///
+    /// # Errors
+    ///
+    /// Propagates native section decode failures.
+    pub fn common_index(&self) -> FractalResult<Option<&StagingIndex>> {
+        self.taxc.common_index()
+    }
+
+    /// Lists all known `(ref_name, oid)` pairs from the cached container or loose ref store.
+    ///
+    /// # Errors
+    ///
+    /// Propagates reference-store and container decode failures.
+    pub fn list_all_refs(&self) -> FractalResult<Vec<(String, Oid)>> {
+        self.cached_list_all_refs()
     }
 
     /// Number of packs the object store currently holds.
@@ -138,6 +177,25 @@ impl RepoView {
                     });
                 }
                 Err(FractalError::ObjectCodec(missing_err))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Reads the uncompressed payload byte size for `oid` without inflating non-delta pack blobs.
+    ///
+    /// # Errors
+    ///
+    /// Propagates storage corruption or loose header decode failures.
+    pub fn object_size(&self, oid: &Oid) -> FractalResult<Option<u64>> {
+        match self.odb.read_object_size(oid) {
+            Ok(Some(len)) => Ok(Some(len)),
+            Ok(None) | Err(FractalError::ObjectCodec(_)) => {
+                if let Ok(raw) = LooseOdb::new(&self.git_dir).read_object(oid) {
+                    let (_kind, body) = parse_loose_header(&raw)?;
+                    return Ok(Some(body.len() as u64));
+                }
+                Ok(None)
             }
             Err(other) => Err(other),
         }
@@ -667,6 +725,25 @@ impl RepoView {
         match object.kind {
             ObjectKind::Tree => Ok((resolved, peeled)),
             ObjectKind::Commit => Ok((resolved, parse_commit_tree(&object.payload)?)),
+            other => Err(FractalError::ObjectCodec(format!(
+                "revision '{revision}' resolves to a {}, which has no tree",
+                other.as_str()
+            ))),
+        }
+    }
+
+    /// Resolves a revision to `(optional_commit_oid, tree_oid)` in one pass, peeling tags cleanly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] when the object is neither a tree nor a commit.
+    pub fn resolve_commit_and_tree(&self, revision: &str) -> FractalResult<(Option<Oid>, Oid)> {
+        let resolved = self.resolve_object_spec(revision)?;
+        let peeled = self.peel(&resolved)?;
+        let object = self.object(&peeled)?;
+        match object.kind {
+            ObjectKind::Tree => Ok((None, peeled)),
+            ObjectKind::Commit => Ok((Some(peeled), parse_commit_tree(&object.payload)?)),
             other => Err(FractalError::ObjectCodec(format!(
                 "revision '{revision}' resolves to a {}, which has no tree",
                 other.as_str()

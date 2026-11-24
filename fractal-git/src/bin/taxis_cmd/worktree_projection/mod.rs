@@ -13,22 +13,26 @@ mod scope;
 
 use std::path::Path;
 
-use fg_core::models::{FileTaxonomyPolicy, FractalLimitOverrides, Oid, ProjectionTier};
+use fg_core::models::{FileMode, FileTaxonomyPolicy, FractalLimitOverrides, Oid, ProjectionTier};
 use fg_gate::{
     ProjectionMaterializationMode, ProjectionQuotaRequest, ProjectionQuotaVerdict, QuotaGovernor,
 };
 use fg_native::{WktrSection, WorktreeMode};
 use fg_topology::{FractalRef, PolicyVaultState, PolicyVaultStore, ScopeProjection};
 
-pub use self::linked::{cleanup_linked_worktree_metadata, provision_linked_worktree};
-pub use self::materialize::execute_preflight_plan;
+pub use self::linked::{
+    cleanup_linked_worktree_metadata, provision_linked_worktree, LinkedProvisionSpec,
+};
+pub use self::materialize::{execute_preflight_plan, MaterializeContext};
 pub use self::parent::{enforce_registered_parent_and_inherit_excludes, load_common_wktr};
 pub use self::scope::{
     assert_paths_within_active_worktree, build_active_worktree_scope_input,
     resolve_active_worktree_record,
 };
 
-use self::preflight::{collect_odb_preflight, collect_workspace_preflight};
+use self::preflight::{
+    collect_odb_preflight, collect_workspace_preflight, OdbPreflightQuery, WorkspacePreflightQuery,
+};
 
 /// Planned ODB blob materialization entry computed during zero-write preflight.
 pub struct OdbPlanEntry {
@@ -36,6 +40,8 @@ pub struct OdbPlanEntry {
     pub oid: Oid,
     /// Repository-relative normalized destination path.
     pub rel_path: String,
+    /// Git tree file mode used to seed linked worktree indices without re-flattening.
+    pub mode: FileMode,
     /// Whether this path is writable within the worktree's scope projection.
     pub in_scope: bool,
 }
@@ -72,16 +78,37 @@ pub struct ProjectionPreflightPlan {
     pub materialized_bytes: u64,
     /// Quota evaluation outcome including any soft watermark warning.
     pub quota_verdict: ProjectionQuotaVerdict,
+    /// Effective sparse root-file count checked against sparse quota.
+    pub sparse_root_shared_files: usize,
+    /// Effective CoW read-only shared-file count checked against CoW quota.
+    pub cow_shared_files: usize,
+    /// Resolved base commit OID when `compute_projection_preflight` read from ODB.
+    pub resolved_base_commit: Option<Oid>,
     /// Strategy-specific file plan to materialize after preflight succeeds.
     pub plan: MaterializationPlan,
 }
 
-/// Loads `FileTaxonomyPolicy` and `FractalLimitOverrides` from the encrypted binary policy vault,
-/// failing closed on tampered/corrupted vaults while defaulting cleanly on uninitialized repositories.
-pub fn load_policy_taxonomy_and_limits_checked(
-    git_dir: &Path,
+/// Extracted inputs for zero-write preflight computation and quota verification.
+pub struct ProjectionPreflightRequest<'a> {
+    pub common_dir: &'a Path,
+    pub work_root: &'a Path,
+    pub repo_view: Option<&'a super::repo_view::RepoView>,
+    pub projection: &'a ScopeProjection,
+    pub mode: WorktreeMode,
+    pub tier: ProjectionTier,
+    pub target_commit_or_ref: Option<&'a str>,
+    pub from_workspace: bool,
+    pub taxonomy: &'a FileTaxonomyPolicy,
+    pub overrides: &'a FractalLimitOverrides,
+    pub wktr: Option<&'a WktrSection>,
+    pub quota: &'a QuotaGovernor,
+}
+
+/// Extracts `FileTaxonomyPolicy` and `FractalLimitOverrides` from an already-loaded vault state.
+pub fn extract_taxonomy_and_limits(
+    vault_state: &PolicyVaultState,
 ) -> Result<(FileTaxonomyPolicy, FractalLimitOverrides), String> {
-    match PolicyVaultStore::load_state(git_dir) {
+    match vault_state {
         PolicyVaultState::Sealed(loaded) => Ok((
             loaded.payload.file_taxonomy.clone(),
             loaded.payload.limit_overrides.clone(),
@@ -99,6 +126,14 @@ pub fn load_policy_taxonomy_and_limits_checked(
             path.display()
         )),
     }
+}
+
+/// Loads `FileTaxonomyPolicy` and `FractalLimitOverrides` from the encrypted binary policy vault,
+/// failing closed on tampered/corrupted vaults while defaulting cleanly on uninitialized repositories.
+pub fn load_policy_taxonomy_and_limits_checked(
+    git_dir: &Path,
+) -> Result<(FileTaxonomyPolicy, FractalLimitOverrides), String> {
+    extract_taxonomy_and_limits(&PolicyVaultStore::load_state(git_dir))
 }
 
 /// Best-effort loader used in advisory/daemon inspection paths where missing vault uses strict defaults.
@@ -129,84 +164,91 @@ pub fn resolve_projection_tier(fractal_ref: Option<&FractalRef>, is_full: bool) 
 }
 
 /// Computes complete zero-write preflight projection plan and asserts fail-closed tier/global quotas.
-#[allow(clippy::too_many_arguments)]
 pub fn compute_projection_preflight(
-    git_dir: &Path,
-    work_root: &Path,
-    projection: &ScopeProjection,
-    mode: WorktreeMode,
-    tier: ProjectionTier,
-    target_commit_or_ref: Option<&str>,
-    from_workspace: bool,
-    taxonomy: &FileTaxonomyPolicy,
-    overrides: &FractalLimitOverrides,
+    preflight_req: &ProjectionPreflightRequest<'_>,
 ) -> Result<ProjectionPreflightPlan, String> {
-    let wktr = load_common_wktr(git_dir);
-    let existing_total_files = wktr
-        .as_ref()
-        .map_or(0, WktrSection::total_materialized_files);
-    let existing_total_bytes = wktr
-        .as_ref()
-        .map_or(0, WktrSection::total_materialized_bytes);
-
-    let (
-        writable_count,
-        weighted_writable,
-        sparse_root_shared,
-        cow_shared,
-        materialized_count,
-        materialized_bytes,
-        plan,
-    ) = if !from_workspace {
-        if let Some(target) = target_commit_or_ref {
-            if let Some(computed) =
-                collect_odb_preflight(git_dir, projection, mode, tier, target, taxonomy)?
-            {
-                computed
-            } else {
-                collect_workspace_preflight(git_dir, work_root, projection, mode, tier, taxonomy)
-            }
-        } else {
-            collect_workspace_preflight(git_dir, work_root, projection, mode, tier, taxonomy)
+    let loaded_wktr;
+    let wktr = match preflight_req.wktr {
+        Some(cached) => Some(cached),
+        None => {
+            loaded_wktr = load_common_wktr(preflight_req.common_dir);
+            loaded_wktr.as_ref()
         }
-    } else {
-        collect_workspace_preflight(git_dir, work_root, projection, mode, tier, taxonomy)
+    };
+    let existing_total_files = wktr.map_or(0, WktrSection::total_materialized_files);
+    let existing_total_bytes = wktr.map_or(0, WktrSection::total_materialized_bytes);
+
+    let workspace_query = WorkspacePreflightQuery {
+        common_dir: preflight_req.common_dir,
+        work_root: preflight_req.work_root,
+        repo_view: preflight_req.repo_view,
+        projection: preflight_req.projection,
+        mode: preflight_req.mode,
+        tier: preflight_req.tier,
+        taxonomy: preflight_req.taxonomy,
     };
 
-    let q_mode = match mode {
+    let inventory = if !preflight_req.from_workspace {
+        if let Some(target) = preflight_req.target_commit_or_ref {
+            let odb_query = OdbPreflightQuery {
+                common_dir: preflight_req.common_dir,
+                repo_view: preflight_req.repo_view,
+                projection: preflight_req.projection,
+                mode: preflight_req.mode,
+                tier: preflight_req.tier,
+                target,
+                taxonomy: preflight_req.taxonomy,
+            };
+            if let Some(computed) = collect_odb_preflight(&odb_query)? {
+                computed
+            } else {
+                collect_workspace_preflight(&workspace_query)
+            }
+        } else {
+            collect_workspace_preflight(&workspace_query)
+        }
+    } else {
+        collect_workspace_preflight(&workspace_query)
+    };
+
+    let q_mode = match preflight_req.mode {
         WorktreeMode::Virtual => ProjectionMaterializationMode::Virtual,
         WorktreeMode::Sparse => ProjectionMaterializationMode::Sparse,
         WorktreeMode::Cow => ProjectionMaterializationMode::Cow,
         WorktreeMode::Full => ProjectionMaterializationMode::Full,
     };
-    let req = ProjectionQuotaRequest {
-        tier,
-        mode: if projection.is_full {
+    let quota_req = ProjectionQuotaRequest {
+        tier: preflight_req.tier,
+        mode: if preflight_req.projection.is_full {
             ProjectionMaterializationMode::Full
         } else {
             q_mode
         },
-        writable_file_count: writable_count,
-        effective_weighted_writable_files: weighted_writable,
-        sparse_root_shared_files: sparse_root_shared,
-        cow_shared_files: cow_shared,
-        new_materialized_files: materialized_count,
-        new_materialized_bytes: materialized_bytes,
+        writable_file_count: inventory.writable_count,
+        effective_weighted_writable_files: inventory.weighted_writable,
+        sparse_root_shared_files: inventory.sparse_root_shared,
+        cow_shared_files: inventory.cow_shared,
+        new_materialized_files: inventory.materialized_count,
+        new_materialized_bytes: inventory.materialized_bytes,
         existing_total_materialized_files: existing_total_files,
         existing_total_materialized_bytes: existing_total_bytes,
-        overrides,
+        overrides: preflight_req.overrides,
     };
-    let quota_verdict = QuotaGovernor::default()
-        .assert_projection_admitted(&req)
+    let quota_verdict = preflight_req
+        .quota
+        .assert_projection_admitted(&quota_req)
         .map_err(|err| err.to_string())?;
 
     Ok(ProjectionPreflightPlan {
-        tier,
-        writable_file_count: u32::try_from(writable_count).unwrap_or(u32::MAX),
-        effective_weighted_writable_files: weighted_writable,
-        materialized_file_count: u32::try_from(materialized_count).unwrap_or(u32::MAX),
-        materialized_bytes,
+        tier: preflight_req.tier,
+        writable_file_count: u32::try_from(inventory.writable_count).unwrap_or(u32::MAX),
+        effective_weighted_writable_files: inventory.weighted_writable,
+        materialized_file_count: u32::try_from(inventory.materialized_count).unwrap_or(u32::MAX),
+        materialized_bytes: inventory.materialized_bytes,
         quota_verdict,
-        plan,
+        sparse_root_shared_files: inventory.sparse_root_shared,
+        cow_shared_files: inventory.cow_shared,
+        resolved_base_commit: inventory.resolved_base_commit,
+        plan: inventory.plan,
     })
 }

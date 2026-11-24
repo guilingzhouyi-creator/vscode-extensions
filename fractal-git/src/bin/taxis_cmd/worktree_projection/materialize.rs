@@ -17,14 +17,17 @@ const PARALLEL_MATERIALIZE_THRESHOLD: usize = 128;
 const MAX_MATERIALIZE_WORKERS: usize = 4;
 const WORKER_ODB_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Materializes an already quota-admitted preflight plan inside `destination`.
-pub fn execute_preflight_plan(
-    git_dir: &Path,
-    work_root: &Path,
-    destination: &Path,
-    mode: WorktreeMode,
-    plan: &MaterializationPlan,
-) -> usize {
+/// Shared repository context for physical materialization of a preflight plan.
+pub struct MaterializeContext<'a> {
+    pub common_dir: &'a Path,
+    pub work_root: &'a Path,
+    pub destination: &'a Path,
+    pub mode: WorktreeMode,
+    pub odb: Option<&'a fg_storage::OdbRouter>,
+}
+
+/// Materializes an already quota-admitted preflight plan inside `ctx.destination`.
+pub fn execute_preflight_plan(ctx: &MaterializeContext<'_>, plan: &MaterializationPlan) -> usize {
     let mut created_parents: HashSet<PathBuf> = HashSet::new();
     match plan {
         MaterializationPlan::Virtual => 0,
@@ -32,20 +35,22 @@ pub fn execute_preflight_plan(
             if entries.is_empty() {
                 return 0;
             }
+            let mut prepared = Vec::with_capacity(entries.len());
             for entry in entries {
-                let dst = resolve_safe_dest(destination, &entry.rel_path);
+                let dst = resolve_safe_dest(ctx.destination, &entry.rel_path);
                 let _ = ensure_parent_dir(&dst, &mut created_parents);
+                prepared.push((entry, dst));
             }
-            materialize_odb_entries(git_dir, destination, entries)
+            materialize_odb_entries(ctx, &prepared)
         }
         MaterializationPlan::Workspace(entries) => {
-            if entries.is_empty() || mode == WorktreeMode::Virtual || !work_root.exists() {
+            if entries.is_empty() || ctx.mode == WorktreeMode::Virtual || !ctx.work_root.exists() {
                 return 0;
             }
             let mut pairs = Vec::with_capacity(entries.len());
             for entry in entries {
-                let src = resolve_safe_dest(work_root, &entry.rel_path);
-                let dst = resolve_safe_dest(destination, &entry.rel_path);
+                let src = resolve_safe_dest(ctx.work_root, &entry.rel_path);
+                let dst = resolve_safe_dest(ctx.destination, &entry.rel_path);
                 if ensure_parent_dir(&dst, &mut created_parents).is_ok() {
                     pairs.push((src, dst, entry.in_scope));
                 }
@@ -82,13 +87,13 @@ fn materialize_worker_count(item_count: usize) -> usize {
 
 fn write_odb_plan_item(odb: &fg_storage::OdbRouter, oid: &Oid, target: (&Path, bool)) -> bool {
     let (dst, in_scope) = target;
-    let Ok(fetched) = odb.read_required(oid) else {
+    let Ok((kind, payload)) = odb.read_shared_required(oid) else {
         return false;
     };
-    if fetched.kind != fg_core::models::ObjectKind::Blob {
+    if kind != fg_core::models::ObjectKind::Blob {
         return false;
     }
-    if std::fs::write(dst, &fetched.payload).is_err() {
+    if std::fs::write(dst, payload.as_ref()).is_err() {
         return false;
     }
     if !in_scope {
@@ -97,42 +102,45 @@ fn write_odb_plan_item(odb: &fg_storage::OdbRouter, oid: &Oid, target: (&Path, b
     true
 }
 
-fn materialize_odb_entries(git_dir: &Path, destination: &Path, entries: &[OdbPlanEntry]) -> usize {
-    let workers = materialize_worker_count(entries.len());
+fn materialize_odb_entries(
+    ctx: &MaterializeContext<'_>,
+    prepared: &[(&OdbPlanEntry, PathBuf)],
+) -> usize {
+    let fallback_odb;
+    let odb = match ctx.odb {
+        Some(shared) => shared,
+        None => {
+            let objects_dir = ctx.common_dir.join("objects");
+            let Ok(opened) =
+                fg_storage::OdbRouter::with_cache_budget(&objects_dir, WORKER_ODB_CACHE_BYTES)
+            else {
+                return 0;
+            };
+            fallback_odb = opened;
+            &fallback_odb
+        }
+    };
+
+    let workers = materialize_worker_count(prepared.len());
     if workers <= 1 {
-        let objects_dir = git_dir.join("objects");
-        let Ok(odb) =
-            fg_storage::OdbRouter::with_cache_budget(&objects_dir, WORKER_ODB_CACHE_BYTES)
-        else {
-            return 0;
-        };
         let mut materialized = 0usize;
-        for entry in entries {
-            let dst = resolve_safe_dest(destination, &entry.rel_path);
-            if write_odb_plan_item(&odb, &entry.oid, (&dst, entry.in_scope)) {
+        for (entry, dst) in prepared {
+            if write_odb_plan_item(odb, &entry.oid, (dst, entry.in_scope)) {
                 materialized += 1;
             }
         }
         return materialized;
     }
 
-    let objects_dir = git_dir.join("objects");
-    let chunk_size = entries.len().div_ceil(workers);
+    let chunk_size = prepared.len().div_ceil(workers);
     let total = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for chunk in entries.chunks(chunk_size) {
-            let objects_ref = &objects_dir;
+        for chunk in prepared.chunks(chunk_size) {
             let total_ref = &total;
             scope.spawn(move || {
-                let Ok(odb) =
-                    fg_storage::OdbRouter::with_cache_budget(objects_ref, WORKER_ODB_CACHE_BYTES)
-                else {
-                    return;
-                };
                 let mut local_count = 0usize;
-                for entry in chunk {
-                    let dst = resolve_safe_dest(destination, &entry.rel_path);
-                    if write_odb_plan_item(&odb, &entry.oid, (&dst, entry.in_scope)) {
+                for (entry, dst) in chunk {
+                    if write_odb_plan_item(odb, &entry.oid, (dst, entry.in_scope)) {
                         local_count += 1;
                     }
                 }
@@ -144,21 +152,14 @@ fn materialize_odb_entries(git_dir: &Path, destination: &Path, entries: &[OdbPla
 }
 
 fn clone_workspace_plan_item(src: &Path, dst: &Path, in_scope: bool) -> bool {
+    if in_scope {
+        return fg_storage::clone_file_writable_in_prepared_dir(src, dst).is_ok();
+    }
     let Ok(kind) = fg_storage::reflink::clone_file_cow_in_prepared_dir(src, dst) else {
         return false;
     };
-    if !in_scope {
-        if kind != fg_storage::ReflinkKind::GhostHardlink {
-            let _ = fg_storage::reflink::set_readonly(dst, true);
-        }
-        return true;
-    }
-    if kind == fg_storage::ReflinkKind::GhostHardlink {
-        let _ = std::fs::remove_file(dst);
-        if std::fs::copy(src, dst).is_err() {
-            return false;
-        }
-        let _ = fg_storage::reflink::set_readonly(dst, false);
+    if kind != fg_storage::ReflinkKind::GhostHardlink {
+        let _ = fg_storage::reflink::set_readonly(dst, true);
     }
     true
 }
