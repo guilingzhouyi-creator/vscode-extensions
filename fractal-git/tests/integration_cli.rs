@@ -67,6 +67,8 @@ mod test_kernel_head_penetration;
 mod test_kernel_lineage_reclaim;
 #[path = "rust/test_kernel_policy_vault.rs"]
 mod test_kernel_policy_vault;
+#[path = "rust/test_kernel_review_hardening.rs"]
+mod test_kernel_review_hardening;
 #[path = "rust/test_kernel_strict_bypasses.rs"]
 mod test_kernel_strict_bypasses;
 #[path = "rust/test_lineage_commands.rs"]
