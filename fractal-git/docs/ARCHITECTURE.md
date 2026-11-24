@@ -228,3 +228,20 @@ Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DA
 1. **Micro-Benchmarks (`taxis bench -m 5 --verify-baseline auto`)**: Measures 19 isolated kernel operators (`canonical_tree_diff_streaming`, `myers_diff_swar_tokens`, `bloom_filter_path_query`, `pack_window_reader_64k_lru`, `odb_router_packed_cold_read`, etc.) with a 15% regression ratchet against `baselines/taxis-perf.<profile>.baseline.json`.
 2. **Real Native CLI Benchmark (5,000 files, Linux `release`)**: See [`docs/README.md`](README.md) for measured end-to-end CLI latencies (`ls-files` `7.62 ms`, `status` `28.12 ms`, `diff --stat` `25.02 ms`, `commit` 1-file `36.45 ms`, `worktree add --mode virtual` `5.23 ms`).
 3. **Single-Threaded E2E Fixture Harness (`src/bench/e2e/`)**: Compares **external `git clone` subprocess physical checkout** against **in-process Taxis bundle ingestion + in-memory sparse index mount (no working-tree file writes)** on a 6-file / 23-object (`58 KB`) deterministic fixture, plus FastCDC `apply_edits` chunk reuse and `WalJournal` + `LooseOdb` durability writes. Because the two sides measure different work (full disk checkout via subprocess vs. in-process memory mount), its ratios must be read strictly within that scope. Detailed specification: [`10-single-threaded-e2e-benchmark-and-progressive-projection.md`](10-single-threaded-e2e-benchmark-and-progressive-projection.md).
+
+---
+
+## 内核与外围边界判定矩阵（Kernel vs. Outer Layer Contract）
+
+为防止 CLI 编排、宿主页脚本、跨仓临时依赖或性能测试反向渗入底层存储与门禁内核，`fractal-git` 强制执行内核准入契约：
+
+| 层级与目录 | 归属判定 | 允许职责边界 | 硬性禁止项 |
+| :--- | :--- | :--- | :--- |
+| **`crates/fg-core`** (L0) | **内核底座** | 原语类型、错误体系、`BranchPolicy` 编译种子与二进制 `.taxis-policy.txp` (`TXPF v3`)、数值原语（`jeffreys_*`、Varint、`compute_shannon_entropy`）、诊断载荷 | 严禁依赖同层及以上 `fg-*` 或仓外路径 |
+| **`crates/fg-object` / `fg-index` / `fg-algorithms`** (L1) | **内核算法与数据面** | SHA-1 / Blake3 / CDC / 紧凑索引 / 稀疏与阶段索引 / 纯对象模型 | 严禁工作树落盘 I/O 或 CLI 参数耦合 |
+| **`crates/fg-pools` / `fg-native` / `fg-storage`** (L2) | **内核持久化与原生格式** | 原子 KV 池、TAXC v2 / `.taxis/repo.txc` / WAL / Pack / MIDX / CommitGraph / 原位压缩解压 | 严禁外部进程 `git` 兜底或松散文本元数据 |
+| **`crates/fg-topology` / `fg-transport` / `fg-gate`** (L3) | **内核拓扑、传输与原生门禁** | DAG 拓扑与分形工作树生命周期、本地协议与 IPC 传输、ELOC/AST/TKCV/DiffBounds/CommitGuard 门禁 | 严禁跨仓 `path = "../../..."` 依赖（由 `FGT-DEP-001` 校验阻断）；JS 解析默认 fail-closed |
+| **`src/bin/taxis_cmd/*`、`src/audit_runner/*`、`src/bench*`** | **外围交互与审计壳（Non-Kernel）** | CLI 路由、退出码映射、仓级自检报表、`bench` 基准（经 `feature = "bench"` 隔离） | 不得承载核心不变量；不得反向被 `crates/fg-*` 引用 |
+| **`ts/`、`scripts/`、宿主仓 `.githooks`** | **外围工具与宿主适配（Host-Specific）** | VS Code / Node 对等胶水、PowerShell/Shell 打包、宿主仓自定义治理策略 | 内核仅保留通用 `.taxis-policy.txp` 加载器与基线常量种子 |
+
+> **准入判定三原则**：一项能力仅在同时满足「**纯 Rust 且零仓外路径耦合**」、「**无交互式 CLI/UI 副作用**」、「**属于对象/索引/存储/拓扑/传输/不可绕过提交门禁之一**」时方可进入 `crates/fg-*`；其余一律置于 `src/bin/taxis_cmd`、`src/audit_runner`、`src/bench` 或外围脚本层。

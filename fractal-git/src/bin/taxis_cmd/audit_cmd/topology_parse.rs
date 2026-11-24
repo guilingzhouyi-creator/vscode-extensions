@@ -72,50 +72,173 @@ pub(super) fn extract_internal_deps(content: &str) -> Vec<String> {
     deps
 }
 
+pub(super) fn extract_escaping_path_deps(content: &str) -> Vec<(String, String)> {
+    let mut escaping = Vec::new();
+    let mut active_table_dep: Option<&str> = None;
+    let mut in_deps_table = false;
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.split('#').next().unwrap_or("").trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(header) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let (is_deps, named_dep) = classify_dep_section(header.trim());
+            in_deps_table = is_deps;
+            active_table_dep = named_dep;
+            continue;
+        }
+        if !in_deps_table {
+            continue;
+        }
+        if let Some(table_dep) = active_table_dep {
+            if let Some(path_val) = extract_assignment_quoted_value(trimmed, "path") {
+                if is_escaping_kernel_path(path_val) {
+                    push_escaping_dep(&mut escaping, table_dep, path_val);
+                }
+            }
+            continue;
+        }
+        let Some((lhs, rhs)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if let Some(path_val) = extract_inline_path_value(rhs) {
+            if is_escaping_kernel_path(path_val) {
+                push_escaping_dep(&mut escaping, lhs.trim(), path_val);
+            }
+        }
+    }
+    escaping
+}
+
+const DEP_SECTION_PATTERNS: [(&str, &str, &str, &str); 3] = [
+    (
+        "dependencies",
+        ".dependencies",
+        "dependencies.",
+        ".dependencies.",
+    ),
+    (
+        "dev-dependencies",
+        ".dev-dependencies",
+        "dev-dependencies.",
+        ".dev-dependencies.",
+    ),
+    (
+        "build-dependencies",
+        ".build-dependencies",
+        "build-dependencies.",
+        ".build-dependencies.",
+    ),
+];
+
+fn classify_dep_section(header: &str) -> (bool, Option<&str>) {
+    for &(exact, dot_suffix, prefix, nested_prefix) in &DEP_SECTION_PATTERNS {
+        if header == exact || header.ends_with(dot_suffix) {
+            return (true, None);
+        }
+        if let Some(rest) = header.strip_prefix(prefix) {
+            return (true, Some(rest.trim_matches('"')));
+        }
+        if let Some((_, rest)) = header.split_once(nested_prefix) {
+            return (true, Some(rest.trim_matches('"')));
+        }
+    }
+    (false, None)
+}
+
+fn extract_assignment_quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let (lhs, rhs) = line.split_once('=')?;
+    if lhs.trim() != key {
+        return None;
+    }
+    extract_first_quoted(rhs.trim())
+}
+
+fn extract_inline_path_value(rhs: &str) -> Option<&str> {
+    for (idx, _) in rhs.match_indices("path") {
+        if idx > 0 {
+            let prev = rhs.as_bytes()[idx - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
+                continue;
+            }
+        }
+        let after_key = rhs[idx + 4..].trim_start();
+        let Some(after_eq) = after_key.strip_prefix('=') else {
+            continue;
+        };
+        if let Some(val) = extract_first_quoted(after_eq.trim_start()) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn extract_first_quoted(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn is_escaping_kernel_path(path: &str) -> bool {
+    let normalized = path.trim();
+    if normalized.starts_with('/') || normalized.starts_with('\\') {
+        return true;
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    normalized.contains("../..") || normalized.contains("..\\..")
+}
+
+fn push_escaping_dep(out: &mut Vec<(String, String)>, dep: &str, path: &str) {
+    out.push((dep.to_owned(), path.to_owned()));
+}
+
 pub(super) fn detect_dependency_cycles(
     graph: &BTreeMap<String, Vec<String>>,
     violations: &mut Vec<String>,
 ) {
-    let mut visiting = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    let mut trail = Vec::new();
-
+    let mut state = DfsCycleState {
+        visiting: BTreeSet::new(),
+        visited: BTreeSet::new(),
+        trail: Vec::new(),
+        graph,
+        violations,
+    };
     for node in graph.keys() {
-        if !visited.contains(node.as_str()) {
-            dfs_cycle(
-                node,
-                graph,
-                &mut visiting,
-                &mut visited,
-                &mut trail,
-                violations,
-            );
+        if !state.visited.contains(node.as_str()) {
+            state.explore(node);
         }
     }
 }
 
-fn dfs_cycle<'a>(
-    node: &'a str,
+struct DfsCycleState<'a> {
+    visiting: BTreeSet<&'a str>,
+    visited: BTreeSet<&'a str>,
+    trail: Vec<&'a str>,
     graph: &'a BTreeMap<String, Vec<String>>,
-    visiting: &mut BTreeSet<&'a str>,
-    visited: &mut BTreeSet<&'a str>,
-    trail: &mut Vec<&'a str>,
-    violations: &mut Vec<String>,
-) {
-    visiting.insert(node);
-    trail.push(node);
-    if let Some(neighbors) = graph.get(node) {
-        for next in neighbors {
-            if visiting.contains(next.as_str()) {
-                push_cycle_violation(violations, trail, next);
-            } else if !visited.contains(next.as_str()) {
-                dfs_cycle(next, graph, visiting, visited, trail, violations);
+    violations: &'a mut Vec<String>,
+}
+
+impl<'a> DfsCycleState<'a> {
+    fn explore(&mut self, node: &'a str) {
+        self.visiting.insert(node);
+        self.trail.push(node);
+        if let Some(neighbors) = self.graph.get(node) {
+            for next in neighbors {
+                if self.visiting.contains(next.as_str()) {
+                    push_cycle_violation(self.violations, &self.trail, next);
+                } else if !self.visited.contains(next.as_str()) {
+                    self.explore(next);
+                }
             }
         }
+        self.trail.pop();
+        self.visiting.remove(node);
+        self.visited.insert(node);
     }
-    trail.pop();
-    visiting.remove(node);
-    visited.insert(node);
 }
 
 fn push_owned_dep(out: &mut Vec<String>, dep: &str) {
@@ -130,4 +253,35 @@ fn push_cycle_violation(violations: &mut Vec<String>, trail: &[&str], back_edge:
     violations.push(format!(
         "FGT-DEP-001: Cyclic crate dependency detected: {joined}"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_escaping_path_deps;
+
+    #[test]
+    fn escaping_path_dep_detector_allows_internal_crates_and_rejects_sibling_repos() {
+        let manifest = r#"
+[dependencies]
+fg-core = { path = "../fg-core" }
+local-sub = { path = "subcrate" }
+ops-graph = { path = "../../../auto-refactor/crates/ops-graph" }
+renamed-dep = { package = "filepath", path = "../../outside" }
+
+[dev-dependencies.ops-math]
+path = "C:\\vendor\\ops-math"
+"#;
+        let found = extract_escaping_path_deps(manifest);
+        assert_eq!(
+            found,
+            vec![
+                (
+                    "ops-graph".to_string(),
+                    "../../../auto-refactor/crates/ops-graph".to_string()
+                ),
+                ("renamed-dep".to_string(), "../../outside".to_string()),
+                ("ops-math".to_string(), r"C:\\vendor\\ops-math".to_string()),
+            ]
+        );
+    }
 }

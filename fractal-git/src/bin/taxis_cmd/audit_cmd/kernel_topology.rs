@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use self::topology_parse::{
-    detect_dependency_cycles, extract_internal_deps, extract_workspace_members,
+    detect_dependency_cycles, extract_escaping_path_deps, extract_internal_deps,
+    extract_workspace_members,
 };
 
 /// Report produced by the pure-Rust workspace DAG topology audit.
@@ -102,6 +103,9 @@ pub(super) fn audit_crate_topology(project_root: &Path) -> TopologyAuditReport {
         };
         let deps = extract_internal_deps(&content);
         validate_crate_deps(crate_name, &deps, &mut violations);
+        for (dep_name, dep_path) in &extract_escaping_path_deps(&content) {
+            push_escaping_path_dep(&mut violations, crate_name, (dep_name, dep_path));
+        }
         graph.insert(crate_name.clone(), deps);
     }
 
@@ -141,11 +145,19 @@ fn validate_crate_deps(crate_name: &str, deps: &[String], violations: &mut Vec<S
             continue;
         };
         if dep_layer > current_layer {
-            push_reverse_layer(violations, crate_name, current_layer, dep, dep_layer);
+            push_reverse_layer(
+                violations,
+                LayerEdge {
+                    crate_name,
+                    current_layer,
+                    dep,
+                    dep_layer,
+                },
+            );
             continue;
         }
         if !allowed.contains(&dep.as_str()) {
-            push_forbidden_dep(violations, crate_name, dep, allowed);
+            push_forbidden_dep(violations, (crate_name, dep), allowed);
         }
     }
 }
@@ -171,23 +183,39 @@ fn push_unknown_dep(violations: &mut Vec<String>, crate_name: &str, dep: &str) {
     ));
 }
 
-#[cold]
-fn push_reverse_layer(
-    violations: &mut Vec<String>,
-    crate_name: &str,
+struct LayerEdge<'a> {
+    crate_name: &'a str,
     current_layer: u8,
-    dep: &str,
+    dep: &'a str,
     dep_layer: u8,
-) {
+}
+
+#[cold]
+fn push_reverse_layer(violations: &mut Vec<String>, edge: LayerEdge<'_>) {
+    let LayerEdge {
+        crate_name,
+        current_layer,
+        dep,
+        dep_layer,
+    } = edge;
     violations.push(format!(
         "FGT-DEP-001: Reverse layer dependency detected: '{crate_name}' (Layer {current_layer}) depends on '{dep}' (Layer {dep_layer})"
     ));
 }
 
 #[cold]
-fn push_forbidden_dep(violations: &mut Vec<String>, crate_name: &str, dep: &str, allowed: &[&str]) {
+fn push_forbidden_dep(violations: &mut Vec<String>, pair: (&str, &str), allowed: &[&str]) {
+    let (crate_name, dep) = pair;
     violations.push(format!(
         "FGT-DEP-001: Crate '{crate_name}' violates dependency boundary: '{dep}' is not in allowed whitelist [{}]",
         allowed.join(", ")
+    ));
+}
+
+#[cold]
+fn push_escaping_path_dep(violations: &mut Vec<String>, crate_name: &str, dep_info: (&str, &str)) {
+    let (dep_name, dep_path) = dep_info;
+    violations.push(format!(
+        "FGT-DEP-001: Kernel crate '{crate_name}' must be self-contained; escaping path dependency '{dep_name}' -> '{dep_path}'"
     ));
 }

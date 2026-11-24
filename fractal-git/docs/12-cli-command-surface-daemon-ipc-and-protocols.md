@@ -48,7 +48,7 @@
 - **纯本地极限裁剪（`--no-default-features`）**：移除全部可选特性，仅保留核心本地版本控制与 Git 数据协议读写能力。
 
 ### 2.2 双轨编译优化配置与一键产物打包
-- **`release`（默认速度优先）**：内核、存储、加密、压缩、差分与根 CLI 热路径保持 `opt-level = 3` + Fat LTO + `codegen-units = 1` + `strip = "symbols"`；冷治理/IPC/JSON/AST 子 crate（含 `oxc_*`、`syn`、`ops-graph`、`ops-math`、`fg-gate`、`fg-transport`、`fg-topology`）使用 `opt-level = "s"` 控制体积。
+- **`release`（默认速度优先）**：内核、存储、加密、压缩、差分与根 CLI 热路径保持 `opt-level = 3` + Fat LTO + `codegen-units = 1` + `strip = "symbols"`；冷治理/IPC/JSON/AST 子 crate（含 `oxc_*`、`syn`、`fg-gate`、`fg-transport`、`fg-topology`）使用 `opt-level = "s"` 控制体积。
 - **`release-compact`（正式发行打包配置）**：根 CLI 切换至 `opt-level = "s"` + `panic = "abort"`（剥离 unwind 展开表），同时对 `fg-core`/`fg-object`/`fg-index`/`fg-algorithms`/`fg-pools`/`fg-native`/`fg-storage`/`zlib-rs`/`flate2`/`mimalloc` 等热路径保留 `opt-level = 3`。
 - 一键输出双发行产物至 `target/dist/`（`taxis-ast` 与 `taxis-slim`）：`pwsh -File scripts/ps1/build-dist.ps1` / `bash scripts/sh/build-dist.sh`。
 

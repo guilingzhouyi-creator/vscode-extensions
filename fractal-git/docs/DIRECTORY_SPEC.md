@@ -147,3 +147,17 @@ flowchart TD
 ### 3.10 场景 J：新增测试沙箱与临时工作区夹具
 - **归属位置**：`fractal-git/target/test_tmp/<suite>/`（通过 `tests/rust/support/cli_harness.rs` 或 crate 本地 RAII 守卫分配）
 - **契约要求**：临时目录由 RAII `Drop` 守卫在成功退出时自动回收，严禁写入 monorepo 根目录 `tmp/`。
+
+---
+
+## 4. 内核准入清单（What Belongs Inside vs. Outside the Kernel）
+
+1. **必须进内核（`crates/fg-*`）**：
+   - 对象与压缩存储原语、紧凑索引与增量持久化（`.taxis/repo.txc` / TAXC v2 / WAL / Pack / MIDX / CommitGraph）。
+   - 分形命名空间模型、工作树投影租约/作用域与不可绕过提交契约门禁（AST / TKCV / ELOC / DiffBounds / CommitGuard）。
+   - 纯 Rust 轻量可审计算法（熵值评估 `fg-core::math`、周期图 Tarjan SCC 分析、Varint / 后验统计）。
+2. **严禁进内核（留在外围层 `src/`、`ts/`、`scripts/`）**：
+   - 终端参数解析、色彩输出、人类可读报告组装与多维度审计聚合（`src/bin/taxis_cmd/`、`src/audit_runner/`）。
+   - 性能基准测试套件与夹具（`src/bench*`，强制经 `bench` feature 隔离并在 `dist-ast` / `dist-slim` 中裁剪）。
+   - 宿主仓特定策略、编辑器扩展适配与仓库自动化脚本（`ts/`、`scripts/`，宿主个性化阈值通过 `.taxis-policy.txp` 下发）。
+   - 跨仓 `path = "../../..."` 外部工作区 crate 依赖（由 `taxis audit kernel --topology` 强制阻断）。
