@@ -360,10 +360,7 @@ fn stage_and_persist_transplant_tree(
             .map(|e| e.mode)
             .unwrap_or(FileMode::RegularFile);
         if let Err(stage_err) = in_mem_index.stage_oid(path, mode, *oid) {
-            reject(
-                CliTag::ERROR,
-                format!("stage merged file '{path}': {stage_err}"),
-            );
+            reject_stage_merged_err(path, &stage_err);
         }
         new_files.insert(path.clone(), TreeEntry { mode, oid: *oid });
     }
@@ -372,6 +369,14 @@ fn stage_and_persist_transplant_tree(
     let merged_root_tree = persist_index_tree(&in_mem_index, &odb)
         .unwrap_or_else(|err| fail_io("persist merged tree", err));
     (new_files, merged_root_tree)
+}
+
+#[cold]
+fn reject_stage_merged_err(path: &str, stage_err: &dyn std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("stage merged file '{path}': {stage_err}"),
+    );
 }
 
 /// Crafts and persists the new commit object for a transplant operation, running git hooks.

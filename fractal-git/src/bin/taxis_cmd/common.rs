@@ -73,7 +73,8 @@ pub fn print_json<T: serde::Serialize>(value: &T) {
     print_json_result(serialized);
 }
 
-fn emit_json_error(exit_code: i32, tag: &str, message: &str, hint: Option<&str>) {
+fn emit_json_error(exit_code: i32, meta: (&str, &str), hint: Option<&str>) {
+    let (tag, message) = meta;
     let payload = match hint {
         Some(h) => serde_json::json!({
             "engine": "taxis",
@@ -169,7 +170,7 @@ fn reject_str(tag: &str, detail_str: &str) -> ! {
         Some(serde_json::json!({ "exit_code": EXIT_REJECTED, "tag": tag })),
     );
     if is_json_output_mode() {
-        emit_json_error(EXIT_REJECTED, tag, detail_str, None);
+        emit_json_error(EXIT_REJECTED, (tag, detail_str), None);
         std::process::exit(EXIT_REJECTED);
     }
     let is_diag = fg_core::diagnostics::is_diagnostic_mode();
@@ -216,7 +217,7 @@ fn fail_io_str(msg: &str) -> ! {
         Some(serde_json::json!({ "exit_code": EXIT_FATAL })),
     );
     if is_json_output_mode() {
-        emit_json_error(EXIT_FATAL, "[IO_ERROR]", msg, None);
+        emit_json_error(EXIT_FATAL, ("[IO_ERROR]", msg), None);
         std::process::exit(EXIT_FATAL);
     }
     eprintln!("fatal: {}", msg);
@@ -242,7 +243,7 @@ fn fail_fatal_str(detail_str: &str) -> ! {
         Some(serde_json::json!({ "exit_code": EXIT_FATAL })),
     );
     if is_json_output_mode() {
-        emit_json_error(EXIT_FATAL, "[FATAL]", detail_str, None);
+        emit_json_error(EXIT_FATAL, ("[FATAL]", detail_str), None);
         std::process::exit(EXIT_FATAL);
     }
     eprintln!("fatal: {}", detail_str);
@@ -261,7 +262,7 @@ pub fn fail_usage(detail: impl Display) -> ! {
 #[inline(never)]
 fn fail_usage_str(detail_str: &str) -> ! {
     if is_json_output_mode() {
-        emit_json_error(EXIT_USAGE, "[USAGE]", detail_str, None);
+        emit_json_error(EXIT_USAGE, ("[USAGE]", detail_str), None);
         std::process::exit(EXIT_USAGE);
     }
     eprintln!("usage: {}", detail_str);
@@ -286,8 +287,7 @@ pub fn fail_unavailable(capability: &str, operation: &str) -> ! {
         );
         emit_json_error(
             EXIT_UNAVAILABLE,
-            "[UNAVAILABLE]",
-            &msg,
+            ("[UNAVAILABLE]", &msg),
             Some("Run `taxis version --json` to inspect active capabilities."),
         );
         std::process::exit(EXIT_UNAVAILABLE);
@@ -323,8 +323,7 @@ fn fatal_ambiguous_argument_str(revision: &str) -> ! {
         );
         emit_json_error(
             EXIT_FATAL,
-            "[AMBIGUOUS_ARGUMENT]",
-            &msg,
+            ("[AMBIGUOUS_ARGUMENT]", &msg),
             Some("Use '--' to separate paths from revisions."),
         );
         std::process::exit(EXIT_FATAL);

@@ -168,7 +168,7 @@ pub fn parse_commit_record(oid: Oid, payload: &[u8]) -> FractalResult<CommitReco
         offset_minutes: 0,
     };
     let mut committer = author.clone();
-    let mut encoding: Option<String> = None;
+    let mut encoding: Option<&str> = None;
     let mut body_start = payload.len();
     let mut cursor = 0usize;
 
@@ -203,7 +203,7 @@ pub fn parse_commit_record(oid: Oid, payload: &[u8]) -> FractalResult<CommitReco
         } else if let Some(value) = line.strip_prefix("committer ") {
             committer = parse_signature(value);
         } else if let Some(value) = line.strip_prefix("encoding ") {
-            encoding = Some(value.trim().to_string());
+            encoding = Some(value.trim());
         }
         cursor = next;
     }
@@ -211,7 +211,7 @@ pub fn parse_commit_record(oid: Oid, payload: &[u8]) -> FractalResult<CommitReco
     let tree = tree.ok_or_else(|| {
         FractalError::ObjectCodec(format!("commit {} has no 'tree' header", oid.to_hex()))
     })?;
-    let message = decode_commit_message(&payload[body_start..], encoding.as_deref())?;
+    let message = decode_commit_message(&payload[body_start..], encoding)?;
     Ok(CommitRecord {
         oid,
         tree,

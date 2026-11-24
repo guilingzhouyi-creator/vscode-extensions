@@ -216,7 +216,7 @@ pub fn handle_config(ctx: &CliContext) {
         ConfigAction::GetAll(spec) => run_get_all(&config_path, &spec),
         ConfigAction::Set { spec, value, mode } => run_set(ctx, &config_path, &spec, &value, mode),
         ConfigAction::Unset { spec, literal } => {
-            run_unset(ctx, &config_path, &spec, literal.as_deref())
+            run_unset(ctx, (&config_path, &spec), literal.as_deref())
         }
     }
 }
@@ -443,7 +443,8 @@ fn run_set(
 }
 
 /// Removes matching entries; nothing removed exits 5 so callers see git's --unset contract.
-fn run_unset(ctx: &CliContext, config_path: &std::path::Path, spec: &str, literal: Option<&str>) {
+fn run_unset(ctx: &CliContext, target: (&std::path::Path, &str), literal: Option<&str>) {
+    let (config_path, spec) = target;
     let key = resolve_key(spec);
     let removed = match unset_repo_value(config_path, &key, literal) {
         Ok(removed) => removed,

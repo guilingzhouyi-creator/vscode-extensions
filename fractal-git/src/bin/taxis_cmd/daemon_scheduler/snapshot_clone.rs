@@ -110,10 +110,11 @@ pub(super) fn read_ordered_blobs(
     for (rel_path, blob_oid) in ordered {
         if let Some(router) = router_opt {
             if let Ok(Some((ObjectKind::Blob, payload))) = router.read_shared(blob_oid) {
-                if !payload.contains(&0) && payload.len() <= 512 * 1024 {
-                    manifest_paths.push(rel_path.clone());
-                    files.push((rel_path.clone(), payload.as_ref().to_vec()));
-                }
+                push_snapshot_blob(
+                    rel_path,
+                    payload.as_ref(),
+                    (&mut manifest_paths, &mut files),
+                );
                 continue;
             }
         }
@@ -123,13 +124,22 @@ pub(super) fn read_ordered_blobs(
         let Ok((ObjectKind::Blob, content)) = parse_loose_header(&raw_obj) else {
             continue;
         };
-        if content.contains(&0) || content.len() > 512 * 1024 {
-            continue;
-        }
-        manifest_paths.push(rel_path.clone());
-        files.push((rel_path.clone(), content.to_vec()));
+        push_snapshot_blob(rel_path, content, (&mut manifest_paths, &mut files));
     }
     (files, manifest_paths)
+}
+
+fn push_snapshot_blob(
+    rel_path: &str,
+    content: &[u8],
+    out: (&mut Vec<String>, &mut Vec<(String, Vec<u8>)>),
+) {
+    if content.contains(&0) || content.len() > 512 * 1024 {
+        return;
+    }
+    let (manifest_paths, files) = out;
+    manifest_paths.push(rel_path.to_owned());
+    files.push((rel_path.to_owned(), content.to_vec()));
 }
 
 pub(super) fn resolve_repo_name(git_dir: &Path) -> String {

@@ -93,8 +93,11 @@ pub(super) fn discover_affected_npm_packages(
         .filter(|e| e.path().is_dir() && e.path().join("package.json").is_file())
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
+    let mut prefix = String::with_capacity(32);
     for dir_name in pkg_dirs {
-        let prefix = format!("{dir_name}/");
+        prefix.clear();
+        prefix.push_str(&dir_name);
+        prefix.push('/');
         if changed_paths.iter().any(|p| p.starts_with(&prefix)) {
             if let Some(pkg_name) =
                 read_npm_pkg_name(&work_root.join(&dir_name).join("package.json"))

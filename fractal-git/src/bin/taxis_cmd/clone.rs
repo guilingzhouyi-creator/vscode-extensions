@@ -74,9 +74,8 @@ pub fn handle_clone(ctx: &CliContext) {
     let git_dir = initialize_clone_git_dir(&options.destination, options.bare);
     configure_clone_remote(
         &git_dir,
-        &options.origin_name,
+        (&options.origin_name, options.bare),
         &effective_source,
-        options.bare,
     );
 
     if !options.quiet && !ctx.json_mode {
@@ -114,24 +113,24 @@ pub fn handle_clone(ctx: &CliContext) {
 
 /// Parses command-line options for `taxis clone`.
 fn parse_clone_options(args: &[String]) -> CloneOptions {
-    let mut origin_name = "origin".to_string();
-    let mut branch: Option<String> = None;
+    let mut origin_slice: &str = "origin";
+    let mut branch_slice: Option<&str> = None;
     let mut bare = false;
     let mut no_checkout = false;
     let mut quiet = false;
     let mut prefer_git = false;
-    let mut positional: Vec<String> = Vec::new();
+    let mut positional: Vec<&str> = Vec::new();
     let mut after_double_dash = false;
     let mut cursor = 0;
 
     while cursor < args.len() {
-        let arg = &args[cursor];
+        let arg = args[cursor].as_str();
         if after_double_dash {
-            positional.push(arg.clone());
+            positional.push(arg);
             cursor += 1;
             continue;
         }
-        match arg.as_str() {
+        match arg {
             "--" => after_double_dash = true,
             "--bare" => bare = true,
             "--git" => prefer_git = true,
@@ -143,26 +142,27 @@ fn parse_clone_options(args: &[String]) -> CloneOptions {
                 let Some(val) = args.get(cursor) else {
                     fail_usage("clone: --origin requires a remote name");
                 };
-                origin_name = val.clone();
+                origin_slice = val.as_str();
             }
             "-b" | "--branch" => {
                 cursor += 1;
                 let Some(val) = args.get(cursor) else {
                     fail_usage("clone: --branch requires a branch or tag name");
                 };
-                branch = Some(val.clone());
+                branch_slice = Some(val.as_str());
             }
             other if other.starts_with('-') => {
                 fail_unknown_clone_option(other);
             }
-            other => positional.push(other.to_owned()),
+            other => positional.push(other),
         }
         cursor += 1;
     }
 
-    let Some(source) = positional.first().cloned() else {
+    let Some(source_slice) = positional.first().copied() else {
         fail_usage("usage: git clone [<options>] [--] <repo> [<dir>]");
     };
+    let source = source_slice.to_owned();
     let destination = match positional.get(1) {
         Some(explicit) => PathBuf::from(explicit),
         None => derive_default_clone_dir(&source, bare),
@@ -171,8 +171,8 @@ fn parse_clone_options(args: &[String]) -> CloneOptions {
     CloneOptions {
         source,
         destination,
-        origin_name,
-        branch,
+        origin_name: origin_slice.to_owned(),
+        branch: branch_slice.map(str::to_owned),
         bare,
         no_checkout,
         quiet,
@@ -298,7 +298,8 @@ fn resolve_source_with_engine(source: &Path, prefer_git: bool) -> PathBuf {
 }
 
 /// Writes `remote.<origin>.url` and `remote.<origin>.fetch` via `fg_index::config`.
-fn configure_clone_remote(git_dir: &Path, origin_name: &str, source_path: &Path, bare: bool) {
+fn configure_clone_remote(git_dir: &Path, origin_opts: (&str, bool), source_path: &Path) {
+    let (origin_name, bare) = origin_opts;
     let config_path = git_dir.join("config");
     let url_str = source_path.to_string_lossy().replace('\\', "/");
     let stripped_url = url_str.strip_prefix("//?/").unwrap_or(&url_str);
@@ -441,13 +442,18 @@ fn clone_from_directory(
 /// Projects `refs/fractal/cell/<cell>/<branch>` into `refs/heads/<branch>` when `refs/heads/<branch>` is absent.
 fn synthesize_cell_heads(src_refs: &mut Vec<(String, Oid)>) {
     let mut additions: Vec<(String, Oid)> = Vec::new();
+    let mut head_ref = String::with_capacity(48);
     for (name, oid) in src_refs.iter() {
         if let Some(rest) = name.strip_prefix("refs/fractal/cell/") {
             if let Some((_cell, branch)) = rest.split_once('/') {
-                let head_ref = format!("refs/heads/{branch}");
-                if !branch.is_empty() && !src_refs.iter().any(|(existing, _)| existing == &head_ref)
-                {
-                    additions.push((head_ref, *oid));
+                if branch.is_empty() {
+                    continue;
+                }
+                head_ref.clear();
+                head_ref.push_str("refs/heads/");
+                head_ref.push_str(branch);
+                if !src_refs.iter().any(|(existing, _)| existing == &head_ref) {
+                    push_cloned_head_entry(&mut additions, &head_ref, *oid);
                 }
             }
         }
@@ -457,6 +463,10 @@ fn synthesize_cell_heads(src_refs: &mut Vec<(String, Oid)>) {
             src_refs.push((head_ref, oid));
         }
     }
+}
+
+fn push_cloned_head_entry(additions: &mut Vec<(String, Oid)>, head_ref: &str, oid: Oid) {
+    additions.push((head_ref.to_owned(), oid));
 }
 
 /// Writes `refs/remotes/<origin>/HEAD` symbolic reference for non-bare clones.
@@ -619,10 +629,9 @@ fn select_clone_head(
         return (head_branch.to_string(), oid);
     }
 
-    for candidate in ["main", "master"] {
-        let full = format!("refs/heads/{candidate}");
-        if let Some((_, oid)) = refs.iter().find(|(name, _)| name == &full) {
-            return (candidate.to_string(), Some(*oid));
+    for (candidate, full) in [("main", "refs/heads/main"), ("master", "refs/heads/master")] {
+        if let Some((_, oid)) = refs.iter().find(|(name, _)| name == full) {
+            return (candidate.to_owned(), Some(*oid));
         }
     }
 

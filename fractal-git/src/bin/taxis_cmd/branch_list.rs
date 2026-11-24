@@ -248,27 +248,31 @@ fn print_fractal_tree(view: &RepoView, rows: &[ListedBranchRow]) {
         floor.tier.as_str()
     );
     for row in rows {
-        if row.is_remote {
-            println!("{} [remote] {}", row.marker, row.label);
-            continue;
-        }
-        let parsed = fractal_git::FractalRef::parse(&row.label);
-        let (indent, tier_tag) = match parsed {
-            Some(ref r) => {
-                let depth = usize::from(r.tier());
-                ("  ".repeat(depth), format!("[Tier {}]", r.tier()))
-            }
-            None if floor.spec.is_allowed_facade(&row.label) => {
-                ("      ".to_string(), "[Facade]".to_string())
-            }
-            None => ("  ".to_string(), "[Uncategorized]".to_string()),
-        };
-        let short_oid = row
-            .oid
-            .map(|o| format!(" {}", &o.to_hex()[..7]))
-            .unwrap_or_else(|| " [unborn]".to_string());
-        println!("{} {indent}{tier_tag} {}{short_oid}", row.marker, row.label);
+        print_branch_tree_row(&floor, row);
     }
+}
+
+fn print_branch_tree_row(floor: &fg_gate::BranchGovernanceFloor, row: &ListedBranchRow) {
+    if row.is_remote {
+        println!("{} [remote] {}", row.marker, row.label);
+        return;
+    }
+    let parsed = fractal_git::FractalRef::parse(&row.label);
+    let (indent, tier_tag) = match parsed {
+        Some(ref r) => {
+            let depth = usize::from(r.tier());
+            ("  ".repeat(depth), format!("[Tier {}]", r.tier()))
+        }
+        None if floor.spec.is_allowed_facade(&row.label) => {
+            ("      ".to_string(), "[Facade]".to_string())
+        }
+        None => ("  ".to_string(), "[Uncategorized]".to_string()),
+    };
+    let short_oid = row
+        .oid
+        .map(|o| format!(" {}", &o.to_hex()[..7]))
+        .unwrap_or_else(|| " [unborn]".to_string());
+    println!("{} {indent}{tier_tag} {}{short_oid}", row.marker, row.label);
 }
 
 /// Resolves configured upstream `<remote>/<branch>` from `branch.<name>.{remote,merge}`.

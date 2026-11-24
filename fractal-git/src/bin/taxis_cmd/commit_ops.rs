@@ -206,13 +206,7 @@ pub(crate) fn upsert_staged_entries_after_commit(
         let mode = modes.get(i).copied().unwrap_or(FileMode::RegularFile);
 
         if let Some(w) = wal {
-            if let Err(err) = w.append(&WalRecord::StageFile {
-                tx_id: tx_id.to_string(),
-                path: path.clone(),
-                oid: blob_oid,
-            }) {
-                reject(CliTag::ERROR, format!("append WAL StageFile: {err}"));
-            }
+            append_stage_file_wal(w, tx_id, (path, blob_oid));
         }
 
         index_entry_map.insert(
@@ -248,12 +242,28 @@ pub(crate) fn upsert_staged_entries_after_commit(
             },
             flags: 0,
         }) {
-            reject(
-                CliTag::ERROR,
-                format!("upsert native index entry '{path}': {err}"),
-            );
+            reject_upsert_native_index_err(path, &err);
         }
     }
+}
+
+fn append_stage_file_wal(w: &WalJournal, tx_id: &str, entry: (&str, Oid)) {
+    let (path, oid) = entry;
+    if let Err(err) = w.append(&WalRecord::StageFile {
+        tx_id: tx_id.to_owned(),
+        path: path.to_owned(),
+        oid,
+    }) {
+        reject(CliTag::ERROR, format!("append WAL StageFile: {err}"));
+    }
+}
+
+#[cold]
+fn reject_upsert_native_index_err(path: &str, err: &dyn std::fmt::Display) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("upsert native index entry '{path}': {err}"),
+    );
 }
 
 /// Ensures `HEAD` exists on disk if absent, or advances commit OID when detached.
@@ -385,22 +395,36 @@ pub(crate) fn record_block_provenance(
             1
         };
 
-        entries.push(BlockProvenanceEntry::new(BlockProvenanceParams {
-            file_path: file_path.clone(),
-            block_id: format!("{file_path}:root"),
-            line_span: (1, line_count),
-            block_hash: blob_oid,
-            physical_timestamp_ns,
-            ccd_generation: 1,
-            agent_uid: agent_id.to_string(),
-            cell_id: cell_id.to_string(),
-            base_commit,
-        }));
+        entries.push(build_provenance_entry(
+            file_path,
+            (blob_oid, line_count, base_commit),
+            (physical_timestamp_ns, agent_id, cell_id),
+        ));
     }
 
     let common_dir = super::repo_view_locate::resolve_common_dir(&ctx.git_dir);
     let store = DiskProvenanceStore::new(&common_dir);
     let _ = store.record_batch(entries);
+}
+
+fn build_provenance_entry(
+    file_path: &str,
+    target_meta: (Oid, u32, Oid),
+    actor_meta: (u64, &str, &str),
+) -> BlockProvenanceEntry {
+    let (blob_oid, line_count, base_commit) = target_meta;
+    let (physical_timestamp_ns, agent_id, cell_id) = actor_meta;
+    BlockProvenanceEntry::new(BlockProvenanceParams {
+        file_path: file_path.to_owned(),
+        block_id: format!("{file_path}:root"),
+        line_span: (1, line_count),
+        block_hash: blob_oid,
+        physical_timestamp_ns,
+        ccd_generation: 1,
+        agent_uid: agent_id.to_owned(),
+        cell_id: cell_id.to_owned(),
+        base_commit,
+    })
 }
 
 /// Asserts that all staged files belong to active controlled projects and no TTL lease has expired.
@@ -437,17 +461,21 @@ pub(crate) fn verify_project_lease_authorization_cached(
     for project_id in &affected_projects {
         if let Some(lease) = cache.get(project_id) {
             if lease.status == LeaseStatus::Frozen || lease.is_expired(now_secs) {
-                reject(
-                    CliTag::AUTHORITY_BREACH,
-                    format!(
-                        "Commit authorization locked: TTL lease expired for project '{}'. All human and agent commits are frozen. Run 'taxis project renew {}' to unfreeze.",
-                        project_id, project_id
-                    ),
-                );
+                reject_expired_project_lease(project_id);
             }
         }
     }
     affected_projects
+}
+
+#[cold]
+fn reject_expired_project_lease(project_id: &str) -> ! {
+    reject(
+        CliTag::AUTHORITY_BREACH,
+        format!(
+            "Commit authorization locked: TTL lease expired for project '{project_id}'. All human and agent commits are frozen. Run 'taxis project renew {project_id}' to unfreeze."
+        ),
+    );
 }
 
 /// Touches already-resolved project leases without re-scanning the workspace.

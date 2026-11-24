@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use fg_core::models::FileMode;
-use fg_core::models::{safe_join, IndexStage};
+use fg_core::models::{safe_join, IndexStage, Oid};
 use fg_index::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
 use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
@@ -277,11 +277,11 @@ fn commit_subject(payload: &[u8]) -> Option<String> {
 pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
     let mut new_branch: Option<&str> = None;
     let mut orphan: Option<&str> = None;
-    let mut cascade_slug: Option<String> = None;
-    let mut facade_type: Option<String> = None;
+    let mut cascade_slug: Option<&str> = None;
+    let mut facade_type: Option<&str> = None;
     let mut bypass_branch_guard = false;
-    let mut bypass_reason: Option<String> = None;
-    let mut auth_token: Option<String> = None;
+    let mut bypass_reason: Option<&str> = None;
+    let mut auth_token: Option<&str> = None;
     let mut force_create = false;
     let mut detach = false;
     let mut force = false;
@@ -312,19 +312,19 @@ pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
                 cursor += 1;
             }
             "--cascade" => {
-                cascade_slug = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                cascade_slug = Some(take_flag_value(args, &mut cursor, arg));
             }
             "--facade" => {
-                facade_type = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                facade_type = Some(take_flag_value(args, &mut cursor, arg));
             }
             "--bypass-reason" | "--reason" => {
-                bypass_reason = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                bypass_reason = Some(take_flag_value(args, &mut cursor, arg));
             }
             "--token" => {
-                auth_token = Some(take_flag_value(args, &mut cursor, arg).to_owned());
+                auth_token = Some(take_flag_value(args, &mut cursor, arg));
             }
             _ if arg.starts_with("--token=") => {
-                auth_token = Some(arg["--token=".len()..].to_owned());
+                auth_token = Some(&arg["--token=".len()..]);
                 cursor += 1;
             }
             "-b" => {
@@ -341,11 +341,11 @@ pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
                 cursor += 1;
             }
             _ if arg.starts_with("--cascade=") => {
-                cascade_slug = Some(arg["--cascade=".len()..].to_owned());
+                cascade_slug = Some(&arg["--cascade=".len()..]);
                 cursor += 1;
             }
             _ if arg.starts_with("--facade=") => {
-                facade_type = Some(arg["--facade=".len()..].to_owned());
+                facade_type = Some(&arg["--facade=".len()..]);
                 cursor += 1;
             }
             _ if arg.starts_with('-') && arg != "-" => {
@@ -370,11 +370,11 @@ pub(super) fn parse_checkout_options(args: &[String]) -> CheckoutOptions {
         quiet,
         is_switch: false,
         was_reset: false,
-        cascade_slug,
-        facade_type,
+        cascade_slug: cascade_slug.map(str::to_owned),
+        facade_type: facade_type.map(str::to_owned),
         bypass_branch_guard,
-        bypass_reason,
-        auth_token,
+        bypass_reason: bypass_reason.map(str::to_owned),
+        auth_token: auth_token.map(str::to_owned),
     }
 }
 
@@ -629,10 +629,7 @@ pub(crate) fn materialize_files_preserving(
             if let Err(err) = fs::create_dir_all(parent) {
                 remove_blocking_parent_files(view.work_root(), parent);
                 if let Err(retry_err) = fs::create_dir_all(parent) {
-                    fail_io(
-                        format!("create directory '{}'", parent.display()),
-                        retry_err,
-                    );
+                    fail_checkout_create_dir(parent, retry_err);
                 }
                 let _ = err;
             }
@@ -645,14 +642,11 @@ pub(crate) fn materialize_files_preserving(
 
         let payload = match view.blob_payload(&tree_entry.oid) {
             Ok(bytes) => bytes,
-            Err(err) => reject(
-                CliTag::ERROR,
-                format!("read blob {}: {err}", tree_entry.oid.to_hex()),
-            ),
+            Err(err) => reject_checkout_blob(&tree_entry.oid, &err),
         };
 
         if let Err(err) = fs::write(&full_path, &payload) {
-            fail_io(format!("write file '{}'", full_path.display()), err);
+            fail_checkout_write(&full_path, err);
         }
 
         #[cfg(unix)]
@@ -765,20 +759,14 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
 
     for path in paths {
         let oid = if tree_spec.is_some() {
-            let entry = source_files.get(*path).ok_or_else(|| {
-                format!("error: pathspec '{path}' did not match any file(s) known to git")
-            });
-            match entry {
-                Ok(e) => e.oid,
-                Err(err) => reject(CliTag::ERROR, err),
+            match source_files.get(*path) {
+                Some(entry) => entry.oid,
+                None => reject_missing_checkout_pathspec(path),
             }
         } else {
-            let entry = index.get(*path).ok_or_else(|| {
-                format!("error: pathspec '{path}' did not match any file(s) known to git")
-            });
-            match entry {
-                Ok(e) => e.oid,
-                Err(err) => reject(CliTag::ERROR, err),
+            match index.get(*path) {
+                Some(entry) => entry.oid,
+                None => reject_missing_checkout_pathspec(path),
             }
         };
 
@@ -800,4 +788,27 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
             reject(CliTag::ERROR, format!("write file '{path}': {write_err}"));
         }
     }
+}
+
+#[cold]
+fn fail_checkout_create_dir(parent: &Path, err: std::io::Error) -> ! {
+    fail_io(format!("create directory '{}'", parent.display()), err);
+}
+
+#[cold]
+fn reject_checkout_blob(oid: &Oid, err: &dyn std::fmt::Display) -> ! {
+    reject(CliTag::ERROR, format!("read blob {}: {err}", oid.to_hex()));
+}
+
+#[cold]
+fn fail_checkout_write(full_path: &Path, err: std::io::Error) -> ! {
+    fail_io(format!("write file '{}'", full_path.display()), err);
+}
+
+#[cold]
+fn reject_missing_checkout_pathspec(path: &str) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("error: pathspec '{path}' did not match any file(s) known to git"),
+    );
 }
