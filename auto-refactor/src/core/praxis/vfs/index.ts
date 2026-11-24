@@ -24,6 +24,13 @@ import {
     hashBuffer,
 } from './fast-cdc';
 import { SqliteBackend } from './sqlite-backend';
+import type {
+    TaxisExecRunner,
+    TaxisProjectedSandbox,
+    TaxisProjectionRequest,
+    TaxisWorktreeBackendOptions,
+} from './taxis-worktree-backend';
+import { createTaxisWorktreeBackend, TaxisWorktreeBackend } from './taxis-worktree-backend';
 import { VfsError } from './vfs-contracts';
 import type { WorkspaceManagerOptions } from './workspace-manager';
 import { WorkspaceManager } from './workspace-manager';
@@ -31,16 +38,24 @@ import { WorkspaceManager } from './workspace-manager';
 export type * from './vfs-contracts';
 export type { BranchDelta, CasStoreOptions } from './cas-store';
 export type { FastCDCOptions } from './fast-cdc';
+export type {
+    TaxisExecRunner,
+    TaxisProjectedSandbox,
+    TaxisProjectionRequest,
+    TaxisWorktreeBackendOptions,
+};
 export type { LayerVFSWorkspace, WorkspaceManagerOptions } from './workspace-manager';
 
 export {
     CasStore,
+    createTaxisWorktreeBackend,
     DEFAULT_AVG_CHUNK_SIZE,
     DEFAULT_MAX_CHUNK_SIZE,
     DEFAULT_MIN_CHUNK_SIZE,
     FastCDC,
     hashBuffer,
     SqliteBackend,
+    TaxisWorktreeBackend,
     VfsError,
     WorkspaceManager,
 };
@@ -105,6 +120,7 @@ export const LayerVFSManifest = Object.freeze({
         'atomic-snapshot-rollback',
         'diff-content-addressed',
         'apply-edits-localized-reconstruction',
+        'taxis-worktree-projection',
     ]),
     defaults: Object.freeze({
         minChunkSizeBytes: DEFAULT_MIN_CHUNK_SIZE,

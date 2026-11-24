@@ -25,5 +25,6 @@ export * from './presentation';
 export * from './feedback-adaptive-supervisor';
 export * from './client';
 export * from './praxis-review-client';
+export * from './taxis-audit-bridge';
 export * from './vfs';
 export * from './mcts';
