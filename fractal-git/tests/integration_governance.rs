@@ -50,6 +50,8 @@ mod test_self_hosted_ipc;
 
 #[path = "rust/test_fractal_projection_and_taxonomy.rs"]
 mod test_fractal_projection_and_taxonomy;
+#[path = "rust/test_fractal_stress.rs"]
+mod test_fractal_stress;
 
 #[path = "rust/async_audit_e2e/mod.rs"]
 mod test_taxis_async_audit_e2e;
