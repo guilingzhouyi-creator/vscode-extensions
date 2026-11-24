@@ -34,6 +34,21 @@ pub fn handle_worktree(ctx: &CliContext) {
         return;
     }
 
+    if ctx.args[0] == "remove" || ctx.args[0] == "rm" {
+        super::worktree_lifecycle::handle_worktree_remove(ctx);
+        return;
+    }
+
+    if ctx.args[0] == "lock" {
+        super::worktree_lifecycle::handle_worktree_lock(ctx);
+        return;
+    }
+
+    if ctx.args[0] == "unlock" {
+        super::worktree_lifecycle::handle_worktree_unlock(ctx);
+        return;
+    }
+
     if ctx.args[0] == "prune" {
         let pruned_ctx = CliContext {
             git_dir: ctx.git_dir.clone(),
@@ -47,8 +62,8 @@ pub fn handle_worktree(ctx: &CliContext) {
     reject(
         CliTag::ERROR,
         format!(
-            "worktree subcommand '{}' is not implemented; this build manages allocations through \
-             'worktree list', 'worktree add', and 'worktree prune'",
+            "worktree subcommand '{}' is not implemented; supported subcommands: \
+             'list', 'add', 'remove', 'lock', 'unlock', 'prune'",
             ctx.args[0]
         ),
     )
@@ -84,6 +99,12 @@ fn handle_worktree_list(ctx: &CliContext) {
         for record in &registered {
             let p = record.path.replace('\\', "/");
             println!("\nworktree {p}");
+            if record.locked {
+                match record.lock_reason.as_deref() {
+                    Some(reason) if !reason.is_empty() => println!("locked {reason}"),
+                    _ => println!("locked"),
+                }
+            }
         }
         return;
     }
@@ -98,6 +119,8 @@ fn handle_worktree_list(ctx: &CliContext) {
                     "scopes": record.scopes,
                     "is_full_universe": record.is_full,
                     "tier": format!("{:?}", record.tier),
+                    "locked": record.locked,
+                    "lock_reason": record.lock_reason,
                 })
             })
             .collect();
@@ -126,12 +149,29 @@ fn handle_worktree_list(ctx: &CliContext) {
         available_slots
     );
     for record in &registered {
+        print_worktree_record_line(record);
+    }
+    println!("  Worktree Strategy : Scoped Subtree Projection (Default: Non-Full)");
+}
+
+fn print_worktree_record_line(record: &WorktreeRecord) {
+    if !record.locked {
         println!(
             "    - {} [mode: {:?}, scopes: {:?}]",
             record.path, record.mode, record.scopes
         );
+        return;
     }
-    println!("  Worktree Strategy : Scoped Subtree Projection (Default: Non-Full)");
+    match record.lock_reason.as_deref() {
+        Some(reason) if !reason.is_empty() => println!(
+            "    - {} [mode: {:?}, scopes: {:?}] [locked: {}]",
+            record.path, record.mode, record.scopes, reason
+        ),
+        _ => println!(
+            "    - {} [mode: {:?}, scopes: {:?}] [locked]",
+            record.path, record.mode, record.scopes
+        ),
+    }
 }
 
 /// Reads the worktree registry from the repository container's `WKTR` section.
@@ -245,7 +285,7 @@ fn register_worktree(req: &RegisterWorktreeRequest<'_>) {
         }
         Ok(fg_native::MutationOutcome::Commit(()))
     }) {
-        let _ = std::fs::remove_dir_all(req.destination);
+        let _ = super::worktree_lifecycle::remove_tree_clearing_readonly(req.destination);
         super::worktree_projection::cleanup_linked_worktree_metadata(
             req.common_dir,
             &req.record.path,
@@ -442,7 +482,7 @@ fn handle_worktree_add(ctx: &CliContext) {
             plan: &preflight.plan,
         },
     ) {
-        let _ = std::fs::remove_dir_all(&destination);
+        let _ = super::worktree_lifecycle::remove_tree_clearing_readonly(&destination);
         reject(CliTag::ERROR, link_err);
     }
     let creation_latency_us = started_at.elapsed().as_micros() as u64;

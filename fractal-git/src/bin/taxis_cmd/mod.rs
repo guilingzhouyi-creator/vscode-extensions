@@ -130,6 +130,8 @@ pub mod status;
 pub mod status_collect;
 pub mod status_render;
 pub mod status_untracked;
+mod status_walk;
+mod status_walk_subtree;
 pub mod submodule;
 #[cfg(feature = "network")]
 pub mod submodule_update;
@@ -152,4 +154,7 @@ mod verify_exec_runner;
 pub(crate) mod workflow_state;
 pub mod worktree;
 pub mod worktree_branch_guard;
+pub mod worktree_lifecycle;
+mod worktree_lifecycle_args;
+mod worktree_lifecycle_target;
 pub mod worktree_projection;
