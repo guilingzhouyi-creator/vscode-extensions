@@ -163,6 +163,7 @@ fn handle_list(ctx: &CliContext, args: &[String]) {
         "", "", "", "", ""
     );
 
+    let mut rem_buf = String::with_capacity(16);
     for lease in project_list {
         let status_str = match lease.status {
             LeaseStatus::Active => "ACTIVE",
@@ -171,19 +172,26 @@ fn handle_list(ctx: &CliContext, args: &[String]) {
         };
 
         let remaining_secs = lease.remaining_ttl_seconds(current_time_secs);
-        let remaining_str = if remaining_secs == 0 {
-            "EXPIRED".to_string()
+        rem_buf.clear();
+        if remaining_secs == 0 {
+            rem_buf.push_str("EXPIRED");
         } else if remaining_secs >= 86400 {
-            format!("{:.1}d", remaining_secs as f64 / 86400.0)
+            let _ = std::fmt::Write::write_fmt(
+                &mut rem_buf,
+                format_args!("{:.1}d", remaining_secs as f64 / 86400.0),
+            );
         } else if remaining_secs >= 3600 {
-            format!("{:.1}h", remaining_secs as f64 / 3600.0)
+            let _ = std::fmt::Write::write_fmt(
+                &mut rem_buf,
+                format_args!("{:.1}h", remaining_secs as f64 / 3600.0),
+            );
         } else {
-            format!("{}s", remaining_secs)
-        };
+            let _ = std::fmt::Write::write_fmt(&mut rem_buf, format_args!("{remaining_secs}s"));
+        }
 
         println!(
             "{:<20} {:<10} {:<14} {:<10} {:<24}",
-            lease.id, status_str, remaining_str, lease.commit_counter, lease.root_path
+            lease.id, status_str, rem_buf, lease.commit_counter, lease.root_path
         );
     }
 }

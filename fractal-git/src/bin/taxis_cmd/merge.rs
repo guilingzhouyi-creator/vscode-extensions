@@ -262,7 +262,7 @@ fn parse_merge_options(args: &[String]) -> MergeOptions {
                 cursor += 1;
             }
             other if !other.starts_with('-') && target.is_empty() => {
-                target = other.to_string();
+                set_merge_target(&mut target, other);
             }
             _ => {}
         }
@@ -278,6 +278,11 @@ fn parse_merge_options(args: &[String]) -> MergeOptions {
         message,
         conflict_mode,
     }
+}
+
+fn set_merge_target(target: &mut String, other: &str) {
+    target.clear();
+    target.push_str(other);
 }
 
 /// Aborts a merge in progress, restoring worktree and index to HEAD.
@@ -702,10 +707,7 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             .unwrap_or(FileMode::RegularFile);
 
         if let Err(stage_err) = in_mem_index.stage_oid(path, mode, *oid) {
-            reject(
-                CliTag::ERROR,
-                format!("stage merged file '{path}': {stage_err}"),
-            );
+            reject_merge_stage_err(path, &stage_err);
         }
         new_files.insert(path.clone(), TreeEntry { mode, oid: *oid });
     }
@@ -849,4 +851,9 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             commit_msg
         );
     }
+}
+
+#[cold]
+fn reject_merge_stage_err(path: &str, stage_err: &dyn std::fmt::Display) -> ! {
+    reject(CliTag::ERROR, format!("cannot stage '{path}': {stage_err}"))
 }

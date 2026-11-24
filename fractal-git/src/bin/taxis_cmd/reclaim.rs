@@ -32,7 +32,7 @@ fn build_trash_destination(trash_dir: &Path) -> PathBuf {
     trash_dir.join(format!("wt-{}-{nanos}-{seq}", std::process::id()))
 }
 
-fn push_failure_entry(failed: &mut Vec<String>, raw_path: &str, detail: &str) {
+fn push_failure_entry(failed: &mut Vec<String>, raw_path: &str, detail: impl std::fmt::Display) {
     failed.push(format!("{raw_path}: {detail}"));
 }
 
@@ -84,7 +84,7 @@ pub fn handle_reclaim(ctx: &CliContext) {
     let common_dir = super::repo_view::resolve_common_dir(&ctx.git_dir);
     let container_path = fg_native::container_path(&common_dir);
     if !container_path.is_file() {
-        report_reclaim(ctx, 0, &[], 0);
+        report_reclaim(ctx, (0, 0), &[]);
         return;
     }
     let initial_wktr = match RepoDocument::load_wktr_section(&container_path) {
@@ -125,7 +125,7 @@ pub fn handle_reclaim(ctx: &CliContext) {
                 reclaimed += 1;
             }
             Err(remove_err) => {
-                push_failure_entry(&mut failed, &record.path, &remove_err.to_string());
+                push_failure_entry(&mut failed, &record.path, &remove_err);
             }
         }
     }
@@ -172,14 +172,15 @@ pub fn handle_reclaim(ctx: &CliContext) {
         let _ = std::fs::remove_dir_all(&trashed);
     }
 
-    report_reclaim(ctx, reclaimed, &failed, retained);
+    report_reclaim(ctx, (reclaimed, retained), &failed);
     if !failed.is_empty() {
         std::process::exit(1);
     }
 }
 
 /// Prints the reclamation outcome in the requested format.
-fn report_reclaim(ctx: &CliContext, reclaimed: usize, failures: &[String], retained: usize) {
+fn report_reclaim(ctx: &CliContext, counts: (usize, usize), failures: &[String]) {
+    let (reclaimed, retained) = counts;
     if ctx.json_mode {
         let reclaim_payload = serde_json::json!({
             "engine": "taxis",

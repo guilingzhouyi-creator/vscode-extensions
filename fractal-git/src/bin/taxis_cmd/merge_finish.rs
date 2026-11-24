@@ -18,6 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 use fg_algorithms::merge::{ConflictEntry, TextThreeWayMerge};
 use fg_core::models::{ConflictPresentationMode, FileMode, IndexStage, Oid};
@@ -123,17 +124,14 @@ pub(super) fn finish_conflicted_merge(
         );
 
         let target_path = fg_core::safe_join(c_ctx.view.work_root(), &conflict.path)
-            .unwrap_or_else(|err| reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}")));
+            .unwrap_or_else(|err| reject_conflict_path_err(&err));
         if let Some(parent) = target_path.parent() {
             if let Err(err) = fs::create_dir_all(parent) {
-                fail_io(
-                    format!("create conflict parent directory '{}'", parent.display()),
-                    err,
-                );
+                fail_conflict_parent_dir(parent, err);
             }
         }
         if let Err(err) = fs::write(&target_path, marker_bytes) {
-            fail_io(format!("write conflict markers '{}'", conflict.path), err);
+            fail_conflict_write(&conflict.path, err);
         }
     }
 
@@ -325,4 +323,22 @@ pub(super) fn record_merge_operation(
             merged_commit,
         },
     );
+}
+
+#[cold]
+fn reject_conflict_path_err(err: &dyn std::fmt::Display) -> ! {
+    reject(CliTag::ERROR, format!("[PATH_ESCAPE] {err}"))
+}
+
+#[cold]
+fn fail_conflict_parent_dir(parent: &Path, err: impl std::fmt::Display) -> ! {
+    fail_io(
+        format!("create conflict parent directory '{}'", parent.display()),
+        err,
+    )
+}
+
+#[cold]
+fn fail_conflict_write(path: &str, err: impl std::fmt::Display) -> ! {
+    fail_io(format!("write conflict markers '{path}'"), err)
 }

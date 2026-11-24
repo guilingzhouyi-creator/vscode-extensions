@@ -808,12 +808,17 @@ fn ensure_plan_commits_in_range(plan: &RebasePlan, commits: &[CommitRecord]) {
             continue;
         }
         if !commits.iter().any(|record| record.oid == commit) {
-            reject(
-                CliTag::ERROR,
-                format!("commit {} not in replay range", commit.to_hex()),
-            );
+            reject_commit_not_in_range(&commit);
         }
     }
+}
+
+#[cold]
+fn reject_commit_not_in_range(commit: &Oid) -> ! {
+    reject(
+        CliTag::ERROR,
+        format!("commit {} not in replay range", commit.to_hex()),
+    )
 }
 
 /// Projects one commit entry list into a path-to-object-id map for the merge engine.

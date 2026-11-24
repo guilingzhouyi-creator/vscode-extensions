@@ -53,7 +53,7 @@ pub fn handle_mktree(ctx: &CliContext) {
             Some(parts) => parts,
             None => match trimmed.split_once(' ') {
                 Some(parts) => parts,
-                None => fail_fatal(format!("invalid mktree entry format: '{line}'")),
+                None => fail_invalid_mktree_entry(line),
             },
         };
 
@@ -92,7 +92,7 @@ pub fn handle_mktree(ctx: &CliContext) {
 /// Dispatches `taxis read-tree`.
 pub fn handle_read_tree(ctx: &CliContext) {
     let mut update_worktree = false;
-    let mut prefix = String::new();
+    let mut prefix_slice = "";
     let mut tree_arg = None;
 
     let mut cursor = 0;
@@ -104,10 +104,7 @@ pub fn handle_read_tree(ctx: &CliContext) {
                 // Accepted compatibility flags
             }
             other if other.starts_with("--prefix=") => {
-                prefix = other.strip_prefix("--prefix=").unwrap_or("").to_string();
-                if !prefix.is_empty() && !prefix.ends_with('/') {
-                    prefix.push('/');
-                }
+                prefix_slice = other.strip_prefix("--prefix=").unwrap_or("");
             }
             other if other.starts_with('-') => {
                 fail_usage(format!("read-tree: unsupported option '{other}'"));
@@ -117,6 +114,11 @@ pub fn handle_read_tree(ctx: &CliContext) {
             }
         }
         cursor += 1;
+    }
+
+    let mut prefix = prefix_slice.to_owned();
+    if !prefix.is_empty() && !prefix.ends_with('/') {
+        prefix.push('/');
     }
 
     let Some(raw_tree) = tree_arg else {
@@ -226,11 +228,19 @@ pub fn handle_name_rev(ctx: &CliContext) {
             }
         };
 
-        let symbolic_name = find_symbolic_name(&view, &ref_list, &target_oid)
-            .unwrap_or_else(|| "undefined".to_string());
+        let symbolic_name = find_symbolic_name(&view, &ref_list, &target_oid);
 
-        println!("{} {symbolic_name}", target_oid.to_hex());
+        println!(
+            "{} {}",
+            target_oid.to_hex(),
+            symbolic_name.as_deref().unwrap_or("undefined")
+        );
     }
+}
+
+#[cold]
+fn fail_invalid_mktree_entry(line: &str) -> ! {
+    fail_fatal(format!("invalid mktree entry format: '{line}'"))
 }
 
 /// Collects (ref_name, commit_oid) pairs for name resolution.

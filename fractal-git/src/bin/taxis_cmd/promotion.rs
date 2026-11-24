@@ -461,20 +461,22 @@ fn parse_challenge_nonce(raw_nonce: Option<&str>) -> [u8; NONCE_BYTES] {
     for (byte_index, pair) in hex_nonce.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let pair_text = match std::str::from_utf8(pair) {
             Ok(text) => text,
-            Err(utf_err) => reject(
-                CliTag::ELEVATION_APPROVAL_FAILED,
-                format!("challenge nonce is not valid hex: {}", utf_err),
-            ),
+            Err(utf_err) => reject_bad_nonce_hex(&utf_err),
         };
         nonce[byte_index] = match u8::from_str_radix(pair_text, 16) {
             Ok(byte_val) => byte_val,
-            Err(radix_err) => reject(
-                CliTag::ELEVATION_APPROVAL_FAILED,
-                format!("challenge nonce is not valid hex: {}", radix_err),
-            ),
+            Err(radix_err) => reject_bad_nonce_hex(&radix_err),
         };
     }
     nonce
+}
+
+#[cold]
+fn reject_bad_nonce_hex(err: &dyn std::fmt::Display) -> ! {
+    reject(
+        CliTag::ELEVATION_APPROVAL_FAILED,
+        format!("challenge nonce is not valid hex: {err}"),
+    )
 }
 
 /// Requires an operator identity flag, refusing to fabricate one.

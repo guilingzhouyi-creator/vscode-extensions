@@ -124,7 +124,7 @@ fn parse_clean_options(args: &[String]) -> CleanOptions {
                         'd' => directories = true,
                         'x' => include_ignored = true,
                         'q' => quiet = true,
-                        _ => fail_usage(format!("clean: unknown switch '{ch}'")),
+                        _ => fail_clean_unknown_switch(ch),
                     }
                 }
             }
@@ -143,6 +143,11 @@ fn parse_clean_options(args: &[String]) -> CleanOptions {
         quiet,
         pathspecs,
     }
+}
+
+#[cold]
+fn fail_clean_unknown_switch(ch: char) -> ! {
+    fail_usage(format!("clean: unknown switch '{ch}'"))
 }
 
 /// Recursively collects untracked files and directories eligible for removal.
@@ -450,7 +455,7 @@ fn verify_tree_links(known_oids: &HashSet<Oid>, tree_data: (Oid, &[u8]), errors:
         match entry_result {
             Ok(entry) => {
                 if entry.mode != FileMode::Gitlink && !known_oids.contains(&entry.oid) {
-                    push_missing_tree_entry(errors, &tree_oid, entry.name, &entry.oid);
+                    push_missing_tree_entry(errors, &tree_oid, (entry.name, &entry.oid));
                 }
             }
             Err(err) => {
@@ -507,7 +512,8 @@ fn push_missing_commit_link(
 }
 
 #[cold]
-fn push_missing_tree_entry(errors: &mut Vec<String>, tree_oid: &Oid, name: &str, entry_oid: &Oid) {
+fn push_missing_tree_entry(errors: &mut Vec<String>, tree_oid: &Oid, missing: (&str, &Oid)) {
+    let (name, entry_oid) = missing;
     errors.push(format!(
         "tree {}: missing entry '{}' ({})",
         tree_oid.to_hex(),
@@ -602,7 +608,7 @@ fn verify_native_container(git_dir: &Path, errors: &mut Vec<String>) {
     match RepoDocument::load(&container_path) {
         Ok(doc) => {
             for diagnosis in doc.diagnose() {
-                errors.push(format!("container section integrity: {diagnosis}"));
+                push_container_diagnosis(errors, &diagnosis);
             }
         }
         Err(err) => {
@@ -612,6 +618,11 @@ fn verify_native_container(git_dir: &Path, errors: &mut Vec<String>) {
             ));
         }
     }
+}
+
+#[cold]
+fn push_container_diagnosis(errors: &mut Vec<String>, diagnosis: &dyn std::fmt::Display) {
+    errors.push(format!("container section integrity: {diagnosis}"));
 }
 
 /// Dispatches `taxis gc`.
