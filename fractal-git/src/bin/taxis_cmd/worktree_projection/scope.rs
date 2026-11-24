@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fg_core::models::ProjectionTier;
 use fg_gate::WorktreeScopeInput;
-use fg_native::{RepoDocument, WorktreeRecord};
+use fg_native::WorktreeRecord;
 use fg_topology::{PolicyVaultStore, ScopeProjection};
 
 use super::load_policy_taxonomy_and_limits;
@@ -85,8 +85,9 @@ pub fn build_active_worktree_scope_input(
     };
 
     let index_paths: Option<HashSet<String>> =
-        RepoDocument::load_indx_section(&fg_native::container_path(git_dir))
+        super::super::native_index::StagingIndex::load(git_dir)
             .ok()
+            .flatten()
             .map(|indx| {
                 indx.entries()
                     .iter()

@@ -11,7 +11,7 @@ use fg_gate::{BranchGovernanceFloor, BranchGuard};
 use fg_topology::verifier::TopologyVerifier;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::HeadState;
-use fractal_git::{DiskRefStore, FractalRef, ScopeProjection};
+use fractal_git::{DiskRefStore, FractalRef, RefStore, ScopeProjection};
 
 use super::common::{reject, CliContext};
 use super::fractal_context::{
@@ -118,9 +118,28 @@ fn resolve_worktree_branch_target(
 
     if let Some(ref explicit_br) = options.explicit_branch {
         let short_br = strip_branch_prefixes(explicit_br);
-        run_branch_check(floor, head_short, &short_br, bypass);
+        let explicit_parent = options.target_commit.as_deref().map(strip_branch_prefixes);
+        run_branch_check(
+            floor,
+            explicit_parent.as_deref().or(head_short),
+            &short_br,
+            bypass,
+        );
+        let parsed = FractalRef::parse(&short_br);
+        let (cell_opt, card_opt, sub_opt) = extract_ref_coordinates(parsed.as_ref());
+        options.cell_id = options.cell_id.take().or(cell_opt);
+        options.card_id = options.card_id.take().or(card_opt);
+        options.subagent_id = options.subagent_id.take().or(sub_opt);
         if options.target_commit.is_none() {
-            options.target_commit = Some(explicit_br.clone());
+            let full_ref = parsed
+                .map(|r| r.to_git_ref())
+                .unwrap_or_else(|| format!("refs/heads/{short_br}"));
+            let refs = DiskRefStore::new(&ctx.git_dir);
+            if refs.get_ref(&full_ref).ok().flatten().is_some() {
+                options.target_commit = Some(full_ref);
+            } else if let Some(parent_br) = head_short {
+                options.target_commit = Some(parent_br.to_owned());
+            }
         }
         return;
     }

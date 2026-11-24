@@ -124,7 +124,8 @@ pub(super) fn collect_workspace_preflight(
     let mut mat_files = 0usize;
     let mut mat_bytes = 0u64;
 
-    let container_path = fg_native::container_path(git_dir);
+    let common_dir = super::super::repo_view_locate::resolve_common_dir(git_dir);
+    let container_path = fg_native::container_path(&common_dir);
     if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
         let mut prev_path: Option<&str> = None;
         for entry in indx.entries() {

@@ -5,6 +5,7 @@
 //!
 //! Domain Governance Rules: FGT-TOP-001, FGT-POL-001, FGT-GAT-001, FGT-PRF-001.
 
+mod linked;
 mod materialize;
 mod parent;
 mod preflight;
@@ -19,6 +20,7 @@ use fg_gate::{
 use fg_native::{WktrSection, WorktreeMode};
 use fg_topology::{FractalRef, PolicyVaultState, PolicyVaultStore, ScopeProjection};
 
+pub use self::linked::{cleanup_linked_worktree_metadata, provision_linked_worktree};
 pub use self::materialize::execute_preflight_plan;
 pub use self::parent::{enforce_registered_parent_and_inherit_excludes, load_common_wktr};
 pub use self::scope::{

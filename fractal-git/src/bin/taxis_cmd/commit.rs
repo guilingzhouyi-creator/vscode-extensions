@@ -71,7 +71,9 @@ pub fn handle_commit(ctx: &CliContext) {
     let active_head = staged_snapshot
         .active_head
         .or_else(|| resolve_active_head_ref(&ctx.git_dir, repo_view.as_ref()));
-    let has_container = fg_native::container_path(&ctx.git_dir).is_file();
+    let common_dir = super::repo_view_locate::resolve_common_dir(&ctx.git_dir);
+    let is_linked = super::repo_view_locate::is_linked_worktree(&ctx.git_dir);
+    let has_container = fg_native::container_path(&common_dir).is_file();
 
     let (git_native_default, target_ref, mut policy) = resolve_commit_target_and_policy(
         ctx,
@@ -290,15 +292,19 @@ pub fn handle_commit(ctx: &CliContext) {
         let actor_name = actor.display_name();
         let op_desc = format!("commit: {}", witness.commit_type);
         if let Err(err) = run_container_txn(&ctx.git_dir, |txn| {
-            let base_indx = txn.indx()?.clone();
-            let replacement_indx = prepare_committed_native_index(
-                &sync_ctx,
-                (&tx_id, wal.as_ref()),
-                (&staged_files, &materialized.blob_oids, &materialized.modes),
-                cached_index.as_ref(),
-                repo_view.as_ref(),
-                &base_indx,
-            );
+            let replacement_indx = if is_linked {
+                None
+            } else {
+                let base_indx = txn.indx()?.clone();
+                prepare_committed_native_index(
+                    &sync_ctx,
+                    (&tx_id, wal.as_ref()),
+                    (&staged_files, &materialized.blob_oids, &materialized.modes),
+                    cached_index.as_ref(),
+                    repo_view.as_ref(),
+                    &base_indx,
+                )
+            };
             let outcome = apply_commit_in_txn(
                 txn,
                 CommitContainerPatch {
@@ -306,6 +312,7 @@ pub fn handle_commit(ctx: &CliContext) {
                     commit_oid: materialized.commit_oid,
                     active_head_sync,
                     detached_head,
+                    linked_worktree: is_linked,
                     bypass_audit_ref: None,
                     replacement_indx,
                     actor: &actor_name,
@@ -318,6 +325,16 @@ pub fn handle_commit(ctx: &CliContext) {
             })
         }) {
             fail_io("finalize commit container transaction", err);
+        }
+        if is_linked {
+            sync_linked_commit_state(
+                &sync_ctx,
+                (&tx_id, wal.as_ref()),
+                (&staged_files, &materialized.blob_oids, &materialized.modes),
+                cached_index.as_ref(),
+                repo_view.as_ref(),
+                detached_head.then_some(materialized.commit_oid),
+            );
         }
         finalize_commit_wal(&tx_id, wal.as_ref(), &target_ref, materialized.commit_oid);
         if let Some(ref grant) = bypass {
@@ -370,12 +387,13 @@ pub fn handle_commit(ctx: &CliContext) {
     record_block_provenance(ctx, &materialized, &staged_files, agent_id, cell_id);
     touch_affected_project_ids(&ctx.git_dir, &affected_projects);
     if let Some(turnover) = audited_turnover {
+        let ledger_root = super::repo_view::resolve_work_root(&common_dir);
         let active_tier =
             super::worktree_projection::resolve_active_worktree_record(&ctx.git_dir, &work_root)
                 .and_then(|rec| rec.projection_tier)
                 .unwrap_or(fg_core::models::ProjectionTier::SystemTrunk);
         super::gate_slice::append_tiered_ledger_sample(
-            &work_root,
+            &ledger_root,
             &materialized.commit_oid,
             turnover,
             active_tier,
@@ -695,8 +713,8 @@ fn materialize_staged_files(
     let (target_ref, amend_state) = target_and_amend;
     let (repo_view, cached_index, active_head) = cached;
     let timestamp_sec = chrono::Utc::now().timestamp();
-    let git_native_default = !fg_native::container_path(&ctx.git_dir).is_file()
-        && !has_taxis_governance_flags(&ctx.args);
+    let git_native_default =
+        !has_native_container(&ctx.git_dir) && !has_taxis_governance_flags(&ctx.args);
     let author = if git_native_default {
         resolve_git_native_signature(ctx, repo_view)
     } else {

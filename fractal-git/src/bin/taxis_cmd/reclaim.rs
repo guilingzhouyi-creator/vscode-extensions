@@ -81,7 +81,8 @@ pub fn handle_reclaim(ctx: &CliContext) {
         return;
     }
 
-    let container_path = fg_native::container_path(&ctx.git_dir);
+    let common_dir = super::repo_view::resolve_common_dir(&ctx.git_dir);
+    let container_path = fg_native::container_path(&common_dir);
     if !container_path.is_file() {
         report_reclaim(ctx, 0, &[], 0);
         return;
@@ -95,8 +96,8 @@ pub fn handle_reclaim(ctx: &CliContext) {
     };
 
     let registered: Vec<fg_native::WorktreeRecord> = initial_wktr.records().to_vec();
-    let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
-    let trash_dir = ctx.git_dir.join("trash");
+    let work_root = super::repo_view::resolve_work_root(&common_dir);
+    let trash_dir = common_dir.join("trash");
     let mut reclaimed = 0usize;
     let mut failed: Vec<String> = Vec::new();
     let mut reclaimed_paths: BTreeSet<String> = BTreeSet::new();
@@ -106,7 +107,7 @@ pub fn handle_reclaim(ctx: &CliContext) {
         if record.path.is_empty() {
             continue;
         }
-        let target = match validate_reclaim_target(&ctx.git_dir, &work_root, &record.path) {
+        let target = match validate_reclaim_target(&common_dir, &work_root, &record.path) {
             Ok(validated) => validated,
             Err(reason) => {
                 push_failure_entry(&mut failed, &record.path, &reason);
@@ -162,6 +163,10 @@ pub fn handle_reclaim(ctx: &CliContext) {
             save_err,
         ),
     };
+
+    for reclaimed_rel in &reclaimed_paths {
+        super::worktree_projection::cleanup_linked_worktree_metadata(&common_dir, reclaimed_rel);
+    }
 
     for trashed in trashed_paths {
         let _ = std::fs::remove_dir_all(&trashed);

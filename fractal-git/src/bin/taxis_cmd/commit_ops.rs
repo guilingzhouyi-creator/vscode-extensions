@@ -93,6 +93,50 @@ pub(crate) fn prepare_committed_native_index(
     Some(native_indx)
 }
 
+/// Synchronizes a linked worktree's isolated `HEAD` (when detached) and `index.txi` after commit.
+pub(crate) fn sync_linked_commit_state(
+    ctx: &CliContext,
+    tx: (&str, Option<&WalJournal>),
+    materialized: (&[String], &[Oid], &[FileMode]),
+    cached_index: Option<&super::native_index::StagingIndex>,
+    repo_view: Option<&super::repo_view::RepoView>,
+    detached_commit: Option<Oid>,
+) {
+    if let Some(oid) = detached_commit {
+        let ref_store = DiskRefStore::new(&ctx.git_dir);
+        if let Err(err) = ref_store.update_head_detached(&oid) {
+            reject(
+                CliTag::ERROR,
+                format!("advance linked detached HEAD: {err}"),
+            );
+        }
+    }
+    let existing = cached_index.cloned().or_else(|| {
+        super::native_index::StagingIndex::load(&ctx.git_dir)
+            .ok()
+            .flatten()
+    });
+    let base_indx = existing
+        .as_ref()
+        .and_then(|idx| super::native_index::StagingIndex::to_native_section(idx.entries()).ok())
+        .unwrap_or_default();
+    if let Some(updated_indx) = prepare_committed_native_index(
+        ctx,
+        tx,
+        materialized,
+        existing.as_ref(),
+        repo_view,
+        &base_indx,
+    ) {
+        let updated = super::native_index::StagingIndex::from_native_section(&updated_indx);
+        if let Err(err) =
+            super::native_index::StagingIndex::save_atomic(&ctx.git_dir, updated.entries())
+        {
+            fail_io("update linked staging index", err);
+        }
+    }
+}
+
 /// Appends WAL `UpdateRef` and `CommitTx` records and checkpoints the WAL journal.
 pub(crate) fn finalize_commit_wal(
     tx_id: &str,
@@ -354,7 +398,8 @@ pub(crate) fn record_block_provenance(
         }));
     }
 
-    let store = DiskProvenanceStore::new(&ctx.git_dir);
+    let common_dir = super::repo_view_locate::resolve_common_dir(&ctx.git_dir);
+    let store = DiskProvenanceStore::new(&common_dir);
     let _ = store.record_batch(entries);
 }
 
@@ -370,10 +415,11 @@ pub(crate) fn verify_project_lease_authorization_cached(
     staged_files: &[String],
 ) -> Vec<String> {
     let now_secs = current_unix_seconds() as u64;
-    let store = DiskProjectStore::new(git_dir);
-    let work_root = git_dir.parent().unwrap_or_else(|| Path::new("."));
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    let store = DiskProjectStore::new(&common_dir);
+    let work_root = super::repo_view::resolve_work_root(&common_dir);
 
-    let cache = match store.load_or_discover(Some(work_root), now_secs) {
+    let cache = match store.load_or_discover(Some(&work_root), now_secs) {
         Ok(loaded_cache) => loaded_cache,
         Err(err) => reject(
             CliTag::AUTHORITY_BREACH,
@@ -410,7 +456,8 @@ pub(crate) fn touch_affected_project_ids(git_dir: &Path, affected_projects: &[St
         return;
     }
     let now_secs = current_unix_seconds() as u64;
-    let store = DiskProjectStore::new(git_dir);
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    let store = DiskProjectStore::new(&common_dir);
     for project_id in affected_projects {
         let _ = store.touch_project(project_id, now_secs);
     }

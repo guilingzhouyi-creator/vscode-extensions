@@ -152,18 +152,35 @@ fn list_registered_worktrees(git_dir: &Path) -> Vec<WorktreeRecord> {
 /// Delegates to the single definition in `fg_native`; a locally rebuilt path is how this module
 /// drifted onto `<git_dir>/fractal/repo.txc` while initialization wrote `<git_dir>/repo.txc`.
 fn repository_container_path(git_dir: &Path) -> PathBuf {
-    fg_native::container_path(git_dir)
+    let common_dir = super::repo_view::resolve_common_dir(git_dir);
+    fg_native::container_path(&common_dir)
 }
 
-/// Appends a newly materialized worktree to the container's `WKTR` section.
+/// Appends a newly materialized worktree to `WKTR` (and seeds a new branch ref atomically).
 ///
 /// A repository whose container is absent is reported as a failure rather than silently skipped:
 /// the caller has just created a directory on disk, and losing its registration would leak the
 /// directory with no record of it.
-fn register_worktree(git_dir: &Path, record: WorktreeRecord) {
+fn register_worktree(
+    git_dir: &Path,
+    record: WorktreeRecord,
+    branch_ref: Option<&str>,
+    base_commit: Option<fg_core::models::Oid>,
+) {
     let container_path = repository_container_path(git_dir);
-    if let Err(err) = RepoDocument::update_wktr_atomic(&container_path, |wktr| wktr.upsert(record))
-    {
+    if let Err(err) = RepoDocument::mutate_sections_atomic(&container_path, |txn| {
+        txn.wktr_mut()?.upsert(record.clone())?;
+        if let (Some(ref_name), Some(oid)) = (branch_ref, base_commit) {
+            if txn.refs()?.get(ref_name).is_none() {
+                txn.refs_mut()?.upsert(fg_native::RefRecord {
+                    name: ref_name.to_owned(),
+                    oid,
+                    peeled: None,
+                })?;
+            }
+        }
+        Ok(fg_native::MutationOutcome::Commit(()))
+    }) {
         match err {
             fg_native::NativeError::Io(_) => fail_io(
                 format!("update repository container '{}'", container_path.display()),
@@ -234,14 +251,15 @@ fn handle_worktree_add(ctx: &CliContext) {
     );
 
     let started_at = Instant::now();
-    let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
+    let common_dir = super::repo_view::resolve_common_dir(&ctx.git_dir);
+    let work_root = super::repo_view::resolve_work_root(&common_dir);
     let normalized_target = target_path.replace('\\', "/");
     let projection_tier = super::worktree_projection::resolve_projection_tier(
         fractal_ref_opt.as_ref(),
         projection.is_full,
     );
     let preflight = super::worktree_projection::compute_projection_preflight(
-        &ctx.git_dir,
+        &common_dir,
         &work_root,
         &projection,
         mode,
@@ -270,12 +288,41 @@ fn handle_worktree_add(ctx: &CliContext) {
 
     let materialized = materialize_projection(&destination, &projection)
         + super::worktree_projection::execute_preflight_plan(
-            &ctx.git_dir,
+            &common_dir,
             &work_root,
             &destination,
             mode,
             &preflight.plan,
         );
+    let target_branch_ref = fractal_ref_opt
+        .as_ref()
+        .map(FractalRef::to_git_ref)
+        .or_else(|| {
+            options.explicit_branch.as_deref().map(|raw| {
+                let short = super::fractal_context::strip_branch_prefixes(raw);
+                FractalRef::parse(&short).map_or_else(
+                    || {
+                        if raw.starts_with("refs/") {
+                            raw.to_owned()
+                        } else {
+                            format!("refs/heads/{short}")
+                        }
+                    },
+                    |parsed| parsed.to_git_ref(),
+                )
+            })
+        });
+    let base_commit_oid = resolve_base_commit_oid(&common_dir, options.target_commit.as_deref());
+    if let Err(link_err) = super::worktree_projection::provision_linked_worktree(
+        &common_dir,
+        &destination,
+        &normalized_target,
+        &projection,
+        target_branch_ref.as_deref(),
+        base_commit_oid,
+    ) {
+        reject(CliTag::ERROR, link_err);
+    }
     let creation_latency_us = started_at.elapsed().as_micros() as u64;
     let mut record = if projection.is_full {
         WorktreeRecord::full(normalized_target.clone())
@@ -290,7 +337,12 @@ fn handle_worktree_add(ctx: &CliContext) {
     record.writable_file_count = preflight.writable_file_count;
     record.materialized_file_count = preflight.materialized_file_count;
     record.materialized_bytes = preflight.materialized_bytes;
-    register_worktree(&ctx.git_dir, record);
+    register_worktree(
+        &common_dir,
+        record,
+        target_branch_ref.as_deref(),
+        base_commit_oid,
+    );
 
     if ctx.json_mode {
         let worktree_payload = serde_json::json!({
@@ -342,6 +394,28 @@ fn handle_worktree_add(ctx: &CliContext) {
         println!("  Materialized    : {} entries", materialized);
         println!("  Creation Latency: {} µs", creation_latency_us);
     }
+}
+
+fn resolve_base_commit_oid(
+    common_dir: &Path,
+    target_commit: Option<&str>,
+) -> Option<fg_core::models::Oid> {
+    let view_ctx = CliContext {
+        git_dir: common_dir.to_path_buf(),
+        args: Vec::new(),
+        json_mode: false,
+    };
+    let view = super::repo_view::RepoView::open(&view_ctx).ok()?;
+    if let Some(spec) = target_commit {
+        if let Ok(oid) = view.resolve(spec) {
+            return Some(oid);
+        }
+    }
+    view.effective_head_commit()
+        .ok()
+        .flatten()
+        .map(|(_, oid)| oid)
+        .or_else(|| view.resolve("HEAD").ok())
 }
 
 /// Creates the scoped envelope directories beneath the worktree root.

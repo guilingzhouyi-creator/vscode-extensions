@@ -316,14 +316,30 @@ fn projection_quota_fails_closed_before_creating_worktree_directory() {
     assert_ok(&ok_out, "narrowed scope within quota succeeds");
     assert!(repo.join("wt-ok/mod_a/small/s0.rs").exists());
 
-    // Inside wt-ok, attempting to stage outside scope rejects early
+    // Inside wt-ok, staging an in-scope file succeeds with linked worktree isolation,
+    // while attempting to stage outside scope rejects early.
     let sub_root = repo.join("wt-ok");
-    fs::write(sub_root.join("outside.rs"), make_rust_module(6, "outside")).expect("write outside");
+    fs::write(
+        sub_root.join("mod_a/small/s0.rs"),
+        make_rust_module(8, "s0_updated"),
+    )
+    .expect("update in-scope file");
+    let ok_add = run_taxis_with_secret(&sub_root, &["add", "mod_a/small/s0.rs"], None);
+    assert_ok(
+        &ok_add,
+        "staging in-scope file inside linked worktree must succeed",
+    );
+
+    fs::write(
+        sub_root.join("outside.rs"),
+        make_rust_module(6, "outside_trunk"),
+    )
+    .expect("write outside");
     let bad_add = run_taxis_with_secret(&sub_root, &["add", "outside.rs"], None);
     assert_err(&bad_add, "staging outside worktree scope must reject early");
 
-    // Stage `outside.rs` from trunk, then commit inside `wt-ok` with `--no-verify`:
-    // WorktreeScopeHook must still block out-of-scope commit even with --no-verify.
+    // Stage `outside.rs` on trunk and confirm linked worktree index remains isolated;
+    // then attempt `--add outside.rs --no-verify` inside `wt-ok`: WorktreeScopeHook must block it.
     fs::write(
         repo.join("outside.rs"),
         make_rust_module(6, "outside_trunk"),
@@ -333,11 +349,19 @@ fn projection_quota_fails_closed_before_creating_worktree_directory() {
         &run_taxis_with_secret(repo, &["add", "outside.rs"], None),
         "stage trunk outside.rs",
     );
+    let wt_status = run_taxis_with_secret(&sub_root, &["status", "--short"], None);
+    assert_ok(&wt_status, "linked worktree status must succeed");
+    assert!(
+        !String::from_utf8_lossy(&wt_status.stdout).contains("A  outside.rs"),
+        "trunk staged index must NOT leak into linked worktree index"
+    );
     let bypass_attempt = run_taxis_with_secret(
         &sub_root,
         &[
             "commit",
             "--no-verify",
+            "--add",
+            "outside.rs",
             "--cell",
             "core",
             "--card",
