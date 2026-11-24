@@ -16,7 +16,7 @@ use crate::scoring::ten_dimensions::{
 /// Language ecosystems tracked by the monorepo polyglot balance metric.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StackLanguage {
-    /// TypeScript / JavaScript modules (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`).
+    /// Pure TypeScript modules (`.ts`, `.tsx`, `.mts`, `.cts`).
     TypeScript = 0,
     /// GDScript modules (`.gd`).
     GdScript = 1,
@@ -33,10 +33,8 @@ pub enum StackLanguage {
 const EXT_LANGUAGE_MAP: &[(&str, StackLanguage)] = &[
     (".ts", StackLanguage::TypeScript),
     (".tsx", StackLanguage::TypeScript),
-    (".js", StackLanguage::TypeScript),
-    (".jsx", StackLanguage::TypeScript),
-    (".mjs", StackLanguage::TypeScript),
-    (".cjs", StackLanguage::TypeScript),
+    (".mts", StackLanguage::TypeScript),
+    (".cts", StackLanguage::TypeScript),
     (".gd", StackLanguage::GdScript),
     (".py", StackLanguage::Python),
     (".ps1", StackLanguage::Shell),
@@ -190,5 +188,29 @@ mod tests {
         assert_eq!(report.active_languages, 2);
         assert!(report.dispersion_penalty < 0.85);
         assert!(report.polyglot_index < report.weighted_mean);
+    }
+
+    #[test]
+    fn js_family_extensions_are_excluded_from_ast_languages() {
+        assert_eq!(
+            StackLanguage::from_path("src/app.ts"),
+            Some(StackLanguage::TypeScript)
+        );
+        assert_eq!(
+            StackLanguage::from_path("src/view.tsx"),
+            Some(StackLanguage::TypeScript)
+        );
+        assert_eq!(
+            StackLanguage::from_path("src/mod.mts"),
+            Some(StackLanguage::TypeScript)
+        );
+        assert_eq!(
+            StackLanguage::from_path("src/cjs.cts"),
+            Some(StackLanguage::TypeScript)
+        );
+        assert_eq!(StackLanguage::from_path("scripts/legacy.js"), None);
+        assert_eq!(StackLanguage::from_path("scripts/legacy.jsx"), None);
+        assert_eq!(StackLanguage::from_path("scripts/legacy.mjs"), None);
+        assert_eq!(StackLanguage::from_path("scripts/legacy.cjs"), None);
     }
 }

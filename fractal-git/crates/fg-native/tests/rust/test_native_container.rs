@@ -224,6 +224,12 @@ fn assemble() -> (Fixture, Vec<u8>) {
         scopes: vec!["docs/".to_owned()],
         is_full: false,
         tier: WorktreeTier::Warm,
+        fractal_ref: None,
+        projection_tier: None,
+        exclude_patterns: Vec::new(),
+        writable_file_count: 0,
+        materialized_file_count: 0,
+        materialized_bytes: 0,
     })
     .expect("upsert virtual agent");
 

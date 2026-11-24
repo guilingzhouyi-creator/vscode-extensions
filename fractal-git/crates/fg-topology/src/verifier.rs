@@ -190,4 +190,62 @@ impl TopologyVerifier {
         }
         Ok(())
     }
+
+    /// Asserts that `child_scope` stays within `parent_scope` and preserves intersecting
+    /// parent exclusion patterns across worktree delegation boundaries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::TopologyBreach`] when `child_scope` widens beyond `parent_scope`
+    /// or omits an intersecting parent exclusion.
+    pub fn assert_parent_worktree_subsumption(
+        parent_scope: &crate::worktree::ScopeProjection,
+        child_scope: &crate::worktree::ScopeProjection,
+        parent_ref: &str,
+        child_ref: &str,
+    ) -> FractalResult<()> {
+        parent_scope
+            .assert_subsumes(child_scope)
+            .map_err(|err| match err {
+                FractalError::TopologyBreach { reason, .. } => FractalError::TopologyBreach {
+                    source_ref: child_ref.to_owned(),
+                    target_ref: parent_ref.to_owned(),
+                    reason,
+                },
+                other => other,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TopologyVerifier;
+    use crate::worktree::ScopeProjection;
+
+    #[test]
+    fn parent_worktree_subsumption_enforces_subset_and_excludes() {
+        let parent = ScopeProjection::scoped(vec!["crates/fg-core".to_owned()])
+            .with_excludes(vec!["crates/fg-core/private".to_owned()]);
+        let valid_child = ScopeProjection::scoped(vec!["crates/fg-core/src".to_owned()]);
+        assert!(TopologyVerifier::assert_parent_worktree_subsumption(
+            &parent,
+            &valid_child,
+            "fractal/cell/core/card/a",
+            "fractal/cell/core/card/a/sub/b",
+        )
+        .is_ok());
+
+        let breaching_child = ScopeProjection::scoped(vec!["crates/fg-core/private".to_owned()]);
+        let err = TopologyVerifier::assert_parent_worktree_subsumption(
+            &parent,
+            &breaching_child,
+            "fractal/cell/core/card/a",
+            "fractal/cell/core/card/a/sub/b",
+        )
+        .expect_err("breaching child must be rejected");
+        assert!(matches!(
+            err,
+            fg_core::error::FractalError::TopologyBreach { .. }
+        ));
+    }
 }
