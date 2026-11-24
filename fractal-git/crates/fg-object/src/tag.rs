@@ -107,7 +107,7 @@ impl GitTag {
 
         let mut target_oid = None;
         let mut target_kind = None;
-        let mut name = None;
+        let mut name: Option<&str> = None;
         let mut tagger = None;
 
         for line in header_block.lines() {
@@ -116,7 +116,7 @@ impl GitTag {
             } else if let Some(value) = line.strip_prefix(FIELD_TYPE) {
                 target_kind = Some(parse_object_kind(value)?);
             } else if let Some(value) = line.strip_prefix(FIELD_TAG) {
-                name = Some(value.to_string());
+                name = Some(value);
             } else if let Some(value) = line.strip_prefix(FIELD_TAGGER) {
                 tagger = Some(parse_signature(value));
             }
@@ -126,7 +126,7 @@ impl GitTag {
         Ok(Self {
             target_oid: target_oid.ok_or(TagCodecError::MissingObjectId)?,
             target_kind: target_kind.ok_or(TagCodecError::MissingTargetType)?,
-            name: name.ok_or(TagCodecError::MissingName)?,
+            name: name.map(str::to_owned).ok_or(TagCodecError::MissingName)?,
             tagger,
             message,
             signature,

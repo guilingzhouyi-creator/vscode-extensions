@@ -181,21 +181,25 @@ impl RebasePlan {
     /// The instruction list and the progress file share this shape: the instruction list may carry
     /// comments, while the progress file records the instructions already consumed and must not.
     pub fn format_instruction_lines(&self) -> String {
+        use std::fmt::Write as _;
+
         let mut out = String::new();
         for item in &self.items {
             if item.action == RebaseAction::Exec {
-                out.push_str(&format!(
-                    "{} {}\n",
+                let _ = writeln!(
+                    out,
+                    "{} {}",
                     item.action.as_str(),
                     item.command.as_deref().unwrap_or("")
-                ));
+                );
             } else {
-                out.push_str(&format!(
-                    "{} {} {}\n",
+                let _ = writeln!(
+                    out,
+                    "{} {} {}",
                     item.action.as_str(),
                     item.short_commit(),
                     item.summary
-                ));
+                );
             }
         }
         out
@@ -246,7 +250,7 @@ impl RebasePlan {
             let summary = if parts.len() > 2 {
                 parts[2..].join(" ")
             } else {
-                String::new()
+                String::default()
             };
 
             items.push(RebaseItem {

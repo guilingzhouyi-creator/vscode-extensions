@@ -154,28 +154,30 @@ pub(crate) fn format_audit_commit_payload(
     source_commit: Option<Oid>,
     message: &str,
 ) -> String {
+    use std::fmt::Write as _;
+
     let mut payload = String::with_capacity(256 + message.len());
-    payload.push_str(&format!("tree {}\n", tree_oid.to_hex()));
+    let _ = writeln!(payload, "tree {}", tree_oid.to_hex());
 
     let mut seen_parents: Vec<Oid> = Vec::with_capacity(1 + extra_parents.len());
     if let Some(prev) = prev_parent {
         seen_parents.push(prev);
-        payload.push_str(&format!("parent {}\n", prev.to_hex()));
+        let _ = writeln!(payload, "parent {}", prev.to_hex());
     }
     for &extra in extra_parents {
         if !seen_parents.contains(&extra) {
             seen_parents.push(extra);
-            payload.push_str(&format!("parent {}\n", extra.to_hex()));
+            let _ = writeln!(payload, "parent {}", extra.to_hex());
         }
     }
 
     let sig_line = author.to_git_line();
-    payload.push_str(&format!("author {sig_line}\n"));
-    payload.push_str(&format!("committer {sig_line}\n\n"));
+    let _ = writeln!(payload, "author {sig_line}");
+    let _ = writeln!(payload, "committer {sig_line}\n");
     payload.push_str(message.trim_end());
     payload.push('\n');
     if let Some(source_oid) = source_commit {
-        payload.push_str(&format!("\nAudit-Source-Commit: {}\n", source_oid.to_hex()));
+        let _ = writeln!(payload, "\nAudit-Source-Commit: {}", source_oid.to_hex());
     }
     payload
 }

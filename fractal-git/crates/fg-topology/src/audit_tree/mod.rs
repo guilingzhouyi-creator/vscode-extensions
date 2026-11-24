@@ -143,9 +143,13 @@ impl AuditTreeMaterializer {
         git_dir: &Path,
         spec: &AuditCommitSpec<'_>,
     ) -> FractalResult<AuditMaterializeResult> {
+        use std::fmt::Write as _;
+
         let mut base = Self::materialize_commit(odb, git_dir, spec)?;
         let (mut cur_ref, mut cur_commit, mut cur_tree) =
             (spec.target_ref.clone(), base.commit_oid, base.tree_oid);
+        let mut rollup_path = String::with_capacity(96);
+        let mut msg = String::with_capacity(128);
         while let Some(parent_ref) = cur_ref.parent().filter(FractalRef::is_audit_tree) {
             let meta = AuditChildRollupMeta {
                 child_ref: cur_ref.to_git_ref(),
@@ -156,7 +160,12 @@ impl AuditTreeMaterializer {
             let rollup_json = serde_json::to_vec_pretty(&meta).map_err(|err| {
                 FractalError::ObjectCodec(format!("failed to encode rollup meta: {err}"))
             })?;
-            let rollup_path = format!("rollups/{}.json", sanitize_ref_component(&meta.child_ref));
+            rollup_path.clear();
+            let _ = write!(
+                rollup_path,
+                "rollups/{}.json",
+                sanitize_ref_component(&meta.child_ref)
+            );
             let mut merged: Vec<AuditArtifactEntry<'_>> =
                 Vec::with_capacity(spec.entries.len() + 1);
             merged.extend_from_slice(spec.entries);
@@ -164,8 +173,10 @@ impl AuditTreeMaterializer {
                 path: &rollup_path,
                 payload: &rollup_json,
             });
-            let msg = format!(
-                "audit-rollup: inherit {} -> {}\n",
+            msg.clear();
+            let _ = writeln!(
+                msg,
+                "audit-rollup: inherit {} -> {}",
                 meta.child_ref,
                 parent_ref.to_git_ref()
             );

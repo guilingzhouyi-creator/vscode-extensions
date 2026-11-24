@@ -10,6 +10,15 @@ use fg_core::error::{FractalError, FractalResult};
 /// Verifier for legal topological branch promotions.
 pub struct TopologyVerifier;
 
+#[cold]
+fn scope_violation_err(path: &str, scopes: &[String]) -> FractalError {
+    FractalError::TopologyBreach {
+        source_ref: path.to_owned(),
+        target_ref: format!("Scope({scopes:?})"),
+        reason: "Scope violation: modified file falls outside worktree delegated region".into(),
+    }
+}
+
 impl TopologyVerifier {
     /// Validates whether merging `source` into `target` is mathematically
     /// and architecturally legal.
@@ -179,13 +188,7 @@ impl TopologyVerifier {
     ) -> FractalResult<()> {
         for path in modified_paths {
             if !worktree.projection.contains_path(path) {
-                return Err(FractalError::TopologyBreach {
-                    source_ref: path.clone(),
-                    target_ref: format!("Scope({:?})", worktree.projection.scopes),
-                    reason:
-                        "Scope violation: modified file falls outside worktree delegated region"
-                            .into(),
-                });
+                return Err(scope_violation_err(path, &worktree.projection.scopes));
             }
         }
         Ok(())

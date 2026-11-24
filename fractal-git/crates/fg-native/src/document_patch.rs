@@ -268,13 +268,21 @@ fn republish_with_overrides(
         if overrides.iter().any(|(tag, _)| *tag == entry.tag) {
             continue;
         }
-        let raw = view.raw_payload(entry.tag)?;
-        builder.add_section(entry.tag, raw.to_vec())?;
+        copy_section_into_builder(&mut builder, view, entry.tag)?;
     }
     for (tag, payload) in overrides {
         builder.add_section(*tag, payload.clone())?;
     }
     builder.write_atomic_with_lock(path, lock_guard)
+}
+
+fn copy_section_into_builder(
+    builder: &mut ContainerBuilder,
+    view: &ContainerView<'_>,
+    tag: SectionTag,
+) -> NativeResult<()> {
+    let raw = view.raw_payload(tag)?;
+    builder.add_section(tag, raw.to_vec())
 }
 
 #[cfg(test)]

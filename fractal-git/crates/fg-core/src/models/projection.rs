@@ -77,9 +77,7 @@ impl ProjectionScope {
     ) -> FractalResult<Self> {
         for pattern in include_patterns.iter().chain(exclude_patterns.iter()) {
             if pattern.trim().is_empty() {
-                return Err(FractalError::PolicyViolation(
-                    "projection scope contains a blank path pattern".to_string(),
-                ));
+                return Err(Self::blank_pattern_violation());
             }
         }
         Ok(Self {
@@ -96,6 +94,11 @@ impl ProjectionScope {
     #[must_use]
     pub fn is_whole(&self) -> bool {
         self.include_patterns.is_empty()
+    }
+
+    #[cold]
+    fn blank_pattern_violation() -> FractalError {
+        FractalError::PolicyViolation("projection scope contains a blank path pattern".to_string())
     }
 
     /// Reports whether a directory can contain anything this scope admits.

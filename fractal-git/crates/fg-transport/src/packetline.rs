@@ -163,7 +163,7 @@ impl PacketLine {
                 continue;
             }
 
-            frames.push(bytes[4..len].to_vec());
+            push_binary_frame(&mut frames, &bytes[4..len]);
             bytes = &bytes[len..];
         }
 
@@ -189,12 +189,20 @@ impl PacketLine {
                 })?
                 .trim_end_matches('\n');
 
-            lines.push(payload.to_string());
+            push_text_frame(&mut lines, payload);
             bytes = &bytes[len..];
         }
 
         Ok(lines)
     }
+}
+
+fn push_binary_frame(frames: &mut Vec<Vec<u8>>, slice: &[u8]) {
+    frames.push(slice.to_vec());
+}
+
+fn push_text_frame(lines: &mut Vec<String>, payload: &str) {
+    lines.push(payload.to_owned());
 }
 
 #[cfg(test)]

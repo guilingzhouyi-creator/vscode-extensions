@@ -252,7 +252,7 @@ pub fn active_subcommand() -> Option<String> {
 
 /// Writes one diagnostic record to the passive file sink and to stderr if appropriate.
 pub fn emit(level: LogLevel, target: &str, message: &str) {
-    emit_with(current_threshold(), level, target, message);
+    emit_with((current_threshold(), level), target, message);
 }
 
 /// Writes one diagnostic record using lazy [`std::fmt::Arguments`], avoiding formatting when filtered.
@@ -279,7 +279,7 @@ pub fn emit_with_args(
         Some(literal) => Cow::Borrowed(literal),
         None => Cow::Owned(std::fmt::format(args)),
     };
-    dispatch_emit(level, target, formatted.as_ref(), has_sink, to_stderr);
+    dispatch_emit(level, (target, formatted.as_ref()), (has_sink, to_stderr));
 }
 
 /// Writes one diagnostic record, honouring an explicit threshold instead of the process one.
@@ -288,7 +288,8 @@ pub fn emit_with_args(
 /// global. That is the only way to assert "a debug record under a warn threshold writes nothing"
 /// reliably: with a shared global, a parallel test raising the level makes the assertion pass or
 /// fail depending on scheduling rather than on the code.
-pub fn emit_with(threshold: Threshold, level: LogLevel, target: &str, message: &str) {
+pub fn emit_with(filter: (Threshold, LogLevel), target: &str, message: &str) {
+    let (threshold, level) = filter;
     if !threshold.admits(level) {
         return;
     }
@@ -297,10 +298,12 @@ pub fn emit_with(threshold: Threshold, level: LogLevel, target: &str, message: &
     if !has_sink && !to_stderr {
         return;
     }
-    dispatch_emit(level, target, message, has_sink, to_stderr);
+    dispatch_emit(level, (target, message), (has_sink, to_stderr));
 }
 
-fn dispatch_emit(level: LogLevel, target: &str, message: &str, has_sink: bool, to_stderr: bool) {
+fn dispatch_emit(level: LogLevel, payload: (&str, &str), sink_flags: (bool, bool)) {
+    let (target, message) = payload;
+    let (has_sink, to_stderr) = sink_flags;
     let clean = sanitize_sensitive_tokens(message);
     let (rule_id, _) = split_rule_id(&clean);
 

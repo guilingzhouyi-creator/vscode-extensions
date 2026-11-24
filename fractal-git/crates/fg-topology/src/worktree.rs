@@ -197,12 +197,11 @@ impl ScopeProjection {
                     .iter()
                     .any(|parent_scope| path_matches_scope(child_scope, parent_scope));
                 if !permitted {
-                    return Err(FractalError::TopologyBreach {
-                        source_ref: child_scope.clone(),
-                        target_ref: format!("ParentScopes({:?})", self.scopes),
-                        reason: "Child scope breaches parent delegation boundary (not a subset)"
-                            .into(),
-                    });
+                    return Err(topology_breach_err(
+                        child_scope,
+                        ("ParentScopes", &self.scopes),
+                        "Child scope breaches parent delegation boundary (not a subset)",
+                    ));
                 }
             }
         }
@@ -213,12 +212,11 @@ impl ScopeProjection {
                 .iter()
                 .any(|excl| scope_inside_exclude(child_scope, excl))
             {
-                return Err(FractalError::TopologyBreach {
-                    source_ref: child_scope.clone(),
-                    target_ref: format!("ParentExcludes({:?})", self.exclude_patterns),
-                    reason: "Child scope enters a region explicitly excluded by parent worktree"
-                        .into(),
-                });
+                return Err(topology_breach_err(
+                    child_scope,
+                    ("ParentExcludes", &self.exclude_patterns),
+                    "Child scope enters a region explicitly excluded by parent worktree",
+                ));
             }
         }
 
@@ -235,16 +233,29 @@ impl ScopeProjection {
                     .iter()
                     .any(|child_excl| exclude_covers_parent(child_excl, parent_excl));
                 if !preserved {
-                    return Err(FractalError::TopologyBreach {
-                        source_ref: parent_excl.clone(),
-                        target_ref: format!("ChildExcludes({:?})", child.exclude_patterns),
-                        reason: "Child worktree must inherit intersecting parent exclusion pattern"
-                            .into(),
-                    });
+                    return Err(topology_breach_err(
+                        parent_excl,
+                        ("ChildExcludes", &child.exclude_patterns),
+                        "Child worktree must inherit intersecting parent exclusion pattern",
+                    ));
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cold]
+fn topology_breach_err(
+    source_ref: &str,
+    target_spec: (&str, &[String]),
+    reason: &'static str,
+) -> FractalError {
+    let (label, list) = target_spec;
+    FractalError::TopologyBreach {
+        source_ref: source_ref.to_owned(),
+        target_ref: format!("{label}({list:?})"),
+        reason: reason.into(),
     }
 }
 

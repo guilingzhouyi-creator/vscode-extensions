@@ -81,13 +81,7 @@ impl QuarantineFileLock {
                         transient_retries = 0;
                     }
                     if start.elapsed() >= timeout {
-                        return Err(FractalError::Io(std::io::Error::new(
-                            std::io::ErrorKind::TimedOut,
-                            format!(
-                                "timed out waiting for quarantine lock at '{}'",
-                                lock_path.display()
-                            ),
-                        )));
+                        return Err(err_lock_timeout(&lock_path));
                     }
                     std::thread::sleep(Duration::from_millis(backoff_ms));
                     backoff_ms = (backoff_ms * 2).min(50);
@@ -102,6 +96,17 @@ impl Drop for QuarantineFileLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.lock_path);
     }
+}
+
+#[cold]
+fn err_lock_timeout(lock_path: &Path) -> FractalError {
+    FractalError::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "timed out waiting for quarantine lock at '{}'",
+            lock_path.display()
+        ),
+    ))
 }
 
 fn random_u32_entropy(salt: u64) -> u32 {
@@ -606,7 +611,7 @@ pub fn apply_patch_payload(original_text: &str, patch_payload: &str) -> FractalR
     }
 
     let patch_lines: Vec<&str> = patch_payload.split('\n').collect();
-    let mut output: Vec<String> = Vec::new();
+    let mut output: Vec<&str> = Vec::with_capacity(clean_orig.len());
     let mut orig_idx = 0usize;
     let mut cursor = 0usize;
     let mut saw_hunk = false;
@@ -639,7 +644,7 @@ pub fn apply_patch_payload(original_text: &str, patch_payload: &str) -> FractalR
         prev_old_start = old_start;
 
         while orig_idx < target_start {
-            output.push(clean_orig[orig_idx].clone());
+            output.push(clean_orig[orig_idx].as_str());
             orig_idx += 1;
         }
 
@@ -660,13 +665,13 @@ pub fn apply_patch_payload(original_text: &str, patch_payload: &str) -> FractalR
                 break;
             }
             if let Some(rest) = h_line.strip_prefix('+') {
-                output.push(rest.to_string());
+                output.push(rest);
             } else if let Some(rest) = h_line.strip_prefix('-') {
                 verify_hunk_source_line(&clean_orig, orig_idx, rest, "deletion")?;
                 orig_idx += 1;
             } else if let Some(rest) = h_line.strip_prefix(' ') {
                 verify_hunk_source_line(&clean_orig, orig_idx, rest, "context")?;
-                output.push(rest.to_string());
+                output.push(rest);
                 orig_idx += 1;
             } else {
                 return Err(FractalError::CorruptStore(format!(
@@ -684,7 +689,7 @@ pub fn apply_patch_payload(original_text: &str, patch_payload: &str) -> FractalR
     }
 
     while orig_idx < clean_orig.len() {
-        output.push(clean_orig[orig_idx].clone());
+        output.push(clean_orig[orig_idx].as_str());
         orig_idx += 1;
     }
 

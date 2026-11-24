@@ -20,11 +20,12 @@ use serde::{Deserialize, Serialize};
 /// Normalizes a lease or target path to canonical `/`-separated repository-relative form.
 #[must_use]
 pub fn normalize_lease_path(raw: &str) -> String {
-    let mut normalized = raw.replace('\\', "/");
-    while let Some(rest) = normalized.strip_prefix("./") {
-        normalized = rest.to_string();
+    let normalized = raw.replace('\\', "/");
+    let mut trimmed_dots = normalized.as_str();
+    while let Some(rest) = trimmed_dots.strip_prefix("./") {
+        trimmed_dots = rest;
     }
-    let trimmed = normalized.trim_start_matches('/').trim_end_matches('/');
+    let trimmed = trimmed_dots.trim_start_matches('/').trim_end_matches('/');
     if trimmed.is_empty() {
         return String::new();
     }
