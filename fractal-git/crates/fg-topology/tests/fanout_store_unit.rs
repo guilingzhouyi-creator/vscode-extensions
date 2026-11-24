@@ -86,3 +86,43 @@ fn a_reference_in_another_cell_does_not_consume_this_budget() {
 
     let _ = std::fs::remove_dir_all(&git_dir);
 }
+
+#[test]
+fn mirrored_heads_and_fractal_refs_count_as_one_sibling() {
+    let git_dir = scratch_dir("mirrored_dups");
+    let store = DiskRefStore::new(&git_dir);
+    let oid = Oid::from_bytes([0x33; 20]);
+
+    for name in ["a", "b"] {
+        store
+            .update_ref(
+                &format!("refs/heads/cell/core/card/{name}/main"),
+                &oid,
+                None,
+            )
+            .expect("write heads mirror");
+        store
+            .update_ref(
+                &format!("refs/fractal/cell/core/card/{name}/main"),
+                &oid,
+                None,
+            )
+            .expect("write fractal ref");
+    }
+    assert!(
+        assert_fanout_available_in(&card("core", "c"), &store).is_ok(),
+        "two logical cards across 4 dual refs must still leave a third slot"
+    );
+
+    store
+        .update_ref("refs/heads/cell/core/card/c/main", &oid, None)
+        .expect("write third heads mirror");
+    store
+        .update_ref("refs/fractal/cell/core/card/c/main", &oid, None)
+        .expect("write third fractal ref");
+    let err = assert_fanout_available_in(&card("core", "d"), &store)
+        .expect_err("fourth logical card exceeds the bound of 3");
+    assert!(matches!(err, FractalError::TopologyBreach { .. }));
+
+    let _ = std::fs::remove_dir_all(&git_dir);
+}

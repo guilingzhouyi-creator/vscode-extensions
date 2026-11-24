@@ -823,6 +823,7 @@ fn reference_candidates(revision: &str) -> Vec<String> {
         format!("refs/heads/{revision}"),
         format!("refs/remotes/{revision}"),
         format!("refs/remotes/{revision}/HEAD"),
+        format!("refs/fractal/{revision}"),
         format!(
             "refs/fractal/cell/{}/{revision}",
             fg_core::constants::policy::DEFAULT_CELL_ID
@@ -917,6 +918,13 @@ mod tests {
         let candidates = reference_candidates("main");
         assert!(candidates.contains(&"refs/heads/main".to_string()));
         assert!(candidates.contains(&"refs/tags/main".to_string()));
+    }
+
+    #[test]
+    fn resolves_short_fractal_coordinates_across_heads_and_fractal_namespaces() {
+        let candidates = reference_candidates("cell/core/card/k1/main");
+        assert!(candidates.contains(&"refs/heads/cell/core/card/k1/main".to_string()));
+        assert!(candidates.contains(&"refs/fractal/cell/core/card/k1/main".to_string()));
     }
 
     #[test]

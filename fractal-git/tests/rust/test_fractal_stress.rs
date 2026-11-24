@@ -312,6 +312,47 @@ fn stress_concurrent_worktrees_and_container_lock() {
         "[STRESS-LOCK] 6 concurrent worktree create+stage+commit finished in {:?}",
         start.elapsed()
     );
+    assert_ok(
+        &run_taxis(repo, &["worktree", "prune", "--json"], None),
+        "prune concurrent worktrees",
+    );
+    let head_worker0 = run_taxis(
+        repo,
+        &["rev-parse", "refs/heads/cell/core/card/c1/sub/worker-0"],
+        None,
+    );
+    assert_ok(&head_worker0, "rev-parse refs/heads sub worker-0");
+    let frac_worker0 = run_taxis(
+        repo,
+        &["rev-parse", "refs/fractal/cell/core/card/c1/sub/worker-0"],
+        None,
+    );
+    assert_ok(&frac_worker0, "rev-parse refs/fractal sub worker-0");
+    assert_eq!(
+        String::from_utf8_lossy(&head_worker0.stdout).trim(),
+        String::from_utf8_lossy(&frac_worker0.stdout).trim(),
+        "linked subagent commit must keep refs/heads and refs/fractal synchronized"
+    );
+    assert_ok(
+        &run_taxis(repo, &["checkout", "cell/core/card/c1/main"], None),
+        "checkout card c1 main",
+    );
+    assert_ok(
+        &run_taxis(repo, &["merge", "cell/core/card/c1/sub/worker-0"], None),
+        "merge worker-0 into card c1",
+    );
+    assert_ok(
+        &run_taxis(repo, &["merge", "cell/core/card/c1/sub/worker-1"], None),
+        "merge worker-1 into card c1",
+    );
+    assert!(
+        repo.join("crates/w0/extra_0.rs").is_file(),
+        "merged w0 extra file missing"
+    );
+    assert!(
+        repo.join("crates/w1/extra_1.rs").is_file(),
+        "merged w1 extra file missing"
+    );
     assert_ok(&run_taxis(repo, &["fsck"], None), "taxis fsck");
     let doc = run_taxis(repo, &["doctor", "--json"], None);
     assert_ok(&doc, "taxis doctor --json");

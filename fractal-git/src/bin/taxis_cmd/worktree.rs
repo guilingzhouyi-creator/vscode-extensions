@@ -164,19 +164,20 @@ fn repository_container_path(git_dir: &Path) -> PathBuf {
 fn register_worktree(
     git_dir: &Path,
     record: WorktreeRecord,
-    branch_ref: Option<&str>,
-    base_commit: Option<fg_core::models::Oid>,
+    seed: (&[&str], Option<fg_core::models::Oid>),
 ) {
     let container_path = repository_container_path(git_dir);
     if let Err(err) = RepoDocument::mutate_sections_atomic(&container_path, |txn| {
         txn.wktr_mut()?.upsert(record.clone())?;
-        if let (Some(ref_name), Some(oid)) = (branch_ref, base_commit) {
-            if txn.refs()?.get(ref_name).is_none() {
-                txn.refs_mut()?.upsert(fg_native::RefRecord {
-                    name: ref_name.to_owned(),
-                    oid,
-                    peeled: None,
-                })?;
+        if let Some(oid) = seed.1 {
+            for &ref_name in seed.0 {
+                if txn.refs()?.get(ref_name).is_none() {
+                    txn.refs_mut()?.upsert(fg_native::RefRecord {
+                        name: ref_name.to_owned(),
+                        oid,
+                        peeled: None,
+                    })?;
+                }
             }
         }
         Ok(fg_native::MutationOutcome::Commit(()))
@@ -294,31 +295,29 @@ fn handle_worktree_add(ctx: &CliContext) {
             mode,
             &preflight.plan,
         );
-    let target_branch_ref = fractal_ref_opt
+    let fractal_git_ref = fractal_ref_opt.as_ref().map(FractalRef::to_git_ref);
+    let head_branch_ref = fractal_ref_opt
         .as_ref()
-        .map(FractalRef::to_git_ref)
+        .and_then(FractalRef::to_short_branch_name)
+        .map(|short| format!("refs/heads/{short}"))
         .or_else(|| {
             options.explicit_branch.as_deref().map(|raw| {
-                let short = super::fractal_context::strip_branch_prefixes(raw);
-                FractalRef::parse(&short).map_or_else(
-                    || {
-                        if raw.starts_with("refs/") {
-                            raw.to_owned()
-                        } else {
-                            format!("refs/heads/{short}")
-                        }
-                    },
-                    |parsed| parsed.to_git_ref(),
-                )
+                if raw.starts_with("refs/") {
+                    raw.to_owned()
+                } else {
+                    let short = super::fractal_context::strip_branch_prefixes(raw);
+                    format!("refs/heads/{short}")
+                }
             })
         });
+    let linked_head_ref = head_branch_ref.as_deref().or(fractal_git_ref.as_deref());
     let base_commit_oid = resolve_base_commit_oid(&common_dir, options.target_commit.as_deref());
     if let Err(link_err) = super::worktree_projection::provision_linked_worktree(
         &common_dir,
         &destination,
         &normalized_target,
         &projection,
-        target_branch_ref.as_deref(),
+        linked_head_ref,
         base_commit_oid,
     ) {
         reject(CliTag::ERROR, link_err);
@@ -331,18 +330,22 @@ fn handle_worktree_add(ctx: &CliContext) {
     };
     record.mode = mode;
     record.tier = WorktreeTier::Hot;
-    record.fractal_ref = fractal_ref_opt.map(|r| r.to_git_ref());
+    let mut seed_refs: Vec<&str> = Vec::new();
+    if let Some(ref head_ref) = head_branch_ref {
+        seed_refs.push(head_ref.as_str());
+    }
+    if let Some(ref frac_ref) = fractal_git_ref {
+        if !seed_refs.contains(&frac_ref.as_str()) {
+            seed_refs.push(frac_ref.as_str());
+        }
+    }
+    record.fractal_ref = fractal_git_ref.clone();
     record.projection_tier = Some(preflight.tier);
     record.exclude_patterns = projection.exclude_patterns.clone();
     record.writable_file_count = preflight.writable_file_count;
     record.materialized_file_count = preflight.materialized_file_count;
     record.materialized_bytes = preflight.materialized_bytes;
-    register_worktree(
-        &common_dir,
-        record,
-        target_branch_ref.as_deref(),
-        base_commit_oid,
-    );
+    register_worktree(&common_dir, record, (&seed_refs, base_commit_oid));
 
     if ctx.json_mode {
         let worktree_payload = serde_json::json!({
