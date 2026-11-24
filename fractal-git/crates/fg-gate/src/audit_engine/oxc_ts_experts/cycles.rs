@@ -202,18 +202,39 @@ fn resolve_relative_ts_import<'a>(
         }
     }
     let base = parts.join("/");
+    let ts_esm_stem = base
+        .strip_suffix(".js")
+        .or_else(|| base.strip_suffix(".mjs"))
+        .or_else(|| base.strip_suffix(".cjs"));
     let candidates = [
         base.clone(),
         format!("{base}.ts"),
         format!("{base}.tsx"),
         format!("{base}.mts"),
         format!("{base}.cts"),
+        format!("{base}.js"),
+        format!("{base}.jsx"),
+        format!("{base}.mjs"),
+        format!("{base}.cjs"),
         format!("{base}/index.ts"),
         format!("{base}/index.tsx"),
+        format!("{base}/index.js"),
+        format!("{base}/index.jsx"),
     ];
     candidates
         .iter()
         .find_map(|candidate| known_files.get(candidate.as_str()).copied())
+        .or_else(|| {
+            let stem = ts_esm_stem?;
+            [
+                format!("{stem}.ts"),
+                format!("{stem}.tsx"),
+                format!("{stem}.mts"),
+                format!("{stem}.cts"),
+            ]
+            .iter()
+            .find_map(|candidate| known_files.get(candidate.as_str()).copied())
+        })
 }
 
 /// Builds a deterministic per-file import map entry slice for cycle checking.

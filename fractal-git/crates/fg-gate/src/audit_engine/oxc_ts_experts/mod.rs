@@ -53,11 +53,11 @@ pub struct TsAstAnalysis {
     pub findings: Vec<AuditFinding>,
 }
 
-/// Evaluates pure TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`) source bytes using `oxc_parser` without Node.js.
+/// Evaluates TypeScript and JavaScript source bytes using `oxc_parser` without Node.js.
 ///
 /// # Errors
 ///
-/// Propagates [`fg_core::error::FractalError::PolicyViolation`] on non-TypeScript paths, rule
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] on unsupported paths, rule
 /// closure failure, or builds missing the `ast-gate` feature.
 #[cfg(feature = "ast-gate")]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
@@ -65,18 +65,19 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         .rel_path
         .rsplit_once('.')
         .map_or("", |(_, suffix)| suffix);
-    let source_type = if ext.eq_ignore_ascii_case("tsx") {
-        SourceType::tsx()
-    } else if ext.eq_ignore_ascii_case("ts")
-        || ext.eq_ignore_ascii_case("mts")
-        || ext.eq_ignore_ascii_case("cts")
-    {
-        SourceType::ts()
-    } else {
-        return Err(fg_core::error::FractalError::PolicyViolation(format!(
-            "AST analyzer accepts only TypeScript (.ts/.tsx/.mts/.cts); rejected '{}'",
-            slice.rel_path
-        )));
+    let source_type = match ext.to_ascii_lowercase().as_str() {
+        "tsx" => SourceType::tsx(),
+        "ts" | "mts" | "cts" => SourceType::ts(),
+        "jsx" => SourceType::jsx(),
+        "mjs" => SourceType::mjs(),
+        "cjs" => SourceType::cjs(),
+        "js" => SourceType::unambiguous(),
+        _ => {
+            return Err(fg_core::error::FractalError::PolicyViolation(format!(
+                "AST analyzer supports TS/JS (.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs); rejected '{}'",
+                slice.rel_path
+            )));
+        }
     };
     let source = std::str::from_utf8(slice.content).unwrap_or("");
     let allocator = Allocator::default();

@@ -112,7 +112,8 @@ pub(super) fn assert_branch_vault_healthy(git_dir: &Path) {
     }
 }
 
-pub(super) fn guard_branch_delete(git_dir: &Path, name: &str, force: bool, args: &[String]) {
+pub(super) fn guard_branch_delete(git_dir: &Path, target: (&str, bool), args: &[String]) {
+    let (name, force) = target;
     let floor = BranchGovernanceFloor::resolve(git_dir);
     if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());

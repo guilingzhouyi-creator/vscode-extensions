@@ -93,9 +93,10 @@ pub fn generate_monorepo_trees(
         let sub_oid = *tree.oid();
         base_subtrees.push(tree);
 
-        let dir_name = format!("pkg_{}", dir_idx);
-        base_root_entries.push(GitTreeEntry::new(FileMode::Directory, &dir_name, sub_oid));
-        mod_root_entries.push(GitTreeEntry::new(FileMode::Directory, &dir_name, sub_oid));
+        name_buf.clear();
+        let _ = std::fmt::Write::write_fmt(&mut name_buf, format_args!("pkg_{dir_idx}"));
+        base_root_entries.push(GitTreeEntry::new(FileMode::Directory, &name_buf, sub_oid));
+        mod_root_entries.push(GitTreeEntry::new(FileMode::Directory, &name_buf, sub_oid));
     }
 
     let mut mod_entries = Vec::with_capacity(files_per_dir);

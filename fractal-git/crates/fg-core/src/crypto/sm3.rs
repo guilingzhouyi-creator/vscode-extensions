@@ -25,7 +25,8 @@ const fn permutation_p1(word: u32) -> u32 {
 }
 
 #[inline(always)]
-const fn boolean_function_ff(word_x: u32, word_y: u32, word_z: u32, round_index: usize) -> u32 {
+const fn boolean_function_ff(words: (u32, u32, u32), round_index: usize) -> u32 {
+    let (word_x, word_y, word_z) = words;
     if round_index < 16 {
         word_x ^ word_y ^ word_z
     } else {
@@ -34,7 +35,8 @@ const fn boolean_function_ff(word_x: u32, word_y: u32, word_z: u32, round_index:
 }
 
 #[inline(always)]
-const fn boolean_function_gg(word_x: u32, word_y: u32, word_z: u32, round_index: usize) -> u32 {
+const fn boolean_function_gg(words: (u32, u32, u32), round_index: usize) -> u32 {
+    let (word_x, word_y, word_z) = words;
     if round_index < 16 {
         word_x ^ word_y ^ word_z
     } else {
@@ -175,13 +177,13 @@ impl Sm3Hasher {
             ))
             .rotate_left(7);
             let shift_intermediate_2 = shift_intermediate_1 ^ reg_a.rotate_left(12);
-            let temp_intermediate_1 = boolean_function_ff(reg_a, reg_b, reg_c, round_index)
+            let temp_intermediate_1 = boolean_function_ff((reg_a, reg_b, reg_c), round_index)
                 .wrapping_add(reg_d)
                 .wrapping_add(shift_intermediate_2)
                 .wrapping_add(
                     message_schedule_w[round_index] ^ message_schedule_w[round_index + 4],
                 );
-            let temp_intermediate_2 = boolean_function_gg(reg_e, reg_f, reg_g, round_index)
+            let temp_intermediate_2 = boolean_function_gg((reg_e, reg_f, reg_g), round_index)
                 .wrapping_add(reg_h)
                 .wrapping_add(shift_intermediate_1)
                 .wrapping_add(message_schedule_w[round_index]);

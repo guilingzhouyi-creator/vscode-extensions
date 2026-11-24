@@ -68,7 +68,7 @@ impl<'a> RustSynVisitor<'a> {
         &mut self,
         vis: &Visibility,
         attrs: &[Attribute],
-        ident: &str,
+        line: usize,
         kind_label: &str,
     ) {
         if self.in_test_scope || !matches!(vis, Visibility::Public(_)) {
@@ -76,25 +76,55 @@ impl<'a> RustSynVisitor<'a> {
         }
         self.exported_symbols += 1;
         if !Self::has_doc_comment(attrs) {
-            let line = self.find_pattern_line(ident);
             let message = format!("Public Rust {kind_label} missing Rustdoc comment (///)");
             self.emit(
                 "CMT-DOC-001",
                 "comments",
                 AuditSeverity::Warning,
-                line,
+                line.max(1),
                 &message,
             );
         }
     }
 
-    pub(super) fn find_pattern_line(&self, needle: &str) -> usize {
-        for (idx, line) in self.lines.iter().enumerate() {
-            if line.contains(needle) {
-                return idx + 1;
-            }
+    pub(super) fn inspect_fn_signature(
+        &mut self,
+        vis: Option<&Visibility>,
+        attrs: &[Attribute],
+        sig: &syn::Signature,
+    ) {
+        let fn_line = sig.ident.span().start().line.max(1);
+        if let Some(visibility) = vis {
+            self.record_pub_item_doc(visibility, attrs, fn_line, "function");
         }
-        1
+        let non_self_params = sig
+            .inputs
+            .iter()
+            .filter(|arg| matches!(arg, syn::FnArg::Typed(_)))
+            .count();
+        if !self.in_test_scope && non_self_params > 4 {
+            self.emit(
+                "SIM-ARGS-001",
+                "simplify",
+                AuditSeverity::Warning,
+                fn_line,
+                "Function declares > 4 positional parameters (use parameter struct)",
+            );
+        }
+    }
+
+    pub(super) fn finish_fn_complexity(&mut self, sig_line: usize) {
+        let cc = self.cc_stack.pop().unwrap_or(1);
+        self.function_complexities.push(f64::from(cc));
+        if !self.in_test_scope && cc > 15 {
+            self.emit(
+                "high-complexity",
+                "complexity",
+                AuditSeverity::Warning,
+                sig_line.max(1),
+                &format!("Rust function cyclomatic complexity {cc} exceeds ceiling 15"),
+            );
+        }
     }
 
     pub(super) fn has_attr(attrs: &[Attribute], name: &str) -> bool {
@@ -143,11 +173,26 @@ impl<'a> RustSynVisitor<'a> {
         self.control_depth = self.control_depth.saturating_sub(1);
     }
 
-    pub(super) fn has_safety_comment_near(&self, unsafe_line_hint: usize) -> bool {
-        let start = unsafe_line_hint.saturating_sub(5);
-        let end = (unsafe_line_hint + 2).min(self.lines.len());
-        self.lines[start..end]
-            .iter()
-            .any(|line| line.contains("SAFETY:"))
+    pub(super) fn has_safety_comment_near(&self, unsafe_line: usize) -> bool {
+        let line_idx = unsafe_line.saturating_sub(1);
+        let Some(current) = self.lines.get(line_idx) else {
+            return false;
+        };
+        if current.contains("SAFETY:") {
+            return true;
+        }
+        let earliest = line_idx.saturating_sub(4);
+        let mut cursor = line_idx;
+        while cursor > earliest {
+            cursor -= 1;
+            let trimmed = self.lines[cursor].trim();
+            if trimmed.contains("SAFETY:") {
+                return true;
+            }
+            if !trimmed.starts_with("//") && trimmed.contains("unsafe") {
+                return false;
+            }
+        }
+        false
     }
 }

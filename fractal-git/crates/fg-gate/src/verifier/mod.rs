@@ -21,6 +21,12 @@
 //! - `FGT-PRF-001`: Zero transient heap allocation in hot paths
 //! - `GUARD-DESTR-001`: Anti-destruction taint safety guard
 
+mod lexical;
+
+use lexical::{
+    count_effective_fn_parameters, is_comment_line, starts_rust_fn_decl, CfgTestBlockState,
+    ExternBlockState, LoopBraceState,
+};
 use serde::{Deserialize, Serialize};
 
 /// Severity level of a verifier rule violation.
@@ -217,7 +223,7 @@ impl KernelAstVerifier {
         content: &str,
         violations: &mut Vec<VerifierViolation>,
     ) {
-        let mut state = LoopBraceState::default();
+        let mut state = LoopBraceState::new();
         let mut cfg_test = CfgTestBlockState::default();
 
         for (line_index, source_line) in content.lines().enumerate() {
@@ -228,11 +234,8 @@ impl KernelAstVerifier {
             if cfg_test.observe_line(trimmed) {
                 continue;
             }
-            if is_loop_header(trimmed) {
-                state.enter_loop();
-            }
-            state.observe_line(source_line);
-            if state.depth == 0 {
+            state.observe_line(trimmed, source_line);
+            if !state.in_loop() {
                 continue;
             }
             if let Some(diagnosis) = find_forbidden_alloc_diagnosis(trimmed) {
@@ -256,23 +259,45 @@ impl KernelAstVerifier {
     ) {
         let mut cfg_test = CfgTestBlockState::default();
         let mut extern_abi = ExternBlockState::default();
+        let mut sig_buf = String::with_capacity(256);
+        let mut sig_start_line = 0usize;
         for (line_index, source_line) in content.lines().enumerate() {
             let trimmed = source_line.trim();
             if is_comment_line(trimmed)
                 || cfg_test.observe_line(trimmed)
                 || extern_abi.observe_line(trimmed)
             {
+                sig_buf.clear();
                 continue;
             }
-            let Some(effective_params) = count_effective_fn_parameters(trimmed) else {
+            if sig_buf.is_empty() && !starts_rust_fn_decl(trimmed) {
                 continue;
-            };
-            if effective_params > self.config.max_parameters {
-                push_param_limit_violation(
-                    violations,
-                    (file_path, line_index + 1),
-                    (effective_params, self.config.max_parameters),
-                );
+            }
+            if sig_buf.is_empty() {
+                sig_start_line = line_index + 1;
+            } else {
+                sig_buf.push(' ');
+            }
+            sig_buf.push_str(trimmed);
+            if sig_buf.len() > 2048 || (trimmed.contains('{') && !sig_buf.contains(')')) {
+                sig_buf.clear();
+                continue;
+            }
+            if let Some(effective_params) = count_effective_fn_parameters(&sig_buf) {
+                if effective_params > self.config.max_parameters {
+                    let is_multiline = sig_start_line != (line_index + 1);
+                    let severity = if !is_multiline {
+                        ViolationSeverity::Block
+                    } else {
+                        ViolationSeverity::Warn
+                    };
+                    push_param_limit_violation(
+                        violations,
+                        (file_path, sig_start_line),
+                        (effective_params, self.config.max_parameters, severity),
+                    );
+                }
+                sig_buf.clear();
             }
         }
     }
@@ -388,10 +413,10 @@ fn push_verifier_violation(
 fn push_param_limit_violation(
     violations: &mut Vec<VerifierViolation>,
     loc: (&str, usize),
-    counts: (usize, usize),
+    counts: (usize, usize, ViolationSeverity),
 ) {
     let (file_path, line) = loc;
-    let (effective_params, max_parameters) = counts;
+    let (effective_params, max_parameters, severity) = counts;
     violations.push(VerifierViolation {
         rule_id: "FGT-VRF-001".into(),
         file: file_path.to_owned(),
@@ -399,7 +424,7 @@ fn push_param_limit_violation(
         message: format!(
             "Parameter count {effective_params} exceeds limit of {max_parameters}; pack parameters into a structured parameter object"
         ),
-        severity: ViolationSeverity::Block,
+        severity,
     });
 }
 
@@ -417,139 +442,6 @@ fn push_unmanaged_handle_violation(
         message: format!("Unmanaged resource handle creation without variable binding: {advice}"),
         severity: ViolationSeverity::Warn,
     });
-}
-
-/// Reports whether `trimmed` is a single-line or block-comment continuation line.
-fn is_comment_line(trimmed: &str) -> bool {
-    trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*')
-}
-
-/// Reports whether `trimmed` begins a Rust or JS/TS loop construct.
-fn is_loop_header(trimmed: &str) -> bool {
-    trimmed.starts_with("for ")
-        || trimmed.starts_with("while ")
-        || trimmed.starts_with("loop {")
-        || trimmed.starts_with("loop{")
-        || trimmed.contains(".for_each(")
-        || trimmed.contains(".forEach(")
-}
-
-/// Tracks brace balance and active loop nesting depth during lexical scanning.
-#[derive(Default)]
-struct LoopBraceState {
-    depth: usize,
-    brace_balance: isize,
-    loop_start_brace: isize,
-}
-
-impl LoopBraceState {
-    fn enter_loop(&mut self) {
-        self.depth += 1;
-        self.loop_start_brace = self.brace_balance;
-    }
-
-    fn observe_line(&mut self, source_line: &str) {
-        for ch in source_line.chars() {
-            match ch {
-                '{' => self.brace_balance += 1,
-                '}' => {
-                    self.brace_balance -= 1;
-                    if self.depth > 0 && self.brace_balance <= self.loop_start_brace {
-                        self.depth = self.depth.saturating_sub(1);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Tracks brace scope of inline `#[cfg(test)]` blocks so unit tests embedded in source modules
-/// remain exempt from production loop-allocation gates without relaxing checks outside them.
-#[derive(Default)]
-struct CfgTestBlockState {
-    pending_item: bool,
-    brace_depth: usize,
-}
-
-impl CfgTestBlockState {
-    fn observe_line(&mut self, trimmed: &str) -> bool {
-        if self.brace_depth > 0 {
-            self.apply_braces(trimmed);
-            return true;
-        }
-        if is_cfg_test_attribute(trimmed) {
-            self.pending_item = true;
-            if trimmed.contains('{') {
-                self.apply_braces(trimmed);
-                self.pending_item = false;
-            }
-            return true;
-        }
-        if self.pending_item {
-            if trimmed.contains('{') {
-                self.apply_braces(trimmed);
-                self.pending_item = false;
-            } else if trimmed.ends_with(';') {
-                self.pending_item = false;
-            }
-            return true;
-        }
-        false
-    }
-
-    fn apply_braces(&mut self, line: &str) {
-        for ch in line.chars() {
-            match ch {
-                '{' => self.brace_depth += 1,
-                '}' => self.brace_depth = self.brace_depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Tracks brace scope of foreign FFI `extern "..." { ... }` ABI blocks whose parameter lists are
-/// fixed by external C/OS conventions rather than Rust callers.
-#[derive(Default)]
-struct ExternBlockState {
-    brace_depth: usize,
-}
-
-impl ExternBlockState {
-    fn observe_line(&mut self, trimmed: &str) -> bool {
-        if self.brace_depth > 0 {
-            self.apply_braces(trimmed);
-            return true;
-        }
-        let is_extern_block = (trimmed.starts_with("extern \"")
-            || trimmed.starts_with("unsafe extern \""))
-            && !trimmed.contains(" fn ")
-            && trimmed.contains('{');
-        if is_extern_block {
-            self.apply_braces(trimmed);
-            return true;
-        }
-        false
-    }
-
-    fn apply_braces(&mut self, line: &str) {
-        for ch in line.chars() {
-            match ch {
-                '{' => self.brace_depth += 1,
-                '}' => self.brace_depth = self.brace_depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Reports whether a trimmed line is a `#[cfg(test)]` or `#[cfg(all(test, ...))]` attribute.
-fn is_cfg_test_attribute(trimmed: &str) -> bool {
-    trimmed.starts_with("#[cfg(")
-        && trimmed
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|token| token == "test")
 }
 
 /// Finds the first matching forbidden loop-allocation diagnosis in `trimmed`.
@@ -584,62 +476,12 @@ fn is_cold_error_return_line(trimmed: &str) -> bool {
         || trimmed.starts_with("fail_fatal(")
         || trimmed.starts_with("fail_usage(")
         || trimmed.starts_with("reject(")
+        || trimmed.contains("=> fail_fatal(")
+        || trimmed.contains("=> fail_usage(")
+        || trimmed.contains("=> reject(")
         || trimmed.contains("FractalError::")
         || trimmed.contains("NativeError::")
         || trimmed.contains(".map_err(")
-}
-
-/// Counts non-`self` parameters in a single-line Rust function signature, if present.
-fn count_effective_fn_parameters(trimmed: &str) -> Option<usize> {
-    let is_fn_decl = trimmed.starts_with("fn ")
-        || trimmed.starts_with("pub fn ")
-        || trimmed.starts_with("pub(crate) fn ");
-    if !is_fn_decl || !trimmed.contains('(') {
-        return None;
-    }
-    let after_fn = trimmed
-        .find("fn ")
-        .map_or(trimmed, |pos| &trimmed[pos + 3..]);
-    let open_idx = after_fn.find('(')?;
-    let sig_tail = &after_fn[open_idx + 1..];
-    let close_idx = sig_tail.find(')')?;
-    let params_str = sig_tail[..close_idx].trim();
-    if params_str.is_empty() {
-        return Some(0);
-    }
-    let count = split_params_respecting_brackets(params_str)
-        .into_iter()
-        .map(str::trim)
-        .filter(|param| {
-            !param.is_empty() && *param != "self" && *param != "&self" && *param != "&mut self"
-        })
-        .count();
-    Some(count)
-}
-
-/// Splits a parameter list by comma while respecting nested generics `<...>` and tuples `(...)`.
-fn split_params_respecting_brackets(params_str: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut depth = 0usize;
-    let mut start_idx = 0usize;
-
-    for (char_idx, char_code) in params_str.char_indices() {
-        match char_code {
-            '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                tokens.push(&params_str[start_idx..char_idx]);
-                start_idx = char_idx + 1;
-            }
-            _ => {}
-        }
-    }
-
-    if start_idx < params_str.len() {
-        tokens.push(&params_str[start_idx..]);
-    }
-
-    tokens
 }
 
 #[cfg(test)]
@@ -944,6 +786,42 @@ mod tests {
         assert!(
             blocks.is_empty(),
             "verifier/mod.rs should pass self-hosting gate without blocking violations: {blocks:?}"
+        );
+    }
+
+    #[test]
+    fn test_multiline_sig_and_nested_loop_with_string_braces() {
+        let verifier = KernelAstVerifier::new(VerifierConfig::default());
+        let code = [
+            "pub(super) async fn multi_line_many(",
+            "    &self,",
+            "    first: i32,",
+            "    second: i32,",
+            "    third: i32,",
+            "    fourth: i32,",
+            ") -> i32 {",
+            "    for outer in 0..2 {",
+            "        for inner in 0..1 {",
+            "            let _br = \"}}\";",
+            "        }",
+            concat!("        let _bad = outer.to_", "string();"),
+            "    }",
+            "    0",
+            "}",
+        ]
+        .join("\n");
+        let violations = verifier.verify_source_slice("src/nested_loop.rs", &code);
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "FGT-VRF-001" && v.line == 1),
+            "multi-line pub(super) async fn with 4 args must trigger FGT-VRF-001: {violations:?}"
+        );
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.rule_id == "FGT-PRF-001" && v.line == 12),
+            "outer loop must stay active after inner loop & string braces: {violations:?}"
         );
     }
 }

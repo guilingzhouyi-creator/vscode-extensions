@@ -8,10 +8,10 @@
 
 use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, CallExpression, CatchClause, DoWhileStatement,
-    ExportDeclaration, ExportDefaultDeclaration, ExportNamedDeclaration, Expression,
-    ForInStatement, ForOfStatement, ForStatement, Function, IfStatement, ImportDeclaration,
-    LogicalExpression, NewExpression, Program, SwitchStatement, TSAnyKeyword, TryStatement,
-    VariableDeclaration, VariableDeclarationKind, WhileStatement,
+    ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration, ExportFromDeclaration,
+    ExportNamedDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
+    IfStatement, ImportDeclaration, LogicalExpression, NewExpression, Program, SwitchStatement,
+    TSAnyKeyword, TryStatement, VariableDeclaration, VariableDeclarationKind, WhileStatement,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_syntax::scope::ScopeFlags;
@@ -143,6 +143,20 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
     fn visit_export_named_declaration(&mut self, decl: &ExportNamedDeclaration<'a>) {
         self.exported_symbols += decl.specifiers.len().max(1);
         walk::walk_export_named_declaration(self, decl);
+    }
+    fn visit_export_from_declaration(&mut self, decl: &ExportFromDeclaration<'a>) {
+        self.exported_symbols += decl.specifiers.len().max(1);
+        if let Some(specifier) = decl.source.value.as_str() {
+            classify_import_specifier(self, specifier);
+        }
+        walk::walk_export_from_declaration(self, decl);
+    }
+    fn visit_export_all_declaration(&mut self, decl: &ExportAllDeclaration<'a>) {
+        self.exported_symbols += 1;
+        if let Some(specifier) = decl.source.value.as_str() {
+            classify_import_specifier(self, specifier);
+        }
+        walk::walk_export_all_declaration(self, decl);
     }
     fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
         self.exported_symbols += 1;

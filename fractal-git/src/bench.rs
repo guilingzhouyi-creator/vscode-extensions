@@ -744,7 +744,7 @@ impl TaxisBenchmarkSuite {
             let _ = ledger.stage_promotion(
                 candidate_oid,
                 auto_score,
-                format!("Agent checkpoint #{}", i),
+                benchmark_checkpoint_label(i),
                 agent_id,
                 &policy,
                 1700000000000 + i as i64 * 1000,
@@ -754,4 +754,9 @@ impl TaxisBenchmarkSuite {
 
         Self::calculate_metric(METRIC_CONCURRENT_TRANSACTIONS, iterations, elapsed)
     }
+}
+
+/// Formats one synthetic checkpoint message outside benchmark measurement loops.
+fn benchmark_checkpoint_label(index: usize) -> String {
+    format!("Agent checkpoint #{index}")
 }

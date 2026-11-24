@@ -15,6 +15,7 @@ ast-gate = [
     "dep:oxc_parser",
     "dep:oxc_span",
     "dep:oxc_syntax",
+    "dep:proc-macro2",
     "dep:syn",
 ]
 
@@ -31,4 +32,5 @@ oxc_ast_visit = { version = "0.158.0", optional = true }
 oxc_parser = { version = "0.158.0", optional = true }
 oxc_span = { version = "0.158.0", optional = true }
 oxc_syntax = { version = "0.158.0", optional = true }
+proc-macro2 = { version = "1.0", default-features = false, features = ["span-locations"], optional = true }
 syn = { version = "2.0.119", default-features = false, features = ["parsing", "full", "visit", "clone-impls"], optional = true }

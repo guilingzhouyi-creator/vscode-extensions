@@ -81,4 +81,44 @@ mod tests {
             .expect_err("must fail closed without ast-gate");
         assert!(err.to_string().contains("ast-gate"));
     }
+
+    #[cfg(feature = "ast-gate")]
+    #[test]
+    fn rust_syn_audits_impl_methods_tracks_second_unsafe_and_fails_closed_on_parse_err() {
+        let unsafe_kw = concat!("un", "safe");
+        let code = format!(
+            "/// Demo\npub struct Demo;\nimpl Demo {{\n    /// Ok\n    pub fn first(&self, a: i32, b: i32, c: i32, d: i32, e: i32) -> i32 {{\n        // SAFETY: guarded\n        let x = {unsafe_kw} {{ a + b + c + d + e }};\n        let y = {unsafe_kw} {{ x + 1 }};\n        y\n    }}\n}}\n"
+        );
+        let slice = SnapshotFileSlice {
+            rel_path: "crates/fg-demo/src/demo.rs",
+            content: code.as_bytes(),
+        };
+        let report = analyze_polyglot_slice(&slice, SourceLanguage::Rust).expect("impl audit");
+        assert!(report.findings.iter().any(|f| f.rule_id == "SIM-ARGS-001"));
+        let unsafe_hits: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule_id == "RSM-SAF-001")
+            .collect();
+        assert_eq!(
+            unsafe_hits.len(),
+            1,
+            "second unsafe must trigger independently"
+        );
+        assert!(
+            unsafe_hits[0].line > 7,
+            "line must match second unsafe block"
+        );
+
+        let broken = SnapshotFileSlice {
+            rel_path: "crates/fg-demo/src/broken.rs",
+            content: b"pub fn broken( { \n",
+        };
+        let broken_report =
+            analyze_polyglot_slice(&broken, SourceLanguage::Rust).expect("broken returns finding");
+        assert!(broken_report
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "FGT-VRF-001"));
+    }
 }

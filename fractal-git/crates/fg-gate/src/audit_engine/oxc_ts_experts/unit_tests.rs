@@ -63,27 +63,45 @@ mod tests {
     }
 
     #[test]
-    fn oxc_rejects_js_dialects_and_accepts_mts_cts() {
-        for bad in ["src/a.js", "src/a.jsx", "src/a.mjs", "src/a.cjs"] {
+    fn oxc_accepts_js_dialects_and_catches_member_exec_and_reexport_cycles() {
+        for ok_path in [
+            "src/a.js",
+            "src/a.jsx",
+            "src/a.mjs",
+            "src/a.cjs",
+            "src/a.mts",
+            "src/a.cts",
+        ] {
             let slice = SnapshotFileSlice {
-                rel_path: bad,
-                content: b"export const ok = 1;\n",
-            };
-            assert!(
-                analyze_typescript_ast(&slice).is_err(),
-                "{bad} must fail closed"
-            );
-        }
-        for good in ["src/a.mts", "src/a.cts"] {
-            let slice = SnapshotFileSlice {
-                rel_path: good,
-                content: b"/** doc */\nexport const ok: number = 1;\n",
+                rel_path: ok_path,
+                content: b"/** doc */\nexport const ok = 1;\n",
             };
             assert!(
                 analyze_typescript_ast(&slice).is_ok(),
-                "{good} must succeed"
+                "{ok_path} must succeed"
             );
         }
+        let unsupported = SnapshotFileSlice {
+            rel_path: "src/a.py",
+            content: b"x = 1\n",
+        };
+        assert!(analyze_typescript_ast(&unsupported).is_err());
+
+        let js_exec = SnapshotFileSlice {
+            rel_path: "src/run.js",
+            content: b"export * from './dep';\nchild_process.execSync('echo hi');\n",
+        };
+        let analyzed = analyze_typescript_ast(&js_exec).expect("js exec");
+        assert!(analyzed.findings.iter().any(|f| f.rule_id == "SEC-VUL-002"));
+        assert!(analyzed.internal_imports.iter().any(|p| p == "./dep"));
+
+        let dep_imports = vec!["./run".to_string()];
+        let cyc = analyze_ts_dependency_cycles(&[
+            ("src/run.js", &analyzed.internal_imports),
+            ("src/dep.js", &dep_imports),
+        ])
+        .expect("reexport cycle");
+        assert_eq!(cyc.len(), 1);
     }
 
     #[test]

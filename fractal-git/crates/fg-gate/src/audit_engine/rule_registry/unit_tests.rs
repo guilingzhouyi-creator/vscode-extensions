@@ -57,19 +57,19 @@ mod tests {
         );
         assert_eq!(
             SourceLanguage::detect("scripts/bad.js"),
-            SourceLanguage::Other
+            SourceLanguage::TypeScript
         );
         assert_eq!(
             SourceLanguage::detect("scripts/bad.jsx"),
-            SourceLanguage::Other
+            SourceLanguage::TypeScript
         );
         assert_eq!(
             SourceLanguage::detect("scripts/bad.mjs"),
-            SourceLanguage::Other
+            SourceLanguage::TypeScript
         );
         assert_eq!(
             SourceLanguage::detect("scripts/bad.cjs"),
-            SourceLanguage::Other
+            SourceLanguage::TypeScript
         );
         assert_eq!(SourceLanguage::detect("helper.py"), SourceLanguage::Python);
         assert_eq!(SourceLanguage::detect("gate.ps1"), SourceLanguage::Shell);

@@ -436,12 +436,8 @@ pub fn apply_hunks_to_content(
             }
         }
 
-        let match_pos = matched_idx.ok_or_else(|| {
-            format!(
-                "error: patch failed: {path_for_err}:{}\nerror: {path_for_err}: patch does not apply",
-                hunk.old_start
-            )
-        })?;
+        let match_pos =
+            matched_idx.ok_or_else(|| format_patch_failed_error(path_for_err, hunk.old_start))?;
 
         result_lines.splice(
             match_pos..match_pos + del_len,
@@ -456,6 +452,11 @@ pub fn apply_hunks_to_content(
         final_text.push('\n');
     }
     Ok(final_text)
+}
+
+/// Formats a git-compatible patch rejection message outside hunk application loops.
+fn format_patch_failed_error(path: &str, old_start: usize) -> String {
+    format!("error: patch failed: {path}:{old_start}\nerror: {path}: patch does not apply")
 }
 
 /// Renders diff statistics for `apply --stat` and `apply --numstat`.

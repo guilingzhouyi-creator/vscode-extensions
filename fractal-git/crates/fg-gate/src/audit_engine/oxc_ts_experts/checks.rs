@@ -160,6 +160,15 @@ fn check_member_security_call(
             "Insecure Math.random() used in security-sensitive path",
         );
     }
+    if !visitor.is_test_file && prop == "execSync" {
+        visitor.emit(
+            "SEC-VUL-002",
+            "security",
+            AuditSeverity::Error,
+            start,
+            "Direct execSync shell execution without validated boundary",
+        );
+    }
     if obj_name == "crypto" && prop == "createHash" && !visitor.rel_path.contains("git") {
         let weak = call
             .arguments

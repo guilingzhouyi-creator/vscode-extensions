@@ -344,7 +344,7 @@ fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
         _ => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
     };
 
-    guard_branch_delete(git_dir, name, force, &ctx.args);
+    guard_branch_delete(git_dir, (name, force), &ctx.args);
 
     // Git refuses to drop a branch whose commits no other reference reaches unless it is forced.
     if !force && !is_branch_merged_into_head(view, &existing_oid) {

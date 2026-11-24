@@ -217,6 +217,7 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "oxc_syntax",
+ "proc-macro2",
  "serde",
  "serde_json",
  "sha1",

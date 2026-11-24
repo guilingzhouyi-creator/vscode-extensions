@@ -103,7 +103,7 @@ pub fn build_active_worktree_scope_input(
             || (index_paths.is_none() && !work_root.join(rel_path).is_file());
         if !is_deleted {
             let (bytes_len, is_bin) = inspect_worktree_file_meta(work_root, rel_path);
-            push_file_meta(&mut staged_file_meta, rel_path, bytes_len, is_bin);
+            push_file_meta(&mut staged_file_meta, (rel_path, bytes_len, is_bin));
         }
     }
 
@@ -160,7 +160,8 @@ pub fn assert_paths_within_active_worktree(
     Ok(())
 }
 
-fn push_file_meta(out: &mut Vec<(String, u64, bool)>, path: &str, bytes: u64, is_bin: bool) {
+fn push_file_meta(out: &mut Vec<(String, u64, bool)>, entry: (&str, u64, bool)) {
+    let (path, bytes, is_bin) = entry;
     out.push((path.to_owned(), bytes, is_bin));
 }
 

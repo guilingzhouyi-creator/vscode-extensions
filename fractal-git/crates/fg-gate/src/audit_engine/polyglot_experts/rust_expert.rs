@@ -10,7 +10,7 @@ use fg_core::error::FractalResult;
 use syn::visit::Visit;
 use syn::{Item, UseTree};
 
-use crate::audit_engine::rule_registry::is_test_code_path;
+use crate::audit_engine::rule_registry::{is_test_code_path, record_finding, AuditSeverity};
 
 use super::rust_visitor::RustSynVisitor;
 use super::{empty_polyglot_analysis, PolyglotAstAnalysis};
@@ -19,11 +19,26 @@ pub(super) fn analyze_rust_syn_ast(
     rel_path: &str,
     source: &str,
 ) -> FractalResult<PolyglotAstAnalysis> {
-    let Ok(syntax_file) = syn::parse_file(source) else {
-        return Ok(empty_polyglot_analysis());
+    let is_test_path = is_test_code_path(rel_path);
+    let syntax_file = match syn::parse_file(source) {
+        Ok(parsed) => parsed,
+        Err(parse_err) => {
+            let mut analysis = empty_polyglot_analysis();
+            if !is_test_path {
+                record_finding(
+                    &mut analysis.findings,
+                    "FGT-VRF-001",
+                    "rust-modern",
+                    AuditSeverity::Error,
+                    rel_path,
+                    parse_err.span().start().line.max(1),
+                    format!("Failed to parse Rust source with syn AST: {parse_err}"),
+                )?;
+            }
+            return Ok(analysis);
+        }
     };
     let lines: Vec<&str> = source.split('\n').collect();
-    let is_test_path = is_test_code_path(rel_path);
     let mut visitor = RustSynVisitor::new(rel_path, &lines, is_test_path);
     visitor.visit_file(&syntax_file);
     if let Some(gate_err) = visitor.deferred_error {
