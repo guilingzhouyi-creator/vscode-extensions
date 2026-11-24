@@ -90,13 +90,13 @@ impl LoopBraceState {
 /// Tracks brace scope of inline `#[cfg(test)]` blocks so unit tests embedded in source modules
 /// remain exempt from production loop-allocation gates without relaxing checks outside them.
 #[derive(Default)]
-pub(super) struct CfgTestBlockState {
+pub(crate) struct CfgTestBlockState {
     pending_item: bool,
     brace_depth: usize,
 }
 
 impl CfgTestBlockState {
-    pub(super) fn observe_line(&mut self, trimmed: &str) -> bool {
+    pub(crate) fn observe_line(&mut self, trimmed: &str) -> bool {
         if self.brace_depth > 0 {
             self.apply_braces(trimmed);
             return true;

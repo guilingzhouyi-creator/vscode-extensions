@@ -34,4 +34,23 @@ mod tests {
         let hits = scan_destructive_taint("scripts/safe.ps1", safe_ps);
         assert!(hits.is_empty(), "unexpected hits: {hits:?}");
     }
+
+    #[test]
+    fn exempts_inline_cfg_test_blocks_in_rust_while_catching_prod_delete() {
+        let rust_src = concat!(
+            "pub fn ok() -> usize { 1 }\n",
+            "#[cfg(test)]\nmod tests {\n  fn fixture() {\n    ",
+            "fs::remove_dir_all(",
+            "\"/\"",
+            ");\n  }\n}\n",
+            "pub fn bad() {\n  ",
+            "fs::remove_dir_all(",
+            "\"/\"",
+            ");\n}\n"
+        );
+        let hits = scan_destructive_taint("src/demo.rs", rust_src);
+        assert_eq!(hits.len(), 1, "only production line should fire: {hits:?}");
+        assert_eq!(hits[0].0, 9);
+        assert_eq!(hits[0].1, "GUARD-DESTR-001");
+    }
 }

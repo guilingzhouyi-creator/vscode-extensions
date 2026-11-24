@@ -35,12 +35,17 @@ pub fn scan_destructive_taint<'a>(
 ) -> Vec<(usize, &'static str, &'static str)> {
     let is_ps1 =
         rel_path.ends_with(".ps1") || rel_path.ends_with(".psm1") || rel_path.ends_with(".psd1");
+    let is_rs = rel_path.ends_with(".rs");
+    let mut cfg_test = crate::verifier::CfgTestBlockState::default();
     let mut findings = Vec::new();
     let mut bindings: BTreeMap<&'a str, &'a str> = BTreeMap::new();
     let lines: Vec<&'a str> = source.split('\n').collect();
 
     for (idx, raw_line) in lines.iter().enumerate() {
         let trimmed = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+        if is_rs && cfg_test.observe_line(trimmed) {
+            continue;
+        }
         if is_non_statement(trimmed) {
             continue;
         }

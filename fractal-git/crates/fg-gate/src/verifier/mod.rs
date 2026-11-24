@@ -23,9 +23,10 @@
 
 mod lexical;
 
+pub(crate) use lexical::CfgTestBlockState;
 use lexical::{
-    count_effective_fn_parameters, is_comment_line, starts_rust_fn_decl, CfgTestBlockState,
-    ExternBlockState, LoopBraceState,
+    count_effective_fn_parameters, is_comment_line, starts_rust_fn_decl, ExternBlockState,
+    LoopBraceState,
 };
 use serde::{Deserialize, Serialize};
 
