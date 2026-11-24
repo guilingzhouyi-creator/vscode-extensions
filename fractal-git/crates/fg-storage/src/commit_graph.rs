@@ -302,27 +302,24 @@ impl CommitGraphReader {
 
         let mut cursor = 8usize;
         for chunk_idx in 0..chunk_count {
-            let next_cursor = cursor.checked_add(12).ok_or_else(|| {
-                FractalError::ObjectCodec(
-                    "Commit-graph chunk directory offset overflow".to_string(),
-                )
-            })?;
+            let next_cursor = cursor
+                .checked_add(12)
+                .ok_or_else(|| codec_err("Commit-graph chunk directory offset overflow"))?;
             if next_cursor > payload_len {
-                return Err(FractalError::ObjectCodec(
-                    "Commit-graph chunk directory exceeds file bounds".to_string(),
+                return Err(codec_err(
+                    "Commit-graph chunk directory exceeds file bounds",
                 ));
             }
             let chunk_id = &raw_bytes[cursor..cursor + 4];
             let offset_bytes: [u8; 8] = raw_bytes[cursor + 4..next_cursor]
                 .try_into()
-                .map_err(|_| FractalError::ObjectCodec("Slice conversion error".to_string()))?;
+                .map_err(|_| codec_err("Slice conversion error"))?;
             let raw_chunk_offset = u64::from_be_bytes(offset_bytes);
-            let chunk_offset = usize::try_from(raw_chunk_offset).map_err(|_| {
-                FractalError::ObjectCodec("Commit-graph chunk offset overflows usize".to_string())
-            })?;
+            let chunk_offset = usize::try_from(raw_chunk_offset)
+                .map_err(|_| codec_err("Commit-graph chunk offset overflows usize"))?;
             if chunk_offset >= payload_len {
-                return Err(FractalError::ObjectCodec(
-                    "Commit-graph chunk offset lies outside payload bounds".to_string(),
+                return Err(codec_err(
+                    "Commit-graph chunk offset lies outside payload bounds",
                 ));
             }
 
@@ -650,3 +647,8 @@ fn decode_cdat_gen_and_timestamp(cdat_record: &[u8]) -> Option<(u32, u64)> {
 #[cfg(test)]
 #[path = "commit_graph_tests.rs"]
 mod tests;
+
+#[cold]
+fn codec_err(msg: &'static str) -> FractalError {
+    FractalError::ObjectCodec(msg.into())
+}

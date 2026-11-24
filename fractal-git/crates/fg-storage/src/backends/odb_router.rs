@@ -194,6 +194,7 @@ impl OdbRouter {
     /// one behind, and the objects it describes are still reachable while the repack finishes.
     fn load_packs(pack_dir: &Path) -> FractalResult<Vec<LoadedPack>> {
         let mut names: Vec<String> = Vec::new();
+        let mut probe = String::with_capacity(64);
         for entry in fs::read_dir(pack_dir)? {
             let entry = entry?;
             let file_name = entry.file_name().to_string_lossy().into_owned();
@@ -201,28 +202,18 @@ impl OdbRouter {
                 continue;
             }
             let stem = &file_name[..file_name.len() - IDX_SUFFIX.len()];
-            if pack_dir.join(format!("{stem}{PACK_SUFFIX}")).is_file() {
-                names.push(stem.to_string());
+            probe.clear();
+            probe.push_str(stem);
+            probe.push_str(PACK_SUFFIX);
+            if pack_dir.join(&probe).is_file() {
+                push_stem_name(&mut names, stem);
             }
         }
         names.sort();
 
         let mut packs = Vec::with_capacity(names.len());
         for stem in names {
-            let index = PackIndex::load(pack_dir.join(format!("{stem}{IDX_SUFFIX}")))?;
-            let pack = PackFile::load(pack_dir.join(format!("{stem}{PACK_SUFFIX}")))?;
-            let bitmap_path = pack_dir.join(format!("{stem}{BITMAP_SUFFIX}"));
-            let bitmap = if bitmap_path.is_file() {
-                PackBitmap::open(&bitmap_path).ok()
-            } else {
-                None
-            };
-            packs.push(LoadedPack {
-                name: format!("{stem}{PACK_SUFFIX}"),
-                index,
-                pack,
-                bitmap,
-            });
+            packs.push(load_single_pack(pack_dir, &stem)?);
         }
         Ok(packs)
     }
@@ -311,10 +302,14 @@ impl OdbRouter {
                 let file_entry = file_entry?;
                 let file_name = file_entry.file_name();
                 let file_str = file_name.to_string_lossy();
-                if file_str.len() == 38 {
-                    let full_hex = format!("{dir_str}{file_str}");
-                    if let Ok(oid) = Oid::from_hex(&full_hex) {
-                        oids.push(oid);
+                if file_str.len() == 38 && dir_str.is_ascii() && file_str.is_ascii() {
+                    let mut hex_buf = [0u8; 40];
+                    hex_buf[..2].copy_from_slice(dir_str.as_bytes());
+                    hex_buf[2..].copy_from_slice(file_str.as_bytes());
+                    if let Ok(full_hex) = std::str::from_utf8(&hex_buf) {
+                        if let Ok(oid) = Oid::from_hex(full_hex) {
+                            oids.push(oid);
+                        }
                     }
                 }
             }
@@ -348,10 +343,17 @@ impl OdbRouter {
                     .file_name()
                     .to_string_lossy()
                     .to_ascii_lowercase();
-                if file_str.len() == 38 && file_str.starts_with(suffix_prefix) {
-                    let full_hex = format!("{}{file_str}", &lower[..2]);
-                    if let Ok(oid) = Oid::from_hex(&full_hex) {
-                        matches.push(oid);
+                if file_str.len() == 38
+                    && file_str.starts_with(suffix_prefix)
+                    && file_str.is_ascii()
+                {
+                    let mut hex_buf = [0u8; 40];
+                    hex_buf[..2].copy_from_slice(&lower.as_bytes()[..2]);
+                    hex_buf[2..].copy_from_slice(file_str.as_bytes());
+                    if let Ok(full_hex) = std::str::from_utf8(&hex_buf) {
+                        if let Ok(oid) = Oid::from_hex(full_hex) {
+                            matches.push(oid);
+                        }
                     }
                 }
             }
@@ -683,6 +685,27 @@ fn run_loose_inflate(
             return Err(err_loose_inflate(path, "truncated zlib stream"));
         }
     }
+}
+
+fn push_stem_name(names: &mut Vec<String>, stem: &str) {
+    names.push(stem.to_owned());
+}
+
+fn load_single_pack(pack_dir: &Path, stem: &str) -> FractalResult<LoadedPack> {
+    let index = PackIndex::load(pack_dir.join(format!("{stem}{IDX_SUFFIX}")))?;
+    let pack = PackFile::load(pack_dir.join(format!("{stem}{PACK_SUFFIX}")))?;
+    let bitmap_path = pack_dir.join(format!("{stem}{BITMAP_SUFFIX}"));
+    let bitmap = if bitmap_path.is_file() {
+        PackBitmap::open(&bitmap_path).ok()
+    } else {
+        None
+    };
+    Ok(LoadedPack {
+        name: format!("{stem}{PACK_SUFFIX}"),
+        index,
+        pack,
+        bitmap,
+    })
 }
 
 #[cold]

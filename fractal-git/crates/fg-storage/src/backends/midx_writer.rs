@@ -50,19 +50,27 @@ const LARGE_OFFSET_FLAG: u32 = 0x8000_0000;
 /// Multi-pack index writer.
 pub struct MidxWriter;
 
+fn push_pack_stem(out: &mut Vec<String>, stem: &str) {
+    out.push(stem.to_owned());
+}
+
 impl MidxWriter {
     /// Generates and writes a multi-pack index file from all `pack-*.idx` files in `pack_dir`.
     pub fn write_midx(pack_dir: &Path) -> FractalResult<PathBuf> {
         let mut idx_stems = Vec::new();
+        let mut name_buf = String::with_capacity(64);
         if let Ok(entries) = fs::read_dir(pack_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    name_buf.clear();
+                    name_buf.push_str(stem);
+                    name_buf.push_str(".pack");
                     if stem.starts_with("pack-")
                         && path.extension().and_then(|ext| ext.to_str()) == Some("idx")
-                        && pack_dir.join(format!("{stem}.pack")).is_file()
+                        && pack_dir.join(&name_buf).is_file()
                     {
-                        idx_stems.push(stem.to_string());
+                        push_pack_stem(&mut idx_stems, stem);
                     }
                 }
             }
@@ -78,6 +86,7 @@ impl MidxWriter {
 
         let mut pnam_bytes = Vec::new();
         let mut object_map: BTreeMap<Oid, (u32, u64)> = BTreeMap::new();
+        let mut idx_filename = String::with_capacity(64);
 
         for (pack_idx, stem) in idx_stems.iter().enumerate() {
             let pack_idx_u32 = u32::try_from(pack_idx).map_err(|_| {
@@ -85,7 +94,9 @@ impl MidxWriter {
                     "pack index {pack_idx} exceeds u32::MAX in multi-pack index"
                 ))
             })?;
-            let idx_filename = format!("{stem}.idx");
+            idx_filename.clear();
+            idx_filename.push_str(stem);
+            idx_filename.push_str(".idx");
             pnam_bytes.extend_from_slice(idx_filename.as_bytes());
             pnam_bytes.push(0);
 

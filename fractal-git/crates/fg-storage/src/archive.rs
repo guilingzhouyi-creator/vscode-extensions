@@ -336,12 +336,15 @@ impl ArchiveGenerator {
         writer: W,
     ) -> FractalResult<()> {
         let pfx = prefix.unwrap_or("");
+        let mut entry_name = String::with_capacity(64);
 
         match format {
             ArchiveFormat::Tar => {
                 let mut tar = TarWriter::new(writer);
                 for entry in entries {
-                    let entry_name = format!("{}{}", pfx, entry.path);
+                    entry_name.clear();
+                    entry_name.push_str(pfx);
+                    entry_name.push_str(&entry.path);
                     tar.append_file(&entry_name, entry.mode, entry.mtime, &entry.payload)?;
                 }
                 tar.finish()?;
@@ -350,7 +353,9 @@ impl ArchiveGenerator {
                 let gz = GzEncoder::new(writer, Compression::default());
                 let mut tar = TarWriter::new(gz);
                 for entry in entries {
-                    let entry_name = format!("{}{}", pfx, entry.path);
+                    entry_name.clear();
+                    entry_name.push_str(pfx);
+                    entry_name.push_str(&entry.path);
                     tar.append_file(&entry_name, entry.mode, entry.mtime, &entry.payload)?;
                 }
                 let gz_writer = tar.finish()?;
@@ -359,7 +364,9 @@ impl ArchiveGenerator {
             ArchiveFormat::Zip => {
                 let mut zip = ZipWriter::new(writer);
                 for entry in entries {
-                    let entry_name = format!("{}{}", pfx, entry.path);
+                    entry_name.clear();
+                    entry_name.push_str(pfx);
+                    entry_name.push_str(&entry.path);
                     zip.append_file(&entry_name, entry.mode, entry.mtime, &entry.payload)?;
                 }
                 zip.finish()?;

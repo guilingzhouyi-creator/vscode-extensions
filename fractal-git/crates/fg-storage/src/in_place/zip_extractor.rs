@@ -143,6 +143,7 @@ pub fn read_zip_central_directory(
         .map_err(FractalError::Io)?;
 
     let mut members = Vec::with_capacity(eocd.total_entries as usize);
+    let mut name_buf = Vec::new();
 
     for _ in 0..eocd.total_entries {
         let mut fixed_header = [0u8; 46];
@@ -200,9 +201,7 @@ pub fn read_zip_central_directory(
             fixed_header[45],
         ]) as u64;
 
-        let mut name_buf = vec![0u8; filename_len];
-        file.read_exact(&mut name_buf).map_err(FractalError::Io)?;
-        let name = String::from_utf8_lossy(&name_buf).to_string();
+        let name = read_zip_member_name(file, &mut name_buf, filename_len)?;
 
         // Skip extra and comment fields
         if extra_len + comment_len > 0 {
@@ -240,6 +239,16 @@ pub fn read_zip_central_directory(
     }
 
     Ok(members)
+}
+
+fn read_zip_member_name(
+    file: &mut File,
+    name_buf: &mut Vec<u8>,
+    filename_len: usize,
+) -> FractalResult<String> {
+    name_buf.resize(filename_len, 0);
+    file.read_exact(name_buf).map_err(FractalError::Io)?;
+    Ok(String::from_utf8_lossy(name_buf).into_owned())
 }
 
 /// Reads the local file payload for a member and inflates it.

@@ -48,16 +48,18 @@ fn err_window(msg: &str) -> FractalError {
     FractalError::CorruptStore(msg.to_owned())
 }
 
-fn copy_from_bytes(win_start: u64, data: &[u8], offset: u64, dst: &mut [u8]) -> usize {
+fn copy_from_bytes(window: (u64, &[u8]), offset: u64, dst: &mut [u8]) -> usize {
+    let (win_start, data) = window;
     let rel = (offset - win_start) as usize;
     let to_copy = dst.len().min(data.len() - rel);
     dst[..to_copy].copy_from_slice(&data[rel..rel + to_copy]);
     to_copy
 }
 
-fn copy_from_slot(slot: &mut WindowSlot, offset: u64, dst: &mut [u8], clock: u64) -> usize {
+fn copy_from_slot(slot: &mut WindowSlot, read: (u64, u64), dst: &mut [u8]) -> usize {
+    let (offset, clock) = read;
     slot.last_used = clock;
-    copy_from_bytes(slot.offset, &slot.data, offset, dst)
+    copy_from_bytes((slot.offset, &slot.data), offset, dst)
 }
 
 fn find_covering_slot(slots: &[WindowSlot], offset: u64) -> Option<usize> {
@@ -180,7 +182,7 @@ impl PackWindowReader {
             if let Some(idx) = find_covering_slot(&cache.slots, offset) {
                 cache.clock = cache.clock.wrapping_add(1);
                 let clock = cache.clock;
-                return Ok(copy_from_slot(&mut cache.slots[idx], offset, dst, clock));
+                return Ok(copy_from_slot(&mut cache.slots[idx], (offset, clock), dst));
             }
             if let Some(spare) = cache.spare_buffers.pop() {
                 Some(spare)
@@ -213,12 +215,12 @@ impl PackWindowReader {
         cache.clock = cache.clock.wrapping_add(1);
         let clock = cache.clock;
         if let Some(idx) = find_covering_slot(&cache.slots, offset) {
-            let copied = copy_from_slot(&mut cache.slots[idx], offset, dst, clock);
+            let copied = copy_from_slot(&mut cache.slots[idx], (offset, clock), dst);
             recycle_spare_buffer(&mut cache.spare_buffers, buffer, self.window_size);
             return Ok(copied);
         }
 
-        let to_copy = copy_from_bytes(win_start, &buffer, offset, dst);
+        let to_copy = copy_from_bytes((win_start, &buffer), offset, dst);
         let new_slot = WindowSlot {
             offset: win_start,
             data: buffer,
