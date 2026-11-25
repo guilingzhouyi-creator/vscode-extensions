@@ -18,7 +18,7 @@
 //! - `FGT-ALG-001`: DAG traversal and generation pruning
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-use fg_algorithms::traverse::FlattenedTreeEntry;
+use fg_algorithms::traverse::{commit_tree_oid, tree_diff_touches_scope};
 use fg_core::models::{FastOidMap, Oid, ProjectionScope};
 
 use super::commit_walk::CommitRecord;
@@ -64,36 +64,25 @@ impl SliceReport {
     }
 }
 
-/// Classifies every record against `scope`.
+/// Classifies every record against `scope` using $O(\Delta_{\text{scoped}})$ tree-OID pruning.
 ///
-/// Trees are flattened once per distinct tree id, and only the directories the slice can reach are
-/// opened, so a narrow slice over a large history reads a small part of it.
+/// Unchanged subtree OIDs and out-of-scope directories are skipped without reading tree payloads;
+/// unreadable trees resolve conservatively to `Visible` so corrupt history is never hidden.
 pub(crate) fn classify_records(
     view: &RepoView,
     records: &[CommitRecord],
     scope: &ProjectionScope,
 ) -> SliceReport {
-    let mut flattened: FastOidMap<std::collections::BTreeMap<String, FlattenedTreeEntry>> =
-        FastOidMap::default();
+    let mut parent_tree_cache: FastOidMap<Option<Oid>> = FastOidMap::default();
     let mut verdicts = Vec::with_capacity(records.len());
     let mut visible = 0usize;
+    let read_tree = |tree_oid: &Oid| -> fg_core::error::FractalResult<Vec<u8>> {
+        Ok(view.object(tree_oid)?.payload)
+    };
 
     for record in records {
-        // Flatten the commit's own tree first, then classify. Holding the returned reference across
-        // the classification would keep the cache mutably borrowed while it is read again for the
-        // parents, which the borrow checker refuses — and rightly: the cache grows during that call.
-        flatten_full(view, &mut flattened, &record.tree);
-        // Flatten every parent up front so the comparison below borrows the cache immutably only.
-        // Growing the cache mid-comparison would invalidate the reference to the commit's own tree.
-        let parent_trees: Vec<Oid> = record
-            .parents
-            .iter()
-            .filter_map(|parent| parent_tree_of(view, parent))
-            .collect();
-        for tree in &parent_trees {
-            flatten_full(view, &mut flattened, tree);
-        }
-        let verdict = classify_one(&flattened, record, &parent_trees, scope);
+        let verdict =
+            classify_record_scoped(view, record, scope, &mut parent_tree_cache, &read_tree);
         if verdict == SliceVerdict::Visible {
             visible += 1;
         }
@@ -107,158 +96,76 @@ pub(crate) fn classify_records(
     }
 }
 
-/// Flattens a tree completely, ignoring the slice.
-///
-/// Visibility cannot be decided from a pruned view. Pruning keeps only the paths the scope admits,
-/// so a commit that changed `docs/` and one that changed nothing both arrive here as the same
-/// single-entry map, and every comparison reports "no change". The diff has to see the whole tree;
-/// pruning belongs to enumeration ("what is in my slice"), not to authorship.
-fn flatten_full(
+fn classify_record_scoped<F>(
     view: &RepoView,
-    cache: &mut FastOidMap<std::collections::BTreeMap<String, FlattenedTreeEntry>>,
-    tree: &Oid,
-) {
-    if cache.contains_key(tree) {
-        return;
-    }
-    let mut entries = std::collections::BTreeMap::new();
-    let mut payload_of =
-        |oid: &Oid| -> fg_core::error::FractalResult<Vec<u8>> { Ok(view.object(oid)?.payload) };
-    // An unrestricted scope makes `may_contain` accept every directory and `admits` accept every
-    // path, so the same traversal yields the whole tree without a second implementation.
-    let whole =
-        fg_core::models::ProjectionScope::whole(fg_core::models::ProjectionTier::SystemTrunk);
-    if flatten_scope_pruned(tree, "", &mut payload_of, &whole, &mut entries).is_ok() {
-        cache.insert(*tree, entries);
-    }
-}
-
-/// Flattens a tree, skipping every directory the scope cannot reach.
-///
-/// The CLI carries its own copy rather than reaching into `fg-algorithms`' private helper: only the
-/// published `flatten_tree_with` is exported, and exporting a second flattening routine would give
-/// two public paths that must stay behaviourally identical. The pruning decision itself is the
-/// scope's, so the two implementations cannot disagree about what a slice contains.
-fn flatten_scope_pruned<F>(
-    tree_oid: &Oid,
-    prefix: &str,
-    payload_of: &mut F,
-    scope: &ProjectionScope,
-    flat: &mut std::collections::BTreeMap<String, FlattenedTreeEntry>,
-) -> fg_core::error::FractalResult<()>
-where
-    F: FnMut(&Oid) -> fg_core::error::FractalResult<Vec<u8>>,
-{
-    let mut path = String::from(prefix);
-    descend(tree_oid, &mut path, payload_of, scope, flat)
-}
-
-fn descend<F>(
-    tree_oid: &Oid,
-    path: &mut String,
-    payload_of: &mut F,
-    scope: &ProjectionScope,
-    flat: &mut std::collections::BTreeMap<String, FlattenedTreeEntry>,
-) -> fg_core::error::FractalResult<()>
-where
-    F: FnMut(&Oid) -> fg_core::error::FractalResult<Vec<u8>>,
-{
-    let payload = payload_of(tree_oid)?;
-    for entry in fg_object::GitTreeRef::from_bytes(&payload).iter() {
-        let entry = entry?;
-        let prev = path.len();
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(entry.name);
-        if entry.mode.is_tree() {
-            if scope.may_contain(path) {
-                let nested = descend(&entry.oid, path, payload_of, scope, flat);
-                path.truncate(prev);
-                nested?;
-            } else {
-                path.truncate(prev);
-            }
-            continue;
-        }
-        if scope.admits(path) {
-            flat.insert(
-                path.clone(),
-                FlattenedTreeEntry {
-                    mode: entry.mode,
-                    oid: entry.oid,
-                },
-            );
-        }
-        path.truncate(prev);
-    }
-    Ok(())
-}
-
-fn classify_one(
-    cache: &FastOidMap<std::collections::BTreeMap<String, FlattenedTreeEntry>>,
     record: &CommitRecord,
-    parent_trees: &[Oid],
     scope: &ProjectionScope,
-) -> SliceVerdict {
-    let Some(own) = cache.get(&record.tree) else {
-        return SliceVerdict::Visible;
-    };
-
-    // A single parent whose tree is identical means the commit reused that snapshot. Applied to
-    // single-parent commits only: a merge's tree often equals one parent's precisely because the
-    // merge took that side, yet it still changed the other side.
-    if record.parents.len() == 1 && parent_trees.first() == Some(&record.tree) {
-        return SliceVerdict::OutsideScope;
-    }
-
-    if parent_trees.is_empty() {
-        return verdict_for_diff(own, None, scope);
-    }
-
-    for tree in parent_trees {
-        if verdict_for_diff(own, cache.get(tree), scope) == SliceVerdict::Visible {
-            return SliceVerdict::Visible;
-        }
-    }
-    SliceVerdict::OutsideScope
-}
-
-/// Returns the tree id of `parent`.
-///
-/// The walk's records are not consulted: a parent outside them was dropped by `--max-count`, and
-/// reading the commit directly is the only way to compare against it. Returning `None` there would
-/// compare every first commit against nothing and mark it visible, which is the failure this
-/// function exists to avoid.
-fn parent_tree_of(view: &RepoView, parent: &Oid) -> Option<Oid> {
-    let object = view.object(parent).ok()?;
-    if object.kind != fg_core::models::ObjectKind::Commit {
-        return None;
-    }
-    fg_algorithms::traverse::commit_tree_oid(&object.payload).ok()
-}
-
-fn verdict_for_diff(
-    own: &std::collections::BTreeMap<String, FlattenedTreeEntry>,
-    parent: Option<&std::collections::BTreeMap<String, FlattenedTreeEntry>>,
-    scope: &ProjectionScope,
-) -> SliceVerdict {
-    let Some(parent) = parent else {
-        return if own.keys().any(|path| scope.admits(path)) {
-            SliceVerdict::Visible
-        } else {
-            SliceVerdict::OutsideScope
+    parent_tree_cache: &mut FastOidMap<Option<Oid>>,
+    read_tree: &F,
+) -> SliceVerdict
+where
+    F: Fn(&Oid) -> fg_core::error::FractalResult<Vec<u8>>,
+{
+    if record.parents.is_empty() {
+        return match tree_diff_touches_scope(None, &record.tree, scope, read_tree) {
+            Ok(false) => SliceVerdict::OutsideScope,
+            Ok(true) | Err(_) => SliceVerdict::Visible,
         };
-    };
-    for (path, entry) in own {
-        if scope.admits(path) && parent.get(path) != Some(entry) {
-            return SliceVerdict::Visible;
+    }
+
+    if record.parents.len() == 1 {
+        let single_parent_tree = cached_parent_tree(view, &record.parents[0], parent_tree_cache);
+        if single_parent_tree == Some(record.tree) {
+            return SliceVerdict::OutsideScope;
+        }
+        return match tree_diff_touches_scope(
+            single_parent_tree.as_ref(),
+            &record.tree,
+            scope,
+            read_tree,
+        ) {
+            Ok(false) => SliceVerdict::OutsideScope,
+            Ok(true) | Err(_) => SliceVerdict::Visible,
+        };
+    }
+
+    let mut compared_any = false;
+    for parent in &record.parents {
+        let Some(parent_tree) = cached_parent_tree(view, parent, parent_tree_cache) else {
+            continue;
+        };
+        compared_any = true;
+        match tree_diff_touches_scope(Some(&parent_tree), &record.tree, scope, read_tree) {
+            Ok(true) | Err(_) => return SliceVerdict::Visible,
+            Ok(false) => {}
         }
     }
-    for path in parent.keys() {
-        if scope.admits(path) && !own.contains_key(path) {
-            return SliceVerdict::Visible;
-        }
+
+    if !compared_any {
+        return match tree_diff_touches_scope(None, &record.tree, scope, read_tree) {
+            Ok(false) => SliceVerdict::OutsideScope,
+            Ok(true) | Err(_) => SliceVerdict::Visible,
+        };
     }
+
     SliceVerdict::OutsideScope
+}
+
+fn cached_parent_tree(
+    view: &RepoView,
+    parent: &Oid,
+    cache: &mut FastOidMap<Option<Oid>>,
+) -> Option<Oid> {
+    if let Some(cached) = cache.get(parent) {
+        return *cached;
+    }
+    let resolved = view.object(parent).ok().and_then(|object| {
+        if object.kind == fg_core::models::ObjectKind::Commit {
+            commit_tree_oid(&object.payload).ok()
+        } else {
+            None
+        }
+    });
+    cache.insert(*parent, resolved);
+    resolved
 }

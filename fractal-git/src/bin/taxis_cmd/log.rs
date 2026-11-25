@@ -312,26 +312,74 @@ fn filter_log_records(
     records: Vec<CommitRecord>,
     request: &LogRequest,
 ) -> Vec<CommitRecord> {
-    if request.pathspecs.is_empty() {
-        return records;
-    }
-    if request.follow && request.pathspecs.len() == 1 {
+    let mut current = if request.pathspecs.is_empty() {
+        records
+    } else if request.follow && request.pathspecs.len() == 1 {
         let mut followed_path = request.pathspecs[0].clone();
-        return records
+        records
             .into_iter()
             .filter(|record| {
                 super::path_filter::commit_modifies_followed_path(view, record, &mut followed_path)
                     .unwrap_or(true)
             })
-            .collect();
+            .collect()
+    } else {
+        records
+            .into_iter()
+            .filter(|record| {
+                super::path_filter::commit_modifies_pathspecs(view, record, &request.pathspecs)
+                    .unwrap_or(true)
+            })
+            .collect()
+    };
+
+    if let Some(ref fileset) = request.fileset {
+        let read_tree =
+            |tree_oid: &Oid| -> FractalResult<Vec<u8>> { Ok(view.object(tree_oid)?.payload) };
+        current.retain(|record| commit_matches_fileset(view, record, fileset, &read_tree));
     }
-    records
-        .into_iter()
-        .filter(|record| {
-            super::path_filter::commit_modifies_pathspecs(view, record, &request.pathspecs)
-                .unwrap_or(true)
-        })
-        .collect()
+    current
+}
+
+fn commit_matches_fileset<F>(
+    view: &RepoView,
+    record: &CommitRecord,
+    fileset: &fg_algorithms::query::FilesetExpr,
+    read_tree: &F,
+) -> bool
+where
+    F: Fn(&Oid) -> FractalResult<Vec<u8>>,
+{
+    if record.parents.is_empty() {
+        return fg_algorithms::traverse::tree_diff_touches_fileset(
+            None,
+            &record.tree,
+            fileset,
+            read_tree,
+        )
+        .unwrap_or(true);
+    }
+    for parent_oid in &record.parents {
+        let parent_tree = view
+            .object(parent_oid)
+            .ok()
+            .filter(|obj| obj.kind == ObjectKind::Commit)
+            .and_then(|obj| fg_algorithms::traverse::commit_tree_oid(&obj.payload).ok());
+        if record.parents.len() == 1 && parent_tree == Some(record.tree) {
+            return false;
+        }
+        if fg_algorithms::traverse::tree_diff_touches_fileset(
+            parent_tree.as_ref(),
+            &record.tree,
+            fileset,
+            read_tree,
+        )
+        .unwrap_or(true)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Collects every commit tip reachable from the repository references for log --all.
@@ -391,6 +439,7 @@ pub(crate) struct LogRequest {
     /// *keeps* them and marks them out of scope, because a caller of a slice needs to know that work
     /// happened elsewhere rather than believing nothing happened at all.
     pub(crate) projection: Option<ProjectionScope>,
+    pub(crate) fileset: Option<fg_algorithms::query::FilesetExpr>,
 }
 
 impl LogRequest {
@@ -414,6 +463,7 @@ impl LogRequest {
             pathspecs: Vec::new(),
             horizon: HorizonSpan::Full,
             projection: None,
+            fileset: None,
         };
         let mut cursor = 0usize;
         while cursor < options.len() {
@@ -467,6 +517,16 @@ impl LogRequest {
                 self.horizon = parse_horizon(value)?;
                 *cursor += 1;
             }
+            "--fileset" => {
+                let expr_raw = options
+                    .get(*cursor)
+                    .ok_or("--fileset requires an expression")?;
+                self.fileset = Some(
+                    fg_algorithms::query::FilesetExpr::parse(expr_raw)
+                        .map_err(|err| err.to_string())?,
+                );
+                *cursor += 1;
+            }
             other => self.apply_prefixed_log_option(other, pathspecs)?,
         }
         Ok(())
@@ -484,6 +544,10 @@ impl LogRequest {
                 .map_err(|parse_err| format!("{other} requires a count: {parse_err}"))?;
         } else if let Some(rest) = other.strip_prefix("--horizon=") {
             self.horizon = parse_horizon(rest)?;
+        } else if let Some(rest) = other.strip_prefix("--fileset=") {
+            self.fileset = Some(
+                fg_algorithms::query::FilesetExpr::parse(rest).map_err(|err| err.to_string())?,
+            );
         } else if let Some(rest) = other.strip_prefix("--format=") {
             self.format = Some(rest.to_string());
         } else if let Some(rest) = other.strip_prefix("--pretty=") {
