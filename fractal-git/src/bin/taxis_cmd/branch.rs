@@ -14,7 +14,6 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use fg_algorithms::traverse::DagWalker;
 use fg_topology::lineage::LineageEventKind;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
@@ -25,7 +24,7 @@ use super::branch_ops::{
     guard_branch_rename, record_branch_lineage, BranchCascadeRequest, BranchCreateSpec,
     BranchLineageEntry,
 };
-use super::commit_walk::parse_commit_record;
+use super::commit_walk::is_ancestor_commit;
 use super::common::{fail_fatal, fail_usage, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 
@@ -416,14 +415,7 @@ fn is_branch_merged_into_head(view: &RepoView, branch_oid: &Oid) -> bool {
     let Some((_, head_oid)) = view.effective_head_commit().ok().flatten() else {
         return false;
     };
-    let mut parents_of = |oid: &Oid| -> Vec<Oid> {
-        view.object(oid)
-            .ok()
-            .and_then(|object| parse_commit_record(*oid, &object.payload).ok())
-            .map(|record| record.parents)
-            .unwrap_or_default()
-    };
-    DagWalker::is_ancestor(branch_oid, &head_oid, &mut parents_of)
+    is_ancestor_commit(view, branch_oid, &head_oid)
 }
 
 /// Renames a branch reference.

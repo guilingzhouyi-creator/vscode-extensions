@@ -28,7 +28,8 @@ const CHUNK_ID_CDAT: &[u8; 4] = b"CDAT";
 const CHUNK_ID_EDGE: &[u8; 4] = b"EDGE";
 const NO_PARENT_MARKER: u32 = 0x7000_0000;
 const OCTOPUS_EDGE_BIT: u32 = 0x8000_0000;
-const MAX_COMMIT_GRAPH_GENERATION: u32 = 0x3fff_ffff;
+/// Saturated commit-graph v1 generation sentinel (`2^30 - 1`), which cannot prune ancestry.
+pub const MAX_COMMIT_GRAPH_GENERATION: u32 = 0x3fff_ffff;
 
 /// Normalized in-memory record for a commit indexed inside the commit-graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -558,6 +559,15 @@ impl CommitGraphReader {
     pub fn get_parents(&self, position: usize) -> Option<SmallParentList> {
         let cdat_record = self.cdat_record(position)?;
         self.extract_parents(cdat_record)
+    }
+
+    /// Returns `(generation, parents)` for the commit at `position` without allocating on the heap
+    /// for standard 0..=2 parent commits.
+    pub fn get_generation_and_parents(&self, position: usize) -> Option<(u32, SmallParentList)> {
+        let cdat_record = self.cdat_record(position)?;
+        let (generation, _timestamp_sec) = decode_cdat_gen_and_timestamp(cdat_record)?;
+        let parents = self.extract_parents(cdat_record)?;
+        Some((generation, parents))
     }
 
     /// Extracts complete commit entry at zero-based commit index position.

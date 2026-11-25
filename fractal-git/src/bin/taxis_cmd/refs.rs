@@ -23,8 +23,6 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-TOP-001`: DAG topology traversal guard
 
-use std::collections::HashSet;
-
 use fg_core::models::{BranchEnforcementTier, ObjectKind, Oid};
 use fg_gate::authority::verify_human_authority;
 use fg_gate::{
@@ -35,7 +33,7 @@ use fractal_git::constants::cli::CliTag;
 use fractal_git::RefStore;
 use fractal_git::TaxisPolicy;
 
-use super::commit_walk::parse_commit_record;
+use super::commit_walk::{find_best_common_ancestors, is_ancestor_commit};
 use super::common::{extract_token_arg, fail_fatal, fail_usage, reject, CliContext};
 use super::repo_view::RepoView;
 
@@ -411,11 +409,13 @@ pub fn handle_merge_base(ctx: &CliContext) {
         // A predicate reported through the exit status and nothing else. Printing the ref name here
         // would corrupt a shell conditional's intent, because `--is-ancestor` answers a yes/no
         // question and callers only read the status.
-        let verdict = ancestor_reachability(&view, &right).contains(&left);
+        let verdict = is_ancestor_commit(&view, &left, &right);
         std::process::exit(if verdict { 0 } else { EXIT_NO_MATCH });
     }
 
-    match best_common_ancestor(&view, &left, &right) {
+    let mut best = find_best_common_ancestors(&view, &left, &right);
+    best.sort_unstable();
+    match best.into_iter().next() {
         Some(base) => println!("{}", base.to_hex()),
         None => std::process::exit(EXIT_NO_MATCH),
     }
@@ -479,51 +479,4 @@ fn resolve_commit(view: &RepoView, spec: &str) -> Oid {
         Ok(_) => fail_fatal(format!("{spec}: not a commit")),
         Err(object_err) => fail_fatal(format!("{spec}: {object_err}")),
     }
-}
-
-/// Collects every commit reachable from `tip`, including `tip` itself.
-fn ancestor_reachability(view: &RepoView, tip: &Oid) -> HashSet<Oid> {
-    let mut seen = HashSet::new();
-    let mut stack = vec![*tip];
-    while let Some(current) = stack.pop() {
-        if !seen.insert(current) {
-            continue;
-        }
-        if let Ok(object) = view.object(&current) {
-            if let Ok(record) = parse_commit_record(current, &object.payload) {
-                stack.extend(record.parents.iter().copied());
-            }
-        }
-    }
-    seen
-}
-
-/// Finds the best common ancestor: a common one that no other common ancestor supersedes.
-fn best_common_ancestor(view: &RepoView, left: &Oid, right: &Oid) -> Option<Oid> {
-    let left_ancestors = ancestor_reachability(view, left);
-    let right_ancestors = ancestor_reachability(view, right);
-    let mut common: Vec<Oid> = left_ancestors
-        .intersection(&right_ancestors)
-        .copied()
-        .collect();
-    if common.is_empty() {
-        return None;
-    }
-    if common.len() == 1 {
-        return common.pop();
-    }
-
-    // An ancestor that is itself reachable from another common ancestor is not "best": the later one
-    // is strictly closer to both tips, which is what `git merge-base` reports.
-    let mut best: Vec<Oid> = Vec::new();
-    for candidate in &common {
-        let dominated = common.iter().any(|other| {
-            other != candidate && ancestor_reachability(view, other).contains(candidate)
-        });
-        if !dominated {
-            best.push(*candidate);
-        }
-    }
-    best.sort_unstable_by_key(|oid| oid.to_hex());
-    best.into_iter().next()
 }

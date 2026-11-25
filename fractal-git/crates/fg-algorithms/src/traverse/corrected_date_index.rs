@@ -29,6 +29,7 @@
 //! - `FGT-PRF-001`: Zero transient heap allocation on hot paths
 
 use std::collections::HashMap;
+use std::hash::BuildHasher;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{CorrectedCommitDate, FastOidMap, FastOidSet, Oid};
@@ -120,26 +121,27 @@ impl CcdIndex {
     /// # Errors
     ///
     /// Same conditions as [`Self::build`].
-    pub fn from_table(table: &HashMap<Oid, (Vec<Oid>, u64)>, tips: &[Oid]) -> FractalResult<Self> {
+    pub fn from_table<S: BuildHasher>(
+        table: &HashMap<Oid, (Vec<Oid>, u64), S>,
+        tips: &[Oid],
+    ) -> FractalResult<Self> {
         Self::from_table_inner(table, tips, false)
     }
 
     /// Shared body of [`Self::from_table`] and [`Self::build_windowed`], differing only in whether
     /// the resulting index describes a suffix.
-    fn from_table_inner(
-        table: &HashMap<Oid, (Vec<Oid>, u64)>,
+    fn from_table_inner<S: BuildHasher>(
+        table: &HashMap<Oid, (Vec<Oid>, u64), S>,
         tips: &[Oid],
         truncated: bool,
     ) -> FractalResult<Self> {
-        let mut nodes: FastOidMap<CcdNode> = FastOidMap::default();
         let order = topological_order_from_table(table, tips)?;
+        let mut nodes: FastOidMap<CcdNode> =
+            FastOidMap::with_capacity_and_hasher(order.len(), Default::default());
 
         for oid in order {
             let Some((parent_oids, timestamp)) = table.get(&oid) else {
-                return Err(FractalError::CorruptStore(format!(
-                    "commit {} is not present in the parent table",
-                    oid.to_hex()
-                )));
+                return Err(missing_table_commit_error(&oid));
             };
             let max_parent_ccd = parent_oids
                 .iter()
@@ -178,18 +180,17 @@ impl CcdIndex {
         F: FnMut(&Oid) -> Option<(Vec<Oid>, u64)>,
     {
         let set = collect_window(tips, window, &mut parents_of);
-        let mut table: HashMap<Oid, (Vec<Oid>, u64)> =
-            HashMap::with_capacity(set.kept.len().min(MAX_INDEXED_COMMITS));
+        let mut table: FastOidMap<(Vec<Oid>, u64)> = HashMap::with_capacity_and_hasher(
+            set.kept.len().min(MAX_INDEXED_COMMITS),
+            Default::default(),
+        );
         for oid in set.kept.iter() {
-            if let Some((parents, timestamp)) = parents_of(oid) {
+            if let Some((mut parents, timestamp)) = parents_of(oid) {
                 // Parents outside the window are dropped, not looked up. Keeping them would make
                 // the topological pass demand a row the table cannot have, since a boundary commit
                 // is by definition never read.
-                let kept_parents: Vec<Oid> = parents
-                    .into_iter()
-                    .filter(|parent| set.kept.contains(parent))
-                    .collect();
-                table.insert(*oid, (kept_parents, timestamp));
+                parents.retain(|parent| set.kept.contains(parent));
+                table.insert(*oid, (parents, timestamp));
             }
         }
         let kept_tips: Vec<Oid> = tips
@@ -340,11 +341,13 @@ where
 
     while let Some(oid) = ready.pop() {
         order.push(oid);
-        for child in children.get(&oid).cloned().unwrap_or_default() {
-            if let Some(count) = pending_parents.get_mut(&child) {
-                *count -= 1;
-                if *count == 0 {
-                    ready.push(child);
+        if let Some(child_list) = children.get(&oid) {
+            for &child in child_list {
+                if let Some(count) = pending_parents.get_mut(&child) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(child);
+                    }
                 }
             }
         }
@@ -358,9 +361,26 @@ where
     Ok(order)
 }
 
+/// Cold error constructor kept outside hot loops for FGT-PRF-001 compliance.
+#[cold]
+fn missing_table_commit_error(oid: &Oid) -> FractalError {
+    FractalError::CorruptStore(format!(
+        "commit {} is not present in the parent table",
+        oid.to_hex()
+    ))
+}
+
+/// Cold error constructor kept outside hot loops for FGT-PRF-001 compliance.
+#[cold]
+fn index_limit_exceeded_error() -> FractalError {
+    FractalError::CorruptStore(format!(
+        "commit graph exceeds {MAX_INDEXED_COMMITS} commits"
+    ))
+}
+
 /// Ordering over an in-memory table, sharing the cycle and completeness checks.
-fn topological_order_from_table(
-    table: &HashMap<Oid, (Vec<Oid>, u64)>,
+fn topological_order_from_table<S: BuildHasher>(
+    table: &HashMap<Oid, (Vec<Oid>, u64), S>,
     tips: &[Oid],
 ) -> FractalResult<Vec<Oid>> {
     let mut children: FastOidMap<Vec<Oid>> = FastOidMap::default();
@@ -373,15 +393,10 @@ fn topological_order_from_table(
             continue;
         }
         if discovered.len() > MAX_INDEXED_COMMITS {
-            return Err(FractalError::CorruptStore(format!(
-                "commit graph exceeds {MAX_INDEXED_COMMITS} commits"
-            )));
+            return Err(index_limit_exceeded_error());
         }
         let Some((parent_oids, _)) = table.get(&oid) else {
-            return Err(FractalError::CorruptStore(format!(
-                "commit {} is not present in the parent table",
-                oid.to_hex()
-            )));
+            return Err(missing_table_commit_error(&oid));
         };
         pending_parents.insert(oid, parent_oids.len());
         for parent in parent_oids {
@@ -399,11 +414,13 @@ fn topological_order_from_table(
 
     while let Some(oid) = ready.pop() {
         order.push(oid);
-        for child in children.get(&oid).cloned().unwrap_or_default() {
-            if let Some(count) = pending_parents.get_mut(&child) {
-                *count -= 1;
-                if *count == 0 {
-                    ready.push(child);
+        if let Some(child_list) = children.get(&oid) {
+            for &child in child_list {
+                if let Some(count) = pending_parents.get_mut(&child) {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(child);
+                    }
                 }
             }
         }
@@ -415,4 +432,90 @@ fn topological_order_from_table(
         ));
     }
     Ok(order)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn oid(n: u32) -> Oid {
+        let mut bytes = [0u8; 20];
+        bytes[16..20].copy_from_slice(&n.to_be_bytes());
+        Oid::from_bytes(bytes)
+    }
+
+    #[test]
+    fn from_table_accepts_fast_oid_map_zero_copy_linear_and_diamond() {
+        let mut table: FastOidMap<(Vec<Oid>, u64)> = FastOidMap::default();
+        let root = oid(1);
+        let left = oid(2);
+        let right = oid(3);
+        let merge = oid(4);
+        table.insert(root, (vec![], 100));
+        table.insert(left, (vec![root], 100));
+        table.insert(right, (vec![root], 90));
+        table.insert(merge, (vec![left, right], 95));
+
+        let idx = CcdIndex::from_table(&table, &[merge]).expect("ccd index");
+        assert_eq!(idx.len(), 4);
+        assert!(idx.is_ancestor(&root, &merge));
+        assert!(idx.is_ancestor(&left, &merge));
+        assert!(idx.is_ancestor(&right, &merge));
+        assert!(!idx.is_ancestor(&left, &right));
+        assert!(!idx.is_ancestor(&merge, &root));
+        assert_eq!(idx.merge_bases(&left, &right), vec![root]);
+        assert_eq!(idx.merge_bases(&root, &merge), vec![root]);
+    }
+
+    #[test]
+    fn from_table_handles_crisscross_and_disjoint_graphs() {
+        let mut table: FastOidMap<(Vec<Oid>, u64)> = FastOidMap::default();
+        let base = oid(10);
+        let a = oid(11);
+        let b = oid(12);
+        let m1 = oid(13);
+        let m2 = oid(14);
+        let island = oid(15);
+
+        table.insert(base, (vec![], 100));
+        table.insert(a, (vec![base], 110));
+        table.insert(b, (vec![base], 110));
+        table.insert(m1, (vec![a, b], 120));
+        table.insert(m2, (vec![b, a], 120));
+        table.insert(island, (vec![], 130));
+
+        let idx = CcdIndex::from_table(&table, &[m1, m2, island]).expect("ccd index");
+        let mut bases = idx.merge_bases(&m1, &m2);
+        bases.sort();
+        let mut expected = vec![a, b];
+        expected.sort();
+        assert_eq!(bases, expected);
+
+        assert!(!idx.is_ancestor(&island, &m1));
+        assert!(!idx.is_ancestor(&base, &island));
+        assert!(idx.merge_bases(&m1, &island).is_empty());
+    }
+
+    #[test]
+    fn from_table_fast_oid_map_500_commit_chain_is_fast() {
+        let mut table: FastOidMap<(Vec<Oid>, u64)> = FastOidMap::default();
+        let mut prev: Option<Oid> = None;
+        let count = 500u32;
+        for i in 1..=count {
+            let cur = oid(i);
+            let parents = prev.into_iter().collect();
+            table.insert(cur, (parents, 1_700_000_000 + u64::from(i)));
+            prev = Some(cur);
+        }
+        let first = oid(1);
+        let mid = oid(250);
+        let tip = oid(count);
+
+        let idx = CcdIndex::from_table(&table, &[tip]).expect("500-commit chain");
+        assert_eq!(idx.len(), count as usize);
+        assert!(idx.is_ancestor(&first, &tip));
+        assert!(idx.is_ancestor(&mid, &tip));
+        assert!(!idx.is_ancestor(&tip, &first));
+        assert_eq!(idx.merge_bases(&mid, &tip), vec![mid]);
+    }
 }

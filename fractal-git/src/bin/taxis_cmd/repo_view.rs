@@ -357,8 +357,7 @@ impl RepoView {
         if cell_oid == oid {
             return None;
         }
-        let mut parents_of = |cur: &Oid| self.commit_parents(cur).unwrap_or_default();
-        if fg_algorithms::traverse::DagWalker::is_ancestor(&oid, &cell_oid, &mut parents_of) {
+        if super::commit_walk::is_ancestor_commit(self, &oid, &cell_oid) {
             return Some((default_cell_ref, cell_oid));
         }
         None

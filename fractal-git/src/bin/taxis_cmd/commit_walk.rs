@@ -27,6 +27,12 @@ use fractal_git::TelemetryCommitNode;
 
 use super::repo_view::RepoView;
 
+#[path = "commit_walk_ancestry.rs"]
+mod commit_walk_ancestry;
+
+pub(crate) use commit_walk_ancestry::open_commit_graph;
+pub use commit_walk_ancestry::{find_best_common_ancestors, is_ancestor_commit};
+
 /// Suffix that marks an autonomous agent mailbox rather than a human identity.
 const AGENT_MAILBOX_SUFFIX: &str = ".praxis.local";
 
@@ -300,12 +306,7 @@ pub fn build_ccd_index(view: &RepoView, tips: &[Oid]) -> FractalResult<CcdIndex>
     // Parents discovered through the object store also need to be walked, which the loop above
     // already did. A graph entry never introduces a parent the loop has not queued, because the
     // graph is read only to short-circuit commits that are already reachable from the tips.
-    let mut owned: std::collections::HashMap<Oid, (Vec<Oid>, u64)> =
-        std::collections::HashMap::with_capacity(table.len());
-    for (oid, value) in table {
-        owned.insert(oid, value);
-    }
-    CcdIndex::from_table(&owned, tips)
+    CcdIndex::from_table(&table, tips)
 }
 
 /// Fills `table` from `objects/info/commit-graph` when that file exists and parses.
@@ -314,16 +315,7 @@ pub fn build_ccd_index(view: &RepoView, tips: &[Oid]) -> FractalResult<CcdIndex>
 /// rejected wholesale rather than trusted entry by entry, because a graph that lost its tail would
 /// otherwise present later commits as roots and detach their history.
 fn prime_from_commit_graph(view: &RepoView, tips: &[Oid], table: &mut FastOidMap<(Vec<Oid>, u64)>) {
-    let graph_path = view.git_dir().join("objects/info/commit-graph");
-    if !graph_path.is_file() {
-        return;
-    }
-    let Ok(reader) = fg_storage::CommitGraphReader::open(&graph_path) else {
-        fg_core::diag_debug!(
-            "commit_walk",
-            "commit-graph at {} is unreadable; falling back to the object store",
-            graph_path.display()
-        );
+    let Some(reader) = open_commit_graph(view) else {
         return;
     };
 

@@ -11,7 +11,6 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-STO-001`: Storage engine content-addressable storage guard
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use fg_core::models::{BranchEnforcementTier, Oid};
@@ -25,7 +24,7 @@ use fractal_git::constants::cli::CliTag;
 use fractal_git::TaxisPolicy;
 use serde_json::json;
 
-use super::commit_walk::parse_commit_record;
+use super::commit_walk::is_ancestor_commit;
 use super::common::{extract_token_arg, print_json, reject, CliContext};
 use super::remote_sync::copy_object_store_contents;
 use super::repo_view::RepoView;
@@ -320,7 +319,7 @@ fn apply_remote_ref_updates(
             }
         }
         if let Some(old_oid) = existing {
-            if old_oid != *new_oid && !*force && !is_ancestor(view, old_oid, *new_oid) {
+            if old_oid != *new_oid && !*force && !is_ancestor_commit(view, &old_oid, new_oid) {
                 push_push_err(&mut results, dst_ref, &"non-fast-forward");
                 continue;
             }
@@ -345,30 +344,6 @@ fn push_push_err(
     err: &dyn std::fmt::Display,
 ) {
     results.push((dst_ref.to_owned(), Err(err.to_string())));
-}
-
-fn is_ancestor(view: &RepoView, ancestor: Oid, descendant: Oid) -> bool {
-    if ancestor == descendant {
-        return true;
-    }
-    let mut visited = HashSet::new();
-    let mut stack = vec![descendant];
-    while let Some(current) = stack.pop() {
-        if current == ancestor {
-            return true;
-        }
-        if !visited.insert(current) {
-            continue;
-        }
-        let Ok(obj) = view.object(&current) else {
-            continue;
-        };
-        let Ok(record) = parse_commit_record(current, &obj.payload) else {
-            continue;
-        };
-        stack.extend(record.parents);
-    }
-    false
 }
 
 fn update_local_tracking_ref(git_dir: &Path, target: (&str, &str), oid: Oid) {
