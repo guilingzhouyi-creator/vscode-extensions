@@ -156,11 +156,11 @@ pub(super) fn handle_view_commits(ctx: &CliContext, args: &[String]) {
     let shown_oids = &matched_oids[..matched_oids.len().min(query.limit)];
     let mut commits = Vec::with_capacity(shown_oids.len());
     for oid in shown_oids {
-        if let Ok((header, subject)) = graph.header_and_subject_of(oid) {
+        if let Ok((tree, parents, subject)) = graph.commit_summary_of(oid) {
             commits.push(CommitHitJson {
                 oid: oid.to_hex(),
-                tree: header.tree.to_hex(),
-                parents: header.parents.iter().map(Oid::to_hex).collect(),
+                tree: tree.to_hex(),
+                parents: parents.iter().map(Oid::to_hex).collect(),
                 subject,
             });
         }

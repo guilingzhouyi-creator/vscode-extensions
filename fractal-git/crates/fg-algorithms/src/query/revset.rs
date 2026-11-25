@@ -5,7 +5,7 @@
 //!   `files(<fileset>)`, `@`, ranges `x..y` / `x::y`, and boolean `~`, `&`, `|`) over an abstract
 //!   [`RevsetGraph`].
 //! Dependencies & Triggers: Consumed by CLI `taxis view commits`.
-//! Responsibilities: Define `RevsetGraph`, `RevsetExpr`, and iterative `FastOidSet` DAG evaluation.
+//! Responsibilities: Define `RevsetGraph`, `RevsetExpr`, and dense `u32` `RoaringBitmap` evaluation.
 //!
 //! Domain Governance Rules: FGT-ALG-001, FGT-COR-001, FGT-PRF-001.
 
@@ -14,15 +14,20 @@ mod graph_ops;
 #[path = "revset_parser.rs"]
 mod parser;
 #[cfg(test)]
+#[path = "revset_pushdown_tests.rs"]
+mod pushdown_tests;
+#[cfg(test)]
 #[path = "revset_tests.rs"]
 mod tests;
 
 use fg_core::error::FractalResult;
-use fg_core::models::{FastOidSet, Oid};
+use fg_core::models::Oid;
+use roaring::RoaringBitmap;
 
 use self::graph_ops::{
-    difference_sets, eval_merges, eval_roots, eval_tips, expand_ancestors, expand_descendants,
-    intersect_sets, resolve_symbol_set, GraphIndex,
+    eval_merges, eval_roots, eval_tips, expand_ancestors, expand_descendants,
+    expand_direct_children, expand_direct_parents, filter_bitmap_by_fileset, resolve_symbol_bitmap,
+    GraphIndex,
 };
 use super::fileset::FilesetExpr;
 
@@ -97,109 +102,113 @@ impl RevsetExpr {
     ///
     /// Propagates symbol resolution or object read errors from `graph`.
     pub fn evaluate<G: RevsetGraph>(&self, graph: &G) -> FractalResult<Vec<Oid>> {
-        let index = GraphIndex::collect(graph);
-        let matched = self.eval_into_set(graph, &index)?;
-        let mut ordered = Vec::with_capacity(matched.len());
-        for oid in &index.topo_order {
-            if matched.contains(oid) {
+        let index = GraphIndex::collect_for_expr(graph, self);
+        let matched = self.eval_into_bitmap(graph, &index)?;
+        let mut ordered = Vec::with_capacity(matched.len() as usize);
+        for idx in matched.iter() {
+            if let Some(oid) = index.oid_of(idx) {
                 ordered.push(*oid);
             }
         }
         Ok(ordered)
     }
 
-    fn eval_into_set<G: RevsetGraph>(
+    fn eval_into_bitmap<G: RevsetGraph>(
         &self,
         graph: &G,
         index: &GraphIndex,
-    ) -> FractalResult<FastOidSet> {
+    ) -> FractalResult<RoaringBitmap> {
         match self {
-            Self::All => Ok(index.all_set()),
-            Self::None => Ok(FastOidSet::default()),
+            Self::All => Ok(index.all_bitmap.clone()),
+            Self::None => Ok(RoaringBitmap::new()),
             Self::Heads => Ok(eval_tips(index)),
-            Self::Roots => Ok(eval_roots(graph, index)),
-            Self::Merges => Ok(eval_merges(graph, index)),
-            Self::Symbol(sym) => resolve_symbol_set(graph, sym),
+            Self::Roots => Ok(eval_roots(index)),
+            Self::Merges => Ok(eval_merges(index)),
+            Self::Symbol(sym) => resolve_symbol_bitmap(graph, index, sym),
             Self::Parents(inner) => {
-                let seeds = inner.eval_into_set(graph, index)?;
-                let mut set = FastOidSet::default();
-                for oid in &index.topo_order {
-                    if seeds.contains(oid) {
-                        for parent in graph.parents(oid) {
-                            set.insert(parent);
-                        }
-                    }
-                }
-                Ok(set)
+                let seeds = inner.eval_into_bitmap(graph, index)?;
+                Ok(expand_direct_parents(index, &seeds))
             }
             Self::Children(inner) => {
-                let seeds = inner.eval_into_set(graph, index)?;
-                let mut set = FastOidSet::default();
-                for oid in &index.topo_order {
-                    if seeds.contains(oid) {
-                        for child in index.children_of(oid) {
-                            set.insert(*child);
-                        }
-                    }
-                }
-                Ok(set)
+                let seeds = inner.eval_into_bitmap(graph, index)?;
+                Ok(expand_direct_children(index, &seeds))
             }
             Self::Ancestors(inner) => {
-                let seeds = inner.eval_into_set(graph, index)?;
-                Ok(expand_ancestors(graph, &seeds))
+                let seeds = inner.eval_into_bitmap(graph, index)?;
+                Ok(expand_ancestors(index, &seeds))
             }
             Self::Descendants(inner) => {
-                let seeds = inner.eval_into_set(graph, index)?;
+                let seeds = inner.eval_into_bitmap(graph, index)?;
                 Ok(expand_descendants(index, &seeds))
             }
             Self::Files(fileset) => {
-                let mut set = FastOidSet::default();
-                for oid in &index.topo_order {
-                    if graph.commit_touches_fileset(oid, fileset)? {
-                        set.insert(*oid);
-                    }
-                }
-                Ok(set)
+                filter_bitmap_by_fileset(graph, index, (&index.all_bitmap, fileset, true))
             }
             Self::DagRange(from, to) => {
-                let from_seeds = from.eval_into_set(graph, index)?;
-                let to_seeds = to.eval_into_set(graph, index)?;
-                let desc = expand_descendants(index, &from_seeds);
-                let anc = expand_ancestors(graph, &to_seeds);
-                Ok(intersect_sets(&index.topo_order, &desc, &anc))
+                let desc = expand_descendants(index, &from.eval_into_bitmap(graph, index)?);
+                let anc = expand_ancestors(index, &to.eval_into_bitmap(graph, index)?);
+                Ok(desc & anc)
             }
             Self::HalfOpenRange(from, to) => {
-                let from_seeds = from.eval_into_set(graph, index)?;
-                let to_seeds = to.eval_into_set(graph, index)?;
-                let anc_from = expand_ancestors(graph, &from_seeds);
-                let anc_to = expand_ancestors(graph, &to_seeds);
-                Ok(difference_sets(&index.topo_order, &anc_to, &anc_from))
+                let anc_from = expand_ancestors(index, &from.eval_into_bitmap(graph, index)?);
+                let anc_to = expand_ancestors(index, &to.eval_into_bitmap(graph, index)?);
+                Ok(anc_to - anc_from)
             }
-            Self::Not(inner) => {
-                let excluded = inner.eval_into_set(graph, index)?;
-                let all = index.all_set();
-                Ok(difference_sets(&index.topo_order, &all, &excluded))
-            }
-            Self::And(left, right) => {
-                let lhs = left.eval_into_set(graph, index)?;
-                let rhs = right.eval_into_set(graph, index)?;
-                Ok(intersect_sets(&index.topo_order, &lhs, &rhs))
-            }
-            Self::Diff(left, right) => {
-                let lhs = left.eval_into_set(graph, index)?;
-                let rhs = right.eval_into_set(graph, index)?;
-                Ok(difference_sets(&index.topo_order, &lhs, &rhs))
-            }
-            Self::Union(left, right) => {
-                let mut lhs = left.eval_into_set(graph, index)?;
-                let rhs = right.eval_into_set(graph, index)?;
-                for oid in &index.topo_order {
-                    if rhs.contains(oid) {
-                        lhs.insert(*oid);
-                    }
+            Self::Not(inner) => match inner.as_ref() {
+                Self::Files(fileset) => {
+                    filter_bitmap_by_fileset(graph, index, (&index.all_bitmap, fileset, false))
                 }
-                Ok(lhs)
+                _ => Ok(&index.all_bitmap - inner.eval_into_bitmap(graph, index)?),
+            },
+            Self::And(left, right) => eval_and_bitmap(graph, index, (left, right)),
+            Self::Diff(left, right) => match (left.as_ref(), right.as_ref()) {
+                (lhs_expr, Self::Files(fileset)) => {
+                    let lhs = lhs_expr.eval_into_bitmap(graph, index)?;
+                    filter_bitmap_by_fileset(graph, index, (&lhs, fileset, false))
+                }
+                (Self::Files(fileset), rhs_expr) => {
+                    let candidates = &index.all_bitmap - rhs_expr.eval_into_bitmap(graph, index)?;
+                    filter_bitmap_by_fileset(graph, index, (&candidates, fileset, true))
+                }
+                _ => {
+                    Ok(left.eval_into_bitmap(graph, index)?
+                        - right.eval_into_bitmap(graph, index)?)
+                }
+            },
+            Self::Union(left, right) => {
+                Ok(left.eval_into_bitmap(graph, index)? | right.eval_into_bitmap(graph, index)?)
             }
         }
     }
+}
+
+fn eval_and_bitmap<G: RevsetGraph>(
+    graph: &G,
+    index: &GraphIndex,
+    sides: (&RevsetExpr, &RevsetExpr),
+) -> FractalResult<RoaringBitmap> {
+    let (left, right) = sides;
+    let pushed = match (left, right) {
+        (other, RevsetExpr::Files(fs)) | (RevsetExpr::Files(fs), other) => Some((other, fs, true)),
+        (other, RevsetExpr::Not(inner)) if matches!(inner.as_ref(), RevsetExpr::Files(_)) => {
+            if let RevsetExpr::Files(fs) = inner.as_ref() {
+                Some((other, fs, false))
+            } else {
+                None
+            }
+        }
+        (RevsetExpr::Not(inner), other) if matches!(inner.as_ref(), RevsetExpr::Files(_)) => {
+            if let RevsetExpr::Files(fs) = inner.as_ref() {
+                Some((other, fs, false))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if let Some((other, fs, want_match)) = pushed {
+        let candidates = other.eval_into_bitmap(graph, index)?;
+        return filter_bitmap_by_fileset(graph, index, (&candidates, fs, want_match));
+    }
+    Ok(left.eval_into_bitmap(graph, index)? & right.eval_into_bitmap(graph, index)?)
 }
