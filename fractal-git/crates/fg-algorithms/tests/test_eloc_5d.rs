@@ -131,3 +131,86 @@ fn test_file_diff_for_path_tracks_doc_comment_backfill_and_rust_attrs() {
     assert_eq!(doc_delta.doc_comment_lines_added, 2);
     assert_eq!(doc_delta.non_comment_non_blank_added, 0);
 }
+
+#[test]
+fn test_cross_language_trampoline_calls_have_zero_eloc_and_preserve_substantive_code() {
+    assert_eq!(classify_line("bar(x)"), LineSemanticKind::Trampoline);
+    assert_eq!(
+        classify_line("self.inner.bar(x)"),
+        LineSemanticKind::Trampoline
+    );
+    assert_eq!(
+        classify_line("return bar(x);"),
+        LineSemanticKind::Trampoline
+    );
+    assert_eq!(classify_line("=> bar(x)"), LineSemanticKind::Trampoline);
+    assert_eq!(classify_line("return bar(x)"), LineSemanticKind::Trampoline);
+    assert_eq!(
+        classify_line("return bar(x, &y, &mut z);"),
+        LineSemanticKind::Trampoline
+    );
+
+    // Legitimate multi-expression or branching lines stay Substantive.
+    assert_eq!(
+        classify_line("return a(x) + b(y);"),
+        LineSemanticKind::Substantive
+    );
+    assert_eq!(
+        classify_line("return cond ? a(x) : b(y);"),
+        LineSemanticKind::Substantive
+    );
+    assert_eq!(classify_line("if bar(x) {"), LineSemanticKind::Substantive);
+    assert_eq!(
+        classify_line("let out = bar(x);"),
+        LineSemanticKind::Substantive
+    );
+    assert_eq!(classify_line("bar(x + 1)"), LineSemanticKind::Substantive);
+    assert_eq!(
+        classify_line("items.map((x) => bar(x));"),
+        LineSemanticKind::Substantive
+    );
+    assert_eq!(
+        classify_line("left.saturating_add(right)"),
+        LineSemanticKind::Substantive
+    );
+    assert_eq!(
+        classify_line("items.is_empty()"),
+        LineSemanticKind::Substantive
+    );
+    assert_eq!(classify_line("Some(value)"), LineSemanticKind::Substantive);
+
+    let mut py_state = CommentBlockState::default();
+    assert_eq!(
+        classify_line_for_path("app/svc.py", "return delegate(payload)", &mut py_state),
+        LineSemanticKind::Trampoline
+    );
+    assert_eq!(
+        classify_line_for_path("app/svc.py", "side_effect(payload)", &mut py_state),
+        LineSemanticKind::Substantive
+    );
+
+    let mut go_state = CommentBlockState::default();
+    assert_eq!(
+        classify_line_for_path("pkg/svc.go", "return self.inner.Handle(ctx)", &mut go_state),
+        LineSemanticKind::Trampoline
+    );
+    assert_eq!(
+        classify_line_for_path("pkg/svc.go", "return items.Len()", &mut go_state),
+        LineSemanticKind::Substantive
+    );
+
+    let rust_split = "pub fn compute(x: i32) -> i32 {\n    x * 2 + 1\n}\npub fn wrap_a(x: i32) -> i32 {\n    compute(x)\n}\npub fn wrap_b(x: i32) -> i32 {\n    self.inner.compute(x)\n}\n";
+    let split_metrics = evaluate_file_5d_eloc_for_path("src/lib.rs", rust_split);
+    assert_eq!(split_metrics.trampoline_lines, 2);
+    assert_eq!(split_metrics.substantive_lines, 7);
+    assert_eq!(split_metrics.effective_lines_of_code, 7.0);
+    assert!((split_metrics.trampoline_ratio - (2.0 / 9.0)).abs() < 1e-6);
+
+    let delta = evaluate_file_diff_5d_eloc_for_path(
+        "src/lib.rs",
+        "pub fn compute(x: i32) -> i32 {\n    x * 2 + 1\n}\n",
+        rust_split,
+    );
+    assert_eq!(delta.trampoline_lines_added, 2);
+    assert_eq!(delta.effective_lines_added, 4.0);
+}

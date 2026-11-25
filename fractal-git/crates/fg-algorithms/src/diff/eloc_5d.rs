@@ -105,14 +105,165 @@ impl LineSemanticKind {
 
 /// Returns whether a trimmed line is a mechanical trampoline or empty stub.
 #[inline]
+#[allow(dead_code)]
 pub(super) fn is_mechanical_trampoline(trimmed_line: &str) -> bool {
-    let is_fwd = (trimmed_line.starts_with("return ")
-        || trimmed_line.starts_with("self.")
-        || trimmed_line.starts_with("this."))
-        && trimmed_line.ends_with(';')
-        && trimmed_line.contains('(')
-        && trimmed_line.len() <= 45;
-    is_fwd || trimmed_line == "{}" || trimmed_line == "};"
+    is_mechanical_trampoline_for_syntax(trimmed_line, true)
+}
+
+/// Returns whether a trimmed line is a mechanical trampoline or empty stub for a syntax family.
+#[inline]
+pub(super) fn is_mechanical_trampoline_for_syntax(
+    trimmed_line: &str,
+    allow_bare_implicit_return: bool,
+) -> bool {
+    if trimmed_line == "{}" || trimmed_line == "};" {
+        return true;
+    }
+    if let Some(after_ret) = trimmed_line.strip_prefix("return") {
+        if !after_ret.starts_with(char::is_whitespace) {
+            return false;
+        }
+        let body = strip_optional_semicolon(after_ret.trim_start());
+        return is_single_jump_call(body, true);
+    }
+    if let Some(after_arrow) = trimmed_line.strip_prefix("=>") {
+        let body = strip_optional_semicolon(after_arrow.trim_start());
+        return is_single_jump_call(body, true);
+    }
+    let has_semicolon = trimmed_line.ends_with(';');
+    let body = strip_optional_semicolon(trimmed_line);
+    if body.starts_with("self.") || body.starts_with("this.") {
+        return is_single_jump_call(body, false);
+    }
+    !has_semicolon && allow_bare_implicit_return && is_single_jump_call(body, false)
+}
+
+#[inline]
+fn strip_optional_semicolon(segment: &str) -> &str {
+    if let Some(without_semi) = segment.strip_suffix(';') {
+        without_semi.trim_end()
+    } else {
+        segment
+    }
+}
+
+fn is_single_jump_call(expr: &str, allow_simple_literals: bool) -> bool {
+    if !expr.ends_with(')') {
+        return false;
+    }
+    let Some(open_idx) = expr.find('(') else {
+        return false;
+    };
+    let callee = expr[..open_idx].trim_end();
+    if !is_valid_jump_callee(callee) {
+        return false;
+    }
+    let inner_args = &expr[open_idx + 1..expr.len() - 1];
+    if inner_args.contains(['(', ')']) {
+        return false;
+    }
+    let trimmed_args = inner_args.trim();
+    if trimmed_args.is_empty() {
+        return true;
+    }
+    trimmed_args
+        .split(',')
+        .all(|arg| is_simple_jump_arg(arg.trim(), allow_simple_literals))
+}
+
+fn is_valid_jump_callee(callee: &str) -> bool {
+    if !is_clean_ident_path(callee, false) {
+        return false;
+    }
+    if callee.contains('.') && !callee.starts_with("self.") && !callee.starts_with("this.") {
+        return false;
+    }
+    !matches!(
+        callee,
+        "if" | "else"
+            | "elif"
+            | "while"
+            | "for"
+            | "match"
+            | "switch"
+            | "case"
+            | "catch"
+            | "typeof"
+            | "sizeof"
+            | "return"
+            | "yield"
+            | "await"
+            | "throw"
+            | "raise"
+            | "assert"
+            | "require"
+            | "new"
+            | "delete"
+            | "super"
+            | "Some"
+            | "Ok"
+            | "Err"
+    )
+}
+
+fn is_simple_jump_arg(raw_arg: &str, allow_simple_literals: bool) -> bool {
+    let stripped = raw_arg
+        .strip_prefix("&mut ")
+        .or_else(|| raw_arg.strip_prefix('&'))
+        .or_else(|| raw_arg.strip_prefix('*'))
+        .unwrap_or(raw_arg)
+        .trim_start();
+    if !is_clean_ident_path(stripped, allow_simple_literals) {
+        return false;
+    }
+    !matches!(
+        stripped,
+        "if" | "else" | "match" | "fn" | "let" | "const" | "return" | "async" | "await"
+    )
+}
+
+fn is_clean_ident_path(segment: &str, allow_digit_start: bool) -> bool {
+    let bytes = segment.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    if (!allow_digit_start && bytes[0].is_ascii_digit())
+        || bytes[0] == b'.'
+        || bytes[0] == b':'
+        || bytes[bytes.len() - 1] == b'.'
+        || bytes[bytes.len() - 1] == b':'
+    {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            index += 1;
+            continue;
+        }
+        if byte == b'.' {
+            if bytes.get(index + 1).copied() == Some(b'.')
+                || bytes.get(index + 1).copied() == Some(b':')
+            {
+                return false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b':' {
+            if bytes.get(index + 1).copied() != Some(b':')
+                || bytes.get(index + 2).copied() == Some(b':')
+                || bytes.get(index + 2).copied() == Some(b'.')
+            {
+                return false;
+            }
+            index += 2;
+            continue;
+        }
+        return false;
+    }
+    true
 }
 
 /// Classifies one line using language-specific comment syntax inferred from `path`.
@@ -161,12 +312,16 @@ pub struct File5dElocMetrics {
     pub comment_lines: usize,
     /// Total substantive non-trampoline code lines.
     pub substantive_lines: usize,
+    /// Total mechanical trampoline and empty stub lines.
+    pub trampoline_lines: usize,
     /// Weighted effective lines of code (5D ELOC).
     pub effective_lines_of_code: f64,
     /// Ratio of non-comment, non-blank lines to physical lines.
     pub substantive_line_ratio: f64,
     /// Technical Substance Preservation Ratio over non-comment, non-blank lines.
     pub substance_preservation_ratio: f64,
+    /// Ratio of trampoline lines to substantive plus trampoline lines.
+    pub trampoline_ratio: f64,
 }
 
 /// Evaluates 5D ELOC metrics over a source code string using language syntax inferred from `path`.
@@ -188,6 +343,7 @@ fn evaluate_file_5d_eloc_with_syntax(
     let mut blank_lines = 0usize;
     let mut comment_lines = 0usize;
     let mut substantive_lines = 0usize;
+    let mut trampoline_lines = 0usize;
     let mut effective_lines_of_code = 0.0f64;
     let mut comment_state = CommentBlockState::default();
 
@@ -202,7 +358,7 @@ fn evaluate_file_5d_eloc_with_syntax(
         match semantic_kind {
             LineSemanticKind::Blank => blank_lines += 1,
             LineSemanticKind::Comment | LineSemanticKind::DocComment => comment_lines += 1,
-            LineSemanticKind::Trampoline => {}
+            LineSemanticKind::Trampoline => trampoline_lines += 1,
             LineSemanticKind::Substantive => {
                 substantive_lines += 1;
                 effective_lines_of_code += semantic_kind.weight();
@@ -220,14 +376,18 @@ fn evaluate_file_5d_eloc_with_syntax(
     } else {
         0.0
     };
+    let trampoline_denom = (substantive_lines + trampoline_lines).max(1) as f64;
+    let trampoline_ratio = trampoline_lines as f64 / trampoline_denom;
     File5dElocMetrics {
         physical_lines,
         blank_lines,
         comment_lines,
         substantive_lines,
+        trampoline_lines,
         effective_lines_of_code,
         substantive_line_ratio,
         substance_preservation_ratio,
+        trampoline_ratio,
     }
 }
 
@@ -258,6 +418,8 @@ pub struct Diff5dElocDelta {
     pub non_comment_non_blank_added: usize,
     /// Deleted executable or trampoline lines.
     pub executable_lines_deleted: usize,
+    /// Added mechanical trampoline and empty stub lines.
+    pub trampoline_lines_added: usize,
 }
 
 /// Raw accumulated counters before normalizing a `Diff5dElocDelta`.
@@ -267,6 +429,7 @@ struct DiffDeltaCounters {
     blank_lines_added: usize,
     comment_lines_added: usize,
     doc_comment_lines_added: usize,
+    trampoline_lines_added: usize,
     effective_lines_added: f64,
     physical_lines_deleted: usize,
     effective_lines_deleted: f64,
@@ -322,6 +485,7 @@ fn assemble_diff_delta(counters: DiffDeltaCounters) -> Diff5dElocDelta {
         doc_comment_lines_added: counters.doc_comment_lines_added,
         non_comment_non_blank_added,
         executable_lines_deleted: counters.executable_lines_deleted,
+        trampoline_lines_added: counters.trampoline_lines_added,
     }
 }
 
@@ -397,7 +561,7 @@ fn evaluate_file_diff_5d_eloc_with_syntax(
                 counters.comment_lines_added += 1;
                 counters.doc_comment_lines_added += 1;
             }
-            LineSemanticKind::Trampoline => {}
+            LineSemanticKind::Trampoline => counters.trampoline_lines_added += 1,
             LineSemanticKind::Substantive => counters.effective_lines_added += 1.0,
         }
     }
@@ -438,7 +602,7 @@ pub fn evaluate_diff_5d_eloc<'a>(
                 counters.comment_lines_added += 1;
                 counters.doc_comment_lines_added += 1;
             }
-            LineSemanticKind::Trampoline => {}
+            LineSemanticKind::Trampoline => counters.trampoline_lines_added += 1,
             LineSemanticKind::Substantive => counters.effective_lines_added += 1.0,
         }
     }

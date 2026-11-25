@@ -25,7 +25,8 @@ pub use ceilings::{
     THEORETICAL_SCORE_CEILING,
 };
 pub use curves::{
-    apply_scale_damped_scores, calculate_confidence_from_volume, compute_composite_score,
+    apply_scale_damped_scores, apply_trampoline_ceiling_compression,
+    calculate_confidence_from_volume, compute_composite_score,
     compute_popoviciu_dispersion_penalty, resolve_quality_grade, sanitize_scale_factor,
 };
 pub use taxonomy::{

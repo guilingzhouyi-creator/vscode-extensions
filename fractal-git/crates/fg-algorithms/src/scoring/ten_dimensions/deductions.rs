@@ -11,8 +11,101 @@ use crate::scoring::ten_dimensions::taxonomy::{
     family_dimension_of, FindingSeverity, QualityDimension, ScoringFinding,
 };
 
-const TIER1_PREFIXES: &[&str] = &["SEC", "ARCH", "DEP-INV", "GUARD-DESTR"];
+const TIER1_PREFIXES: &[&str] = &[
+    "SEC",
+    "ARCH",
+    "DEP-INV",
+    "GUARD-DESTR",
+    "HYG-WRAP-002",
+    "GOV-GAM-001",
+];
 const TIER2_PREFIXES: &[&str] = &["CPX", "CMP", "DAT", "TST-DBT"];
+
+fn claim_dimension_deduction(
+    dim: QualityDimension,
+    pts: f64,
+    claimed_mask: &mut u32,
+    linear_points: &mut [f64; 10],
+) {
+    let bit = 1 << (dim as usize);
+    if (*claimed_mask & bit) == 0 {
+        *claimed_mask |= bit;
+        linear_points[dim as usize] += pts;
+    }
+}
+
+fn match_hygiene_gaming_deduction(
+    finding: &ScoringFinding<'_>,
+    claimed_mask: &mut u32,
+    linear_points: &mut [f64; 10],
+) -> bool {
+    match finding.rule_id {
+        "HYG-WRAP-001" => {
+            claim_dimension_deduction(
+                QualityDimension::ArchitectureConsistency,
+                15.0,
+                claimed_mask,
+                linear_points,
+            );
+            claim_dimension_deduction(
+                QualityDimension::SemanticPurity,
+                15.0,
+                claimed_mask,
+                linear_points,
+            );
+            true
+        }
+        "HYG-WRAP-002" => {
+            claim_dimension_deduction(
+                QualityDimension::ArchitectureConsistency,
+                30.0,
+                claimed_mask,
+                linear_points,
+            );
+            claim_dimension_deduction(
+                QualityDimension::Maintainability,
+                30.0,
+                claimed_mask,
+                linear_points,
+            );
+            true
+        }
+        "SIM-WRP-001" => {
+            claim_dimension_deduction(
+                QualityDimension::Maintainability,
+                12.0,
+                claimed_mask,
+                linear_points,
+            );
+            true
+        }
+        "HYG-CLN-001" => {
+            claim_dimension_deduction(
+                QualityDimension::Duplication,
+                12.0,
+                claimed_mask,
+                linear_points,
+            );
+            true
+        }
+        "GOV-GAM-001" => {
+            claim_dimension_deduction(
+                QualityDimension::SemanticPurity,
+                35.0,
+                claimed_mask,
+                linear_points,
+            );
+            claim_dimension_deduction(
+                QualityDimension::TechDebtRisk,
+                35.0,
+                claimed_mask,
+                linear_points,
+            );
+            true
+        }
+        _ => false,
+    }
+}
 
 /// Accumulates linear dimension deductions and tiered residual debt points for one finding.
 pub(crate) fn accumulate_finding_deductions(
@@ -21,27 +114,25 @@ pub(crate) fn accumulate_finding_deductions(
 ) {
     let mut claimed_mask: u32 = 0;
 
-    if let Some((dim, pts)) = match_security_deduction(finding) {
-        claimed_mask |= 1 << (dim as usize);
-        linear_points[dim as usize] += pts;
-    }
-    if let Some((primary_dim, pts, extra_sec)) = match_architecture_deduction(finding) {
-        claimed_mask |= 1 << (primary_dim as usize);
-        linear_points[primary_dim as usize] += pts;
-        if let Some(sec_pts) = extra_sec {
-            claimed_mask |= 1 << (QualityDimension::CodeSecurity as usize);
-            linear_points[QualityDimension::CodeSecurity as usize] += sec_pts;
-        }
-    }
-    if let Some((dim, pts)) = match_performance_deduction(finding) {
-        claimed_mask |= 1 << (dim as usize);
-        linear_points[dim as usize] += pts;
-    }
-    if let Some((dim, pts)) = match_rule_table_deduction(finding) {
-        let bit = 1 << (dim as usize);
-        if (claimed_mask & bit) == 0 {
-            claimed_mask |= bit;
+    if !match_hygiene_gaming_deduction(finding, &mut claimed_mask, linear_points) {
+        if let Some((dim, pts)) = match_security_deduction(finding) {
+            claimed_mask |= 1 << (dim as usize);
             linear_points[dim as usize] += pts;
+        }
+        if let Some((primary_dim, pts, extra_sec)) = match_architecture_deduction(finding) {
+            claimed_mask |= 1 << (primary_dim as usize);
+            linear_points[primary_dim as usize] += pts;
+            if let Some(sec_pts) = extra_sec {
+                claimed_mask |= 1 << (QualityDimension::CodeSecurity as usize);
+                linear_points[QualityDimension::CodeSecurity as usize] += sec_pts;
+            }
+        }
+        if let Some((dim, pts)) = match_performance_deduction(finding) {
+            claimed_mask |= 1 << (dim as usize);
+            linear_points[dim as usize] += pts;
+        }
+        if let Some((dim, pts)) = match_rule_table_deduction(finding) {
+            claim_dimension_deduction(dim, pts, &mut claimed_mask, linear_points);
         }
     }
     apply_severity_debt_fallback(finding, claimed_mask, linear_points);

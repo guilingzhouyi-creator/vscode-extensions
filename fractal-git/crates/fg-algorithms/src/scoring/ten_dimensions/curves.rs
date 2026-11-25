@@ -71,6 +71,35 @@ fn evaluate_dimension_score(
     }
 }
 
+/// Applies concave ceiling compression to architecture, semantic purity, and maintainability
+/// when pass-through trampoline jump functions or lines are present.
+#[must_use]
+pub fn apply_trampoline_ceiling_compression(
+    dim: QualityDimension,
+    base_ceiling: f64,
+    metric: Option<&FileMetricSummary<'_>>,
+) -> f64 {
+    if !matches!(
+        dim,
+        QualityDimension::ArchitectureConsistency
+            | QualityDimension::SemanticPurity
+            | QualityDimension::Maintainability
+    ) {
+        return base_ceiling;
+    }
+    let Some(file_metric) = metric else {
+        return base_ceiling;
+    };
+    if file_metric.trampoline_lines == 0 && file_metric.trampoline_count == 0 {
+        return base_ceiling;
+    }
+    let denom = (file_metric.eloc + file_metric.trampoline_lines).max(1) as f64;
+    let rho = (file_metric.trampoline_lines as f64) / denom;
+    let count_term = 0.04 * (file_metric.trampoline_count.min(5) as f64);
+    let discount = (1.5 * rho + count_term).min(0.45);
+    (base_ceiling * (1.0 - discount)).max(0.0)
+}
+
 /// Transforms raw linear deduction totals per dimension into dual-track bounded scores.
 #[must_use]
 pub fn apply_scale_damped_scores(
@@ -90,12 +119,13 @@ pub fn apply_scale_damped_scores(
     let dims = QualityDimension::all();
     let mut scores = [0.0_f64; 10];
     for idx in 0..10 {
+        let dim_ceil = apply_trampoline_ceiling_compression(dims[idx], gen_ceil, metric);
         scores[idx] = evaluate_dimension_score(
             dims[idx],
             linear_points[idx],
             effective_scale,
             sec_ceil,
-            gen_ceil,
+            dim_ceil,
             config,
         );
     }

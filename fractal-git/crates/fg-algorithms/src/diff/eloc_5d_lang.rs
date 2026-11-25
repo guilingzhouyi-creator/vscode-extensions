@@ -4,12 +4,14 @@
 //! Domain Governance Rules: FGT-ALG-001, FGT-PRF-001 (zero transient heap allocation).
 
 use super::eloc_5d::{
-    is_mechanical_trampoline, CommentBlockState, LanguageSyntax, LineSemanticKind, TripleQuoteKind,
+    is_mechanical_trampoline_for_syntax, CommentBlockState, LanguageSyntax, LineSemanticKind,
+    TripleQuoteKind,
 };
 
 #[inline]
-fn classify_code_or_trampoline(trimmed: &str) -> LineSemanticKind {
-    if is_mechanical_trampoline(trimmed) {
+fn classify_code_or_trampoline(trimmed: &str, syntax: LanguageSyntax) -> LineSemanticKind {
+    let allow_bare = matches!(syntax, LanguageSyntax::Generic | LanguageSyntax::CStyle);
+    if is_mechanical_trampoline_for_syntax(trimmed, allow_bare) {
         LineSemanticKind::Trampoline
     } else {
         LineSemanticKind::Substantive
@@ -48,11 +50,15 @@ fn is_doc_comment_start_for(trimmed: &str, syntax: LanguageSyntax) -> bool {
     }
 }
 
-fn classify_hash_remainder(remainder: &str, empty_kind: LineSemanticKind) -> LineSemanticKind {
+fn classify_hash_remainder(
+    remainder: &str,
+    empty_kind: LineSemanticKind,
+    syntax: LanguageSyntax,
+) -> LineSemanticKind {
     if remainder.is_empty() || remainder.starts_with('#') {
         empty_kind
     } else {
-        classify_code_or_trampoline(remainder)
+        classify_code_or_trampoline(remainder, syntax)
     }
 }
 
@@ -106,7 +112,11 @@ fn classify_delimited_hash_line(
         state.in_block_comment = false;
         state.in_doc_comment = false;
         state.quote_kind = TripleQuoteKind::None;
-        return classify_hash_remainder(trimmed[end_idx + close_delim.len()..].trim(), block_kind);
+        return classify_hash_remainder(
+            trimmed[end_idx + close_delim.len()..].trim(),
+            block_kind,
+            syntax,
+        );
     }
     let opener = if syntax == LanguageSyntax::PowerShell && trimmed.starts_with("<#") {
         Some(("<#", "#>", TripleQuoteKind::None, LineSemanticKind::Comment))
@@ -146,6 +156,7 @@ fn classify_delimited_hash_line(
         return classify_hash_remainder(
             after_open[end_rel + close_delim.len()..].trim(),
             block_kind,
+            syntax,
         );
     }
     if is_doc_comment_start_for(trimmed, syntax) {
@@ -154,7 +165,7 @@ fn classify_delimited_hash_line(
     if trimmed.starts_with('#') {
         return LineSemanticKind::Comment;
     }
-    classify_code_or_trampoline(trimmed)
+    classify_code_or_trampoline(trimmed, syntax)
 }
 
 fn classify_uncommented_segment(
@@ -193,7 +204,7 @@ fn classify_uncommented_segment(
             continue;
         }
         scan_trailing_block_comment(current, state);
-        return classify_code_or_trampoline(current);
+        return classify_code_or_trampoline(current, syntax);
     }
 }
 
@@ -211,7 +222,7 @@ pub(super) fn classify_trimmed_for_syntax(
             return if is_single_line_comment_for(trimmed_line, syntax) {
                 LineSemanticKind::Comment
             } else {
-                classify_code_or_trampoline(trimmed_line)
+                classify_code_or_trampoline(trimmed_line, syntax)
             };
         }
         LanguageSyntax::Generic | LanguageSyntax::CStyle | LanguageSyntax::SqlLua => {}

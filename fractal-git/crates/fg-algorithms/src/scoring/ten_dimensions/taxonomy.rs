@@ -113,6 +113,10 @@ pub struct FileMetricSummary<'a> {
     pub exported_symbols: usize,
     /// Function cyclomatic complexities extracted from the file.
     pub function_complexities: &'a [f64],
+    /// Count of detected pass-through trampoline jump functions in the file.
+    pub trampoline_count: usize,
+    /// Total lines occupied by detected pass-through trampoline functions in the file.
+    pub trampoline_lines: usize,
 }
 
 /// Weight array ordered identically to `QualityDimension::all()`.
