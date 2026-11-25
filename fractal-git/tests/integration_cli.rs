@@ -129,3 +129,5 @@ mod test_worktree_lifecycle;
 
 #[path = "rust/test_ring_cache_phase1.rs"]
 mod test_ring_cache_phase1;
+#[path = "rust/test_warm_slot_reslice_phase2.rs"]
+mod test_warm_slot_reslice_phase2;
