@@ -7,6 +7,7 @@
 //! Responsibilities: Produce SSOT-verified hygiene/volume/secret findings and basic line counts.
 //! Exit Semantics & Design Rationale: Zero filesystem access, zero transient loop allocations.
 
+pub mod clones;
 mod patterns;
 pub mod secrets;
 mod secrets_rules;
@@ -15,6 +16,7 @@ mod secrets_tests;
 #[cfg(test)]
 mod unit_tests;
 
+pub use clones::detect_duplicate_blocks;
 pub use secrets::scan_content_secrets;
 
 use crate::audit_engine::rule_registry::{
@@ -111,6 +113,7 @@ pub fn inspect_file_hygiene(
     check_eol_and_trailing_newline(slice.rel_path, text, findings)?;
     let (lines, non_blank_lines, eloc) =
         scan_lines_hygiene(slice.rel_path, text, language, findings)?;
+    detect_duplicate_blocks(slice.rel_path, text, language, findings)?;
     let shannon_entropy = compute_shannon_entropy(text);
     check_volume_budgets(slice.rel_path, lines, eloc, findings)?;
     Ok(HygieneMeasurement {
