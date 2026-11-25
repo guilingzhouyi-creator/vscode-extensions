@@ -188,6 +188,11 @@ impl RepoDocument {
     /// Propagates section-encoding and I/O failures. The staging file is removed on failure so a
     /// half-written container never survives to be mistaken for the real one.
     pub fn save_atomic(&self, path: &Path) -> NativeResult<()> {
+        if path.is_file() {
+            if let Ok(existing) = Self::load_meta_section(path) {
+                existing.assert_immutable_match(&self.meta)?;
+            }
+        }
         self.build_container()?.write_atomic(path)
     }
 

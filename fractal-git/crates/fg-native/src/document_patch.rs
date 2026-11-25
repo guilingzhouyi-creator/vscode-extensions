@@ -179,6 +179,10 @@ impl RepoDocument {
         let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
         let bytes = std::fs::read(path)?;
         let view = ContainerView::parse(&bytes)?;
+        if let Some(ref next_meta) = patch.meta {
+            let existing = MetaSection::decode(view.payload(SectionTag::Meta)?)?;
+            existing.assert_immutable_match(next_meta)?;
+        }
         republish_with_overrides(path, &view, &overrides, &lock_guard)
     }
 

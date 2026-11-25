@@ -190,18 +190,20 @@ impl RepoLayout {
 
         document.publish_new(&container_path)?;
 
-        PolicyVaultStore::write_initial_for_container(
-            &self.repo_dir,
-            document.meta.repo_id,
-            commit_floor,
-            branch_floor,
-            locked_by_authority,
-        )
-        .map_err(|policy_err| {
-            NativeError::Io(std::io::Error::other(format!(
-                "initialize hidden policy vault: {policy_err}"
-            )))
-        })?;
+        if document.meta.repo_mode.is_strict() {
+            PolicyVaultStore::write_initial_for_container(
+                &self.repo_dir,
+                document.meta.repo_id,
+                commit_floor,
+                branch_floor,
+                locked_by_authority,
+            )
+            .map_err(|policy_err| {
+                NativeError::Io(std::io::Error::other(format!(
+                    "initialize hidden policy vault: {policy_err}"
+                )))
+            })?;
+        }
 
         let hidden = attempt_hide(&self.repo_dir);
 

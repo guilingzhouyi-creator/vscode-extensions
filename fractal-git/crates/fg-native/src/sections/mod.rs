@@ -34,4 +34,4 @@ pub use refs::{RefRecord, RefsSection};
 pub use workflow::WkflSection;
 pub use worktree_registry::{WktrSection, WorktreeMode, WorktreeRecord, WorktreeTier};
 
-pub use fg_core::models::{FileMode, IndexStage};
+pub use fg_core::models::{FileMode, IndexStage, RepoMode};

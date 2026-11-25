@@ -16,14 +16,14 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::fs_atomic::write_file_atomic;
 use fg_core::models::{
     ct_eq_bytes, encode_seal_record, seal_policy_envelope, unseal_policy_envelope,
-    BranchEnforcementTier, EnforcementTier, SealedPolicyPayload, POLICY_REPO_ID_LEN,
+    BranchEnforcementTier, EnforcementTier, RepoMode, SealedPolicyPayload, POLICY_REPO_ID_LEN,
 };
 
 use crate::constants::CONTAINER_FILE_NAME;
 use crate::repo_identity::fill_random_bytes;
 
 use super::helpers::{
-    current_unix_secs, normalize_lexical_path, read_container_repo_id, read_verified_seal,
+    current_unix_secs, normalize_lexical_path, read_container_meta_identity, read_verified_seal,
     restrict_and_hide_file,
 };
 use super::{LoadedPolicyVault, PolicyVaultState};
@@ -68,7 +68,7 @@ impl PolicyVaultStore {
         let seal_path = Self::seal_path(&common_dir);
         let container_path = common_dir.join(CONTAINER_FILE_NAME);
 
-        let container_id = match read_container_repo_id(&container_path) {
+        let container_meta = match read_container_meta_identity(&container_path) {
             Ok(found) => found,
             Err(reason) => {
                 return PolicyVaultState::TamperedOrCorrupt {
@@ -77,6 +77,10 @@ impl PolicyVaultStore {
                 }
             }
         };
+        if let Some((_, RepoMode::Normal)) = container_meta {
+            return PolicyVaultState::UninitializedExternal;
+        }
+        let container_id = container_meta.map(|(repo_id, _)| repo_id);
         let seal_id = match read_verified_seal(&seal_path) {
             Ok(found) => found,
             Err(reason) => {
@@ -145,7 +149,13 @@ impl PolicyVaultStore {
     ) -> FractalResult<LoadedPolicyVault> {
         let common_dir = Self::resolve_common_repo_dir(repo_or_git_dir);
         let container_path = common_dir.join(CONTAINER_FILE_NAME);
-        if let Ok(Some(container_id)) = read_container_repo_id(&container_path) {
+        if let Ok(Some((container_id, mode))) = read_container_meta_identity(&container_path) {
+            if mode.is_normal() {
+                return Err(FractalError::PolicyViolation(
+                    "cannot create or mutate policy vault in immutable 'normal' repository mode"
+                        .to_owned(),
+                ));
+            }
             if !ct_eq_bytes(&container_id, &payload.repo_id) {
                 return Err(FractalError::AuthProofInvalid(
                     "cannot seal policy vault with a repo_id that differs from container META"
@@ -209,8 +219,14 @@ impl PolicyVaultStore {
         locked_by_authority: bool,
     ) -> FractalResult<LoadedPolicyVault> {
         let common_dir = Self::resolve_common_repo_dir(repo_or_git_dir);
-        let container_id = read_container_repo_id(&common_dir.join(CONTAINER_FILE_NAME))
+        let container_meta = read_container_meta_identity(&common_dir.join(CONTAINER_FILE_NAME))
             .map_err(FractalError::CorruptStore)?;
+        if let Some((_, RepoMode::Normal)) = container_meta {
+            return Err(FractalError::PolicyViolation(
+                "cannot initialize policy vault in immutable 'normal' repository mode".to_owned(),
+            ));
+        }
+        let container_id = container_meta.map(|(repo_id, _)| repo_id);
         let seal_id = read_verified_seal(&Self::seal_path(&common_dir))
             .ok()
             .flatten();

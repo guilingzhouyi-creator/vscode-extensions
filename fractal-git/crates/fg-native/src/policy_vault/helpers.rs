@@ -16,9 +16,9 @@ use crate::repo_layout::hide_path;
 use crate::section_tag::SectionTag;
 use crate::sections::MetaSection;
 
-pub(super) fn read_container_repo_id(
+pub(super) fn read_container_meta_identity(
     container_path: &Path,
-) -> Result<Option<[u8; POLICY_REPO_ID_LEN]>, String> {
+) -> Result<Option<([u8; POLICY_REPO_ID_LEN], fg_core::models::RepoMode)>, String> {
     if !container_path.is_file() {
         return Ok(None);
     }
@@ -31,7 +31,7 @@ pub(super) fn read_container_repo_id(
         .map_err(|sec_err| format!("extract container META section: {sec_err}"))?;
     let meta = MetaSection::decode(meta_payload)
         .map_err(|decode_err| format!("decode container META: {decode_err}"))?;
-    Ok(Some(meta.repo_id))
+    Ok(Some((meta.repo_id, meta.repo_mode)))
 }
 
 pub(super) fn read_verified_seal(

@@ -253,4 +253,14 @@ pub enum NativeError {
     /// Checked container layout arithmetic overflowed.
     #[error("integer overflow while computing {context}")]
     IntegerOverflow { context: &'static str },
+
+    /// Caller attempted to mutate an immutable `META` field after repository initialization.
+    #[error(
+        "immutable META field '{field}' cannot be modified after init (existing={existing}, attempted={attempted})"
+    )]
+    ImmutableMetaField {
+        field: &'static str,
+        existing: String,
+        attempted: String,
+    },
 }

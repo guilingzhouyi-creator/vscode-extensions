@@ -30,6 +30,7 @@ pub mod policy;
 pub mod project;
 pub mod projection;
 pub mod projection_patterns;
+pub mod projection_rules;
 pub mod projection_tier;
 pub mod promotion;
 pub mod provenance;
@@ -39,6 +40,7 @@ pub mod quality_evidence;
 mod quality_validator;
 mod quality_validator_evidence;
 pub mod quarantine;
+pub mod repo_mode;
 pub mod repo_path;
 pub mod signature;
 pub mod slice_auth;
@@ -89,6 +91,9 @@ pub use project::{
     DEFAULT_PROJECT_MASTER_TTL_SECONDS, DEFAULT_SUBAGENT_TTL_SECONDS,
 };
 pub use projection::{ProjectionScope, ProjectionTier};
+pub use projection_rules::{
+    PathVisibilityExplain, PathVisibilityVerdict, SparseRule, SparseRuleAction, SparseRuleKind,
+};
 pub use promotion::{
     parse_commit_header, CommitHeader, FoldedRange, PromotionSummary, PROMOTION_SUMMARY_SUBJECT,
 };
@@ -97,6 +102,7 @@ pub use quarantine::{
     default_quarantine_dir, IsolateMutationRequest, QuarantineRecord, QuarantineRegistry,
     QuarantineStatus,
 };
+pub use repo_mode::RepoMode;
 pub use repo_path::{path_matches_scope, safe_join, validate_repo_relative_path, RepoPath};
 pub use signature::GitSignature;
 pub use slice_auth::{MutationBudget, ReservationStatus, ReservedFileToken, SliceAuthorization};
