@@ -31,7 +31,7 @@ use super::checkout::{
     remove_stale_files, save_staging_index, update_references,
 };
 use super::checkout_refs::compat_cell_ref_for_branch;
-use super::common::{fail_fatal, print_json, reject, CliContext};
+use super::common::{extract_token_arg, fail_fatal, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
     CheckoutPatch,
@@ -278,16 +278,6 @@ fn prepare_reset_trees(
     }
     preflight_reset_paths(view, &target_files, &current_files);
     (target_files, current_files)
-}
-
-fn extract_token_arg(args: &[String]) -> Option<&str> {
-    args.iter()
-        .find_map(|arg| arg.strip_prefix("--token="))
-        .or_else(|| {
-            args.windows(2)
-                .find(|pair| pair[0] == "--token")
-                .map(|pair| pair[1].as_str())
-        })
 }
 
 fn is_protected_trunk_for_reset(branch: &str) -> bool {

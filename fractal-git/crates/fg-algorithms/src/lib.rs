@@ -69,5 +69,5 @@ pub use synthetic::{
 };
 pub use traverse::{
     commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, DagWalker, FastOidHasher,
-    FastOidSet, FlattenedTreeEntry, SegmentedCommitDag, SmallParentList,
+    FastOidSet, FlattenedTreeEntry, SmallParentList,
 };

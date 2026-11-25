@@ -43,12 +43,6 @@ fn native_container(git_dir: &Path) -> Option<PathBuf> {
     container.is_file().then_some(container)
 }
 
-/// Returns true only for the primary repository TAXC worktree (`repo.txc` owns `HEAD`/`INDX`/`WKFL`).
-#[allow(dead_code)]
-pub(crate) fn is_primary_native_container(git_dir: &Path) -> bool {
-    !is_linked_worktree(git_dir) && has_native_container(git_dir)
-}
-
 /// Loads `WkflSection` from `<git_dir>/workflow.txw` (linked) or `<common_dir>/repo.txc` (primary).
 pub(crate) fn load_wkfl_section(git_dir: &Path) -> Result<Option<WkflSection>, String> {
     if !has_native_container(git_dir) {

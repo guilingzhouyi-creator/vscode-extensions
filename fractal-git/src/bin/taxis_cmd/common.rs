@@ -126,6 +126,17 @@ pub fn find_all_arg_values<'a>(args: &'a [String], flags: &[&str]) -> Vec<&'a st
     collected
 }
 
+/// Extracts `--token=<val>` or `--token <val>` from CLI arguments.
+pub fn extract_token_arg(args: &[String]) -> Option<&str> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--token="))
+        .or_else(|| {
+            args.windows(2)
+                .find(|pair| pair[0] == "--token")
+                .map(|pair| pair[1].as_str())
+        })
+}
+
 /// Parses a human readable byte quantity such as `64M`, `1G`, or a bare byte count.
 ///
 /// Multipliers are binary (1K = 1024 bytes) because every caller sizes filesystem effects, where

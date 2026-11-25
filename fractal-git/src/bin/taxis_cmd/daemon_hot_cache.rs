@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fg_core::error::FractalResult;
-use fg_core::models::{FileMode, ObjectKind, Oid};
+use fg_core::models::{ObjectKind, Oid};
 use fg_core::traits::OdbStore;
 use fg_pools::{SieveCacheStats, SieveRingCache};
 use fg_storage::OdbRouter;
@@ -23,24 +23,6 @@ pub(crate) const DEFAULT_DAEMON_PREFLIGHT_CACHE_BYTES: usize = 16 * 1024 * 1024;
 /// Byte budget for resident `EphemeralOverlay` sessions inside `DaemonHotCaches` (16 MiB).
 pub(crate) const DEFAULT_DAEMON_OVERLAY_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
-/// Cache key identifying an immutable tree projection + scope + mode combination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CachedPreflightKey {
-    pub(crate) tree_oid: Oid,
-    pub(crate) scope_hash: u64,
-    pub(crate) mode_discriminant: u8,
-}
-
-/// Compact preflight entry retained in memory for repeated multi-agent projection planning.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CachedPreflightItem {
-    pub(crate) rel_path: String,
-    pub(crate) oid: Oid,
-    pub(crate) mode: FileMode,
-    pub(crate) size: u64,
-    pub(crate) in_scope: bool,
-}
-
 /// Combined SIEVE ring telemetry exposed by [`DaemonHotSession::hot_cache_stats`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DaemonHotCacheStats {
@@ -52,7 +34,7 @@ pub struct DaemonHotCacheStats {
 /// Resident L3 SIEVE ring caches owned by a `DaemonHotCore`.
 pub(crate) struct DaemonHotCaches {
     pub(crate) blobs: SieveRingCache<Oid, Arc<[u8]>>,
-    pub(crate) preflight: SieveRingCache<CachedPreflightKey, Arc<[CachedPreflightItem]>>,
+    pub(crate) preflight: SieveRingCache<Oid, ()>,
     pub(crate) overlays: SieveRingCache<String, Arc<fg_storage::EphemeralOverlay>>,
 }
 
@@ -103,54 +85,6 @@ impl DaemonHotCaches {
             self.blobs.insert(*oid, arc, body.len());
         }
         Ok(body.to_vec())
-    }
-
-    /// Retrieves a cached projection preflight inventory when present.
-    #[allow(dead_code)]
-    pub(crate) fn get_preflight(
-        &self,
-        key: &CachedPreflightKey,
-    ) -> Option<Arc<[CachedPreflightItem]>> {
-        self.preflight.get_cloned(key)
-    }
-
-    /// Inserts a computed preflight inventory weighted by approximate in-memory byte size.
-    #[allow(dead_code)]
-    pub(crate) fn put_preflight(
-        &self,
-        key: CachedPreflightKey,
-        items: Arc<[CachedPreflightItem]>,
-    ) -> bool {
-        let approx_bytes = items.iter().fold(64usize, |acc, item| {
-            acc.saturating_add(64 + item.rel_path.len())
-        });
-        self.preflight.insert(key, items, approx_bytes)
-    }
-
-    /// Retrieves a resident session overlay snapshot from the L3 overlay ring.
-    #[allow(dead_code)]
-    pub(crate) fn get_overlay(
-        &self,
-        session_id: &str,
-    ) -> Option<Arc<fg_storage::EphemeralOverlay>> {
-        self.overlays.get_cloned(&session_id.to_owned())
-    }
-
-    /// Inserts or updates a resident session overlay bounded by its byte footprint.
-    #[allow(dead_code)]
-    pub(crate) fn put_overlay(
-        &self,
-        session_id: String,
-        overlay: Arc<fg_storage::EphemeralOverlay>,
-    ) -> bool {
-        let weight = overlay.approx_bytes();
-        self.overlays.insert(session_id, overlay, weight)
-    }
-
-    /// Removes a flushed or cleared session overlay from the L3 ring.
-    #[allow(dead_code)]
-    pub(crate) fn invalidate_overlay(&self, session_id: &str) -> bool {
-        self.overlays.remove(&session_id.to_owned()).is_some()
     }
 
     /// Invalidates preflight cache state on pack/ref refresh (blobs are immutable by OID).

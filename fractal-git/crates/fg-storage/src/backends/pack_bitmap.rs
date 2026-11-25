@@ -1,13 +1,11 @@
 //! Module: fg-storage::backends::pack_bitmap — Git Pack Bitmap (`.bitmap`) Engine
 //! File Path: crates/fg-storage/src/backends/pack_bitmap.rs
 //! Architecture Role: Implements Git-compatible packfile reachability bitmap parser and
-//!   in-memory self-healing generator using Roaring bitmaps and SegmentedCommitDag.
+//!   serializer using Roaring bitmaps.
 //! Dependencies & Triggers: Consumed by OdbRouter, pack indexing, and fast reachability queries.
 //! Responsibilities: Instant O(1) object reachability testing, object counting, and disk serialization.
 //! Exit Semantics & Design Rationale:
 //!   - Complies with official Git bitmap format (magic `BITM`, version 1, 20-byte trailer checksum).
-//!   - In-memory self-healing reconstructs complete reachability bitmaps from SegmentedCommitDag
-//!     when a repository lacks pre-generated `.bitmap` files on disk.
 //!   - RoaringBitmap storage provides sub-microsecond intersection and union evaluation.
 //!
 //! Domain Governance Rules: FGT-STO-001 (pack bitmap), FGT-COR-001, FGT-PRF-001.
@@ -15,12 +13,9 @@
 use std::fs;
 use std::path::Path;
 
-use fg_algorithms::traverse::SegmentedCommitDag;
 use fg_core::error::{FractalError, FractalResult};
 use roaring::RoaringBitmap;
 use sha1::{Digest, Sha1};
-
-use super::idx_file::PackIndex;
 
 /// Magic header bytes identifying a Git packfile reachability bitmap (`BITM`).
 pub const BITMAP_MAGIC: [u8; 4] = *b"BITM";
@@ -97,47 +92,6 @@ impl PackBitmap {
     /// Registers a commit's reachability bitmap at its pack index position.
     pub fn add_commit_bitmap(&mut self, pack_pos: u32, bitmap: RoaringBitmap) {
         self.commit_bitmaps.push((pack_pos, bitmap));
-    }
-
-    /// Reconstructs a `PackBitmap` in memory from a `PackIndex` and a `SegmentedCommitDag`.
-    /// Self-healing fallback when `.bitmap` file is absent on disk.
-    pub fn from_segmented_dag(
-        pack_index: &PackIndex,
-        dag: &SegmentedCommitDag,
-        pack_checksum: [u8; 20],
-    ) -> Self {
-        let mut bitmap = Self::new(pack_checksum);
-        let object_count = pack_index.object_count();
-
-        // Populate commit positions and reachability
-        for pos in 0..object_count {
-            let Ok(pos_u32) = u32::try_from(pos) else {
-                break;
-            };
-            if let Some(oid) = pack_index.oid_at(pos) {
-                if let Some(reachability) = dag.reachability_bitmap(&oid) {
-                    bitmap.type_commits.insert(pos_u32);
-
-                    // Map reachable dag commit indices to pack positions
-                    let mut pack_reachability = RoaringBitmap::new();
-                    pack_reachability.insert(pos_u32);
-
-                    for commit_idx in reachability.iter() {
-                        if let Some(reached_oid) = dag.get_oid(commit_idx) {
-                            if let Some(reached_pos) = pack_index.lookup(reached_oid) {
-                                if let Ok(reached_u32) = u32::try_from(reached_pos) {
-                                    pack_reachability.insert(reached_u32);
-                                }
-                            }
-                        }
-                    }
-
-                    bitmap.add_commit_bitmap(pos_u32, pack_reachability);
-                }
-            }
-        }
-
-        bitmap
     }
 
     /// Checks if a pack object position is reachable from the given commit entry.

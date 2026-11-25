@@ -36,7 +36,7 @@ use fractal_git::RefStore;
 use fractal_git::TaxisPolicy;
 
 use super::commit_walk::parse_commit_record;
-use super::common::{fail_fatal, fail_usage, reject, CliContext};
+use super::common::{extract_token_arg, fail_fatal, fail_usage, reject, CliContext};
 use super::repo_view::RepoView;
 
 /// Exit status Git uses when a ref operation finds nothing to report.
@@ -135,16 +135,6 @@ pub fn handle_update_ref(ctx: &CliContext) {
         new_value,
         positional.get(2).copied(),
     );
-}
-
-fn extract_token_arg(args: &[String]) -> Option<&str> {
-    args.iter()
-        .find_map(|arg| arg.strip_prefix("--token="))
-        .or_else(|| {
-            args.windows(2)
-                .find(|pair| pair[0] == "--token")
-                .map(|pair| pair[1].as_str())
-        })
 }
 
 fn assert_ref_mutation_allowed(

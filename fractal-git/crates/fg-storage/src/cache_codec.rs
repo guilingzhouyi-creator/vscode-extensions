@@ -89,12 +89,12 @@ pub(crate) fn verify_crc32c_frame(
 
 pub(crate) fn normalize_safe_rel_path(raw: &str, label: &str) -> io::Result<String> {
     if raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
-        return Err(unsafe_rel_path_err(raw, label));
+        return Err(disallowed_rel_path_err(raw, label));
     }
     fg_core::validate_repo_relative_path(raw).map_err(|err| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unsafe {label} path '{raw}': {err}"),
+            format!("disallowed {label} path '{raw}': {err}"),
         )
     })?;
     let trimmed = raw.trim_start_matches("./").trim_end_matches('/');
@@ -105,16 +105,16 @@ pub(crate) fn normalize_safe_rel_path(raw: &str, label: &str) -> io::Result<Stri
             .split('/')
             .any(|segment| matches!(segment, ".git" | ".taxis"))
     {
-        return Err(unsafe_rel_path_err(raw, label));
+        return Err(disallowed_rel_path_err(raw, label));
     }
     Ok(trimmed.to_owned())
 }
 
 #[cold]
-fn unsafe_rel_path_err(raw: &str, label: &str) -> io::Error {
+fn disallowed_rel_path_err(raw: &str, label: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        format!("unsafe {label} path '{raw}'"),
+        format!("disallowed {label} path '{raw}'"),
     )
 }
 

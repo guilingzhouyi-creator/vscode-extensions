@@ -7,7 +7,6 @@
 //! Responsibilities: Clear Windows read-only attributes without following symlinks, orchestrate
 //!   worktree deletion/locking, remove `projections/<wt_id>`, and update `WKTR` + `OPLG`.
 
-use std::fs;
 use std::path::Path;
 
 use fg_core::models::Oid;
@@ -31,84 +30,7 @@ struct LifecycleOp<'a> {
 /// Removes a directory or file tree safely on Windows NTFS by clearing read-only attributes
 /// without following symlinks or directory junctions.
 pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> {
-    let root_meta = match fs::symlink_metadata(root) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(err),
-    };
-    if is_reparse_or_symlink(root, &root_meta) {
-        return remove_reparse_or_symlink(root, &root_meta);
-    }
-    if !root_meta.is_dir() {
-        clear_readonly_attr(root, &root_meta);
-        return fs::remove_file(root);
-    }
-
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir_path) = stack.pop() {
-        if let Ok(dir_meta) = fs::symlink_metadata(&dir_path) {
-            clear_readonly_attr(&dir_path, &dir_meta);
-        }
-        let entries = match fs::read_dir(&dir_path) {
-            Ok(iter) => iter,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        };
-        for entry_item in entries {
-            let entry = entry_item?;
-            let child_path = entry.path();
-            let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
-                continue;
-            };
-            if is_reparse_or_symlink(&child_path, &child_meta) {
-                remove_reparse_or_symlink(&child_path, &child_meta)?;
-                continue;
-            }
-            clear_readonly_attr(&child_path, &child_meta);
-            if child_meta.is_dir() {
-                stack.push(child_path);
-            }
-        }
-    }
-
-    match fs::remove_dir_all(root) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    fs::read_link(path).is_ok()
-}
-
-fn remove_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> std::io::Result<()> {
-    clear_readonly_attr(path, meta);
-    if meta.is_dir() {
-        fs::remove_dir(path).or_else(|_| fs::remove_file(path))
-    } else {
-        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
-    }
-}
-
-fn clear_readonly_attr(path: &Path, meta: &fs::Metadata) {
-    let mut perms = meta.permissions();
-    if perms.readonly() {
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = fs::set_permissions(path, perms);
-    }
+    fg_storage::warm_slot_ring::remove_slot_tree_safe(root)
 }
 
 /// Dispatches `taxis worktree remove [-f | --force] <worktree>`.

@@ -26,7 +26,7 @@ use fractal_git::TaxisPolicy;
 use serde_json::json;
 
 use super::commit_walk::parse_commit_record;
-use super::common::{print_json, reject, CliContext};
+use super::common::{extract_token_arg, print_json, reject, CliContext};
 use super::remote_sync::copy_object_store_contents;
 use super::repo_view::RepoView;
 
@@ -216,16 +216,6 @@ fn derive_cell_ref(effective_ref: &str, branch: &str) -> String {
         "refs/fractal/cell/{}/{branch}",
         fg_core::constants::policy::DEFAULT_CELL_ID
     )
-}
-
-fn extract_token_arg(args: &[String]) -> Option<&str> {
-    args.iter()
-        .find_map(|arg| arg.strip_prefix("--token="))
-        .or_else(|| {
-            args.windows(2)
-                .find(|pair| pair[0] == "--token")
-                .map(|pair| pair[1].as_str())
-        })
 }
 
 fn check_remote_push_governance(

@@ -38,7 +38,7 @@ use super::cherry_pick_state::{
     try_text_auto_merge_conflict,
 };
 use super::commit_walk::{parse_commit_record, CommitRecord};
-use super::common::{fail_io, print_json, reject, CliContext};
+use super::common::{extract_token_arg, fail_io, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
     CheckoutPatch,
@@ -48,16 +48,6 @@ use super::repo_view::RepoView;
 use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 use super::workflow_state::has_native_container;
-
-fn extract_token_arg(args: &[String]) -> Option<&str> {
-    args.iter()
-        .find_map(|arg| arg.strip_prefix("--token="))
-        .or_else(|| {
-            args.windows(2)
-                .find(|pair| pair[0] == "--token")
-                .map(|pair| pair[1].as_str())
-        })
-}
 
 fn assert_cherry_pick_branch_allowed(
     view: &RepoView,
