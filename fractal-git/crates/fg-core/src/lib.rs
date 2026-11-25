@@ -54,6 +54,7 @@ pub use sanitizer::{
     format_violation_diagnostic, is_rule_id_candidate, sanitize_violation_for_user, split_rule_id,
 };
 pub use traits::{
-    AgentWorktreeHandle, GateVerdict, GateVerifier, OdbStore, ReclamationAudit, RefStore,
-    StagedCandidate, TaxisEngine, WorktreeReclaimer,
+    ActionRefusal, ActionRefusalCode, AgentWorktreeHandle, CallContractSpec, CallSurfaceAdapter,
+    GateVerdict, GateVerifier, OdbStore, ReclamationAudit, RefStore, StagedCandidate, TaxisEngine,
+    WorktreeReclaimer,
 };

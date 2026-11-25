@@ -34,6 +34,33 @@ const AGENT_SCHEMA: &[CommandSchemaEntry] = &[
         purpose: "Recursively inspect nested .taxis and .git repositories without cross-repo locks",
     },
     CommandSchemaEntry {
+        group: "worktree",
+        command: "worktree",
+        key_flags: &["add", "reslice", "remove", "--recycle", "--seed-mount", "--scope"],
+        purpose: "Manage scoped cow/virtual/sparse worktrees with warm-slot reuse and incremental reslice",
+    },
+    CommandSchemaEntry {
+        group: "vfs",
+        command: "vfs",
+        key_flags: &[
+            "read", "list", "stat", "grep", "write", "edit", "rm", "diff", "flush", "clear",
+            "sessions",
+        ],
+        purpose: "Stage isolated high-frequency Agent edits in TXOV overlays before disk flush",
+    },
+    CommandSchemaEntry {
+        group: "checkpoint",
+        command: "checkpoint",
+        key_flags: &["save", "fork", "rewind", "list", "diff", "promote"],
+        purpose: "Manage ephemeral MCTS trial checkpoints and promote via Ring 0 governance gates",
+    },
+    CommandSchemaEntry {
+        group: "seed",
+        command: "seed",
+        key_flags: &["create", "list", "mount", "prune", "--kind", "--lockfile"],
+        purpose: "Create and mount orthogonal SM3-keyed environment dependency seeds across worktrees",
+    },
+    CommandSchemaEntry {
         group: "edit",
         command: "add",
         key_flags: &["--all", "--update", "--dry-run", "--json"],
@@ -83,9 +110,14 @@ const AGENT_SCHEMA: &[CommandSchemaEntry] = &[
     },
 ];
 
-/// Dispatches `taxis schema [--group <name>] [--json]`.
+/// Dispatches `taxis schema [--calls] [--group <name>] [--json]`.
 pub fn handle_schema(ctx: &CliContext) {
     let group_filter = find_arg_value(&ctx.args, &["--group"]);
+    if ctx.args.iter().any(|a| a == "--calls") {
+        super::schema_calls::render_call_contracts(ctx, group_filter);
+        return;
+    }
+
     let entries: Vec<&CommandSchemaEntry> = AGENT_SCHEMA
         .iter()
         .filter(|e| group_filter.is_none_or(|g| e.group == g))
@@ -95,7 +127,7 @@ pub fn handle_schema(ctx: &CliContext) {
         if entries.is_empty() {
             reject(
                 CliTag::ERROR,
-                format!("unknown schema group '{group}'; use preflight, edit, verify, build, recovery, or daemon"),
+                format!("unknown schema group '{group}'; use preflight, worktree, vfs, checkpoint, seed, edit, verify, build, recovery, or daemon"),
             );
         }
     }

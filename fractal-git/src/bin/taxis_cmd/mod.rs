@@ -125,6 +125,7 @@ mod repo_view_locate;
 pub mod reset;
 pub mod rev_list;
 pub mod revert;
+pub mod schema_calls;
 pub mod schema_cmd;
 pub mod scope_flag;
 pub mod seed_cmd;
