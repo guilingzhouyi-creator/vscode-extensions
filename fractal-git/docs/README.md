@@ -11,7 +11,7 @@
 | 案卷编号 | 案卷标题 | 核心议题与真实范围界定 |
 | :--- | :--- | :--- |
 | [**`01-architecture-principles.md`**](01-architecture-principles.md) | **架构第一性原理与五层分形拓扑规范** | 阐明五层 D/F 安全分形命名空间（`main` / `integration` / `cell/<c>/main` / `cell/<c>/card/<k>/main` / `.../sub/<a>`）、父级与链接工作树私有投影隔离、Ring 0 ↔ Ring 1 双层治理分工、双载荷提交结构与两道人类治理关卡。 |
-| [**`02-ecosystem-survey-and-lessons.md`**](02-ecosystem-survey-and-lessons.md) | **现代 Git 生态与相关项目设计借鉴** | 客观评估 `gitoxide`（分层设计借鉴，无 `gix-*` 依赖）、`jj`、`plasma-ai/fractal` 与 `hatchzip` 的架构取舍，说明 Taxis 独立纯 Rust 10-crate 实现与原生 `.taxis/` 数据协议边界。 |
+| [**`02-ecosystem-survey-and-lessons.md`**](02-ecosystem-survey-and-lessons.md) | **现代 Git 生态与相关项目设计借鉴** | 客观评估 `gitoxide`（分层设计借鉴，无 `gix-*` 依赖）、`jj`、`plasma-ai/fractal`、`hatchzip` 与 `layerfs` 的架构取舍，说明 Taxis 独立纯 Rust 10-crate 实现与原生 `.taxis/` 数据协议边界。 |
 | [**`03-pre-review-zone-and-auto-gating.md`**](03-pre-review-zone-and-auto-gating.md) | **提交预审门禁、静态检查器与检疫隔离规约** | 阐明 `fg-gate` TKCV 词法/结构检查、`audit_engine`（Oxc JS/TS、`syn` Rust、Aho-Corasick+香农熵密钥扫描、有界 Shell 污点）、零 TOCTOU 索引快照审查、IKCE 实测契约、Jeffreys Beta 信用、`.taxis/quarantine/` 及 Ring 1 `taxis audit ingest` 回流边界。 |
 | [**`04-lockless-in-memory-engine.md`**](04-lockless-in-memory-engine.md) | **内存虚拟树索引、TAXC 容器锁与对象物化内核** | 区分内存态 `InMemoryIndexTree` 组装、`.taxis/objects/` 不可变 CAS 写入、链接工作树私有 `index.txi`/`workflow.txw` 隔离、单遍并行状态扫描与 `.taxis/repo.txc` 经 `ContainerFileLock` 原子提交的真实并发模型。 |
 | [**`05-advanced-algorithms-and-poset-mathematics.md`**](05-advanced-algorithms-and-poset-mathematics.md) | **算法算子与数据结构实现说明** | 阐述 CCD v2 单调校正提交日期、不相交路径合并优化、256-bit 路径 Bloom 过滤、SWAR/Myers/Histogram 差分、Elias-Fano 压缩、SpacePlan 离散水位仿真及线性里程碑归约。 |
@@ -20,11 +20,12 @@
 | [**`09-test-cache-and-telemetry-audit-spec.md`**](09-test-cache-and-telemetry-audit-spec.md) | **隔离工作区、内核静态检查与遥测审计规约** | 说明工作树全生命周期与 `WKTR` v2 锁定、TKCV 词法引擎拆分、`audit_engine` 密钥/污点/AST 硬化、`verify --exec` 进程树隔离（`verify_exec_job`）、IKCE 实测分界与 `audit ingest` 摘要链。 |
 | [**`10-single-threaded-e2e-benchmark-and-progressive-projection.md`**](10-single-threaded-e2e-benchmark-and-progressive-projection.md) | **单串行端到端基准评测规约** | 规范 `src/bench/e2e/` 单核评测流水线，明确 6 文件/23 对象小规模夹具与「进程内虚拟挂载 vs `git clone` 子进程物理检出」的测量口径边界。 |
 | [**`11-taxc-native-container-and-repo-layout.md`**](11-taxc-native-container-and-repo-layout.md) | **TAXC v2 原生二进制容器与 `.taxis/` 布局规约** | 详解 24B Header / 28B 节表 / 8B Trailer 字节布局、10 类闭环节（8 必选 + `IDMP`/`WKFL`）、`projections/<wt_id>/` 链接工作树私有存储、`WKTR` v2 锁扩展、`SectionTxn` 单锁事务及 `fs_atomic`/`WalJournal` 恢复。 |
-| [**`12-cli-command-surface-daemon-ipc-and-protocols.md`**](12-cli-command-surface-daemon-ipc-and-protocols.md) | **CLI 命令面、常驻守护进程 IPC 与协议边界规约** | 列出 100 个活跃子命令（92 常驻 + 8 特性开关命令，含 `audit ingest` 与 `worktree` 全生命周期）与 14 个已退役命令、单遍并行工作树扫描与零拷贝热路径、守护进程 `strict_vault` 对齐、Ring 1 TS 适配器及 `--e2e --native`。 |
+| [**`12-cli-command-surface-daemon-ipc-and-protocols.md`**](12-cli-command-surface-daemon-ipc-and-protocols.md) | **CLI 命令面、常驻守护进程 IPC 与协议边界规约** | 列出 103 个活跃子命令（95 常驻 + 8 特性开关命令，含 `vfs`、`checkpoint`、`seed`、`schema --calls`、`audit ingest` 与 `worktree` 全生命周期）与 14 个已退役命令、单遍并行工作树扫描与零拷贝热路径、守护进程 `strict_vault` 对齐、Ring 1 TS 适配器及 `--cache` / `--e2e --native`。 |
 | [**`13-policy-vault-authority-and-promotion-security-model.md`**](13-policy-vault-authority-and-promotion-security-model.md) | **策略保险箱、内置钩子管道与晋级鉴权安全模型** | 详解 `.taxis-policy.{txp,seal}` 四态闭环、`QuarantineFileLock`、零 TOCTOU `HookContext::staged_blobs` 钩子审计、`merge` 干净合入增量扫描、`PolicyFloor` 预设与 `HMAC-SM3` 鉴权及 `audit ingest` 外部证据封印。 |
+| [**`14-materialized-ring-cache-and-ephemeral-overlay.md`**](14-materialized-ring-cache-and-ephemeral-overlay.md) | **三级物化环形缓存、零落盘叠加层与临时检查点架构规范** | 阐明 L1/L2/L3 三级 SIEVE 环形缓存与温槽位增量重切片、`EphemeralOverlay` (`taxis vfs`)、受 Ring 0 晋级护栏约束的 MCTS 临时检查点 (`taxis checkpoint`)、正交 `EnvSeedLayer` (`taxis seed`)、策略门控 `.taxis-lww` 与 `taxis schema --calls` 调用契约自省。 |
 | [**`ALGORITHMIC_OPTIMIZATION_SURVEY.md`**](ALGORITHMIC_OPTIMIZATION_SURVEY.md) | **算法优化调研与远期演进路线（研究提案）** | 针对现有基线的算法调研报告，涵盖 `select9`、PTHash、LeapCDC/WideCDC、GRAIL、HAMT、LOUDS 与 COLA 等**待演进研究方向**（非当前已实现特性）。 |
 | [**`quality-evidence.md`**](quality-evidence.md) | **质量证据 v1 数据契约与 Ring 1 摄入协议** | 说明 Rust／TypeScript 共用 schema、RFC 8785 规范字节、SM3/HMAC-SM3 回执签名范围、旧记录兼容边界与 `taxis audit ingest` 外部证据摄入流程。 |
-| [**`ARCHITECTURE.md`**](ARCHITECTURE.md) | **系统架构总览与接口速查手册** | 涵盖五层分形拓扑、原生 TAXC v2 与链接工作树布局、Ring 0 ↔ Ring 1 双层治理架构、10-crate 依赖矩阵、100 项 CLI 命令与基准口径说明。 |
+| [**`ARCHITECTURE.md`**](ARCHITECTURE.md) | **系统架构总览与接口速查手册** | 涵盖五层分形拓扑、原生 TAXC v2 与链接工作树布局、Ring 0 ↔ Ring 1 双层治理架构、10-crate 依赖矩阵、103 项 CLI 命令与基准口径说明。 |
 | [**`DIRECTORY_SPEC.md`**](DIRECTORY_SPEC.md) | **全域目录职责矩阵与单向依赖扩展指引** | 规范 10 大内核子系统与新增模块物理职责、单向依赖 DAG 拓扑图及架构扩展路由准则。 |
 
 ---

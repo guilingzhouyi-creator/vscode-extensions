@@ -196,26 +196,30 @@ Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DA
 
 | Crate | Responsibilities | Key Types / Modules |
 | :--- | :--- | :--- |
-| **`fg-core`** | Multi-hash `Oid`, SM3/HMAC-SM3, error types, quality evidence v1 validator, core traits | `Oid`, `ObjectType`, `ElevationAttestation`, `FractalError`, `quality_validator` |
+| **`fg-core`** | Multi-hash `Oid`, SM3/HMAC-SM3, error types, quality evidence v1 validator, core & call-contract traits | `Oid`, `ObjectType`, `ElevationAttestation`, `FractalError`, `quality_validator`, `ActionRefusalCode`, `CallSurfaceAdapter` |
 | **`fg-object`** | Git object binary serialization & borrowed zero-copy views | `GitBlob`, `GitTree`, `GitCommit`, `GitTreeRef`, `GitCommitRef`, `FileMode` |
 | **`fg-index`** | In-memory staging tree, index entries, conflict slots, config/ignore/attributes | `InMemoryIndexTree`, `IndexEntry`, `ConflictStageSlot`, `RepoConfig`, `IgnoreMatcher` |
-| **`fg-algorithms`** | CCD v2, PathBloom, SWAR/Myers/Histogram diff, FastCDC, Elias-Fano, SpacePlan, 3-Way Merge | `CcdEngine`, `FastCdc`, `SpacePlanner`, `ThreeWayMerge`, `eloc_5d` |
+| **`fg-algorithms`** | CCD v2, PathBloom, SWAR/Myers/Histogram diff, FastCDC, Elias-Fano, SpacePlan, 3-Way Merge, policy LWW | `CcdEngine`, `FastCdc`, `SpacePlanner`, `ThreeWayMerge`, `eloc_5d`, `LwwRuleSet` |
 | **`fg-pools`** | Thread-local reusable byte buffers & byte-budgeted LRU cache | `PageBufferPool`, `PooledBuffer`, `ByteLruCache` |
-| **`fg-storage`** | Loose ODB, windowed Packfile/IDX/MIDX reader, `OdbRouter`, CommitGraph, WAL, Repack, TIPSE | `LooseOdb`, `PackWindowReader`, `OdbRouter`, `WalJournal`, `RepackEngine`, `InPlaceBundleConsumer` |
-| **`fg-native`** | TAXC v2 container (`8` mandatory + `1` optional tags), `ContainerFileLock`, `policy_vault`, `RepoLayout` | `ContainerView`, `ContainerFileLock`, `RepoDocument`, `SectionTag`, `SectionPatch`, `PolicyVaultStore` |
-| **`fg-topology`** | 5-tier branch grammar, `DiskRefStore` (`native_refs`), lineage, leases, quarantine, audit rollup | `DiskRefStore`, `TopologyVerifier`, `DiskBlackboardStore`, `HierarchicalHistoryRollup`, `TrinityManifoldEvaluator` |
+| **`fg-storage`** | Loose ODB, windowed Packfile/IDX/MIDX reader, `OdbRouter`, CommitGraph, WAL, Repack, TIPSE, L1/L2 caches, overlays, env seeds | `LooseOdb`, `PackWindowReader`, `OdbRouter`, `WalJournal`, `RepackEngine`, `InPlaceBundleConsumer`, `MaterializedBlobPool`, `WarmSlotRing`, `OverlayStore`, `EnvSeedStore` |
+| **`fg-native`** | TAXC v2 container (`8` mandatory + `1` optional tags), `ContainerFileLock`, `policy_vault`, `RepoLayout`, NTFS junctions | `ContainerView`, `ContainerFileLock`, `RepoDocument`, `SectionTag`, `SectionPatch`, `PolicyVaultStore`, `create_junction` |
+| **`fg-topology`** | 5-tier & ephemeral ref grammar, `DiskRefStore` (`native_refs`), lineage, leases, quarantine, audit rollup | `DiskRefStore`, `TopologyVerifier`, `FractalRef`, `DiskBlackboardStore`, `HierarchicalHistoryRollup`, `TrinityManifoldEvaluator` |
 | **`fg-transport`** | Smart Protocol v2 (`pkt-line`) & length-prefixed local IPC | `PacketLineReader`, `IpcCodec`, `SmartProtocolHandler` |
 | **`fg-gate`** | TKCV static verifier, `audit_engine` AST experts, IKCE canary, Bayesian credit, `policy_floor` | `KernelAstVerifier`, `KernelCanaryEngine`, `AgentCreditController`, `ElevationPromotionGateHook` |
 
 ---
 
-## 8. Command Surface Highlights (`96` Active Subcommands)
+## 8. Command Surface Highlights (`103` Active Subcommands)
 
 | Command | Synopsis | Actual Behavior |
 | :--- | :--- | :--- |
 | `taxis init [--dev\|--release]` | Initialize native repository | Creates `.taxis/repo.txc` (TAXC v2), `.taxis/objects/`, `.taxis/journal/`, and `.taxis-policy.{txp,seal}` (zero `.git` layout files) |
 | `taxis add` / `commit` / `status` / `diff` | Daily staging & committing | Stages into `repo.txc` `INDX`, validates commit message contract, branch/trunk authority policy, and built-in `pipeline_hooks.rs` checks |
-| `taxis worktree add <rel> [--exclude <pat>] --mode <virtual\|cow\|sparse>` | Scoped worktree allocation | Performs zero-write full preflight (zero silent truncation), enforces 4-tier × 3-mode quotas (`SubAgent`/`AgentCard`/`IntegrationCell`/`SystemTrunk`), inherits parent excludes + `WKTR` subsumption, and records scope metadata in `.taxis/repo.txc` |
+| `taxis worktree add\|remove --recycle\|reslice` | Scoped worktree & L2 warm-slot ring | Performs zero-write full preflight, reuses sanitized `WarmSlotRing` via `reslice_slot_incremental` + NTFS Detach-on-Write, mounts `--seed-mount`, and records scope metadata in `.taxis/repo.txc` |
+| `taxis vfs <read\|list\|stat\|grep\|write\|edit\|rm\|diff\|flush\|clear\|sessions>` | Zero-disk ephemeral overlay | Buffers high-frequency Agent edits in `TXOV` CRC32C overlays & L3 daemon ring, enforces scope/path jail, and flushes incrementally on demand |
+| `taxis checkpoint <save\|fork\|rewind\|list\|diff\|promote>` | Isolated MCTS trial checkpoints | Anchors trials under `refs/fractal/ephemeral/*` (blocked from direct merge/push); `promote` enforces full Ring 0 commit, diff-bounds, and snapshot audit gates |
+| `taxis seed <create\|list\|mount\|prune>` | Orthogonal env dependency seeds | Keys shared `node_modules`/`target`/`.venv` trees by lockfile SM3 hash (`TXES` CRC32C) and mounts via safe NTFS junctions / Unix symlinks with tracked-path collision checks |
+| `taxis schema [--calls] [--group <name>]` | Machine CLI & contract catalog | Emits token-efficient CLI schema and CLI-only `CallContractSpec` / `ActionRefusalCode` metadata backed by `COMMAND_TABLE` |
 | `taxis policy ext\|limits` | Native binary taxonomy & limits | Manages `FileTaxonomyPolicy` (`SourceCode`, `Documentation`, `InvalidOther`) and `FractalLimitOverrides` exclusively in encrypted binary `.taxis-policy.txp` (`TXPF` v3, HMAC-SM3, zero JSON) |
 | `taxis audit kernel` | Pure-Rust kernel self-audit | Runs native workspace crate DAG (`--topology`), zero-alloc/safety boundary (`--boundary`), and quality envelope report (`--quality-report`) without Node.js |
 | `taxis verify` | Static verification & receipt output | Runs static checks and emits verification report/receipt; unmeasured mutation metrics remain `null` unless executed |
@@ -223,7 +227,7 @@ Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DA
 | `taxis quality trace\|audit` | Telemetry inspection | Reads `refs/fractal/telemetry/*`, validates HMAC-SHA1 chain continuity, and prints manifold summary |
 | `taxis quarantine list\|show\|restore\|discard` | Quarantine management | Inspects, restores, or discards isolated patches under `.taxis/quarantine/` |
 | `taxis bundle create\|verify\|unbundle` / `clone <bundle>` | Git data-protocol exchange | Exchanges standard Git Bundle v2 streams and initializes pure native `.taxis/` clones |
-| `taxis bench` | Benchmark suite & ratchet | Runs `19` micro-benchmarks (`-m 5 --verify-baseline auto`) or Level 4 E2E harness |
+| `taxis bench [--cache\|--e2e --native-only]` | Benchmark suite & cache probes | Runs `19` micro-benchmarks (`-m 5 --verify-baseline auto`), `--cache` L1/L2/VFS workloads, or Level 4 E2E harness |
 
 > Retired commands (`git-export`, `git-import`, `init --git-compat`, `var`, `check-attr`, `stripspace`, `am`, `format-patch`, `notes`, `replace`, `rerere`, `sparse-checkout`, `branch migrate`, `maintenance start`) fail closed with non-zero exit codes.
 
@@ -234,6 +238,7 @@ Fractal Git is structured as 10 pure-Rust crates in a verified unidirectional DA
 1. **Micro-Benchmarks (`taxis bench -m 5 --verify-baseline auto`)**: Measures 19 isolated kernel operators (`canonical_tree_diff_streaming`, `myers_diff_swar_tokens`, `bloom_filter_path_query`, `pack_window_reader_64k_lru`, `odb_router_packed_cold_read`, etc.) with a 15% regression ratchet against `baselines/taxis-perf.<profile>.baseline.json`.
 2. **Real Native CLI Benchmark (5,000 files, Linux `release`)**: See [`docs/README.md`](README.md) for measured end-to-end CLI latencies (`ls-files` `7.62 ms`, `status` `28.12 ms`, `diff --stat` `25.02 ms`, `commit` 1-file `36.45 ms`, `worktree add --mode virtual` `5.23 ms`).
 3. **Single-Threaded E2E Fixture Harness (`src/bench/e2e/`)**: Compares **external `git clone` subprocess physical checkout** against **in-process Taxis bundle ingestion + in-memory sparse index mount (no working-tree file writes)** on a 6-file / 23-object (`58 KB`) deterministic fixture, plus FastCDC `apply_edits` chunk reuse and `WalJournal` + `LooseOdb` durability writes. Because the two sides measure different work (full disk checkout via subprocess vs. in-process memory mount), its ratios must be read strictly within that scope. Detailed specification: [`10-single-threaded-e2e-benchmark-and-progressive-projection.md`](10-single-threaded-e2e-benchmark-and-progressive-projection.md).
+4. **Cache & Ephemeral Overlay Benchmarks (`taxis bench --cache`, `src/bench/cache_bench*.rs`)**: Evaluates local SIEVE scan resistance against FIFO (`sieve_vs_fifo_scan_resistance`), cold ODB inflation vs. L1 CAS hardlink hits (`worktree_add_cold_vs_l1_cas_hit`), 20-diff incremental warm-slot reslicing (`worktree_reslice_warm_slot_20diff`), and 100-step `TXOV` VFS overlay read/write/stat/diff persistence (`daemon_vfs_overlay_100steps`) without altering the frozen baseline metrics.
 
 ---
 

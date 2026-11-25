@@ -1,7 +1,7 @@
 # 02. Git 现代生态调查与设计借鉴说明
 
 > **所属模块**：`fractal-git/docs/`
-> **核心议题**：客观说明 Taxis (`fractal-git`) 对 `gitoxide`、`Jujutsu (jj)`、`plasma-ai/fractal` 与 `hatchzip` 的设计借鉴与实现差异，澄清哪些属于架构参考、哪些属于独立实现。
+> **核心议题**：客观说明 Taxis (`fractal-git`) 对 `gitoxide`、`Jujutsu (jj)`、`plasma-ai/fractal`、`hatchzip` 与 `Ephemeral-AI-Lab/layerfs` 的设计借鉴与实现差异，澄清哪些属于架构参考、哪些属于独立实现。
 
 ---
 
@@ -52,3 +52,18 @@ Taxis 在 `fg-algorithms::space_plan` 与 `fg-storage::in_place`（TIPSE）中�
 - **事前水位仿真（`SpacePlan`）**：基于 `i128` 宽整型模拟最低可用空间波谷，默认保留 100 MiB 安全余量，不足时在落盘前返回 `FractalError::InsufficientDiskSpace`；
 - **崩溃日志与可逆恢复**：`InPlaceJournal` 在每次尾部截断前记录并 `fsync` 已提取成员；中止时 `ArchiveRestorer` 可重建剩余 ZIP 的 Central Directory 与 EOCD；
 - **ODB 集成**：`taxis unarchive --to-odb` 支持直接写入 `.taxis/objects/`，`taxis bundle unbundle --in-place` 支持在尾部校验与 `repo.txc` 引用更新完成后截断源 Bundle，`taxis repack --low-disk` 支持按分片上限（默认 64 MiB）递进打包并清理已入包松散对象。
+
+---
+
+## 5. 对 `Ephemeral-AI-Lab/layerfs` 的借鉴与能力互补
+
+`Ephemeral-AI-Lab/layerfs` 验证了面向 Agent 原生工作流的四项核心理念：不可变只读基座之上挂载轻量可写叠加层、支持低成本分支试错与回滚的试验检查点、正交外部依赖挂载以及非源码状态文件的冲突放行。
+
+| 对比维度 | `Ephemeral-AI-Lab/layerfs` 设计思路 | `fractal-git` (Taxis) 原生纯 Rust 落地 |
+| :--- | :--- | :--- |
+| **底层仓库模型** | 依托外部传统 Git 目录与工具栈 | 原生 `.taxis/repo.txc` (TAXC v2) 单容器 + 五层分形工作树，仅在数据协议层互通 |
+| **缓存与工作树投影** | 面向 Agent 虚拟视图与写时叠加 | 新增三级 SIEVE 环形缓存（L1 CAS 硬链接池 `TXMC` + L2 温槽位环 `TXWS` 与 NTFS Detach-on-Write + L3 守护进程热环） |
+| **零落盘叠加与试验树** | 强调不污染物理磁盘的快速试验与回滚 | `EphemeralOverlay` (`TXOV`, `taxis vfs`) + `refs/fractal/ephemeral/*` (`taxis checkpoint`)，并新增拓扑与 `pre_receive` 硬阻断确保仅 `checkpoint promote` 可过 Ring 0 门禁 |
+| **依赖层与冲突放行** | 支持共享环境挂载与自动化合入策略 | `EnvSeedLayer` (`TXES`, SM3 lockfile + 安全 Junction/Symlink 挂载并禁止与跟踪路径碰撞)；`.taxis-lww` 受 `merge.allowlww` 开关与 `FileArtifactKind::SourceCode` 永久禁 LWW 双重守卫 |
+
+> 完整设计细节、CRC32C 索引格式与 CLI 契约自省规范请参阅专册 [`14-materialized-ring-cache-and-ephemeral-overlay.md`](14-materialized-ring-cache-and-ephemeral-overlay.md)。

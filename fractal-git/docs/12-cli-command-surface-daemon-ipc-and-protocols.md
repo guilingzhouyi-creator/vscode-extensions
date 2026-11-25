@@ -6,22 +6,22 @@
 
 ---
 
-## 1. 活跃 CLI 子命令表（编译期静态组装，共 100 项）
+## 1. 活跃 CLI 子命令表（编译期静态组装，共 103 项）
 
-`src/bin/taxis_cmd/registry.rs` 在编译期将 `registry_early`（32）、`registry_middle`（33）与 `registry_late`（35）拼接为 `&'static [CommandSpec]` 零堆分配分派表（92 项始终启用 + 8 项受 Cargo feature 门控）。`--help`、命令分派与未实现拒绝提示共用同一真源。
+`src/bin/taxis_cmd/registry.rs` 在编译期将 `registry_early`（32）、`registry_middle`（33）与 `registry_late`（38）拼接为 `&'static [CommandSpec]` 零堆分配分派表（95 项始终启用 + 8 项受 Cargo feature 门控）。`--help`、命令分派与未实现拒绝提示共用同一真源。
 
 | 功能域 | 活跃子命令与别名（括号内为简写/别名） | 编译特性开关 |
 | :--- | :--- | :--- |
 | **仓库生命周期与布局** | `init`, `doctor`, `relocate`, `install`, `uninstall`, `policy`, `config` (`cfg`), `version` (`-v`/`--version`), `help` (`-h`/`--help`), `diagnostics` (`diag`) | 始终启用 |
-| **工作区与暂存区（`INDX`）** | `status` (`st`), `add`, `rm`, `mv`, `restore`, `diff` (`di`), `ls-files`, `check-ignore`, `clean`, `stash`, `apply` | 始终启用 |
-| **提交、分支与历史重写** | `commit` (`ci`), `branch` (`br`), `checkout` (`co`), `switch` (`sw`), `merge` (`mg`), `reset`, `rebase` (`rb`), `cherry-pick` (`cp`), `revert`, `tag` | 始终启用 |
+| **工作区与暂存区（`INDX`）** | `status` (`st`), `add`, `rm`, `mv`, `restore`, `diff` (`di`), `ls-files`, `check-ignore`, `clean`, `stash`, `apply`, `vfs` (`read`/`list`/`stat`/`grep`/`write`/`edit`/`rm`/`diff`/`flush`/`clear`/`sessions`) | 始终启用 |
+| **提交、分支与历史重写** | `commit` (`ci`), `branch` (`br`), `checkout` (`co`), `switch` (`sw`), `merge` (`mg`, 含 `merge.allowlww` 非源码 `.taxis-lww`), `reset`, `rebase` (`rb`), `cherry-pick` (`cp`), `revert`, `tag`, `checkpoint` (`ckpt`: `save`/`list`/`fork`/`rewind`/`diff`/`promote`) | 始终启用 |
 | **历史查询与差异分析** | `log` (`lg`), `show` (`sh`), `rev-list`, `rev-parse`, `merge-base`, `reflog`, `grep`, `shortlog`, `describe`, `blame`, `bisect`, `range-diff`, `cherry`, `patch-id`, `name-rev`, `changed` | 始终启用 |
-| **Git 数据协议底层管道** | `hash-object`, `cat-file`, `ls-tree`, `mktree`, `write-tree`, `read-tree`, `commit-tree`, `update-index`, `mktag`, `verify-commit`, `verify-tag`, `merge-tree`, `show-ref`, `for-each-ref`, `update-ref`, `symbolic-ref`, `bundle`, `repack` (`pack-objects`), `unpack-objects`, `index-pack`, `multi-pack-index` (`midx`), `commit-graph`, `count-objects`, `gc`, `prune`, `fsck`, `maintenance` | 始终启用 |
-| **分形工作树、租约与操作日志** | `worktree` (`wt`, 含 `add`/`list`/`lock`/`unlock`/`remove`/`prune`), `reclaim`, `blackboard` (`bb`), `project` (`pj`), `submodule` (`sub`), `operation` (`op`), `undo`, `topology` (`topo`) | 始终启用 |
-| **门禁、晋级与审计检疫** | `verify` (`gate`/`check`, `--exec` 绑定 [`verify_exec_job.rs`](../src/bin/taxis_cmd/verify_exec_job.rs) 进程树隔离), `gate-slice` (`slice-gate`), `authority` (`auth`), `promotion` (`pm`/`promo`), `quality` (`trace`), `audit` (`aud`, 8 项子命令: `status`/`pause`/`resume`/`latest`/`trace`/`run`/`ingest`/`kernel`), `quarantine` (`quar`), `daemon` (`serve`), `preflight`, `schema` | 始终启用 |
+| **Git 数据协议底层管道** | `hash-object`, `cat-file`, `ls-tree`, `mktree`, `write-tree`, `read-tree`, `commit-tree`, `update-index`, `mktag`, `verify-commit`, `verify-tag`, `merge-tree`, `show-ref`, `for-each-ref`, `update-ref`, `symbolic-ref`, `bundle`, `repack` (`pack-objects`), `unpack-objects`, `index-pack`, `multi-pack-index` (`midx`), `commit-graph`, `count-objects`, `gc` (`--prune-cache`), `prune`, `fsck`, `maintenance` | 始终启用 |
+| **分形工作树、种子、租约与操作日志** | `worktree` (`wt`, 含 `add`/`--seed-mount`/`list`/`lock`/`unlock`/`remove --recycle`/`reslice`/`prune`), `seed` (`create`/`list`/`mount`/`prune`), `reclaim`, `blackboard` (`bb`), `project` (`pj`), `submodule` (`sub`), `operation` (`op`), `undo`, `topology` (`topo`) | 始终启用 |
+| **门禁、晋级与审计检疫** | `verify` (`gate`/`check`, `--exec` 绑定 [`verify_exec_job.rs`](../src/bin/taxis_cmd/verify_exec_job.rs) 进程树隔离), `gate-slice` (`slice-gate`), `authority` (`auth`), `promotion` (`pm`/`promo`), `quality` (`trace`), `audit` (`aud`, 8 项子命令: `status`/`pause`/`resume`/`latest`/`trace`/`run`/`ingest`/`kernel`), `quarantine` (`quar`), `daemon` (`serve`, 含四类 SIEVE 热环), `preflight`, `schema` (`--calls [--group]`) | 始终启用 |
 | **远端同步与克隆** | `clone`, `remote`, `fetch`, `push`, `pull` | `feature = "network"`（默认开启） |
 | **原位归档（TIPSE）** | `archive`, `unarchive` (`extract`) | `feature = "archive"`（默认开启） |
-| **性能微基准** | `bench` (`benchmark`)（含 `--e2e --native` / `--native-only`） | `feature = "bench"`（默认开启） |
+| **性能微基准** | `bench` (`benchmark`)（含 `--cache` 与 `--e2e --native` / `--native-only`） | `feature = "bench"`（默认开启） |
 
 ### 1.2 全局日志门控与热路径流水线
 - **显式日志分级门控（`taxis --log-level <trace|debug|info|warn|error|off>`）**：[`src/bin/taxis.rs`](../src/bin/taxis.rs) 解析 `--log-level`（优先于 `TAXIS_LOG_LEVEL` / `TAXIS_LOG`）并配置 [`crates/fg-core/src/diagnostics.rs`](../crates/fg-core/src/diagnostics.rs) 的原子 `LogLevel` 阈值，被过滤记录在格式化之前直接短路，消除默认路径上的诊断堆分配开销。
