@@ -38,6 +38,16 @@ pub fn handle_bench(ctx: &CliContext) {
         return;
     }
 
+    if ctx.args.iter().any(|arg| arg == "--cache") {
+        let report = fractal_git::bench::cache_bench::run_cache_benchmark_suite();
+        if ctx.json_mode {
+            print_json(&report);
+        } else {
+            fractal_git::bench::cache_bench::print_cache_bench_table(&report);
+        }
+        return;
+    }
+
     let multiplier = find_arg_value(&ctx.args, &["-m", "--multiplier"])
         .and_then(|val| val.parse::<usize>().ok())
         .unwrap_or(1);

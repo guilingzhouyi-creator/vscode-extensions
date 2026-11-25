@@ -31,6 +31,8 @@ use fg_topology::PromotionStagingLedger;
 mod bench_compare;
 #[path = "bench_probes.rs"]
 mod bench_probes;
+pub mod cache_bench;
+mod cache_bench_ops;
 pub mod e2e;
 pub mod guard;
 pub mod profile;
