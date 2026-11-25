@@ -668,15 +668,22 @@ pub fn handle_gc(ctx: &CliContext) {
         return;
     }
 
-    let cache_prune = if prune_cache {
-        match super::worktree_projection::open_materialized_pool_for_repo(view.git_dir())
+    let (cache_prune, warm_prune) = if prune_cache {
+        let cas = match super::worktree_projection::open_materialized_pool_for_repo(view.git_dir())
             .prune_all()
         {
-            Ok(report) => Some(report),
+            Ok(report) => report,
             Err(err) => fail_io("prune materialized blob cache", err),
-        }
+        };
+        let warm = match super::worktree_projection::open_warm_slot_ring_for_repo(view.git_dir())
+            .prune_all()
+        {
+            Ok(report) => report,
+            Err(err) => fail_io("prune warm worktree slots", err),
+        };
+        (Some(cas), Some(warm))
     } else {
-        None
+        (None, None)
     };
 
     if ctx.json_mode {
@@ -691,6 +698,9 @@ pub fn handle_gc(ctx: &CliContext) {
             payload["cache_pruned_entries"] = serde_json::json!(cache.entries_removed);
             payload["cache_reclaimed_bytes"] = serde_json::json!(cache.bytes_reclaimed);
         }
+        if let Some(warm) = warm_prune {
+            payload["warm_slots_pruned"] = serde_json::json!(warm.slots_removed);
+        }
         print_json(&payload);
     } else if !quiet {
         if let Some(report) = repack_report {
@@ -704,6 +714,9 @@ pub fn handle_gc(ctx: &CliContext) {
                 "Pruned {} materialized cache blob(s) ({} B).",
                 cache.entries_removed, cache.bytes_reclaimed
             );
+        }
+        if let Some(warm) = warm_prune {
+            println!("Pruned {} warm worktree slot(s).", warm.slots_removed);
         }
     }
 }

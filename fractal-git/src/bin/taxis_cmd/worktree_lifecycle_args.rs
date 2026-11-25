@@ -8,6 +8,7 @@ use super::common::fail_usage;
 pub(super) struct RemoveArgs {
     pub(super) target: String,
     pub(super) force_count: u8,
+    pub(super) recycle: Option<bool>,
 }
 
 pub(super) struct LockArgs {
@@ -27,6 +28,7 @@ fn fail_unknown_usage_opt(arg: &str, usage: &str) -> ! {
 
 pub(super) fn parse_remove_args(args: &[String]) -> RemoveArgs {
     let mut force_count: u8 = 0;
+    let mut recycle: Option<bool> = None;
     let mut target: Option<&str> = None;
     let mut after_dash = false;
     for arg in args {
@@ -42,20 +44,33 @@ pub(super) fn parse_remove_args(args: &[String]) -> RemoveArgs {
             force_count = force_count.saturating_add(2);
             continue;
         }
+        if !after_dash && arg == "--recycle" {
+            recycle = Some(true);
+            continue;
+        }
+        if !after_dash && arg == "--no-recycle" {
+            recycle = Some(false);
+            continue;
+        }
         if !after_dash && arg.starts_with('-') {
             fail_unknown_opt(arg, "taxis worktree remove");
         }
         if target.is_some() {
-            fail_usage("Usage: taxis worktree remove [-f | --force] <worktree>");
+            fail_usage(
+                "Usage: taxis worktree remove [-f | --force] [--recycle|--no-recycle] <worktree>",
+            );
         }
         target = Some(arg.as_str());
     }
     let Some(target) = target else {
-        fail_usage("Usage: taxis worktree remove [-f | --force] <worktree>");
+        fail_usage(
+            "Usage: taxis worktree remove [-f | --force] [--recycle|--no-recycle] <worktree>",
+        );
     };
     RemoveArgs {
         target: target.to_owned(),
         force_count,
+        recycle,
     }
 }
 

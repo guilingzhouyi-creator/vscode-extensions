@@ -9,7 +9,10 @@ mod linked;
 mod materialize;
 mod parent;
 mod preflight;
+mod reslice_cmd;
+mod reslice_state;
 mod scope;
+mod slot_pool;
 
 use std::path::Path;
 
@@ -27,9 +30,14 @@ pub use self::materialize::{
     execute_preflight_plan, open_materialized_pool_for_repo, MaterializeContext,
 };
 pub use self::parent::{enforce_registered_parent_and_inherit_excludes, load_common_wktr};
+pub use self::reslice_cmd::handle_worktree_reslice;
 pub use self::scope::{
     assert_paths_within_active_worktree, build_active_worktree_scope_input,
     resolve_active_worktree_record, WorktreeScopeRequest,
+};
+pub use self::slot_pool::{
+    build_manifest_from_linked_worktree, compute_scope_hash, is_auto_recycle_enabled,
+    open_warm_slot_ring_for_repo, try_materialize_via_warm_slot,
 };
 
 use self::preflight::{

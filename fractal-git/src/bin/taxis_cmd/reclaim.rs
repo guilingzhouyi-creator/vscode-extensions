@@ -69,7 +69,10 @@ struct ReclaimCounts {
     reclaimed: usize,
     retained: usize,
     skipped_locked: usize,
-    cache_prune: Option<fg_storage::CachePruneReport>,
+    cache_prune: Option<(
+        fg_storage::CachePruneReport,
+        fg_storage::WarmSlotPruneReport,
+    )>,
 }
 
 /// Reclaims worktree directories or lineage-verified ephemeral branches (`--branch <ref>`).
@@ -216,11 +219,23 @@ pub fn handle_reclaim(ctx: &CliContext) {
     }
 }
 
-fn prune_repo_cache(common_dir: &Path) -> fg_storage::CachePruneReport {
-    match super::worktree_projection::open_materialized_pool_for_repo(common_dir).prune_all() {
-        Ok(report) => report,
-        Err(err) => fail_io("prune materialized blob cache", err),
-    }
+fn prune_repo_cache(
+    common_dir: &Path,
+) -> (
+    fg_storage::CachePruneReport,
+    fg_storage::WarmSlotPruneReport,
+) {
+    let cas =
+        match super::worktree_projection::open_materialized_pool_for_repo(common_dir).prune_all() {
+            Ok(report) => report,
+            Err(err) => fail_io("prune materialized blob cache", err),
+        };
+    let warm =
+        match super::worktree_projection::open_warm_slot_ring_for_repo(common_dir).prune_all() {
+            Ok(report) => report,
+            Err(err) => fail_io("prune warm worktree slots", err),
+        };
+    (cas, warm)
 }
 
 /// Prints the reclamation outcome in the requested format.
@@ -234,9 +249,10 @@ fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) 
             "skipped_locked": counts.skipped_locked,
             "failures": failures,
         });
-        if let Some(cache) = counts.cache_prune {
-            reclaim_payload["cache_pruned_entries"] = serde_json::json!(cache.entries_removed);
-            reclaim_payload["cache_reclaimed_bytes"] = serde_json::json!(cache.bytes_reclaimed);
+        if let Some((cas, warm)) = counts.cache_prune {
+            reclaim_payload["cache_pruned_entries"] = serde_json::json!(cas.entries_removed);
+            reclaim_payload["cache_reclaimed_bytes"] = serde_json::json!(cas.bytes_reclaimed);
+            reclaim_payload["warm_slots_pruned"] = serde_json::json!(warm.slots_removed);
         }
         print_json(&reclaim_payload);
         return;
@@ -257,10 +273,10 @@ fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) 
             counts.skipped_locked
         );
     }
-    if let Some(cache) = counts.cache_prune {
+    if let Some((cas, warm)) = counts.cache_prune {
         println!(
-            "[RECLAIM] Pruned materialized cache   : {} entries ({} B)",
-            cache.entries_removed, cache.bytes_reclaimed
+            "[RECLAIM] Pruned materialized cache   : {} entries ({} B), {} warm slot(s)",
+            cas.entries_removed, cas.bytes_reclaimed, warm.slots_removed
         );
     }
     for failure in failures {

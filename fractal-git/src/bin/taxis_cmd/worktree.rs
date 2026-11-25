@@ -49,6 +49,11 @@ pub fn handle_worktree(ctx: &CliContext) {
         return;
     }
 
+    if ctx.args[0] == "reslice" {
+        super::worktree_projection::handle_worktree_reslice(ctx);
+        return;
+    }
+
     if ctx.args[0] == "prune" {
         let pruned_ctx = CliContext {
             git_dir: ctx.git_dir.clone(),
@@ -63,7 +68,7 @@ pub fn handle_worktree(ctx: &CliContext) {
         CliTag::ERROR,
         format!(
             "worktree subcommand '{}' is not implemented; supported subcommands: \
-             'list', 'add', 'remove', 'lock', 'unlock', 'prune'",
+             'list', 'add', 'reslice', 'remove', 'lock', 'unlock', 'prune'",
             ctx.args[0]
         ),
     )
@@ -426,26 +431,49 @@ fn handle_worktree_add(ctx: &CliContext) {
 
     let destination = resolve_safe_worktree_path(&work_root, &normalized_target)
         .unwrap_or_else(|err| reject(CliTag::ERROR, err));
-    if let Err(create_err) = std::fs::create_dir_all(&destination) {
-        fail_io(
-            format!("create worktree directory '{}'", destination.display()),
-            create_err,
-        );
+
+    let warm_ctx = super::worktree_projection::MaterializeContext {
+        common_dir: &common_dir,
+        work_root: &work_root,
+        destination: &destination,
+        mode,
+        odb: repo_view
+            .as_ref()
+            .map(super::repo_view::RepoView::odb_router),
+    };
+    let warm_stats =
+        if !options.no_warm_slot && mode != WorktreeMode::Virtual && !destination.exists() {
+            preflight.resolved_base_commit.and_then(|tree_or_commit| {
+                super::worktree_projection::try_materialize_via_warm_slot(
+                    &warm_ctx,
+                    &preflight.plan,
+                    tree_or_commit,
+                    &projection,
+                )
+            })
+        } else {
+            None
+        };
+
+    if warm_stats.is_none() {
+        if let Err(create_err) = std::fs::create_dir_all(&destination) {
+            fail_io(
+                format!("create worktree directory '{}'", destination.display()),
+                create_err,
+            );
+        }
     }
 
-    let materialized = materialize_projection(&destination, &projection)
-        + super::worktree_projection::execute_preflight_plan(
-            &super::worktree_projection::MaterializeContext {
-                common_dir: &common_dir,
-                work_root: &work_root,
-                destination: &destination,
-                mode,
-                odb: repo_view
-                    .as_ref()
-                    .map(super::repo_view::RepoView::odb_router),
-            },
-            &preflight.plan,
-        );
+    let materialized = if let Some(stats) = warm_stats {
+        materialize_projection(&destination, &projection)
+            + stats.noop_files
+            + stats.diff_written
+            + stats.scope_flipped_to_writable
+            + stats.scope_flipped_to_readonly
+    } else {
+        materialize_projection(&destination, &projection)
+            + super::worktree_projection::execute_preflight_plan(&warm_ctx, &preflight.plan)
+    };
     let fractal_git_ref = fractal_ref_opt.as_ref().map(FractalRef::to_git_ref);
     let head_branch_ref = fractal_ref_opt
         .as_ref()
@@ -522,7 +550,7 @@ fn handle_worktree_add(ctx: &CliContext) {
     });
 
     if ctx.json_mode {
-        let worktree_payload = serde_json::json!({
+        let mut worktree_payload = serde_json::json!({
             "engine": "taxis",
             "status": "worktree_allocated",
             "path": target_path,
@@ -538,8 +566,19 @@ fn handle_worktree_add(ctx: &CliContext) {
             "soft_warning": preflight.quota_verdict.warning_message,
             "mode": format!("{:?}", mode),
             "materialized_entries": materialized,
+            "warm_slot_hit": warm_stats.is_some(),
             "creation_latency_us": creation_latency_us
         });
+        if let Some(stats) = warm_stats {
+            worktree_payload["reslice_stats"] = serde_json::json!({
+                "noop_files": stats.noop_files,
+                "scope_flipped_to_writable": stats.scope_flipped_to_writable,
+                "scope_flipped_to_readonly": stats.scope_flipped_to_readonly,
+                "diff_written": stats.diff_written,
+                "removed": stats.removed,
+                "cas_hits": stats.cas_hits,
+            });
+        }
         print_json(&worktree_payload);
     } else {
         println!(
@@ -724,6 +763,8 @@ pub(super) struct WorktreeAddOptions {
     pub(super) facade_type: Option<String>,
     /// Whether to explicitly clone from dirty worktree instead of commit tree.
     pub(super) from_workspace: bool,
+    /// Opt out of claiming a recycled warm slot when allocating a new projection.
+    pub(super) no_warm_slot: bool,
 }
 
 impl WorktreeAddOptions {
@@ -766,6 +807,7 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
         cascade_slug: None,
         facade_type: None,
         from_workspace: false,
+        no_warm_slot: false,
     };
 
     let mut target_commit_slice: Option<&str> = None;
@@ -828,6 +870,10 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
             "--bypass-reason" | "--reason" if cursor + 1 < args.len() => cursor += 2,
             "--workspace" | "--dirty" => {
                 options.from_workspace = true;
+                cursor += 1;
+            }
+            "--no-warm-slot" => {
+                options.no_warm_slot = true;
                 cursor += 1;
             }
             other

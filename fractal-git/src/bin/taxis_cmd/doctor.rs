@@ -157,6 +157,7 @@ fn inspect(workspace_root: &Path) -> Vec<Finding> {
     check_policy_vault(&repo_dir, &mut findings);
     check_legacy_branches(&repo_dir, &mut findings);
     check_materialized_cache(&repo_dir, &mut findings);
+    check_warm_slot_ring(&repo_dir, &mut findings);
     check_hidden(&repo_dir, &mut findings);
 
     findings
@@ -346,12 +347,23 @@ fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
     }
 }
 
-/// Verifies the L1 materialized CAS blob ring index CRC32C and checks for stale staging temps.
+/// Verifies the L1 materialized CAS blob ring index CRC32C and checks for stale staging artifacts.
 fn check_materialized_cache(repo_dir: &Path, findings: &mut Vec<Finding>) {
     let summary =
         super::worktree_projection::open_materialized_pool_for_repo(repo_dir).inspect_health();
     findings.push(Finding {
         check: "materialized cache",
+        status: if summary.healthy { "PASS" } else { "WARN" },
+        detail: summary.detail,
+    });
+}
+
+/// Verifies the L2 warm worktree slot ring (`slots.txm` CRC32C integrity).
+fn check_warm_slot_ring(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary =
+        super::worktree_projection::open_warm_slot_ring_for_repo(repo_dir).inspect_health();
+    findings.push(Finding {
+        check: "warm slot ring",
         status: if summary.healthy { "PASS" } else { "WARN" },
         detail: summary.detail,
     });

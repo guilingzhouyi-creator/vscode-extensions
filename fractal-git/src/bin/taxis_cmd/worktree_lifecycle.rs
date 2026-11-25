@@ -107,6 +107,26 @@ pub fn handle_worktree_remove(ctx: &CliContext) {
     let target_rel = resolved.record.path.clone();
     let force_count = parsed.force_count;
     let was_locked = resolved.record.locked;
+    let should_recycle = parsed.recycle.unwrap_or_else(|| {
+        super::worktree_projection::is_auto_recycle_enabled(&resolved.common_dir)
+    }) && resolved.record.mode != fg_native::WorktreeMode::Virtual;
+    let recycle_bundle = if should_recycle && resolved.disk_path.is_dir() {
+        let (manifest, base_oid) = super::worktree_projection::build_manifest_from_linked_worktree(
+            &resolved.common_dir,
+            &resolved.record,
+        );
+        let scope_proj = if resolved.record.is_full {
+            fg_topology::ScopeProjection::full()
+        } else {
+            fg_topology::ScopeProjection::scoped(resolved.record.scopes.clone())
+        }
+        .with_excludes(resolved.record.exclude_patterns.clone());
+        let scope_hash = super::worktree_projection::compute_scope_hash(&scope_proj);
+        Some((manifest, base_oid, scope_hash, resolved.record.mode.to_u8()))
+    } else {
+        None
+    };
+
     let op_desc = format!("worktree remove {target_rel}");
     if let Err(err) = run_container_txn(&resolved.common_dir, |txn| {
         if let Some(current) = txn.wktr()?.get(&target_rel) {
@@ -129,25 +149,49 @@ pub fn handle_worktree_remove(ctx: &CliContext) {
         fail_io("unregister removed worktree in container", err);
     }
 
-    if let Err(err) = remove_tree_clearing_readonly(&resolved.disk_path) {
-        fail_io(
-            format!(
-                "remove worktree directory '{}'",
-                resolved.disk_path.display()
-            ),
-            err,
-        );
+    let mut recycled_slot_id: Option<u64> = None;
+    if let Some((expected_manifest, base_tree_oid, scope_hash, mode_disc)) = recycle_bundle {
+        let ring = super::worktree_projection::open_warm_slot_ring_for_repo(&resolved.common_dir);
+        if let Ok(Some(slot_id)) = ring.recycle_worktree(
+            &resolved.disk_path,
+            fg_storage::RecycleSlotMeta {
+                base_tree_oid,
+                scope_hash,
+                mode_discriminant: mode_disc,
+            },
+            &expected_manifest,
+            true,
+        ) {
+            recycled_slot_id = Some(slot_id);
+        }
+    }
+    if recycled_slot_id.is_none() {
+        if let Err(err) = remove_tree_clearing_readonly(&resolved.disk_path) {
+            fail_io(
+                format!(
+                    "remove worktree directory '{}'",
+                    resolved.disk_path.display()
+                ),
+                err,
+            );
+        }
     }
     cleanup_linked_worktree_metadata(&resolved.common_dir, &resolved.record.path);
 
     if ctx.json_mode {
-        print_json(&serde_json::json!({
+        let mut payload = serde_json::json!({
             "engine": "taxis",
             "operation": "worktree_remove",
             "path": target_rel,
             "forced": force_count > 0,
             "was_locked": was_locked,
-        }));
+        });
+        if let Some(slot_id) = recycled_slot_id {
+            payload["recycled_slot_id"] = serde_json::json!(slot_id);
+        }
+        print_json(&payload);
+    } else if let Some(slot_id) = recycled_slot_id {
+        println!("Removed worktree '{target_rel}' (recycled into warm slot #{slot_id})");
     } else {
         println!("Removed worktree '{target_rel}'");
     }
