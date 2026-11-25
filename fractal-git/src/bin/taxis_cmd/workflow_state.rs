@@ -84,6 +84,9 @@ pub(crate) fn mutate_wkfl_section(
         return Ok(false);
     }
     if is_linked_worktree(git_dir) {
+        let _worktree_lock =
+            fg_native::ContainerFileLock::acquire(&git_dir.join("worktree.lock"), 5000)
+                .map_err(|err| format!("acquire linked worktree lock: {err}"))?;
         let mut wkfl = load_wkfl_section(git_dir)?.unwrap_or_default();
         if !apply(&mut wkfl) {
             return Ok(false);

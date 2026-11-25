@@ -3,19 +3,36 @@
 //! Architecture Role: Resolves the active non-full worktree record for `add` / `commit` / `daemon`
 //!   and enforces scope projection + native binary taxonomy rules on staged paths.
 
-use std::collections::HashSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use fg_core::models::ProjectionTier;
+use fg_core::models::{FileMode, IndexStage, ProjectionTier};
+use fg_core::traits::OdbStore;
 use fg_gate::WorktreeScopeInput;
+use fg_index::IndexEntry;
 use fg_native::WorktreeRecord;
+use fg_storage::LooseOdb;
 use fg_topology::ScopeProjection;
 
+use super::super::native_index::StagingIndex;
+use super::super::repo_view::RepoView;
 use super::load_policy_taxonomy_and_limits;
 use super::parent::load_common_wktr;
 
 /// Binary sniff ceiling aligned with `gate_slice` and Git (`xdiff-interface.c`).
 const BINARY_SNIFF_LIMIT: usize = 8000;
+
+/// Inputs required to evaluate worktree scope projection and TOCTOU-safe blob taxonomy.
+pub struct WorktreeScopeRequest<'a> {
+    pub git_dir: &'a Path,
+    pub work_root: &'a Path,
+    pub staged_files: &'a [String],
+    pub is_strict: bool,
+    pub allow_empty_on_trunk: bool,
+    pub repo_view: Option<&'a RepoView>,
+    pub cached_index: Option<&'a StagingIndex>,
+    pub staged_blobs: Option<&'a BTreeMap<String, Vec<u8>>>,
+}
 
 /// Resolves the non-full [`WorktreeRecord`] owning `work_root` (or the current working directory).
 #[must_use]
@@ -55,18 +72,15 @@ pub fn resolve_active_worktree_record(git_dir: &Path, work_root: &Path) -> Optio
 }
 
 /// Builds a mandatory [`WorktreeScopeInput`] when executing inside an allocated non-full worktree
-/// (or on trunk when staged paths exist and taxonomy checks apply).
+/// (or on trunk when staged paths exist and taxonomy checks apply), deriving file size and binary
+/// classification from the staged ODB payload rather than mutable worktree disk state.
 pub fn build_active_worktree_scope_input(
-    git_dir: &Path,
-    work_root: &Path,
-    staged_files: &[String],
-    is_strict: bool,
-    allow_empty_on_trunk: bool,
+    req: &WorktreeScopeRequest<'_>,
 ) -> Option<WorktreeScopeInput> {
-    let (taxonomy, _) = load_policy_taxonomy_and_limits(git_dir);
-    let active_record = resolve_active_worktree_record(git_dir, work_root);
+    let (taxonomy, _) = load_policy_taxonomy_and_limits(req.git_dir);
+    let active_record = resolve_active_worktree_record(req.git_dir, req.work_root);
 
-    if active_record.is_none() && allow_empty_on_trunk && staged_files.is_empty() {
+    if active_record.is_none() && req.allow_empty_on_trunk && req.staged_files.is_empty() {
         return None;
     }
 
@@ -84,25 +98,21 @@ pub fn build_active_worktree_scope_input(
         ),
     };
 
-    let index_paths: Option<HashSet<String>> =
-        super::super::native_index::StagingIndex::load(git_dir)
-            .ok()
-            .flatten()
-            .map(|indx| {
-                indx.entries()
-                    .iter()
-                    .map(|entry| entry.path.replace('\\', "/"))
-                    .collect()
-            });
+    let owned_index;
+    let loaded_idx: Option<&StagingIndex> = match req.cached_index {
+        Some(idx) => Some(idx),
+        None => {
+            owned_index = StagingIndex::load(req.git_dir).ok().flatten();
+            owned_index.as_ref()
+        }
+    };
+    let mut fallback_odb: Option<LooseOdb> = None;
 
-    let mut staged_file_meta = Vec::with_capacity(staged_files.len());
-    for rel_path in staged_files {
-        let is_deleted = index_paths
-            .as_ref()
-            .is_some_and(|set| !set.contains(rel_path.as_str()))
-            || (index_paths.is_none() && !work_root.join(rel_path).is_file());
-        if !is_deleted {
-            let (bytes_len, is_bin) = inspect_worktree_file_meta(work_root, rel_path);
+    let mut staged_file_meta = Vec::with_capacity(req.staged_files.len());
+    for rel_path in req.staged_files {
+        if let Some((bytes_len, is_bin)) =
+            inspect_staged_file_meta(req, (loaded_idx, &mut fallback_odb), rel_path)
+        {
             push_file_meta(&mut staged_file_meta, (rel_path, bytes_len, is_bin));
         }
     }
@@ -111,11 +121,57 @@ pub fn build_active_worktree_scope_input(
         worktree_path,
         projection_tier,
         scope,
-        staged_paths: staged_files.to_vec(),
+        staged_paths: req.staged_files.to_vec(),
         staged_file_meta,
         taxonomy,
-        is_strict,
+        is_strict: req.is_strict,
     })
+}
+
+fn find_staged_entry<'a>(entries: &'a [IndexEntry], rel_path: &str) -> Option<&'a IndexEntry> {
+    let pos = entries.partition_point(|entry| entry.path.as_str() < rel_path);
+    entries[pos..]
+        .iter()
+        .take_while(|entry| entry.path.as_str() == rel_path)
+        .find(|entry| entry.stage == IndexStage::Normal)
+        .or_else(|| entries.get(pos).filter(|entry| entry.path == rel_path))
+}
+
+fn inspect_staged_file_meta(
+    req: &WorktreeScopeRequest<'_>,
+    index_and_odb: (Option<&StagingIndex>, &mut Option<LooseOdb>),
+    rel_path: &str,
+) -> Option<(u64, bool)> {
+    if let Some(bytes) = req.staged_blobs.and_then(|blobs| blobs.get(rel_path)) {
+        let is_bin = bytes.iter().take(BINARY_SNIFF_LIMIT).any(|&b| b == 0);
+        return Some((bytes.len() as u64, is_bin));
+    }
+
+    let (loaded_idx, fallback_odb) = index_and_odb;
+    if let Some(entry) = loaded_idx.and_then(|idx| find_staged_entry(idx.entries(), rel_path)) {
+        if !matches!(entry.mode, FileMode::RegularFile | FileMode::ExecutableFile) {
+            return Some((u64::from(entry.size), false));
+        }
+        if let Some(view) = req.repo_view {
+            if let Ok(Some((_, shared))) = view.object_shared(&entry.oid) {
+                let is_bin = shared.iter().take(BINARY_SNIFF_LIMIT).any(|&b| b == 0);
+                return Some((shared.len() as u64, is_bin));
+            }
+        }
+        let odb = fallback_odb.get_or_insert_with(|| LooseOdb::new(req.git_dir));
+        if let Ok(raw) = odb.read_object(&entry.oid) {
+            if let Ok((_, body)) = fg_core::models::parse_loose_header(&raw) {
+                let is_bin = body.iter().take(BINARY_SNIFF_LIMIT).any(|&b| b == 0);
+                return Some((body.len() as u64, is_bin));
+            }
+        }
+        return Some((u64::from(entry.size), false));
+    }
+
+    if loaded_idx.is_none() && req.work_root.join(rel_path).is_file() {
+        return Some(inspect_worktree_file_meta(req.work_root, rel_path));
+    }
+    None
 }
 
 /// Verifies explicitly staged CLI pathspecs fall inside active worktree scope and allowed taxonomy.
@@ -175,10 +231,7 @@ fn inspect_worktree_file_meta(work_root: &Path, rel_path: &str) -> (u64, bool) {
     let len = meta.len();
     let is_bin = if let Ok(mut file) = std::fs::File::open(&full) {
         use std::io::Read as _;
-        let sniff_cap = usize::try_from(len)
-            .unwrap_or(BINARY_SNIFF_LIMIT)
-            .min(BINARY_SNIFF_LIMIT);
-        let mut buf = vec![0u8; sniff_cap];
+        let mut buf = [0u8; BINARY_SNIFF_LIMIT];
         match file.read(&mut buf) {
             Ok(read_n) => buf[..read_n].contains(&0),
             Err(_) => false,

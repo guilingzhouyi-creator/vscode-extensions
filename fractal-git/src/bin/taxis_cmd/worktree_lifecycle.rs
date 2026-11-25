@@ -36,8 +36,8 @@ pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> 
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    if root_meta.file_type().is_symlink() {
-        return fs::remove_file(root);
+    if root_meta.file_type().is_symlink() || fs::read_link(root).is_ok() {
+        return remove_reparse_or_symlink(root);
     }
     if !root_meta.is_dir() {
         clear_readonly_attr(root, &root_meta);
@@ -60,7 +60,8 @@ pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> 
             let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
                 continue;
             };
-            if child_meta.file_type().is_symlink() {
+            if child_meta.file_type().is_symlink() || fs::read_link(&child_path).is_ok() {
+                let _ = remove_reparse_or_symlink(&child_path);
                 continue;
             }
             clear_readonly_attr(&child_path, &child_meta);
@@ -75,6 +76,10 @@ pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> 
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
+}
+
+fn remove_reparse_or_symlink(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path).or_else(|_| fs::remove_dir(path))
 }
 
 fn clear_readonly_attr(path: &Path, meta: &fs::Metadata) {
@@ -98,17 +103,6 @@ pub fn handle_worktree_remove(ctx: &CliContext) {
     if parsed.force_count == 0 && resolved.disk_path.exists() {
         assert_worktree_clean(&resolved);
     }
-
-    if let Err(err) = remove_tree_clearing_readonly(&resolved.disk_path) {
-        fail_io(
-            format!(
-                "remove worktree directory '{}'",
-                resolved.disk_path.display()
-            ),
-            err,
-        );
-    }
-    cleanup_linked_worktree_metadata(&resolved.common_dir, &resolved.record.path);
 
     let target_rel = resolved.record.path.clone();
     let force_count = parsed.force_count;
@@ -134,6 +128,17 @@ pub fn handle_worktree_remove(ctx: &CliContext) {
     }) {
         fail_io("unregister removed worktree in container", err);
     }
+
+    if let Err(err) = remove_tree_clearing_readonly(&resolved.disk_path) {
+        fail_io(
+            format!(
+                "remove worktree directory '{}'",
+                resolved.disk_path.display()
+            ),
+            err,
+        );
+    }
+    cleanup_linked_worktree_metadata(&resolved.common_dir, &resolved.record.path);
 
     if ctx.json_mode {
         print_json(&serde_json::json!({

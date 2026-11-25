@@ -51,6 +51,10 @@ use super::workflow_state::has_native_container;
 pub fn handle_stash(ctx: &CliContext) {
     let subcmd = ctx.args.first().map(|s| s.as_str()).unwrap_or("push");
     let view = RepoView::open_or_exit(ctx);
+    let policy_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
+    if let Err(err) = policy_floor.assert_healthy() {
+        reject(CliTag::COMMIT_GOVERNANCE_FAIL, format!("{err}"));
+    }
 
     match subcmd {
         "push" | "save" => handle_stash_push(&view, ctx, &ctx.args[1..]),

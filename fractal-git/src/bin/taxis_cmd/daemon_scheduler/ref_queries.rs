@@ -96,12 +96,12 @@ pub(crate) fn resolve_or_ephemeral_secret(git_dir: &Path) -> FractalResult<Autho
     if let Ok(secret) = resolve_authority_secret(git_dir) {
         return Ok(secret);
     }
-    let seed = format!(
-        "taxis-ephemeral-daemon:{}:{}",
-        git_dir.display(),
-        std::process::id()
-    );
-    let key_bytes = fg_core::crypto::sm3_hash(seed.as_bytes());
+    let mut key_bytes = [0u8; 32];
+    fg_native::fill_random_bytes(&mut key_bytes).map_err(|err| {
+        fg_core::error::FractalError::Io(std::io::Error::other(format!(
+            "CSPRNG ephemeral secret generation failed: {err}"
+        )))
+    })?;
     AuthoritySecret::from_bytes(&key_bytes)
 }
 

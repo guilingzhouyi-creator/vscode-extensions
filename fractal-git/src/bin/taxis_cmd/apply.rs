@@ -44,6 +44,13 @@ pub use super::patch_parser::{parse_unified_diff, DiffHunk, FilePatch, HunkLine}
 pub fn handle_apply(ctx: &CliContext) {
     let opts = parse_apply_args(&ctx.args);
     let view = RepoView::open_or_exit(ctx);
+    let policy_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
+    if let Err(err) = policy_floor.assert_healthy() {
+        super::common::reject(
+            fractal_git::constants::cli::CliTag::COMMIT_GOVERNANCE_FAIL,
+            format!("{err}"),
+        );
+    }
 
     let patch_bytes = match load_patch_payload(&opts.files) {
         Ok(b) => b,

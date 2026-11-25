@@ -27,7 +27,7 @@ pub use self::materialize::{execute_preflight_plan, MaterializeContext};
 pub use self::parent::{enforce_registered_parent_and_inherit_excludes, load_common_wktr};
 pub use self::scope::{
     assert_paths_within_active_worktree, build_active_worktree_scope_input,
-    resolve_active_worktree_record,
+    resolve_active_worktree_record, WorktreeScopeRequest,
 };
 
 use self::preflight::{

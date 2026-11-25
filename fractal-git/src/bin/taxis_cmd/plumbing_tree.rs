@@ -154,13 +154,7 @@ pub fn handle_read_tree(ctx: &CliContext) {
         });
 
         if update_worktree {
-            let target_file = root.join(path);
-            if let Some(parent) = target_file.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(blob_obj) = view.object(&entry.oid) {
-                let _ = fs::write(&target_file, &blob_obj.payload);
-            }
+            materialize_read_tree_entry(&view, root, (path, entry));
         }
     }
 
@@ -169,6 +163,45 @@ pub fn handle_read_tree(ctx: &CliContext) {
         super::native_index::StagingIndex::save_atomic(view.git_dir(), &staged_entries)
     {
         fail_fatal(format!("failed updating index: {err}"));
+    }
+}
+
+fn materialize_read_tree_entry(
+    view: &RepoView,
+    root: &std::path::Path,
+    entry_pair: (&str, &TreeEntry),
+) {
+    let (path, entry) = entry_pair;
+    if let Err(err) = fg_core::validate_repo_relative_path(path) {
+        fail_fatal(format!("unsafe read-tree path '{path}': {err}"));
+    }
+    let target_file = match fg_core::safe_join(root, path) {
+        Ok(safe) => safe,
+        Err(err) => fail_fatal(format!("path '{path}' escapes worktree root: {err}")),
+    };
+    if !matches!(
+        entry.mode,
+        FileMode::RegularFile | FileMode::ExecutableFile | FileMode::Symlink
+    ) {
+        return;
+    }
+    if let Some(parent) = target_file.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            fail_fatal(format!("create directory '{}': {err}", parent.display()));
+        }
+    }
+    let blob_obj = match view.object(&entry.oid) {
+        Ok(obj) => obj,
+        Err(err) => fail_fatal(format!(
+            "read object '{}' for '{path}': {err}",
+            entry.oid.to_hex()
+        )),
+    };
+    if let Err(err) = fs::write(&target_file, &blob_obj.payload) {
+        fail_fatal(format!(
+            "write worktree file '{}': {err}",
+            target_file.display()
+        ));
     }
 }
 
