@@ -28,8 +28,13 @@ use fractal_git::constants::cli::CliTag;
 use taxis_cmd::dispatch::{dispatch_command, resolve_canonical_subcommand};
 
 fn compiled_build_features() -> String {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     format!(
-        "ast_gate={} archive={} network={} mimalloc={} bench={}",
+        "profile={profile} ast_gate={} archive={} network={} mimalloc={} bench={}",
         cfg!(feature = "ast-gate"),
         cfg!(feature = "archive"),
         cfg!(feature = "network"),
@@ -90,6 +95,7 @@ Native Fractal Commands (with Git Alias Mappings):
   doctor             Inspect repository layout & section integrity
   relocate           Move a repository between the workspace and the store layout
   status,   st       Display fractal ref topology, staged index & quota status
+  view               Inspect projection scopes, filesets, revsets, overlay layers, and OPLG diffs
   branch,   br       List, create, delete, or verify branches (Trunk/Cell/Card/Sub)
   commit,   ci       Create atomic commit with agent metadata
   update-ref         Update, read or delete a reference (CAS guard supported)
@@ -140,8 +146,12 @@ Native Fractal Commands (with Git Alias Mappings):
   worktree, wt       List, add, remove, lock, unlock, or prune scoped worktree projections
   blackboard, bb     Manage concurrent SubAgent intent leases (claim, check, release, list)
   promotion, pm      Manage staged promotions to System Trunk with Human Elevation gate
-  bench,    benchmark Run performance benchmarks (--level <1|2|3|all>, -m <mult>)
-  daemon,   serve    Display protocol daemon status & IPC endpoints
+"#,
+    );
+    #[cfg(feature = "bench")]
+    println!("  bench,    benchmark Run performance benchmarks (--level <1|2|3|all>, -m <mult>)");
+    print!(
+        r#"  daemon,   serve    Display protocol daemon status & IPC endpoints
   audit,    aud      Inspect, query, pause/resume, or run background/snapshot Fractal Audit Trees
   commit-graph       Write or verify Git Commit-Graph (CGPH) generation indices
   maintenance        Run repository optimization tasks (commit-graph, repack, midx)

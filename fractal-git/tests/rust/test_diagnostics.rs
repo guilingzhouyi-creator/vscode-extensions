@@ -117,8 +117,22 @@ fn run_taxis(args: &[&str]) -> String {
 
 #[test]
 fn dispatch_decision_is_recorded_at_debug_but_not_at_the_default_level() {
-    // `bench` is used because it needs no repository and produces its decision record before any
-    // measurement, so the assertion does not depend on how long the machine takes.
+    let verbose = run_taxis(&["--log-level", "debug", "version"]);
+    assert!(
+        verbose.contains("taxis[debug] taxis: dispatching 'version'"),
+        "a debug run must record which subcommand was dispatched, got:\n{verbose}"
+    );
+
+    let quiet = run_taxis(&["version"]);
+    assert!(
+        !quiet.contains("taxis[debug]") && !quiet.contains("taxis[info]"),
+        "the default level must stay quiet, otherwise every command leaks log noise into scripts, got:\n{quiet}"
+    );
+}
+
+#[cfg(feature = "bench")]
+#[test]
+fn bench_dispatch_emits_measured_metric_at_debug_level() {
     let verbose = run_taxis(&["--log-level", "debug", "bench", "-m", "1", "--level", "1"]);
     assert!(
         verbose.contains("taxis[debug] taxis: dispatching 'bench'"),
@@ -127,12 +141,6 @@ fn dispatch_decision_is_recorded_at_debug_but_not_at_the_default_level() {
     assert!(
         verbose.contains("taxis[info] bench: measured"),
         "the measured-metric record must appear at debug, got:\n{verbose}"
-    );
-
-    let quiet = run_taxis(&["bench", "-m", "1", "--level", "1"]);
-    assert!(
-        !quiet.contains("taxis[debug]") && !quiet.contains("taxis[info]"),
-        "the default level must stay quiet, otherwise every command leaks log noise into scripts, got:\n{quiet}"
     );
 }
 

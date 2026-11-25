@@ -44,8 +44,32 @@ function Build-TaxisDistVariant {
     $destPath = Join-Path $DistDir $OutputName
     Copy-Item -LiteralPath $CompactBin -Destination $destPath -Force
     $info = Get-Item -LiteralPath $destPath
-    $verLine = (& $destPath --version | Select-String "build_features:").ToString().Trim()
-    Write-Host ("  [OK] {0} ({1:N0} bytes) | {2}" -f $OutputName, $info.Length, $verLine) -ForegroundColor Green
+    $verOut = (& $destPath --version | Out-String)
+    $verLine = ($verOut -split "`r?`n" | Select-String "build_features:" | Select-Object -First 1).ToString().Trim()
+    if ($verLine -notmatch 'profile=release' -or $verLine -notmatch 'bench=false') {
+        throw "Release hygiene gate failed for '$OutputName': expected profile=release and bench=false, got '$verLine'"
+    }
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        & $destPath bench 2>&1 | Out-Null
+        $benchExit = $LASTEXITCODE
+    } finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+    if ($benchExit -eq 0) {
+        throw "Release hygiene gate failed for '$OutputName': 'bench' subcommand exited 0"
+    }
+
+    $asciiBody = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($destPath))
+    foreach ($forbidden in @('TaxisBenchmarkSuite', 'generate_monorepo_trees', 'generate_diamond_dag', 'E2eBenchmarkRunner', 'test_support')) {
+        if ($asciiBody.Contains($forbidden)) {
+            throw "Release hygiene gate failed for '$OutputName': forbidden test/bench symbol '$forbidden' found in binary"
+        }
+    }
+
+    Write-Host ("  [OK] {0} ({1:N0} bytes) | {2} | hygiene=PASS" -f $OutputName, $info.Length, $verLine) -ForegroundColor Green
 }
 
 if ($Variant -eq "all" -or $Variant -eq "ast") {

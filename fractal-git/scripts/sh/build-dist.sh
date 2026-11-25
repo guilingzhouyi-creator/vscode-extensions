@@ -46,7 +46,22 @@ build_variant() {
     bytes="$(wc -c < "${dest}" | tr -d ' ')"
     local feat_line
     feat_line="$("${dest}" --version | grep "build_features:" || true)"
-    echo "  [OK] ${out_name} (${bytes} bytes) | ${feat_line}"
+    if [[ "${feat_line}" != *"profile=release"* || "${feat_line}" != *"bench=false"* ]]; then
+        echo "BLOCK Release hygiene gate failed for ${out_name}: expected profile=release and bench=false, got '${feat_line}'" >&2
+        exit 1
+    fi
+    if "${dest}" bench >/dev/null 2>&1; then
+        echo "BLOCK Release hygiene gate failed for ${out_name}: 'bench' subcommand succeeded" >&2
+        exit 1
+    fi
+    local marker
+    for marker in TaxisBenchmarkSuite generate_monorepo_trees generate_diamond_dag E2eBenchmarkRunner test_support; do
+        if grep -F -a -q "${marker}" "${dest}"; then
+            echo "BLOCK Release hygiene gate failed for ${out_name}: forbidden test/bench symbol '${marker}' found in binary" >&2
+            exit 1
+        fi
+    done
+    echo "  [OK] ${out_name} (${bytes} bytes) | ${feat_line} | hygiene=PASS"
 }
 
 if [[ "${VARIANT}" == "all" || "${VARIANT}" == "ast" ]]; then
