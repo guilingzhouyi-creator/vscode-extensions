@@ -53,4 +53,13 @@ mod tests {
         assert_eq!(hits[0].0, 9);
         assert_eq!(hits[0].1, "GUARD-DESTR-001");
     }
+
+    #[test]
+    fn handles_multibyte_cjk_lines_near_ps_command_len_without_panic() {
+        let src = "let msg = \"这是一个测试\";\nRemove-Item -Recurse -Force /\n";
+        let hits = scan_destructive_taint("tests/cjk.rs", src);
+        assert!(!hits.is_empty());
+        let safe = "let label = \"中文十一字节边界测试\";\n";
+        assert!(scan_destructive_taint("scripts/cjk.ps1", safe).is_empty());
+    }
 }

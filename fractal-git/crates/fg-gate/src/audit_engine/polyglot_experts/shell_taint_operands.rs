@@ -64,7 +64,9 @@ fn strip_rm_invocation_prefix(stmt: &str) -> Option<&str> {
 }
 
 fn extract_ps_remove_operand(trimmed: &str) -> Option<&str> {
-    let is_ps_cmd = (trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("remove-item"))
+    let is_ps_cmd = trimmed
+        .get(..11)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("remove-item"))
         || trimmed.starts_with("ri ")
         || trimmed.starts_with("del ")
         || trimmed.starts_with("rd ");

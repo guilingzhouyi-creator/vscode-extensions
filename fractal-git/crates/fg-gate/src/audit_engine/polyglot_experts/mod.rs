@@ -7,7 +7,11 @@
 //! Responsibilities: Define [`PolyglotAstAnalysis`] and dispatch `analyze_polyglot_slice`.
 //! Exit Semantics & Design Rationale: Zero filesystem mutation and zero child processes.
 
+mod gdscript_expert;
+mod go_expert;
+mod go_rules;
 mod python_expert;
+mod python_trampoline;
 #[cfg(feature = "ast-gate")]
 mod rust_expert;
 #[cfg(feature = "ast-gate")]
@@ -44,6 +48,12 @@ pub struct PolyglotAstAnalysis {
     pub internal_imports: Vec<String>,
     /// External crate/package dependencies.
     pub external_packages: Vec<String>,
+    /// Count of active pass-through forwarding wrapper functions.
+    pub trivial_forwarders: usize,
+    /// Physical lines spanned by active trampoline jump wrappers.
+    pub trampoline_lines: usize,
+    /// Maximum intra-file trampoline jump-call chain depth.
+    pub max_trampoline_chain_depth: usize,
     /// Verified SSOT findings.
     pub findings: Vec<AuditFinding>,
 }
@@ -61,13 +71,12 @@ pub fn analyze_polyglot_slice(
     let source = std::str::from_utf8(slice.content).unwrap_or("");
     match language {
         SourceLanguage::Rust => analyze_rust_slice(slice.rel_path, source),
+        SourceLanguage::Go => go_expert::analyze_go_slice(slice.rel_path, source),
         SourceLanguage::Python => python_expert::analyze_python_slice(slice.rel_path, source),
         SourceLanguage::Shell => {
             shell_gdscript_experts::analyze_shell_slice(slice.rel_path, source)
         }
-        SourceLanguage::GdScript => {
-            shell_gdscript_experts::analyze_gdscript_slice(slice.rel_path, source)
-        }
+        SourceLanguage::GdScript => gdscript_expert::analyze_gdscript_slice(slice.rel_path, source),
         _ => Ok(empty_polyglot_analysis()),
     }
 }
@@ -91,6 +100,9 @@ pub(super) fn empty_polyglot_analysis() -> PolyglotAstAnalysis {
         function_complexities: Vec::new(),
         internal_imports: Vec::new(),
         external_packages: Vec::new(),
+        trivial_forwarders: 0,
+        trampoline_lines: 0,
+        max_trampoline_chain_depth: 0,
         findings: Vec::new(),
     }
 }
