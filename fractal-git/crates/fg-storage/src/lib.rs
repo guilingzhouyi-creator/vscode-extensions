@@ -15,6 +15,8 @@ pub mod bundle;
 pub mod commit_graph;
 pub mod commit_materializer;
 pub mod delta_git;
+pub mod env_seed;
+pub mod ephemeral_overlay;
 pub mod in_place;
 pub mod loose;
 pub mod materialized_cache;
@@ -43,6 +45,17 @@ pub use commit_materializer::{
 };
 pub use delta_git::{
     apply_git_delta, decode_git_delta, read_git_delta_target_size, GitDelta, GitDeltaOp,
+};
+pub use env_seed::{
+    normalize_seed_mount_rel, validate_seed_token, EnvSeedHealthSummary, EnvSeedIndex,
+    EnvSeedPruneReport, EnvSeedRecord, EnvSeedStore, MountOutcome, ENV_SEED_SUBDIR,
+};
+pub use ephemeral_overlay::{
+    flush_overlay_to_worktree, normalize_overlay_rel_path, validate_session_id, vfs_diff_summary,
+    vfs_edit_replace, vfs_edit_splice, vfs_grep, vfs_list, vfs_read, vfs_remove, vfs_stat,
+    vfs_write, BaseTreeEntry, EphemeralOverlay, OverlayEntry, OverlayHealthSummary,
+    OverlayPruneReport, OverlaySource, OverlayStore, VfsDiffSummary, VfsEditOutcome, VfsFlushStats,
+    VfsGrepHit, VfsStat, OVERLAY_SUBDIR,
 };
 #[cfg(feature = "archive")]
 pub use in_place::{
