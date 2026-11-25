@@ -18,6 +18,7 @@ pub mod math;
 pub mod merge;
 pub mod pack;
 pub mod poset;
+pub mod query;
 pub mod scoring;
 pub mod space_plan;
 pub mod succinct;
@@ -55,6 +56,7 @@ pub use pack::{
     DEFAULT_DELTA_WINDOW, FOSSIL_WINDOW_SIZE, MAX_DELTA_DEPTH,
 };
 pub use poset::CorrectedCommitDate;
+pub use query::{evaluate_glob_match, FilesetExpr, RevsetExpr, RevsetGraph};
 pub use roaring::RoaringBitmap;
 pub use space_plan::{
     check_headroom, compute_adaptive_batch_window, simulate_space_plan, ExtractionUnit,
@@ -68,6 +70,7 @@ pub use synthetic::{
     SyntheticDag, SyntheticMonorepo,
 };
 pub use traverse::{
-    commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, DagWalker, FastOidHasher,
-    FastOidSet, FlattenedTreeEntry, SmallParentList,
+    commit_tree_oid, flatten_commit_tree_with, flatten_tree_with, tree_diff_touches_fileset,
+    tree_diff_touches_scope, DagWalker, FastOidHasher, FastOidSet, FlattenedTreeEntry,
+    ScopeMatcher, SmallParentList,
 };
