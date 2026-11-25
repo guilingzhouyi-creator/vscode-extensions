@@ -30,12 +30,10 @@ pub(super) fn derive_ingest_decision(evidence: &AnalysisEvidence) -> ReceiptPayl
     {
         return ReceiptPayloadDecision::Blocked;
     }
-    if evidence
-        .measurements
-        .ten_dimensions
-        .as_ref()
-        .is_some_and(|dims| dims.composite_score < 50.0)
-    {
+    let Some(dims) = evidence.measurements.ten_dimensions.as_ref() else {
+        return ReceiptPayloadDecision::NeedsReview;
+    };
+    if dims.composite_score < 50.0 {
         return ReceiptPayloadDecision::NeedsReview;
     }
     ReceiptPayloadDecision::Approved

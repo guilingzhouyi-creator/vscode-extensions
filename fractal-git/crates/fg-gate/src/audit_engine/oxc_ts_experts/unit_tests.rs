@@ -134,4 +134,36 @@ mod tests {
         assert_eq!(self_cycle.len(), 1);
         assert_eq!(self_cycle[0].file, "src/self.ts");
     }
+
+    #[test]
+    fn oxc_syntax_error_fails_closed_and_multibyte_utf8_jsdoc_is_safe() {
+        let bad = SnapshotFileSlice {
+            rel_path: "src/bad_syntax.ts",
+            content: b"/** doc */\nexport function broken( {\n",
+        };
+        let bad_res = analyze_typescript_ast(&bad).expect("syntax failure yields Error findings");
+        assert!(
+            bad_res.findings.iter().any(|f| {
+                f.rule_id == "FGT-VRF-001"
+                    && f.severity == crate::audit_engine::rule_registry::AuditSeverity::Error
+            }),
+            "expected FGT-VRF-001 Error on syntax error, got: {:?}",
+            bad_res.findings
+        );
+
+        let utf8 = SnapshotFileSlice {
+            rel_path: "src/utf8_doc.ts",
+            content: "/** 中文文档注释 🚀 */\nexport function greet(x: number): number {\n  return x + 1;\n}\n"
+                .as_bytes(),
+        };
+        let utf8_res = analyze_typescript_ast(&utf8).expect("multibyte UTF-8 JSDoc must not panic");
+        assert!(
+            !utf8_res
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "FGT-VRF-001" || f.rule_id == "CMT-DOC-001"),
+            "unexpected error/doc finding on UTF-8 JSDoc: {:?}",
+            utf8_res.findings
+        );
+    }
 }

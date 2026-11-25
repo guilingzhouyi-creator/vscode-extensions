@@ -134,6 +134,23 @@ pub fn verify_sealed_receipt_for_promotion(
             expected_tree_oid.to_hex()
         )));
     }
+    if !matches!(
+        receipt.payload.issuer.as_str(),
+        "taxis-kernel-native-audit" | "taxis-ring1-ingest"
+    ) {
+        return Err(FractalError::PolicyViolation(format!(
+            "untrusted review receipt issuer '{}'",
+            receipt.payload.issuer
+        )));
+    }
+    const MAX_CLOCK_SKEW_MS: u64 = 60_000;
+    if receipt.payload.issued_at_ms > now_ms.saturating_add(MAX_CLOCK_SKEW_MS)
+        || receipt.payload.issued_at_ms > receipt.payload.expires_at_ms
+    {
+        return Err(FractalError::PolicyViolation(String::from(
+            "trusted review receipt has invalid issuance timestamp window",
+        )));
+    }
     if now_ms > receipt.payload.expires_at_ms {
         return Err(FractalError::PolicyViolation(String::from(
             "trusted review receipt has expired; rerun `taxis audit run`",

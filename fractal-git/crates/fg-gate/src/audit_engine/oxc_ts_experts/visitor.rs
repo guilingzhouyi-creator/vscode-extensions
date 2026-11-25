@@ -73,9 +73,40 @@ impl<'s> OxcTsVisitor<'s> {
         }
     }
 
+    pub(crate) fn line_slice(&self, one_based_line: usize) -> &str {
+        let idx = one_based_line.saturating_sub(1);
+        let start = self
+            .line_starts
+            .get(idx)
+            .copied()
+            .unwrap_or(self.source.len());
+        let end = self
+            .line_starts
+            .get(idx + 1)
+            .copied()
+            .unwrap_or(self.source.len());
+        let trimmed_end = if end > start && self.source.as_bytes().get(end - 1) == Some(&b'\n') {
+            end - 1
+        } else {
+            end
+        };
+        let safe_start = start.min(trimmed_end);
+        self.source
+            .get(safe_start..trimmed_end)
+            .map(|s| s.strip_suffix('\r').unwrap_or(s))
+            .unwrap_or("")
+    }
+
     pub(crate) fn has_leading_jsdoc(&self, decl_start: u32) -> bool {
-        let start = (decl_start as usize).min(self.source.len());
-        let prefix = &self.source[start.saturating_sub(400)..start];
+        let mut start = (decl_start as usize).min(self.source.len());
+        while start > 0 && !self.source.is_char_boundary(start) {
+            start -= 1;
+        }
+        let mut lo = start.saturating_sub(400);
+        while lo < start && !self.source.is_char_boundary(lo) {
+            lo += 1;
+        }
+        let prefix = &self.source[lo..start];
         if let Some(open) = prefix.rfind("/**") {
             if let Some(close) = prefix[open..].find("*/") {
                 let between = prefix[open + close + 2..].trim();

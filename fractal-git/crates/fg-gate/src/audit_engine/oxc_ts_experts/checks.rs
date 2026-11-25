@@ -201,11 +201,7 @@ fn is_security_rel_path(rel_path: &str) -> bool {
 pub(crate) fn check_tautology_binary(visitor: &mut OxcTsVisitor<'_>, expr: &BinaryExpression<'_>) {
     if expr.operator == BinaryOperator::Equality && expr.span.start > 0 {
         let line = visitor.line_of(expr.span.start);
-        let slice_text = visitor
-            .source
-            .lines()
-            .nth(line.saturating_sub(1))
-            .unwrap_or("");
+        let slice_text = visitor.line_slice(line);
         if slice_text.contains("expect(1).toBe(1)")
             || slice_text.contains("expect(true).toBe(true)")
         {

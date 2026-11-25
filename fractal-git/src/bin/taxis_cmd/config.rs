@@ -49,6 +49,12 @@ fn is_internal_conf_section(section: &str) -> bool {
     section == "symref" || section == super::container_transaction::OPHEAD_CONF_SECTION
 }
 
+fn is_secret_conf_key(section: &str, subsection: Option<&str>, name: &str) -> bool {
+    section.eq_ignore_ascii_case("core")
+        && subsection.is_none()
+        && name.eq_ignore_ascii_case("authoritysecret")
+}
+
 /// Loads effective repository configuration, overlaying TAXC `CONF` entries over user/system layers.
 pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
     let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
@@ -57,7 +63,9 @@ pub(crate) fn load_repo_config(git_dir: &Path) -> RepoConfig {
         let mut cfg = RepoConfig::load_global_only(git_dir);
         if let Ok(conf) = RepoDocument::load_conf_section(&container) {
             for entry in conf.entries() {
-                if is_internal_conf_section(&entry.section) {
+                if is_internal_conf_section(&entry.section)
+                    || is_secret_conf_key(&entry.section, entry.subsection.as_deref(), &entry.name)
+                {
                     continue;
                 }
                 if let Ok(key) =
@@ -78,7 +86,9 @@ pub(crate) fn read_repo_config(config_path: &Path) -> Result<Vec<ConfigEntry>, C
         let conf = RepoDocument::load_conf_section(&container).map_err(map_native_config_err)?;
         let mut out = Vec::with_capacity(conf.entries().len());
         for entry in conf.entries() {
-            if is_internal_conf_section(&entry.section) {
+            if is_internal_conf_section(&entry.section)
+                || is_secret_conf_key(&entry.section, entry.subsection.as_deref(), &entry.name)
+            {
                 continue;
             }
             if let Ok(key) =
@@ -89,7 +99,13 @@ pub(crate) fn read_repo_config(config_path: &Path) -> Result<Vec<ConfigEntry>, C
         }
         return Ok(out);
     }
-    read_config(config_path)
+    Ok(read_config(config_path)?
+        .into_iter()
+        .filter(|entry| {
+            let key = entry.key();
+            !is_secret_conf_key(key.section(), key.subsection(), key.name())
+        })
+        .collect())
 }
 
 /// Reads the last value for `key` from `repo.txc` `CONF` or an external config file.
@@ -97,6 +113,9 @@ pub(crate) fn read_repo_value(
     config_path: &Path,
     key: &ConfigKey,
 ) -> Result<Option<String>, ConfigError> {
+    if is_secret_conf_key(key.section(), key.subsection(), key.name()) {
+        return Ok(None);
+    }
     if let Some(container) = native_container_for_config(config_path) {
         if is_internal_conf_section(key.section()) {
             return Ok(None);
@@ -214,7 +233,9 @@ pub fn handle_config(ctx: &CliContext) {
         ConfigAction::List => run_list(ctx, &config_path),
         ConfigAction::Get(spec) => run_get(&config_path, &spec),
         ConfigAction::GetAll(spec) => run_get_all(&config_path, &spec),
-        ConfigAction::Set { spec, value, mode } => run_set(ctx, &config_path, &spec, &value, mode),
+        ConfigAction::Set { spec, value, mode } => {
+            run_set(ctx, (&config_path, &spec), (&value, mode))
+        }
         ConfigAction::Unset { spec, literal } => {
             run_unset(ctx, (&config_path, &spec), literal.as_deref())
         }
@@ -390,9 +411,19 @@ fn run_list(ctx: &CliContext, config_path: &std::path::Path) {
     }
 }
 
+fn assert_secret_key_unreadable(key: &ConfigKey) {
+    if is_secret_conf_key(key.section(), key.subsection(), key.name()) {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            "core.authoritysecret is protected and cannot be read via 'taxis config'",
+        );
+    }
+}
+
 /// Prints the last value for one key; a bare key prints an empty line and an absent key exits 1.
 fn run_get(config_path: &std::path::Path, spec: &str) {
     let key = resolve_key(spec);
+    assert_secret_key_unreadable(&key);
     let stored = match read_repo_value(config_path, &key) {
         Ok(stored) => stored,
         Err(error) => report_config_error("read configuration", error),
@@ -406,6 +437,7 @@ fn run_get(config_path: &std::path::Path, spec: &str) {
 /// Prints every value for one key in file order; no match exits 1 like git --get-all.
 fn run_get_all(config_path: &std::path::Path, spec: &str) {
     let key = resolve_key(spec);
+    assert_secret_key_unreadable(&key);
     let entries = match read_repo_config(config_path) {
         Ok(entries) => entries,
         Err(error) => report_config_error("read configuration", error),
@@ -423,12 +455,28 @@ fn run_get_all(config_path: &std::path::Path, spec: &str) {
 /// Writes one entry, reporting a verification failure with its dedicated tag.
 fn run_set(
     ctx: &CliContext,
-    config_path: &std::path::Path,
-    spec: &str,
-    value: &str,
-    mode: ConfigWriteMode,
+    target: (&std::path::Path, &str),
+    assignment: (&str, ConfigWriteMode),
 ) {
+    let (config_path, spec) = target;
+    let (value, mode) = assignment;
     let key = resolve_key(spec);
+    if is_secret_conf_key(key.section(), key.subsection(), key.name()) {
+        if let Err(err) = fg_core::models::AuthoritySecret::from_hex(value) {
+            reject(
+                CliTag::ERROR,
+                format!("invalid core.authoritysecret format: {err}"),
+            );
+        }
+        if fg_gate::authority::read_core_authority_secret(&ctx.git_dir).is_some()
+            && fg_gate::authority::verify_human_authority(&ctx.git_dir, None).is_err()
+        {
+            reject(
+                CliTag::AUTHORITY_BREACH,
+                "overwriting pinned core.authoritysecret requires verified human authority",
+            );
+        }
+    }
     validate_conflict_mode(&key, value);
     if let Err(error) = set_repo_value(config_path, &key, value, mode) {
         report_config_error("write configuration", error);
@@ -446,6 +494,15 @@ fn run_set(
 fn run_unset(ctx: &CliContext, target: (&std::path::Path, &str), literal: Option<&str>) {
     let (config_path, spec) = target;
     let key = resolve_key(spec);
+    if is_secret_conf_key(key.section(), key.subsection(), key.name())
+        && fg_gate::authority::read_core_authority_secret(&ctx.git_dir).is_some()
+        && fg_gate::authority::verify_human_authority(&ctx.git_dir, None).is_err()
+    {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            "unsetting pinned core.authoritysecret requires verified human authority",
+        );
+    }
     let removed = match unset_repo_value(config_path, &key, literal) {
         Ok(removed) => removed,
         Err(error) => report_config_error("write configuration", error),

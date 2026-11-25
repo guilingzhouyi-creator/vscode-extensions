@@ -104,3 +104,63 @@ fn delta_anti_gaming_blocks_trivial_semantic_change_claiming_gain() {
         ReceiptPayloadDecision::Blocked
     );
 }
+
+#[test]
+fn verify_sealed_receipt_rejects_untrusted_issuer_and_future_timestamps() {
+    let secret = AuthoritySecret::from_bytes(&[9u8; 32]).expect("secret");
+    let ts_code = b"/** Adds numbers cleanly. */\nexport function add(left: number, right: number): number {\n  return left + right;\n}\n";
+    let slices = [SnapshotFileSlice {
+        rel_path: "src/math.ts",
+        content: ts_code,
+    }];
+    let tree_oid = Oid::from_hex("1111111111111111111111111111111111111111").expect("oid");
+    let issued_ms = 1_700_000_000_000u64;
+    let outcome = evaluate_and_seal_snapshot(&SnapshotAuditRequest {
+        repository_id: "repo-demo",
+        review_id: "rev-003",
+        operation_id: "op-003",
+        tree_oid,
+        parent_oids: &[],
+        archetype: ProjectArchetype::Library,
+        previous_scores: &[],
+        previous_evidence_digest: None,
+        authority_secret: &secret,
+        key_id: "k-test",
+        now_ms: issued_ms,
+        changed_eloc: 4,
+        net_debt_eliminated: 0.0,
+        claims_score_gain: false,
+        previous_sqale_minutes: None,
+        previous_composite_score: None,
+        slices: &slices,
+    })
+    .expect("audit");
+
+    let mut bad_issuer = outcome.receipt.clone();
+    bad_issuer.payload.issuer = "untrusted-external-issuer".to_owned();
+    assert!(verify_sealed_receipt_for_promotion(
+        &bad_issuer,
+        &tree_oid,
+        &secret,
+        issued_ms + 1_000
+    )
+    .is_err());
+
+    assert!(verify_sealed_receipt_for_promotion(
+        &outcome.receipt,
+        &tree_oid,
+        &secret,
+        issued_ms - 120_000
+    )
+    .is_err());
+
+    let mut inverted_ttl = outcome.receipt.clone();
+    inverted_ttl.payload.issued_at_ms = inverted_ttl.payload.expires_at_ms + 1;
+    assert!(verify_sealed_receipt_for_promotion(
+        &inverted_ttl,
+        &tree_oid,
+        &secret,
+        issued_ms + 1_000
+    )
+    .is_err());
+}

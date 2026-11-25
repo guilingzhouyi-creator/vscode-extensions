@@ -17,9 +17,10 @@ use std::collections::BTreeMap;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
+use fg_gate::{BranchGovernanceFloor, BranchGuard};
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::sections::indx::IndxSection;
-use fg_native::sections::refs::RefRecord;
+use fg_native::sections::refs::{RefRecord, RefsSection};
 use fg_native::{MutationOutcome, RepoDocument, SectionTxn};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::{DiskRefStore, Operation, OperationGraph, RefStore};
@@ -127,6 +128,8 @@ struct UndoTxnPatch {
     expected_restored_op_id: Oid,
     prepared_index: Option<IndxSection>,
     linked_worktree: bool,
+    floor: BranchGovernanceFloor,
+    human_authorized: bool,
 }
 
 fn apply_undo_in_txn(txn: &mut SectionTxn<'_>, patch: UndoTxnPatch) -> Result<Operation, String> {
@@ -172,7 +175,11 @@ fn apply_undo_in_txn(txn: &mut SectionTxn<'_>, patch: UndoTxnPatch) -> Result<Op
         });
     }
 
-    reconcile_refs_in_txn(txn, &restored_op.view.branches)?;
+    reconcile_refs_in_txn(
+        txn,
+        &restored_op.view.branches,
+        (&patch.floor, patch.human_authorized),
+    )?;
     if !patch.linked_worktree {
         restore_head_in_txn(txn, &restored_op, ophead_hint.as_deref())?;
         if let Some(indx) = patch.prepared_index {
@@ -199,10 +206,50 @@ fn restore_linked_head_after_undo(git_dir: &std::path::Path, restored_op: &Opera
     }
 }
 
+fn assert_undo_refs_permitted(
+    floor: &BranchGovernanceFloor,
+    current_refs: &RefsSection,
+    target_branches: &BTreeMap<String, Oid>,
+    human_authorized: bool,
+) -> Result<(), String> {
+    for rec in current_refs.records() {
+        if !is_reconcilable_branch_ref(&rec.name) {
+            continue;
+        }
+        let target_opt = target_branches.get(&rec.name);
+        if target_opt.is_none() {
+            BranchGuard::check_ref_mutation(floor, &rec.name, true, human_authorized)
+                .map_err(|err| err.to_string())?;
+        } else if target_opt != Some(&rec.oid) {
+            BranchGuard::check_ref_mutation(floor, &rec.name, false, human_authorized)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+    for (ref_name, ref_oid) in target_branches {
+        if is_protected_ref(ref_name) && current_refs.get(ref_name).is_some() {
+            continue;
+        }
+        let existing_oid = current_refs.get(ref_name).map(|rec| rec.oid);
+        if existing_oid != Some(*ref_oid) {
+            BranchGuard::check_ref_mutation(floor, ref_name, false, human_authorized)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn reconcile_refs_in_txn(
     txn: &mut SectionTxn<'_>,
     target_branches: &BTreeMap<String, Oid>,
+    auth: (&BranchGovernanceFloor, bool),
 ) -> Result<(), String> {
+    let (floor, human_authorized) = auth;
+    assert_undo_refs_permitted(
+        floor,
+        txn.refs().map_err(|err| format!("read REFS: {err}"))?,
+        target_branches,
+        human_authorized,
+    )?;
     let to_remove: Vec<String> = txn
         .refs()
         .map_err(|err| format!("read REFS: {err}"))?
@@ -395,13 +442,32 @@ pub fn handle_undo(ctx: &CliContext) {
         super::blackboard::assert_blackboard_full_permitted(view.git_dir());
     }
 
+    let branch_floor = BranchGovernanceFloor::resolve(view.git_dir());
+    if let Err(err) = BranchGuard::assert_vault_healthy(&branch_floor) {
+        reject(CliTag::VERIFY_FAIL, err.to_string());
+    }
+    let human_authorized = fg_gate::authority::verify_human_authority(
+        view.git_dir(),
+        super::common::find_arg_value(&ctx.args, &["--token"]),
+    )
+    .is_ok();
+
     let is_native = container_path.is_file();
     if is_native {
-        if let Err(load_err) = RepoDocument::load_head_and_refs(&container_path) {
-            fail_io(
-                format!("load repository container '{}'", container_path.display()),
-                load_err,
-            );
+        let (_, refs_sec) =
+            RepoDocument::load_head_and_refs(&container_path).unwrap_or_else(|load_err| {
+                fail_io(
+                    format!("load repository container '{}'", container_path.display()),
+                    load_err,
+                )
+            });
+        if let Err(err) = assert_undo_refs_permitted(
+            &branch_floor,
+            &refs_sec,
+            &restored_op.view.branches,
+            human_authorized,
+        ) {
+            reject(CliTag::AUTHORITY_BREACH, err);
         }
         if let Err(load_err) = RepoDocument::load_conf_section(&container_path) {
             fail_io(
@@ -435,6 +501,8 @@ pub fn handle_undo(ctx: &CliContext) {
                 expected_restored_op_id: expected_id,
                 prepared_index,
                 linked_worktree: is_linked,
+                floor: branch_floor.clone(),
+                human_authorized,
             };
             Ok(match apply_undo_in_txn(txn, patch) {
                 Ok(op) => MutationOutcome::Commit(Ok(op)),

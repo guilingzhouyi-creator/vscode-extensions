@@ -224,6 +224,7 @@ impl KernelAstVerifier {
         content: &str,
         violations: &mut Vec<VerifierViolation>,
     ) {
+        let is_rs = file_path.ends_with(".rs");
         let mut state = LoopBraceState::new();
         let mut cfg_test = CfgTestBlockState::default();
 
@@ -232,7 +233,7 @@ impl KernelAstVerifier {
             if is_comment_line(trimmed) {
                 continue;
             }
-            if cfg_test.observe_line(trimmed) {
+            if is_rs && cfg_test.observe_line(trimmed) {
                 continue;
             }
             state.observe_line(trimmed, source_line);
@@ -258,6 +259,7 @@ impl KernelAstVerifier {
         content: &str,
         violations: &mut Vec<VerifierViolation>,
     ) {
+        let is_rs = file_path.ends_with(".rs");
         let mut cfg_test = CfgTestBlockState::default();
         let mut extern_abi = ExternBlockState::default();
         let mut sig_buf = String::with_capacity(256);
@@ -265,8 +267,8 @@ impl KernelAstVerifier {
         for (line_index, source_line) in content.lines().enumerate() {
             let trimmed = source_line.trim();
             if is_comment_line(trimmed)
-                || cfg_test.observe_line(trimmed)
-                || extern_abi.observe_line(trimmed)
+                || (is_rs && cfg_test.observe_line(trimmed))
+                || (is_rs && extern_abi.observe_line(trimmed))
             {
                 sig_buf.clear();
                 continue;
@@ -329,10 +331,11 @@ impl KernelAstVerifier {
             ),
         ];
 
+        let is_rs = file_path.ends_with(".rs");
         let mut cfg_test = CfgTestBlockState::default();
         for (line_index, source_line) in content.lines().enumerate() {
             let trimmed = source_line.trim();
-            if is_comment_line(trimmed) || cfg_test.observe_line(trimmed) {
+            if is_comment_line(trimmed) || (is_rs && cfg_test.observe_line(trimmed)) {
                 continue;
             }
             for (creator, advice) in &HANDLE_CREATORS {
@@ -373,10 +376,11 @@ impl KernelAstVerifier {
             ),
         ];
 
+        let is_rs = file_path.ends_with(".rs");
         let mut cfg_test = CfgTestBlockState::default();
         for (line_index, source_line) in content.lines().enumerate() {
             let trimmed = source_line.trim();
-            if is_comment_line(trimmed) || cfg_test.observe_line(trimmed) {
+            if is_comment_line(trimmed) || (is_rs && cfg_test.observe_line(trimmed)) {
                 continue;
             }
 

@@ -157,19 +157,28 @@ fn assert_ref_mutation_allowed(
     if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
+    let effective_ref: std::borrow::Cow<'_, str> = if ref_name == "HEAD" {
+        match DiskRefStore::new(git_dir).read_symbolic_ref("HEAD") {
+            Ok(Some(target)) => std::borrow::Cow::Owned(target),
+            _ => std::borrow::Cow::Borrowed(ref_name),
+        }
+    } else {
+        std::borrow::Cow::Borrowed(ref_name)
+    };
+    let checked_ref = effective_ref.as_ref();
     let human_authorized = verify_human_authority(git_dir, extract_token_arg(args)).is_ok();
-    if let Err(err) = BranchGuard::check_ref_mutation(&floor, ref_name, is_delete, human_authorized)
+    if let Err(err) =
+        BranchGuard::check_ref_mutation(&floor, checked_ref, is_delete, human_authorized)
     {
         reject(CliTag::VERIFY_FAIL, err.to_string());
     }
     if !is_delete
         && floor.tier == BranchEnforcementTier::Strict
         && !human_authorized
-        && !ref_name.starts_with(fg_core::constants::REF_TELEMETRY_PREFIX)
-        && !ref_name.starts_with("refs/fractal/audit/")
-        && ref_name != "HEAD"
+        && !checked_ref.starts_with(fg_core::constants::REF_TELEMETRY_PREFIX)
+        && checked_ref != "HEAD"
     {
-        let parsed = match FractalRef::from_git_ref_checked(ref_name, &floor.spec) {
+        let parsed = match FractalRef::from_git_ref_checked(checked_ref, &floor.spec) {
             Ok(parsed) => parsed,
             Err(err) => reject(CliTag::VERIFY_FAIL, err.to_string()),
         };
@@ -278,6 +287,14 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
     }
 
     if let Some(target) = opts.positional.get(1) {
+        if target.starts_with(fg_core::constants::REF_TELEMETRY_PREFIX)
+            || target.starts_with(fg_core::constants::refs::REF_AUDIT_PREFIX)
+        {
+            reject(
+                CliTag::VERIFY_FAIL,
+                format!("FGT-TOP-001: cannot point symbolic ref '{name}' at append-only evidence '{target}'"),
+            );
+        }
         if name == "HEAD" {
             let floor = BranchGovernanceFloor::resolve(view.git_dir());
             if let Err(err) = BranchGuard::assert_vault_healthy(&floor) {

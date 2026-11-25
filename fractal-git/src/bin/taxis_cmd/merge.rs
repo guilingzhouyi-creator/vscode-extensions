@@ -25,13 +25,13 @@ use fg_algorithms::merge::{
 };
 use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{
-    parse_loose_header, ConflictPresentationMode, EnforcementTier, FileMode, GitSignature,
-    ObjectKind, Oid,
+    ConflictPresentationMode, EnforcementTier, FileArtifactKind, FileMode, FileTaxonomyPolicy,
+    GitSignature, ObjectKind, Oid,
 };
 use fg_core::traits::OdbStore;
 use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
 use fg_gate::audit_engine::{scan_content_secrets, scan_destructive_taint};
-use fg_gate::{BranchGovernanceFloor, BranchGuard, ConflictGuard};
+use fg_gate::{BranchGovernanceFloor, BranchGuard, ConflictGuard, PolicyFloor};
 use fg_index::InMemoryIndexTree;
 use fg_object::GitCommit;
 use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree};
@@ -122,7 +122,7 @@ pub fn handle_merge(ctx: &CliContext) {
     let token_arg = find_arg_value(&ctx.args, &["--token"]);
     let human_authorized =
         fg_gate::authority::verify_human_authority(view.git_dir(), token_arg).is_ok();
-    match BranchGuard::check_merge_or_rebase(&floor, &opts.target, dest_label, human_authorized) {
+    match BranchGuard::check_merge_or_rebase(&floor, &opts.target, dest_label, false) {
         Ok(warnings) => {
             for warning in warnings {
                 eprintln!("[ADVISORY] {warning}");
@@ -132,6 +132,16 @@ pub fn handle_merge(ctx: &CliContext) {
             CliTag::VERIFY_FAIL,
             format!("Merge rejected by BranchGuard (FGT-TOP-001): {breach}"),
         ),
+    }
+    let dest_sym = view.head_symbolic_ref().ok().flatten();
+    let dest_ref_name = dest_sym.as_deref().unwrap_or(dest_label);
+    if let Err(breach) =
+        BranchGuard::check_ref_mutation(&floor, dest_ref_name, false, human_authorized)
+    {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("Merge rejected by BranchGuard (FGT-TOP-001): {breach}"),
+        );
     }
 
     if ours_commit == theirs_commit {
@@ -428,6 +438,22 @@ fn execute_fast_forward(
     let mut new_files = BTreeMap::new();
     if let Err(diff_err) = flatten_tree_for_diff(view, &theirs_tree, "", &mut new_files) {
         reject(CliTag::ERROR, diff_err);
+    }
+
+    let ff_floor = PolicyFloor::resolve(view.git_dir());
+    if let Err(health_err) = ff_floor.assert_healthy() {
+        reject(CliTag::VERIFY_FAIL, health_err.to_string());
+    }
+    if fg_gate::policy_floor::preset_for_tier(ff_floor.tier).enforcement_tier()
+        == EnforcementTier::Strict
+    {
+        let merged_oids: BTreeMap<String, Oid> = new_files
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.oid))
+            .collect();
+        if let Err(reason) = verify_clean_merge_blobs(view, &current_files, &merged_oids) {
+            reject(CliTag::VERIFY_FAIL, reason);
+        }
     }
 
     let carried = compute_carried_and_check_blackboard(view.git_dir(), &current_files, &new_files);
@@ -740,7 +766,7 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     }
     let merge_policy = fg_gate::policy_floor::preset_for_tier(merge_floor.tier);
     if merge_policy.enforcement_tier() == EnforcementTier::Strict {
-        if let Err(reason) = verify_clean_merge_blobs(&odb, m_ctx.ours_files, merged_tree) {
+        if let Err(reason) = verify_clean_merge_blobs(m_ctx.view, m_ctx.ours_files, merged_tree) {
             reject(CliTag::VERIFY_FAIL, reason);
         }
     }
@@ -886,7 +912,7 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
 /// Audits changed or added blobs in `merged` for conflict markers, secret leaks, and shell taint
 /// without re-scanning untouched files carried unchanged from `ours`.
 fn verify_clean_merge_blobs(
-    odb: &LooseOdb,
+    view: &RepoView,
     ours: &BTreeMap<String, TreeEntry>,
     merged: &BTreeMap<String, Oid>,
 ) -> Result<(), String> {
@@ -894,7 +920,7 @@ fn verify_clean_merge_blobs(
         if ours.get(path).is_some_and(|entry| entry.oid == *oid) {
             continue;
         }
-        if let Some(reason) = check_single_merge_blob(odb, path, oid) {
+        if let Some(reason) = check_single_merge_blob(view, path, oid) {
             return Err(reason);
         }
     }
@@ -902,9 +928,42 @@ fn verify_clean_merge_blobs(
 }
 
 /// Inspects one changed merge blob payload outside loop bodies to satisfy FGT-PRF-001.
-fn check_single_merge_blob(odb: &LooseOdb, path: &str, oid: &Oid) -> Option<String> {
-    let raw = match odb.read_object(oid) {
-        Ok(bytes) => bytes,
+fn check_single_merge_blob(view: &RepoView, path: &str, oid: &Oid) -> Option<String> {
+    const MAX_MERGE_AUDIT_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+    let is_text_or_code = FileTaxonomyPolicy::default()
+        .classify_path(path, false)
+        .kind
+        != FileArtifactKind::InvalidOther
+        || path.ends_with(".env")
+        || path.ends_with(".json")
+        || path.ends_with(".toml")
+        || path.ends_with(".yaml")
+        || path.ends_with(".yml");
+    match view.object_size(oid) {
+        Ok(Some(len)) if len > MAX_MERGE_AUDIT_BLOB_BYTES => {
+            if is_text_or_code {
+                return Some(format!(
+                    "merge security audit rejected oversized text blob '{path}' ({len} bytes > {MAX_MERGE_AUDIT_BLOB_BYTES})"
+                ));
+            }
+            return None;
+        }
+        Err(err) => {
+            return Some(format!(
+                "merge security audit failed sizing '{path}' ({}): {err}",
+                oid.to_hex()
+            ));
+        }
+        _ => {}
+    }
+    let (kind, payload_arc) = match view.object_shared(oid) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            return Some(format!(
+                "merge security audit missing blob '{path}' ({})",
+                oid.to_hex()
+            ));
+        }
         Err(err) => {
             return Some(format!(
                 "merge security audit failed reading '{path}' ({}): {err}",
@@ -912,10 +971,7 @@ fn check_single_merge_blob(odb: &LooseOdb, path: &str, oid: &Oid) -> Option<Stri
             ));
         }
     };
-    let (kind, payload) = match parse_loose_header(&raw) {
-        Ok(parsed) => parsed,
-        Err(err) => return Some(format!("corrupt merge blob header for '{path}': {err}")),
-    };
+    let payload = payload_arc.as_ref();
     if kind != ObjectKind::Blob || payload.iter().take(8000).any(|&b| b == 0) {
         return None;
     }
@@ -923,15 +979,19 @@ fn check_single_merge_blob(odb: &LooseOdb, path: &str, oid: &Oid) -> Option<Stri
         return Some(format!("merge conflict/hygiene failure on '{path}': {err}"));
     }
     if !is_test_or_fixture_path(path) {
-        if let Ok(text) = std::str::from_utf8(payload) {
-            if let Some((line, reason)) = scan_content_secrets(text).into_iter().next() {
-                return Some(format!("[HC-SECRET] {path}:{line} {reason}"));
+        let Ok(text) = std::str::from_utf8(payload) else {
+            if is_text_or_code {
+                return Some(format!(
+                    "merge security audit rejected invalid UTF-8 in text file '{path}'"
+                ));
             }
-            if let Some((line, rule_id, msg)) =
-                scan_destructive_taint(path, text).into_iter().next()
-            {
-                return Some(format!("[{rule_id}] {path}:{line} {msg}"));
-            }
+            return None;
+        };
+        if let Some((line, reason)) = scan_content_secrets(text).into_iter().next() {
+            return Some(format!("[HC-SECRET] {path}:{line} {reason}"));
+        }
+        if let Some((line, rule_id, msg)) = scan_destructive_taint(path, text).into_iter().next() {
+            return Some(format!("[{rule_id}] {path}:{line} {msg}"));
         }
     }
     None

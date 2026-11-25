@@ -317,15 +317,20 @@ impl AutoAuditHook {
                 jail_violation.rule_id, jail_violation.message
             ));
         }
+        let is_source = is_source_slice_path(path);
+        let is_config_text = is_secret_scannable_config_path(path);
         if !enforce_source
-            || !is_source_slice_path(path)
-            || crate::audit_engine::rule_registry::is_test_code_path(path)
+            || (!is_source && !is_config_text)
+            || crate::audit_engine::rule_registry::is_test_or_fixture_path(path)
         {
             return None;
         }
         if let Some(blobs) = ctx.staged_blobs {
             let raw_bytes = blobs.get(path)?;
-            return self.audit_utf8_source_slice(path, raw_bytes);
+            if is_source {
+                return self.audit_utf8_source_slice(path, raw_bytes);
+            }
+            return audit_config_text_secrets(path, raw_bytes);
         }
         let file_path = match ctx.work_root {
             Some(root) => match fg_core::safe_join(root, path) {
@@ -354,7 +359,11 @@ impl AutoAuditHook {
                 ));
             }
         };
-        self.audit_utf8_source_slice(path, &raw_bytes)
+        if is_source {
+            self.audit_utf8_source_slice(path, &raw_bytes)
+        } else {
+            audit_config_text_secrets(path, &raw_bytes)
+        }
     }
 
     fn audit_utf8_source_slice(&self, path: &str, raw_bytes: &[u8]) -> Option<String> {
@@ -385,11 +394,51 @@ impl AutoAuditHook {
     }
 }
 
+fn audit_config_text_secrets(path: &str, raw_bytes: &[u8]) -> Option<String> {
+    if raw_bytes.iter().take(8000).any(|&b| b == 0) {
+        return None;
+    }
+    let Ok(text) = std::str::from_utf8(raw_bytes) else {
+        return Some(format!(
+            "[FGT-GAT-001] Staged config '{path}' contains invalid UTF-8"
+        ));
+    };
+    let mut summary = String::new();
+    for (line, reason) in crate::audit_engine::scan_content_secrets(text) {
+        if !summary.is_empty() {
+            summary.push_str("; ");
+        }
+        let _ = write!(summary, "[HC-SECRET] {path}:{line}: {reason}");
+    }
+    (!summary.is_empty()).then_some(summary)
+}
+
+fn is_secret_scannable_config_path(path: &str) -> bool {
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    file_name == ".env"
+        || file_name.starts_with(".env.")
+        || path.ends_with(".env")
+        || path.ends_with(".json")
+        || path.ends_with(".toml")
+        || path.ends_with(".yaml")
+        || path.ends_with(".yml")
+        || path.ends_with(".ini")
+        || path.ends_with(".conf")
+        || path.ends_with(".cfg")
+        || path.ends_with(".properties")
+}
+
 /// Returns true when `path` is classified by native file taxonomy as AST-auditable source code.
 fn is_source_slice_path(path: &str) -> bool {
     fg_core::models::FileTaxonomyPolicy::default()
         .classify_path(path, false)
         .enforce_ast_audit
+}
+
+/// Returns true when `path` is AST-auditable source code or a secret-scannable config file.
+#[must_use]
+pub fn is_auditable_or_secret_path(path: &str) -> bool {
+    is_source_slice_path(path) || is_secret_scannable_config_path(path)
 }
 
 /// Collects blocking TKCV violations into one pre-allocated summary buffer without loop formatting.

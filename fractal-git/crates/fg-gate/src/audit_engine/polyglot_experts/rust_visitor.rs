@@ -136,10 +136,10 @@ impl<'a> RustSynVisitor<'a> {
             if !attr.path().is_ident("cfg") {
                 return false;
             }
-            attr.meta
-                .require_list()
-                .map(|meta_list| meta_list.tokens.to_string().contains("test"))
-                .unwrap_or(false)
+            let Ok(meta_list) = attr.meta.require_list() else {
+                return false;
+            };
+            cfg_meta_list_has_positive_test(meta_list)
         })
     }
 
@@ -195,4 +195,28 @@ impl<'a> RustSynVisitor<'a> {
         }
         false
     }
+}
+
+fn cfg_meta_list_has_positive_test(meta_list: &syn::MetaList) -> bool {
+    let mut found = false;
+    let parsed_ok = meta_list.parse_nested_meta(|meta| {
+        if meta.path.is_ident("test") {
+            found = true;
+            return Ok(());
+        }
+        if meta.path.is_ident("all") {
+            let _ = meta.parse_nested_meta(|inner| {
+                if inner.path.is_ident("test") {
+                    found = true;
+                } else if inner.path.is_ident("not") {
+                    let _ = inner.parse_nested_meta(|_| Ok(()));
+                }
+                Ok(())
+            });
+        } else if meta.path.is_ident("not") {
+            let _ = meta.parse_nested_meta(|_| Ok(()));
+        }
+        Ok(())
+    });
+    parsed_ok.is_ok() && found
 }

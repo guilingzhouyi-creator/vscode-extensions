@@ -27,7 +27,7 @@ fn extract_shell_rm_operand(trimmed: &str) -> Option<&str> {
     let tail = trimmed
         .split([';', '&', '|'])
         .map(str::trim)
-        .find_map(|stmt| stmt.strip_prefix("rm "))?;
+        .find_map(strip_rm_invocation_prefix)?;
     let mut has_rec = false;
     let mut operand: Option<&str> = None;
     for tok in tail.split_whitespace() {
@@ -38,6 +38,29 @@ fn extract_shell_rm_operand(trimmed: &str) -> Option<&str> {
         }
     }
     has_rec.then_some(operand).flatten()
+}
+
+fn strip_rm_invocation_prefix(stmt: &str) -> Option<&str> {
+    let mut rest = stmt.trim();
+    loop {
+        if let Some(after) = rest
+            .strip_prefix("sudo ")
+            .or_else(|| rest.strip_prefix("command "))
+            .or_else(|| rest.strip_prefix("env "))
+        {
+            rest = after.trim_start();
+            continue;
+        }
+        break;
+    }
+    for prefix in ["/bin/rm", "/usr/bin/rm", "rm"] {
+        if let Some(after) = rest.strip_prefix(prefix) {
+            if after.starts_with(|c: char| c.is_ascii_whitespace()) {
+                return Some(after.trim_start());
+            }
+        }
+    }
+    None
 }
 
 fn extract_ps_remove_operand(trimmed: &str) -> Option<&str> {

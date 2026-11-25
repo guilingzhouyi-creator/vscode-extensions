@@ -47,9 +47,20 @@ impl LoopBraceState {
         let bytes = source_line.as_bytes();
         let mut idx = 0usize;
         let mut in_string = false;
+        let mut in_char = false;
+        let mut in_block_comment = false;
         let mut escaped = false;
         while idx < bytes.len() {
             let byte = bytes[idx];
+            if in_block_comment {
+                if byte == b'*' && bytes.get(idx + 1) == Some(&b'/') {
+                    in_block_comment = false;
+                    idx += 2;
+                    continue;
+                }
+                idx += 1;
+                continue;
+            }
             if in_string {
                 if escaped {
                     escaped = false;
@@ -61,11 +72,35 @@ impl LoopBraceState {
                 idx += 1;
                 continue;
             }
+            if in_char {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'\'' {
+                    in_char = false;
+                }
+                idx += 1;
+                continue;
+            }
             if byte == b'/' && bytes.get(idx + 1) == Some(&b'/') {
                 break;
             }
+            if byte == b'/' && bytes.get(idx + 1) == Some(&b'*') {
+                in_block_comment = true;
+                idx += 2;
+                continue;
+            }
             if byte == b'"' {
                 in_string = true;
+            } else if byte == b'\'' {
+                if bytes
+                    .get(idx + 1..idx + 5)
+                    .is_some_and(|w| w.contains(&b'\''))
+                    || bytes.get(idx + 2) == Some(&b'\'')
+                {
+                    in_char = true;
+                }
             } else if byte == b'{' {
                 if self.pending_loop {
                     self.loop_stack.push(self.brace_balance);
@@ -151,20 +186,89 @@ impl ExternBlockState {
 }
 
 fn apply_braces_to_depth(depth: &mut usize, line: &str) {
-    for ch in line.chars() {
-        match ch {
-            '{' => *depth += 1,
-            '}' => *depth = depth.saturating_sub(1),
-            _ => {}
+    let bytes = line.as_bytes();
+    let mut idx = 0usize;
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut in_block_comment = false;
+    let mut escaped = false;
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+        if in_block_comment {
+            if byte == b'*' && bytes.get(idx + 1) == Some(&b'/') {
+                in_block_comment = false;
+                idx += 2;
+                continue;
+            }
+            idx += 1;
+            continue;
         }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            idx += 1;
+            continue;
+        }
+        if in_char {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'\'' {
+                in_char = false;
+            }
+            idx += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(idx + 1) == Some(&b'/') {
+            break;
+        }
+        if byte == b'/' && bytes.get(idx + 1) == Some(&b'*') {
+            in_block_comment = true;
+            idx += 2;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+        } else if byte == b'\''
+            && (bytes.get(idx + 2) == Some(&b'\'')
+                || (bytes.get(idx + 1) == Some(&b'\\') && bytes.get(idx + 3) == Some(&b'\'')))
+        {
+            in_char = true;
+        } else if byte == b'{' {
+            *depth += 1;
+        } else if byte == b'}' {
+            *depth = depth.saturating_sub(1);
+        }
+        idx += 1;
     }
 }
 
 fn is_cfg_test_attribute(trimmed: &str) -> bool {
-    trimmed.starts_with("#[cfg(")
-        && trimmed
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|token| token == "test")
+    let Some(rest) = trimmed.strip_prefix("#[cfg(") else {
+        return false;
+    };
+    let inner = rest.trim();
+    if inner.starts_with("test)") || inner.starts_with("test,") || inner.starts_with("test ") {
+        return true;
+    }
+    if let Some(after_all) = inner.strip_prefix("all(") {
+        return !contains_negated_test_cfg(after_all)
+            && after_all
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|tok| tok == "test");
+    }
+    false
+}
+
+fn contains_negated_test_cfg(text: &str) -> bool {
+    text.split(|c: char| c.is_ascii_whitespace())
+        .any(|part| part.contains("not(test)") || part.contains("not("))
 }
 
 /// Reports whether `trimmed` begins a Rust fn signature (including visibility/async/unsafe/const).

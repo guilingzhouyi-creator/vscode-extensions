@@ -12,12 +12,14 @@
 use std::fmt::Display;
 use std::fs;
 
-use fg_core::models::quality_contracts::AnalysisEvidence;
+use fg_core::models::quality_contracts::{AnalysisEvidence, QualityDocument};
 use fg_core::models::quality_encoding::{
     canonical_review_json, canonical_review_sm3, MAX_REVIEW_JSON_BYTES,
 };
+use fg_core::models::quality_evidence::parse_quality_document;
 use fg_core::models::{parse_commit_header, parse_loose_header, GitSignature, ObjectKind, Oid};
 use fg_core::traits::{OdbStore, RefStore};
+use fg_gate::authority::verify_human_authority;
 use fg_gate::resolve_authority_secret;
 use fg_topology::audit_tree::{AuditArtifactEntry, AuditCommitSpec, AuditTreeMaterializer};
 use fractal_git::constants::cli::CliTag;
@@ -45,16 +47,21 @@ pub(super) fn unwrap_verify<T, E: Display>(outcome: Result<T, E>) -> T {
 
 /// Handles `taxis audit ingest --evidence <path> [--ref <ref>] [--source-commit <oid>] [--json]`.
 pub(super) fn handle_audit_ingest(ctx: &CliContext) {
+    let token_arg = find_arg_value(&ctx.args, &["--token"]);
+    if let Err(auth_err) = verify_human_authority(&ctx.git_dir, token_arg) {
+        reject(
+            CliTag::AUTHORITY_BREACH,
+            format!("taxis audit ingest requires verified Ring 1 / human authority: {auth_err}"),
+        );
+    }
     let evidence_path = find_arg_value(&ctx.args, &["--evidence"])
         .unwrap_or_else(|| fail_verify("missing required '--evidence <path>' argument"));
-    let evidence = load_and_validate_evidence(ctx, evidence_path);
+    let (evidence, evidence_canonical) = load_and_validate_evidence(ctx, evidence_path);
     let tree_oid = unwrap_verify(Oid::from_hex(&evidence.binding.snapshot.tree.value));
     let target_ref_arg = find_arg_value(&ctx.args, &["--ref"]);
     let odb = LooseOdb::new(&ctx.git_dir);
     let source_commit = resolve_and_verify_source_commit(ctx, &odb, (&tree_oid, target_ref_arg));
 
-    let raw_encoded = unwrap_verify(serde_json::to_vec(&evidence));
-    let evidence_canonical = unwrap_verify(canonical_review_json(&raw_encoded));
     let digest_raw = unwrap_verify(canonical_review_sm3(&evidence_canonical));
     let evidence_digest_hex = bytes_to_lower_hex(&digest_raw);
     let secret = unwrap_verify(resolve_authority_secret(&ctx.git_dir));
@@ -138,18 +145,19 @@ pub(super) fn handle_audit_ingest(ctx: &CliContext) {
     }
 }
 
-fn load_and_validate_evidence(ctx: &CliContext, evidence_path: &str) -> AnalysisEvidence {
+fn load_and_validate_evidence(
+    ctx: &CliContext,
+    evidence_path: &str,
+) -> (AnalysisEvidence, Vec<u8>) {
     let raw = unwrap_verify(fs::read(evidence_path));
     if raw.len() > MAX_REVIEW_JSON_BYTES {
         fail_verify("evidence JSON exceeds MAX_REVIEW_JSON_BYTES");
     }
-    let evidence: AnalysisEvidence = unwrap_verify(serde_json::from_slice(&raw));
-    if evidence.schema_version != 1 {
-        fail_verify(format!(
-            "unsupported AnalysisEvidence schemaVersion {}",
-            evidence.schema_version
-        ));
-    }
+    let validated = unwrap_verify(parse_quality_document(&raw));
+    let QualityDocument::AnalysisEvidence(evidence) = validated.document().clone() else {
+        fail_verify("taxis audit ingest requires kind='analysis-evidence' v1 document");
+    };
+    let canonical = unwrap_verify(canonical_review_json(validated.canonical_bytes()));
     if find_arg_value(&ctx.args, &["--review-id"]).is_some_and(|v| v != evidence.binding.review_id)
     {
         fail_verify("--review-id does not match evidence binding.reviewId");
@@ -159,7 +167,7 @@ fn load_and_validate_evidence(ctx: &CliContext, evidence_path: &str) -> Analysis
     {
         fail_verify("--operation-id does not match evidence binding.operationId");
     }
-    evidence
+    (*evidence, canonical)
 }
 
 fn resolve_and_verify_source_commit(

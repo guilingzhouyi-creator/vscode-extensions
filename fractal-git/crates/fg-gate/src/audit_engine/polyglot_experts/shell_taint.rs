@@ -35,6 +35,9 @@ pub fn scan_destructive_taint<'a>(
 ) -> Vec<(usize, &'static str, &'static str)> {
     let is_ps1 =
         rel_path.ends_with(".ps1") || rel_path.ends_with(".psm1") || rel_path.ends_with(".psd1");
+    if !is_ps1 && !has_destructive_sink_marker(source) {
+        return Vec::new();
+    }
     let is_rs = rel_path.ends_with(".rs");
     let mut cfg_test = crate::verifier::CfgTestBlockState::default();
     let mut findings = Vec::new();
@@ -74,6 +77,24 @@ pub fn scan_destructive_taint<'a>(
         }
     }
     findings
+}
+
+fn has_destructive_sink_marker(source: &str) -> bool {
+    source.contains("rm ")
+        || source.contains("rm\t")
+        || source.contains("remove_dir_all(")
+        || source.contains("rmtree(")
+        || source.contains("rmSync(")
+        || source.contains("fs.rm(")
+        || source.contains("rimraf(")
+        || source.contains("removeSync(")
+        || source.contains("ri ")
+        || source.contains("del ")
+        || source.contains("rd ")
+        || source
+            .as_bytes()
+            .windows(11)
+            .any(|w| w.eq_ignore_ascii_case(b"remove-item"))
 }
 
 fn is_non_statement(trimmed: &str) -> bool {
@@ -158,7 +179,7 @@ fn is_tainted_operand<'a>(operand: &'a str, bindings: &BTreeMap<&'a str, &'a str
     let mut hops = 0usize;
     while let Some(var_key) = current_var {
         if hops >= TAINT_VISIT_LIMIT {
-            return false;
+            return true;
         }
         hops += 1;
         let Some(&expr) = bindings.get(var_key) else {

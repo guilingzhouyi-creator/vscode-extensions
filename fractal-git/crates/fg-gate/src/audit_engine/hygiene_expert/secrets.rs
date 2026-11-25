@@ -97,8 +97,18 @@ fn has_jwt_token(trimmed: &str) -> bool {
 }
 
 fn detect_high_entropy_assignment(trimmed: &str) -> Option<&'static str> {
+    const MAX_ENTROPY_LINE_BYTES: usize = 8192;
+    const MAX_LHS_SUFFIX_BYTES: usize = 64;
+    if trimmed.len() > MAX_ENTROPY_LINE_BYTES {
+        return None;
+    }
     let sep_idx = trimmed.find('=').or_else(|| trimmed.find(':'))?;
-    let lhs = trimmed[..sep_idx].trim();
+    let raw_lhs = trimmed[..sep_idx].trim();
+    let mut lhs_start = raw_lhs.len().saturating_sub(MAX_LHS_SUFFIX_BYTES);
+    while lhs_start < raw_lhs.len() && !raw_lhs.is_char_boundary(lhs_start) {
+        lhs_start += 1;
+    }
+    let lhs = &raw_lhs[lhs_start..];
     if !has_credential_key(lhs) {
         return None;
     }

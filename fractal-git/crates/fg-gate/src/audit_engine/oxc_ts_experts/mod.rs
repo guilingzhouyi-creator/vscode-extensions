@@ -29,7 +29,7 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 #[cfg(feature = "ast-gate")]
-use crate::audit_engine::rule_registry::is_test_code_path;
+use crate::audit_engine::rule_registry::{is_test_code_path, record_finding, AuditSeverity};
 use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice};
 #[cfg(feature = "ast-gate")]
 use visitor::OxcTsVisitor;
@@ -79,7 +79,30 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
             )));
         }
     };
-    let source = std::str::from_utf8(slice.content).unwrap_or("");
+    let is_test_file = is_test_code_path(slice.rel_path);
+    let Ok(source) = std::str::from_utf8(slice.content) else {
+        let mut findings = Vec::with_capacity(1);
+        if !is_test_file {
+            record_finding(
+                &mut findings,
+                "FGT-VRF-001",
+                "oxc-ts",
+                AuditSeverity::Error,
+                slice.rel_path,
+                1,
+                String::from("Invalid UTF-8 bytes in JS/TS source slice"),
+            )?;
+        }
+        return Ok(TsAstAnalysis {
+            max_nesting_depth: 0,
+            exported_symbols: 0,
+            function_complexities: Vec::new(),
+            internal_imports: Vec::new(),
+            external_packages: Vec::new(),
+            trivial_forwarders: 0,
+            findings,
+        });
+    };
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
 
@@ -92,7 +115,7 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         source,
         line_starts: &line_starts,
         is_daemon_path: slice.rel_path.contains("/daemon") || slice.rel_path.contains("server."),
-        is_test_file: is_test_code_path(slice.rel_path),
+        is_test_file,
         control_depth: 0,
         max_nesting_depth: 0,
         exported_symbols: 0,
@@ -104,6 +127,21 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         findings: Vec::with_capacity(8),
         deferred_error: None,
     };
+
+    if !parsed.diagnostics.is_empty() && !is_test_file {
+        let err_detail = parsed
+            .diagnostics
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| String::from("syntax error in JS/TS source"));
+        visitor.emit(
+            "FGT-VRF-001",
+            "oxc-ts",
+            AuditSeverity::Error,
+            0,
+            &format!("Failed to parse JS/TS source with oxc AST: {err_detail}"),
+        );
+    }
 
     visitor.visit_program(&parsed.program);
     if let Some(gate_err) = visitor.deferred_error {

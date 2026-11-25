@@ -76,9 +76,9 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
 
     fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
         if !self.in_test_scope {
-            let name = call.method.to_string();
-            let line = call.method.span().start().line.max(1);
-            if name == "unwrap" || name == "expect" {
+            let ident = &call.method;
+            let line = ident.span().start().line.max(1);
+            if ident == "unwrap" || ident == "expect" {
                 self.emit(
                     "RSM-UNWRAP-001",
                     "rust-modern",
@@ -87,7 +87,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
                     "Forbidden bare unwrap or expect call in production Rust path",
                 );
             } else if self.loop_depth > 0
-                && (name == "to_string" || name == "to_owned" || name == "to_vec")
+                && (ident == "to_string" || ident == "to_owned" || ident == "to_vec")
             {
                 self.emit(
                     "FGT-PRF-001",
@@ -104,28 +104,25 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
     fn visit_macro(&mut self, mac: &'ast Macro) {
         if !self.in_test_scope {
             let line = mac.bang_token.span.start().line.max(1);
-            let macro_name = mac
-                .path
-                .segments
-                .last()
-                .map(|seg| seg.ident.to_string())
-                .unwrap_or_default();
-            if macro_name == "panic" || macro_name == "todo" || macro_name == "unimplemented" {
-                self.emit(
-                    "RSM-PNC-001",
-                    "rust-modern",
-                    AuditSeverity::Error,
-                    line,
-                    "Explicit panic!/todo!/unimplemented! macro forbidden in production Rust",
-                );
-            } else if self.loop_depth > 0 && (macro_name == "format" || macro_name == "vec") {
-                self.emit(
-                    "FGT-PRF-001",
-                    "performance",
-                    AuditSeverity::Warning,
-                    line,
-                    "Transient macro allocation inside Rust loop body",
-                );
+            if let Some(seg) = mac.path.segments.last() {
+                let ident = &seg.ident;
+                if ident == "panic" || ident == "todo" || ident == "unimplemented" {
+                    self.emit(
+                        "RSM-PNC-001",
+                        "rust-modern",
+                        AuditSeverity::Error,
+                        line,
+                        "Explicit panic!/todo!/unimplemented! macro forbidden in production Rust",
+                    );
+                } else if self.loop_depth > 0 && (ident == "format" || ident == "vec") {
+                    self.emit(
+                        "FGT-PRF-001",
+                        "performance",
+                        AuditSeverity::Warning,
+                        line,
+                        "Transient macro allocation inside Rust loop body",
+                    );
+                }
             }
         }
         visit::visit_macro(self, mac);
