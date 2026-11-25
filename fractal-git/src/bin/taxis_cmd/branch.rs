@@ -51,6 +51,19 @@ struct BranchOptions {
 pub fn handle_branch(ctx: &CliContext) {
     let opts = parse_branch_options(&ctx.args);
 
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(&ctx.git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if is_normal_mode
+        && (opts.verify.is_some()
+            || opts.cascade.is_some()
+            || opts.facade.is_some()
+            || ctx.args.iter().any(|arg| {
+                arg == "--bypass-branch-guard" || arg == "--token" || arg.starts_with("--token=")
+            }))
+    {
+        super::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, "fractal branch governance");
+    }
+
     if let Some((src, dst)) = opts.verify {
         verify_branch_merge(&src, &dst);
         return;
@@ -278,7 +291,13 @@ pub(super) fn create_branch(
     };
 
     let git_dir = view.git_dir();
-    let parent_name = guard_branch_creation(view, &BranchCreateSpec { name, start_point }, ctx);
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    let parent_name = if is_normal_mode {
+        None
+    } else {
+        guard_branch_creation(view, &BranchCreateSpec { name, start_point }, ctx)
+    };
 
     let ref_store = DiskRefStore::new(git_dir);
     let full_ref = format!("refs/heads/{name}");
@@ -297,15 +316,17 @@ pub(super) fn create_branch(
         );
     }
 
-    record_branch_lineage(
-        git_dir,
-        BranchLineageEntry {
-            event_kind: LineageEventKind::Fork,
-            source_ref: parent_name.as_deref().unwrap_or(""),
-            target_ref: name,
-            oid: target_oid,
-        },
-    );
+    if !is_normal_mode {
+        record_branch_lineage(
+            git_dir,
+            BranchLineageEntry {
+                event_kind: LineageEventKind::Fork,
+                source_ref: parent_name.as_deref().unwrap_or(""),
+                target_ref: name,
+                oid: target_oid,
+            },
+        );
+    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -321,7 +342,11 @@ pub(super) fn create_branch(
 fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
     let (name, force) = target;
     let git_dir = view.git_dir();
-    assert_branch_vault_healthy(git_dir);
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        assert_branch_vault_healthy(git_dir);
+    }
 
     let current_branch = view.head_branch().ok().flatten();
     if let Some((curr, _)) = current_branch {
@@ -344,7 +369,9 @@ fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
         _ => reject(CliTag::ERROR, format!("error: branch '{name}' not found")),
     };
 
-    guard_branch_delete(git_dir, (name, force), &ctx.args);
+    if !is_normal_mode {
+        guard_branch_delete(git_dir, (name, force), &ctx.args);
+    }
 
     // Git refuses to drop a branch whose commits no other reference reaches unless it is forced.
     if !force && !is_branch_merged_into_head(view, &existing_oid) {
@@ -403,7 +430,11 @@ fn is_branch_merged_into_head(view: &RepoView, branch_oid: &Oid) -> bool {
 fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext) {
     let (old_name, new_name) = names;
     let git_dir = view.git_dir();
-    assert_branch_vault_healthy(git_dir);
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        assert_branch_vault_healthy(git_dir);
+    }
     if new_name == "HEAD" || validate_ref_name(&format!("refs/heads/{new_name}")).is_err() {
         fail_fatal(format!("'{new_name}' is not a valid branch name"));
     }
@@ -416,7 +447,9 @@ fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext)
         },
     };
 
-    guard_branch_rename(git_dir, &effective_old, new_name);
+    if !is_normal_mode {
+        guard_branch_rename(git_dir, &effective_old, new_name);
+    }
 
     let ref_store = DiskRefStore::new(git_dir);
     let old_full_ref = format!("refs/heads/{effective_old}");
@@ -464,15 +497,17 @@ fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext)
         }
     }
 
-    record_branch_lineage(
-        git_dir,
-        BranchLineageEntry {
-            event_kind: LineageEventKind::Rename,
-            source_ref: &effective_old,
-            target_ref: new_name,
-            oid,
-        },
-    );
+    if !is_normal_mode {
+        record_branch_lineage(
+            git_dir,
+            BranchLineageEntry {
+                event_kind: LineageEventKind::Rename,
+                source_ref: &effective_old,
+                target_ref: new_name,
+                oid,
+            },
+        );
+    }
 
     if ctx.json_mode {
         print_json(&serde_json::json!({

@@ -23,12 +23,12 @@ use super::{
 #[cfg(feature = "network")]
 use super::{clone, remote};
 
-use super::registry::{cmd, CommandSpec};
+use super::registry::{cmd, strict_cmd, CommandSpec};
 use crate::{handle_help, handle_version};
 
 /// Commands in this range of the authoritative table.
 pub(crate) const TABLE: &[CommandSpec] = &[
-    cmd("reclaim", &["reclaim"], reclaim::handle_reclaim),
+    strict_cmd("reclaim", &["reclaim"], reclaim::handle_reclaim),
     cmd("gc", &["gc"], maintenance::handle_gc),
     cmd("clean", &["clean"], maintenance::handle_clean),
     cmd("prune", &["prune"], maintenance::handle_prune),
@@ -50,10 +50,10 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["submodule", "sub"],
         submodule::handle_submodule,
     ),
-    cmd("project", &["project", "pj"], project::handle_project),
-    cmd("quality", &["quality", "trace"], quality::handle_quality),
-    cmd("audit", &["audit", "aud"], audit_cmd::handle_audit),
-    cmd(
+    strict_cmd("project", &["project", "pj"], project::handle_project),
+    strict_cmd("quality", &["quality", "trace"], quality::handle_quality),
+    strict_cmd("audit", &["audit", "aud"], audit_cmd::handle_audit),
+    strict_cmd(
         "quarantine",
         &["quarantine", "quar"],
         quarantine::handle_quarantine,
@@ -61,7 +61,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     #[cfg(feature = "archive")]
     cmd("archive", &["archive"], archive::handle_archive),
     #[cfg(feature = "archive")]
-    cmd(
+    strict_cmd(
         "unarchive",
         &["unarchive", "extract"],
         unarchive::handle_unarchive,
@@ -69,7 +69,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("bundle", &["bundle"], bundle::handle_bundle),
     cmd("blame", &["blame"], blame::handle_blame),
     cmd("bisect", &["bisect"], bisect::handle_bisect),
-    cmd("daemon", &["serve", "daemon"], daemon::handle_daemon),
+    strict_cmd("daemon", &["serve", "daemon"], daemon::handle_daemon),
     cmd(
         "commit-graph",
         &["commit-graph"],
@@ -95,26 +95,26 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["multi-pack-index", "midx"],
         pack_plumbing::handle_multi_pack_index,
     ),
-    cmd(
+    strict_cmd(
         "diagnostics",
         &["diagnostics", "diag"],
         diagnostics_tool::handle_diagnostics,
     ),
-    cmd("preflight", &["preflight"], preflight::handle_preflight),
+    strict_cmd("preflight", &["preflight"], preflight::handle_preflight),
     cmd("schema", &["schema"], schema_cmd::handle_schema),
-    cmd("changed", &["changed"], changed::handle_changed),
+    strict_cmd("changed", &["changed"], changed::handle_changed),
     cmd(
         "topology",
         &["topology", "topo"],
         topology_cmd::handle_topology,
     ),
-    cmd("vfs", &["vfs"], vfs_cmd::handle_vfs),
-    cmd(
+    strict_cmd("vfs", &["vfs"], vfs_cmd::handle_vfs),
+    strict_cmd(
         "checkpoint",
         &["ckpt", "checkpoint"],
         checkpoint_cmd::handle_checkpoint,
     ),
-    cmd("seed", &["seed"], seed_cmd::handle_seed),
+    strict_cmd("seed", &["seed"], seed_cmd::handle_seed),
     cmd("version", &["version", "-v", "--version"], handle_version),
     cmd("help", &["help", "-h", "--help"], handle_help),
 ];

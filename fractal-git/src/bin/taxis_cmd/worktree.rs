@@ -50,6 +50,7 @@ pub fn handle_worktree(ctx: &CliContext) {
     }
 
     if ctx.args[0] == "reslice" {
+        super::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, "worktree reslice");
         super::worktree_projection::handle_worktree_reslice(ctx);
         return;
     }
@@ -142,6 +143,21 @@ fn handle_worktree_list(ctx: &CliContext) {
             "active_projections": active_projections
         });
         print_json(&worktree_payload);
+        return;
+    }
+
+    if super::repo_mode::resolve_repo_mode(&ctx.git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal)
+    {
+        println!("=== Git-Equivalent Worktrees ===");
+        println!(
+            "  Primary Worktree  : {} [full]",
+            ctx.git_dir.parent().unwrap_or(Path::new(".")).display()
+        );
+        println!("  Linked Worktrees  : {}", registered.len());
+        for record in &registered {
+            print_worktree_record_line(record);
+        }
         return;
     }
 
@@ -388,17 +404,36 @@ fn handle_worktree_add(ctx: &CliContext) {
         reject(CliTag::VERIFY_FAIL, sub_err);
     }
 
-    let scope_refs: Vec<&str> = projection.scopes.iter().map(String::as_str).collect();
-    super::blackboard::assert_blackboard_scope_permitted(
-        &ctx.git_dir,
-        if projection.is_full {
-            None
-        } else {
-            Some(&scope_refs)
-        },
-        options.subagent_id.as_deref(),
-        options.cell_id.as_deref(),
-    );
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(&ctx.git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if is_normal_mode {
+        if options.cell_id.is_some()
+            || options.card_id.is_some()
+            || options.subagent_id.is_some()
+            || options.cascade_slug.is_some()
+            || options.facade_type.is_some()
+            || !options.parent_scopes.is_empty()
+            || !options.seed_mounts.is_empty()
+            || ctx.args.iter().any(|arg| arg == "--bypass-branch-guard")
+        {
+            super::repo_mode::assert_strict_mode_or_reject(
+                &ctx.git_dir,
+                "worktree strict governance flags",
+            );
+        }
+    } else {
+        let scope_refs: Vec<&str> = projection.scopes.iter().map(String::as_str).collect();
+        super::blackboard::assert_blackboard_scope_permitted(
+            &ctx.git_dir,
+            if projection.is_full {
+                None
+            } else {
+                Some(&scope_refs)
+            },
+            options.subagent_id.as_deref(),
+            options.cell_id.as_deref(),
+        );
+    }
 
     let started_at = Instant::now();
     let normalized_target = target_path.replace('\\', "/");

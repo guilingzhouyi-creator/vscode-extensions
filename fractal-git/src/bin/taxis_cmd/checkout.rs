@@ -107,6 +107,7 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     }
 
     if let Some(slug) = opts.cascade_slug.clone() {
+        super::repo_mode::assert_strict_mode_or_reject(view.git_dir(), "checkout --cascade");
         let floor = fg_gate::BranchGovernanceFloor::resolve(view.git_dir());
         let base_override = (opts.target != "HEAD").then_some(opts.target.as_str());
         let (_parent, child_short) = match super::fractal_context::derive_cascade_short_branch(

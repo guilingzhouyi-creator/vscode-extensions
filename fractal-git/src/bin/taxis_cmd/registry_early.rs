@@ -15,20 +15,21 @@
 
 use super::{
     branch, commit, diff, doctor, hash_object, index_plumbing, init, inspect, install, list_files,
-    policy, read, refs, relocate, stage, status, uninstall,
+    policy, read, refs, relocate, stage, status, uninstall, view_cmd,
 };
 
-use super::registry::{cmd, CommandSpec};
+use super::registry::{cmd, strict_cmd, CommandSpec};
 
 /// Commands in this range of the authoritative table.
 pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("init", &[], init::handle_init),
-    cmd("policy", &[], policy::handle_policy),
+    strict_cmd("policy", &[], policy::handle_policy),
     cmd("install", &[], install::handle_install),
     cmd("uninstall", &[], uninstall::handle_uninstall),
     cmd("doctor", &[], doctor::handle_doctor),
     cmd("relocate", &[], relocate::handle_relocate),
     cmd("status", &["st"], status::handle_status),
+    cmd("view", &[], view_cmd::handle_view),
     cmd("add", &[], stage::handle_add),
     cmd("rm", &[], stage::handle_rm),
     cmd("mv", &[], stage::handle_mv),

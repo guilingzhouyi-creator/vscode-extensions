@@ -42,6 +42,9 @@ pub(crate) fn resolve_canonical_subcommand(raw: &str) -> &str {
 pub(crate) fn dispatch_command(effective_subcommand: &str, ctx: &CliContext) {
     for spec in COMMAND_TABLE {
         if spec.canonical == effective_subcommand {
+            if spec.mode_scope == super::registry::CommandMode::StrictOnly {
+                super::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, spec.canonical);
+            }
             (spec.handler)(ctx);
             return;
         }

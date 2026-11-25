@@ -51,6 +51,13 @@ pub fn handle_commit(ctx: &CliContext) {
         super::stage::stage_tracked_for_commit(ctx);
     }
 
+    if super::repo_mode::resolve_repo_mode(&ctx.git_dir)
+        .is_some_and(fg_core::models::RepoMode::is_normal)
+    {
+        super::commit_normal::handle_normal_mode_commit(ctx, &flags);
+        return;
+    }
+
     let branch_floor = fg_gate::BranchGovernanceFloor::resolve(&ctx.git_dir);
     if let Err(vault_err) = fg_gate::BranchGuard::assert_vault_healthy(&branch_floor) {
         reject(CliTag::COMMIT_GOVERNANCE_FAIL, format!("{vault_err}"));
@@ -645,13 +652,13 @@ fn authorize_commit_actor(
     actor
 }
 
-struct StagedSnapshot {
-    files: Vec<String>,
-    staged_index: Option<super::native_index::StagingIndex>,
-    active_head: Option<String>,
+pub(super) struct StagedSnapshot {
+    pub(super) files: Vec<String>,
+    pub(super) staged_index: Option<super::native_index::StagingIndex>,
+    pub(super) active_head: Option<String>,
 }
 
-fn collect_staged_snapshot(
+pub(super) fn collect_staged_snapshot(
     ctx: &CliContext,
     repo_view: Option<&super::repo_view::RepoView>,
 ) -> StagedSnapshot {
@@ -916,7 +923,7 @@ fn read_odb_blob_checked(
 }
 
 /// Resolves the symbolic reference currently pointed to by HEAD.
-fn resolve_active_head_ref(
+pub(super) fn resolve_active_head_ref(
     git_dir: &Path,
     repo_view: Option<&super::repo_view::RepoView>,
 ) -> Option<String> {
@@ -930,7 +937,7 @@ fn resolve_active_head_ref(
 }
 
 /// Materializes blobs, trees, the commit object, and the advanced reference.
-fn materialize_staged_files(
+pub(super) fn materialize_staged_files(
     ctx: &CliContext,
     staged_files: &[String],
     message: &str,

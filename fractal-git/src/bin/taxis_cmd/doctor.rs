@@ -148,18 +148,27 @@ fn inspect(workspace_root: &Path) -> Vec<Finding> {
         }
     };
 
+    let mut is_normal_mode = false;
     if let Some(ref loaded) = document {
+        is_normal_mode = loaded.meta.repo_mode.is_normal();
+        findings.push(Finding {
+            check: "repository mode",
+            status: "PASS",
+            detail: format!("{} (immutable)", loaded.meta.repo_mode.as_str()),
+        });
         check_layout_matches_metadata(loaded.meta.layout_mode, &layout, &mut findings);
         check_sections(loaded, &mut findings);
     }
 
     check_no_git_sentinel(&repo_dir, &mut findings);
-    check_policy_vault(&repo_dir, &mut findings);
-    check_legacy_branches(&repo_dir, &mut findings);
-    check_materialized_cache(&repo_dir, &mut findings);
-    check_warm_slot_ring(&repo_dir, &mut findings);
-    check_ephemeral_overlays(&repo_dir, &mut findings);
-    check_env_seed_store(&repo_dir, &mut findings);
+    if !is_normal_mode {
+        check_policy_vault(&repo_dir, &mut findings);
+        check_legacy_branches(&repo_dir, &mut findings);
+        check_materialized_cache(&repo_dir, &mut findings);
+        check_warm_slot_ring(&repo_dir, &mut findings);
+        check_ephemeral_overlays(&repo_dir, &mut findings);
+        check_env_seed_store(&repo_dir, &mut findings);
+    }
     check_hidden(&repo_dir, &mut findings);
 
     findings

@@ -21,7 +21,7 @@ use super::{
     verify, worktree,
 };
 
-use super::registry::{cmd, CommandSpec};
+use super::registry::{cmd, strict_cmd, CommandSpec};
 use crate::handle_authority;
 
 /// Commands in this range of the authoritative table.
@@ -66,34 +66,34 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("stash", &["stash"], stash::handle_stash),
     cmd("rebase", &["rb", "rebase"], rebase::handle_rebase),
     cmd("worktree", &["wt", "worktree"], worktree::handle_worktree),
-    cmd(
+    strict_cmd(
         "blackboard",
         &["bb", "blackboard"],
         blackboard::handle_blackboard,
     ),
-    cmd(
+    strict_cmd(
         "promotion",
         &["pm", "promo", "promotion"],
         promotion::handle_promotion,
     ),
     #[cfg(feature = "bench")]
     cmd("bench", &["bench", "benchmark"], bench::handle_bench),
-    cmd("undo", &["undo"], undo::handle_undo),
-    cmd(
+    strict_cmd("undo", &["undo"], undo::handle_undo),
+    strict_cmd(
         "operation",
         &["op", "operation"],
         operation::handle_operation,
     ),
     cmd("rev-list", &["rev-list"], rev_list::handle_rev_list),
-    cmd(
+    strict_cmd(
         "verify",
         &["gate", "check", "verify"],
         verify::handle_verify,
     ),
-    cmd(
+    strict_cmd(
         "gate-slice",
         &["gate-slice", "slice-gate"],
         gate_slice::handle_gate_slice,
     ),
-    cmd("authority", &["authority", "auth"], handle_authority),
+    strict_cmd("authority", &["authority", "auth"], handle_authority),
 ];

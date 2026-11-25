@@ -268,22 +268,26 @@ impl<'a> ReplaySession<'a> {
         } else {
             fg_gate::commit_guard::rewrite::MessageOrigin::Inherited
         };
-        let rebase_floor = fg_gate::PolicyFloor::resolve(self.view.git_dir());
-        let rebase_policy = fg_gate::policy_floor::preset_for_tier(rebase_floor.tier);
-        if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
-            &rebase_policy,
-            &rebase_floor,
-            &message,
-            rewrite_origin,
-            None,
-        ) {
-            reject(
-                CliTag::COMMIT_GOVERNANCE_FAIL,
-                format!(
-                    "Rebase message rejected for {}: {guard_error}",
-                    record.oid.to_hex()
-                ),
-            );
+        let is_normal_mode = super::repo_mode::resolve_repo_mode(self.view.git_dir())
+            .is_some_and(fg_core::models::RepoMode::is_normal);
+        if !is_normal_mode {
+            let rebase_floor = fg_gate::PolicyFloor::resolve(self.view.git_dir());
+            let rebase_policy = fg_gate::policy_floor::preset_for_tier(rebase_floor.tier);
+            if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
+                &rebase_policy,
+                &rebase_floor,
+                &message,
+                rewrite_origin,
+                None,
+            ) {
+                reject(
+                    CliTag::COMMIT_GOVERNANCE_FAIL,
+                    format!(
+                        "Rebase message rejected for {}: {guard_error}",
+                        record.oid.to_hex()
+                    ),
+                );
+            }
         }
 
         let author = author_signature(&record);

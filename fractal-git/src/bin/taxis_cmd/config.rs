@@ -461,6 +461,7 @@ fn run_set(
     let (config_path, spec) = target;
     let (value, mode) = assignment;
     let key = resolve_key(spec);
+    super::repo_mode::reject_if_immutable_mode_config(key.section(), key.subsection(), key.name());
     if is_secret_conf_key(key.section(), key.subsection(), key.name()) {
         if let Err(err) = fg_core::models::AuthoritySecret::from_hex(value) {
             reject(
@@ -494,6 +495,7 @@ fn run_set(
 fn run_unset(ctx: &CliContext, target: (&std::path::Path, &str), literal: Option<&str>) {
     let (config_path, spec) = target;
     let key = resolve_key(spec);
+    super::repo_mode::reject_if_immutable_mode_config(key.section(), key.subsection(), key.name());
     if is_secret_conf_key(key.section(), key.subsection(), key.name())
         && fg_gate::authority::read_core_authority_secret(&ctx.git_dir).is_some()
         && fg_gate::authority::verify_human_authority(&ctx.git_dir, None).is_err()

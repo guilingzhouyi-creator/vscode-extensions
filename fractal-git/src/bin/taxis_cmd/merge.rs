@@ -441,19 +441,23 @@ fn execute_fast_forward(
         reject(CliTag::ERROR, diff_err);
     }
 
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(view.git_dir())
+        .is_some_and(fg_core::models::RepoMode::is_normal);
     let ff_floor = PolicyFloor::resolve(view.git_dir());
-    if let Err(health_err) = ff_floor.assert_healthy() {
-        reject(CliTag::VERIFY_FAIL, health_err.to_string());
-    }
-    if fg_gate::policy_floor::preset_for_tier(ff_floor.tier).enforcement_tier()
-        == EnforcementTier::Strict
-    {
-        let merged_oids: BTreeMap<String, Oid> = new_files
-            .iter()
-            .map(|(path, entry)| (path.clone(), entry.oid))
-            .collect();
-        if let Err(reason) = verify_clean_merge_blobs(view, &current_files, &merged_oids) {
-            reject(CliTag::VERIFY_FAIL, reason);
+    if !is_normal_mode {
+        if let Err(health_err) = ff_floor.assert_healthy() {
+            reject(CliTag::VERIFY_FAIL, health_err.to_string());
+        }
+        if fg_gate::policy_floor::preset_for_tier(ff_floor.tier).enforcement_tier()
+            == EnforcementTier::Strict
+        {
+            let merged_oids: BTreeMap<String, Oid> = new_files
+                .iter()
+                .map(|(path, entry)| (path.clone(), entry.oid))
+                .collect();
+            if let Err(reason) = verify_clean_merge_blobs(view, &current_files, &merged_oids) {
+                reject(CliTag::VERIFY_FAIL, reason);
+            }
         }
     }
 
@@ -856,36 +860,41 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     } else {
         fg_gate::commit_guard::rewrite::MessageOrigin::Synthesized
     };
-    let merge_floor = fg_gate::PolicyFloor::resolve(m_ctx.view.git_dir());
-    if let Err(health_err) = merge_floor.assert_healthy() {
-        reject(CliTag::VERIFY_FAIL, health_err.to_string());
-    }
-    let merge_policy = fg_gate::policy_floor::preset_for_tier(merge_floor.tier);
-    if merge_policy.enforcement_tier() == EnforcementTier::Strict {
-        if let Err(reason) = verify_clean_merge_blobs(m_ctx.view, m_ctx.ours_files, merged_tree) {
-            reject(CliTag::VERIFY_FAIL, reason);
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(m_ctx.view.git_dir())
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        let merge_floor = fg_gate::PolicyFloor::resolve(m_ctx.view.git_dir());
+        if let Err(health_err) = merge_floor.assert_healthy() {
+            reject(CliTag::VERIFY_FAIL, health_err.to_string());
         }
-    }
-    if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
-        &merge_policy,
-        &merge_floor,
-        commit_msg,
-        origin,
-        None,
-    ) {
-        fg_core::diag_debug!("governance", "merge message rejected: {:?}", guard_error);
-        let is_diag = fg_core::diagnostics::is_diagnostic_mode();
-        let display_msg = guard_error.user_display(is_diag);
-        if is_diag {
-            reject(
-                CliTag::COMMIT_GOVERNANCE_FAIL,
-                format!("Merge message rejected:\n{display_msg}"),
-            );
-        } else {
-            reject(
-                CliTag::ERROR,
-                format!("merge message rejected:\n{display_msg}"),
-            );
+        let merge_policy = fg_gate::policy_floor::preset_for_tier(merge_floor.tier);
+        if merge_policy.enforcement_tier() == EnforcementTier::Strict {
+            if let Err(reason) = verify_clean_merge_blobs(m_ctx.view, m_ctx.ours_files, merged_tree)
+            {
+                reject(CliTag::VERIFY_FAIL, reason);
+            }
+        }
+        if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
+            &merge_policy,
+            &merge_floor,
+            commit_msg,
+            origin,
+            None,
+        ) {
+            fg_core::diag_debug!("governance", "merge message rejected: {:?}", guard_error);
+            let is_diag = fg_core::diagnostics::is_diagnostic_mode();
+            let display_msg = guard_error.user_display(is_diag);
+            if is_diag {
+                reject(
+                    CliTag::COMMIT_GOVERNANCE_FAIL,
+                    format!("Merge message rejected:\n{display_msg}"),
+                );
+            } else {
+                reject(
+                    CliTag::ERROR,
+                    format!("merge message rejected:\n{display_msg}"),
+                );
+            }
         }
     }
     let timestamp_sec = chrono::Utc::now().timestamp();

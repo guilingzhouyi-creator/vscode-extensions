@@ -423,19 +423,23 @@ fn create_transplant_commit(
     } else {
         fg_gate::commit_guard::rewrite::MessageOrigin::Inherited
     };
-    let rewrite_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
-    let rewrite_policy = fg_gate::policy_floor::preset_for_tier(rewrite_floor.tier);
-    if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
-        &rewrite_policy,
-        &rewrite_floor,
-        &commit_message,
-        rewrite_origin,
-        None,
-    ) {
-        reject(
-            CliTag::COMMIT_GOVERNANCE_FAIL,
-            format!("{} message rejected: {guard_error}", spec.operation),
-        );
+    let is_normal_mode = super::repo_mode::resolve_repo_mode(view.git_dir())
+        .is_some_and(fg_core::models::RepoMode::is_normal);
+    if !is_normal_mode {
+        let rewrite_floor = fg_gate::PolicyFloor::resolve(view.git_dir());
+        let rewrite_policy = fg_gate::policy_floor::preset_for_tier(rewrite_floor.tier);
+        if let Err(guard_error) = fg_gate::commit_guard::rewrite::verify_rewrite_message(
+            &rewrite_policy,
+            &rewrite_floor,
+            &commit_message,
+            rewrite_origin,
+            None,
+        ) {
+            reject(
+                CliTag::COMMIT_GOVERNANCE_FAIL,
+                format!("{} message rejected: {guard_error}", spec.operation),
+            );
+        }
     }
     // Origin decides how much of the contract applies, so it is the single most useful field when
     // asking why a rewrite was accepted: inherited text is exempt from the authoring vocabulary,
