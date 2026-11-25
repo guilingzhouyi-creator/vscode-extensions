@@ -221,7 +221,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
- "sha2",
  "syn 2.0.119",
 ]
 
@@ -231,9 +230,6 @@ version = "0.1.0"
 dependencies = [
  "fg-core",
  "fg-object",
- "serde",
- "serde_json",
- "sha1",
 ]
 
 [[package]]
@@ -251,9 +247,7 @@ name = "fg-object"
 version = "0.1.0"
 dependencies = [
  "fg-core",
- "serde",
  "serde_json",
- "sha1",
 ]
 
 [[package]]
@@ -347,7 +341,6 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
- "thiserror",
 ]
 
 [[package]]
