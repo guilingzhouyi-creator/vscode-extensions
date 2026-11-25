@@ -126,3 +126,6 @@ mod test_linked_worktree_isolation;
 
 #[path = "rust/test_worktree_lifecycle.rs"]
 mod test_worktree_lifecycle;
+
+#[path = "rust/test_ring_cache_phase1.rs"]
+mod test_ring_cache_phase1;

@@ -23,7 +23,9 @@ use fg_topology::{FractalRef, PolicyVaultState, PolicyVaultStore, ScopeProjectio
 pub use self::linked::{
     cleanup_linked_worktree_metadata, provision_linked_worktree, LinkedProvisionSpec,
 };
-pub use self::materialize::{execute_preflight_plan, MaterializeContext};
+pub use self::materialize::{
+    execute_preflight_plan, open_materialized_pool_for_repo, MaterializeContext,
+};
 pub use self::parent::{enforce_registered_parent_and_inherit_excludes, load_common_wktr};
 pub use self::scope::{
     assert_paths_within_active_worktree, build_active_worktree_scope_input,

@@ -20,10 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
-use fg_core::models::FileMode;
-use fg_core::models::{safe_join, IndexStage, Oid};
+use fg_core::models::{safe_join, FileMode, IndexStage, Oid};
 use fg_index::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
+use fg_storage::{MaterializeTargetKind, MaterializedBlobPool};
 use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
@@ -613,6 +612,9 @@ pub(crate) fn materialize_files_preserving(
         .collect();
 
     let mut index_entries = Vec::with_capacity(new_files.len());
+    let pool = super::worktree_projection::open_materialized_pool_for_repo(view.git_dir());
+    let same_vol = pool.is_same_volume_as(view.work_root());
+    let mut populated = Vec::new();
 
     for (path, tree_entry, full_path) in planned_paths {
         if carried.contains(path) && full_path.exists() && !full_path.is_symlink() {
@@ -640,14 +642,13 @@ pub(crate) fn materialize_files_preserving(
             let _ = fs::remove_dir_all(&full_path);
         }
 
-        let payload = match view.blob_payload(&tree_entry.oid) {
-            Ok(bytes) => bytes,
-            Err(err) => reject_checkout_blob(&tree_entry.oid, &err),
-        };
-
-        if let Err(err) = fs::write(&full_path, &payload) {
-            fail_checkout_write(&full_path, err);
-        }
+        materialize_single_checkout_file(
+            view,
+            (&pool, same_vol),
+            &tree_entry.oid,
+            &full_path,
+            &mut populated,
+        );
 
         #[cfg(unix)]
         {
@@ -657,7 +658,7 @@ pub(crate) fn materialize_files_preserving(
             }
         }
 
-        let (size, mtime_sec, mtime_nano) = worktree_stat(&full_path, payload.len() as u32);
+        let (size, mtime_sec, mtime_nano) = worktree_stat(&full_path, 0);
 
         index_entries.push(IndexEntry {
             path: path.clone(),
@@ -673,7 +674,44 @@ pub(crate) fn materialize_files_preserving(
         });
     }
 
+    let _ = pool.commit_ring_batch(&populated);
+    let _ = FileMode::RegularFile;
     index_entries
+}
+
+fn materialize_single_checkout_file(
+    view: &RepoView,
+    pool_ctx: (&MaterializedBlobPool, bool),
+    oid: &Oid,
+    full_path: &Path,
+    populated: &mut Vec<(Oid, u64)>,
+) {
+    let (pool, same_vol) = pool_ctx;
+    if pool
+        .materialize_if_present_on_volume(
+            oid,
+            full_path,
+            MaterializeTargetKind::WritableInScope,
+            same_vol,
+        )
+        .is_some()
+    {
+        return;
+    }
+    let payload = match view.blob_payload(oid) {
+        Ok(bytes) => bytes,
+        Err(err) => reject_checkout_blob(oid, &err),
+    };
+    match pool.populate_and_materialize(
+        oid,
+        &payload,
+        full_path,
+        MaterializeTargetKind::WritableInScope,
+    ) {
+        Ok((_, true)) => populated.push((*oid, payload.len() as u64)),
+        Ok((_, false)) => {}
+        Err(err) => fail_checkout_write(full_path, err),
+    }
 }
 
 /// Removes blocking non-directory entries along ancestor paths strictly inside `work_root`.

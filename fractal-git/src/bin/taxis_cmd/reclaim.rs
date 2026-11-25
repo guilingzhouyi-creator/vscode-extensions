@@ -69,10 +69,12 @@ struct ReclaimCounts {
     reclaimed: usize,
     retained: usize,
     skipped_locked: usize,
+    cache_prune: Option<fg_storage::CachePruneReport>,
 }
 
 /// Reclaims worktree directories or lineage-verified ephemeral branches (`--branch <ref>`).
 pub fn handle_reclaim(ctx: &CliContext) {
+    let prune_cache = ctx.args.iter().any(|arg| arg == "--prune-cache");
     if let Some(target_branch) = find_arg_value(&ctx.args, &["--branch"]) {
         let verify_lineage = ctx.args.iter().any(|a| a == "--verify-lineage");
         let force = ctx.args.iter().any(|a| a == "--force" || a == "-f");
@@ -90,12 +92,14 @@ pub fn handle_reclaim(ctx: &CliContext) {
     let common_dir = super::repo_view::resolve_common_dir(&ctx.git_dir);
     let container_path = fg_native::container_path(&common_dir);
     if !container_path.is_file() {
+        let cache_prune = prune_cache.then(|| prune_repo_cache(&common_dir));
         report_reclaim(
             ctx,
             ReclaimCounts {
                 reclaimed: 0,
                 retained: 0,
                 skipped_locked: 0,
+                cache_prune,
             },
             &[],
         );
@@ -191,12 +195,19 @@ pub fn handle_reclaim(ctx: &CliContext) {
         let _ = super::worktree_lifecycle::remove_tree_clearing_readonly(&trashed);
     }
 
+    let cache_prune = if ctx.args.iter().any(|arg| arg == "--prune-cache") {
+        Some(prune_repo_cache(&common_dir))
+    } else {
+        None
+    };
+
     report_reclaim(
         ctx,
         ReclaimCounts {
             reclaimed,
             retained,
             skipped_locked,
+            cache_prune,
         },
         &failed,
     );
@@ -205,10 +216,17 @@ pub fn handle_reclaim(ctx: &CliContext) {
     }
 }
 
+fn prune_repo_cache(common_dir: &Path) -> fg_storage::CachePruneReport {
+    match super::worktree_projection::open_materialized_pool_for_repo(common_dir).prune_all() {
+        Ok(report) => report,
+        Err(err) => fail_io("prune materialized blob cache", err),
+    }
+}
+
 /// Prints the reclamation outcome in the requested format.
 fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) {
     if ctx.json_mode {
-        let reclaim_payload = serde_json::json!({
+        let mut reclaim_payload = serde_json::json!({
             "engine": "taxis",
             "operation": "reclaim",
             "reclaimed_worktrees": counts.reclaimed,
@@ -216,6 +234,10 @@ fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) 
             "skipped_locked": counts.skipped_locked,
             "failures": failures,
         });
+        if let Some(cache) = counts.cache_prune {
+            reclaim_payload["cache_pruned_entries"] = serde_json::json!(cache.entries_removed);
+            reclaim_payload["cache_reclaimed_bytes"] = serde_json::json!(cache.bytes_reclaimed);
+        }
         print_json(&reclaim_payload);
         return;
     }
@@ -233,6 +255,12 @@ fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) 
         println!(
             "[RECLAIM] Skipped locked worktrees    : {}",
             counts.skipped_locked
+        );
+    }
+    if let Some(cache) = counts.cache_prune {
+        println!(
+            "[RECLAIM] Pruned materialized cache   : {} entries ({} B)",
+            cache.entries_removed, cache.bytes_reclaimed
         );
     }
     for failure in failures {

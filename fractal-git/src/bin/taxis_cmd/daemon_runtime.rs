@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime};
 
+use super::daemon_hot_cache::{DaemonHotCacheStats, DaemonHotCaches};
 use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
 use fg_core::constants::git::{OBJ_BLOB, OBJ_COMMIT, OBJ_TREE};
 use fg_core::error::{FractalError, FractalResult};
@@ -59,6 +60,7 @@ struct DaemonHotCore {
     container_mtime: Option<SystemTime>,
     pack_sig: (Option<SystemTime>, Option<SystemTime>),
     odb_router: Option<Arc<OdbRouter>>,
+    hot_caches: DaemonHotCaches,
 }
 
 /// In-memory resident daemon session caching `IndxSection`, `InMemoryIndexTree`, and `OdbRouter`.
@@ -82,8 +84,15 @@ impl DaemonHotSession {
                 container_mtime,
                 pack_sig: compute_pack_dir_signature(git_dir),
                 odb_router: OdbRouter::open(git_dir.join("objects")).ok().map(Arc::new),
+                hot_caches: DaemonHotCaches::new(),
             })),
         }
+    }
+
+    /// Returns telemetry counters for the session's L3 blob and preflight SIEVE rings.
+    #[must_use]
+    pub fn hot_cache_stats(&self) -> Option<DaemonHotCacheStats> {
+        self.core.read().ok().map(|g| g.hot_caches.stats())
     }
 
     /// Reloads `.taxis/repo.txc` and `objects/pack` if disk signatures changed.
@@ -345,12 +354,14 @@ impl DaemonHotCore {
             self.odb_router = OdbRouter::open(self.git_dir.join("objects"))
                 .ok()
                 .map(Arc::new);
+            self.hot_caches.clear_on_pack_refresh();
         }
         if !txc_changed {
             return false;
         }
         (self.cached_indx, self.index_tree, self.container_mtime) =
             load_session_from_disk(&self.git_dir);
+        self.hot_caches.clear_on_pack_refresh();
         self.cache_generation += 1;
         true
     }
@@ -503,7 +514,7 @@ impl DaemonHotCore {
                     });
                 } else {
                     push_oid_guard_payload(
-                        (&self.git_dir, self.odb_router.as_deref()),
+                        (&self.git_dir, self.odb_router.as_deref(), &self.hot_caches),
                         entry,
                         &mut out,
                     )?;
@@ -518,7 +529,12 @@ impl DaemonHotCore {
         }
         let head_tree = resolve_daemon_ref_oid(&self.git_dir, resolved_ref).and_then(|oid| {
             fg_algorithms::traverse::flatten_commit_tree_with(&oid, &|obj_oid| {
-                read_daemon_object_payload(&self.git_dir, self.odb_router.as_deref(), obj_oid)
+                read_daemon_object_payload(
+                    &self.git_dir,
+                    self.odb_router.as_deref(),
+                    Some(&self.hot_caches),
+                    obj_oid,
+                )
             })
             .ok()
         });
@@ -538,7 +554,7 @@ impl DaemonHotCore {
                 }
             }
             push_native_indx_guard_payload(
-                (&self.git_dir, self.odb_router.as_deref()),
+                (&self.git_dir, self.odb_router.as_deref(), &self.hot_caches),
                 entry,
                 &mut out,
             )?;
@@ -555,7 +571,7 @@ struct DaemonGuardEntry<'a> {
 }
 
 fn push_oid_guard_payload<'a>(
-    store: (&Path, Option<&OdbRouter>),
+    store: (&Path, Option<&OdbRouter>, &DaemonHotCaches),
     entry: &'a IpcStageEntry,
     out: &mut Vec<DaemonGuardEntry<'a>>,
 ) -> FractalResult<()> {
@@ -563,7 +579,7 @@ fn push_oid_guard_payload<'a>(
         FractalError::ObjectCodec(format!("Missing IPC oid for '{}'", entry.path))
     })?;
     let oid = Oid::from_hex(oid_hex)?;
-    let bytes = read_daemon_object_payload(store.0, store.1, &oid)?;
+    let bytes = read_daemon_object_payload(store.0, store.1, Some(store.2), &oid)?;
     out.push(DaemonGuardEntry {
         path: entry.path.as_str(),
         bytes: Cow::Owned(bytes),
@@ -572,11 +588,11 @@ fn push_oid_guard_payload<'a>(
 }
 
 fn push_native_indx_guard_payload<'a>(
-    store: (&Path, Option<&OdbRouter>),
+    store: (&Path, Option<&OdbRouter>, &DaemonHotCaches),
     entry: &'a NativeIndexEntry,
     out: &mut Vec<DaemonGuardEntry<'a>>,
 ) -> FractalResult<()> {
-    let bytes = read_daemon_object_payload(store.0, store.1, &entry.oid)?;
+    let bytes = read_daemon_object_payload(store.0, store.1, Some(store.2), &entry.oid)?;
     out.push(DaemonGuardEntry {
         path: entry.path.as_str(),
         bytes: Cow::Owned(bytes),
@@ -587,8 +603,12 @@ fn push_native_indx_guard_payload<'a>(
 fn read_daemon_object_payload(
     git_dir: &Path,
     odb_router: Option<&OdbRouter>,
+    hot_caches: Option<&DaemonHotCaches>,
     oid: &Oid,
 ) -> FractalResult<Vec<u8>> {
+    if let Some(caches) = hot_caches {
+        return caches.get_or_load_blob(git_dir, odb_router, oid);
+    }
     if let Some(router) = odb_router {
         if let Some((_, shared)) = router.read_shared(oid)? {
             return Ok(shared.as_ref().to_vec());
@@ -1026,5 +1046,44 @@ mod tests {
         });
         assert!(stage.ok);
         assert_eq!(session.odb_router_ptr(), Some(initial_ptr));
+    }
+
+    #[test]
+    fn hot_caches_sieve_blob_ring_hits_on_repeated_oid_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let layout = RepoLayout::dev(dir.path());
+        layout.initialize().expect("init native repo");
+        let taxis_dir = layout.repo_dir().to_path_buf();
+        let odb = LooseOdb::new(&taxis_dir);
+        let blob_oid = odb
+            .write_object(OBJ_BLOB, b"pub fn cached_fast() -> u8 { 7 }\n")
+            .expect("write blob");
+
+        let session = DaemonHotSession::open(&taxis_dir);
+        let first = {
+            let core = session.core.read().expect("read");
+            read_daemon_object_payload(
+                &core.git_dir,
+                core.odb_router.as_deref(),
+                Some(&core.hot_caches),
+                &blob_oid,
+            )
+            .expect("first read")
+        };
+        let second = {
+            let core = session.core.read().expect("read");
+            read_daemon_object_payload(
+                &core.git_dir,
+                core.odb_router.as_deref(),
+                Some(&core.hot_caches),
+                &blob_oid,
+            )
+            .expect("second read")
+        };
+        assert_eq!(first, second);
+        let stats = session.hot_cache_stats().expect("stats");
+        assert_eq!(stats.blobs.entries, 1);
+        assert!(stats.blobs.misses >= 1);
+        assert!(stats.blobs.hits >= 1);
     }
 }

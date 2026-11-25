@@ -629,10 +629,12 @@ fn push_container_diagnosis(errors: &mut Vec<String>, diagnosis: &dyn std::fmt::
 pub fn handle_gc(ctx: &CliContext) {
     let mut quiet = false;
     let mut auto_only = false;
+    let mut prune_cache = false;
     for arg in &ctx.args {
         match arg.as_str() {
             "-q" | "--quiet" => quiet = true,
             "--auto" => auto_only = true,
+            "--prune-cache" => prune_cache = true,
             "--prune" | "--aggressive" => {}
             other if other.starts_with("--prune=") => {}
             other if other.starts_with('-') => {
@@ -666,19 +668,41 @@ pub fn handle_gc(ctx: &CliContext) {
         return;
     }
 
+    let cache_prune = if prune_cache {
+        match super::worktree_projection::open_materialized_pool_for_repo(view.git_dir())
+            .prune_all()
+        {
+            Ok(report) => Some(report),
+            Err(err) => fail_io("prune materialized blob cache", err),
+        }
+    } else {
+        None
+    };
+
     if ctx.json_mode {
-        print_json(&serde_json::json!({
+        let mut payload = serde_json::json!({
             "engine": "taxis",
             "operation": "gc",
             "status": "ok",
             "objects_packed": repack_report.as_ref().map_or(0, |r| r.objects_packed),
             "loose_pruned": repack_report.as_ref().map_or(0, |r| r.loose_pruned),
-        }));
+        });
+        if let Some(cache) = cache_prune {
+            payload["cache_pruned_entries"] = serde_json::json!(cache.entries_removed);
+            payload["cache_reclaimed_bytes"] = serde_json::json!(cache.bytes_reclaimed);
+        }
+        print_json(&payload);
     } else if !quiet {
         if let Some(report) = repack_report {
             println!(
                 "Packed {} objects (pruned {} loose objects).",
                 report.objects_packed, report.loose_pruned
+            );
+        }
+        if let Some(cache) = cache_prune {
+            println!(
+                "Pruned {} materialized cache blob(s) ({} B).",
+                cache.entries_removed, cache.bytes_reclaimed
             );
         }
     }

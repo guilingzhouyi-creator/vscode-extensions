@@ -23,6 +23,8 @@ use fractal_git::{IpcCodec, IpcMessage, PacketLine};
 
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
 
+#[path = "daemon_hot_cache.rs"]
+pub(crate) mod daemon_hot_cache;
 #[path = "daemon_ipc_dispatch.rs"]
 mod daemon_ipc_dispatch;
 #[path = "daemon_persistent.rs"]
@@ -64,14 +66,18 @@ pub fn handle_daemon(ctx: &CliContext) {
 fn handle_daemon_probe(ctx: &CliContext) {
     let ipc_round_trip_ok = probe_ipc_round_trip();
     let packetline_ok = probe_packetline_framing();
-    let _warm = DaemonHotSession::open(&ctx.git_dir).entry_count();
+    let session = DaemonHotSession::open(&ctx.git_dir);
+    let _warm = session.entry_count();
+    let hot_stats = session.hot_cache_stats();
 
     if ctx.json_mode {
         let daemon_payload = serde_json::json!({
             "engine": "taxis",
             "operation": "daemon",
             "ipc_frame_codec": if ipc_round_trip_ok { "READY" } else { "FAIL" },
-            "smart_protocol_v2": if packetline_ok { "READY" } else { "FAIL" }
+            "smart_protocol_v2": if packetline_ok { "READY" } else { "FAIL" },
+            "hot_blob_ring_max_bytes": hot_stats.map_or(0, |s| s.blobs.max_bytes),
+            "hot_preflight_ring_max_bytes": hot_stats.map_or(0, |s| s.preflight.max_bytes),
         });
         print_json(&daemon_payload);
         if !(ipc_round_trip_ok && packetline_ok) {
@@ -90,6 +96,13 @@ fn handle_daemon_probe(ctx: &CliContext) {
         "  - Smart Protocol v2 (PacketLine)   : {}",
         if packetline_ok { "READY" } else { "FAIL" }
     );
+    if let Some(stats) = hot_stats {
+        println!(
+            "  - L3 SIEVE Hot Rings (blobs/plan)  : {} MiB / {} MiB",
+            stats.blobs.max_bytes / (1024 * 1024),
+            stats.preflight.max_bytes / (1024 * 1024)
+        );
+    }
 
     if !(ipc_round_trip_ok && packetline_ok) {
         std::process::exit(1);
