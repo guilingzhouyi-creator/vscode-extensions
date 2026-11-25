@@ -113,7 +113,7 @@ pub struct FileAuditOutcome {
     pub lines: usize,
     /// Non-blank physical line count.
     pub non_blank_lines: usize,
-    /// Effective semantic lines of code (non-blank, non-comment).
+    /// Effective semantic lines of code (non-blank, non-comment, excluding trampoline wrappers).
     pub eloc: usize,
     /// Maximum control-flow nesting depth observed.
     pub max_nesting_depth: usize,
@@ -127,8 +127,12 @@ pub struct FileAuditOutcome {
     pub external_packages: Vec<String>,
     /// Shannon entropy H(X) over non-whitespace characters.
     pub shannon_entropy: f64,
-    /// Count of trivial one-line forwarding wrapper functions.
+    /// Count of active pass-through forwarding wrapper functions.
     pub trivial_forwarders: usize,
+    /// Physical lines spanned by active trampoline jump wrappers (subtracted from ELOC).
+    pub trampoline_lines: usize,
+    /// Maximum intra-file trampoline jump-call chain depth (`A -> B -> C` yields depth >= 2).
+    pub max_trampoline_chain_depth: usize,
     /// All SSOT-verified findings detected in this file.
     pub findings: Vec<AuditFinding>,
 }
