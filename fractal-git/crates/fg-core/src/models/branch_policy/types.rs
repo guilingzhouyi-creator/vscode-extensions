@@ -150,10 +150,14 @@ impl BranchPolicySpec {
         canonicalize_cell_alias(raw_cell)
     }
 
-    /// Returns `true` when `raw_cell` (after alias normalization) belongs to the recognized cell whitelist.
+    /// Returns `true` when `raw_cell` belongs to the recognized cell allowlist, or when the
+    /// allowlist is empty, accepts any valid non-forbidden kebab-case cell segment.
     #[must_use]
     pub fn is_recognized_cell(&self, raw_cell: &str) -> bool {
         let normalized = self.normalize_cell(raw_cell);
+        if self.recognized_cells.is_empty() {
+            return self.validate_segment("cell", normalized).is_ok();
+        }
         self.recognized_cells
             .iter()
             .any(|cell| cell.as_str() == normalized)

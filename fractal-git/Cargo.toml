@@ -13,6 +13,21 @@ members = [
 ]
 resolver = "2"
 
+[workspace.metadata.taxis.topology]
+layers = { fg-core = 1, fg-object = 1, fg-index = 1, fg-algorithms = 1, fg-pools = 2, fg-native = 2, fg-storage = 2, fg-topology = 3, fg-gate = 3, fg-transport = 3 }
+
+[workspace.metadata.taxis.topology.allowed_deps]
+fg-core = []
+fg-object = ["fg-core"]
+fg-index = ["fg-core", "fg-object"]
+fg-algorithms = ["fg-core", "fg-object"]
+fg-pools = ["fg-core", "fg-object"]
+fg-native = ["fg-core"]
+fg-storage = ["fg-core", "fg-object", "fg-index", "fg-algorithms", "fg-pools", "fg-native"]
+fg-topology = ["fg-core", "fg-native"]
+fg-gate = ["fg-core", "fg-object", "fg-topology"]
+fg-transport = ["fg-core", "fg-object", "fg-topology"]
+
 [package]
 name = "fractal-git"
 version = "0.1.0"
@@ -22,7 +37,7 @@ authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../LICENSE"
 
 [features]
-default = ["bench", "ast-gate", "mimalloc", "network", "archive"]
+default = ["ast-gate", "mimalloc", "network", "archive"]
 # Dual distribution presets excluding benchmark harness bloat while keeping all runtime capabilities:
 dist-ast = ["ast-gate", "mimalloc", "network", "archive"]
 dist-slim = ["mimalloc", "network", "archive"]

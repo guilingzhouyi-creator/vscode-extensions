@@ -11,8 +11,13 @@ use fg_topology::PolicyVaultStore;
 fn floor_with_tier(tmp: &TempDir, tier: BranchEnforcementTier) -> BranchGovernanceFloor {
     let git_dir = tmp.path().join(".taxis");
     std::fs::create_dir_all(&git_dir).expect("mkdir");
-    PolicyVaultStore::initialize_or_regenerate(&git_dir, EnforcementTier::Strict, tier, false)
-        .expect("seal vault");
+    let mut loaded =
+        PolicyVaultStore::initialize_or_regenerate(&git_dir, EnforcementTier::Strict, tier, false)
+            .expect("seal vault");
+    loaded.payload.branch_spec.recognized_cells =
+        vec!["fractal-git".into(), "webgames".into(), "infra".into()];
+    let updated = PolicyVaultStore::save_sealed(&git_dir, &loaded.payload).expect("save cells");
+    let _ = updated;
     BranchGovernanceFloor::resolve(&git_dir)
 }
 

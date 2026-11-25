@@ -23,6 +23,9 @@ pub(super) fn validate_strict_cell(
             reason: seg_err.to_string(),
         });
     }
+    if policy.recognized_cells.is_empty() {
+        return Ok(());
+    }
     if policy
         .recognized_cells
         .iter()

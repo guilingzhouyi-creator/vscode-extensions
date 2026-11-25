@@ -199,7 +199,7 @@ pub struct TaxisPolicy {
 
 impl Default for TaxisPolicy {
     fn default() -> Self {
-        Self::workspace_strict()
+        Self::strict_default()
     }
 }
 
@@ -214,10 +214,9 @@ impl TaxisPolicy {
         self.enforcement_tier().rank() >= floor.enforcement_tier().rank()
     }
 
-    /// Workspace Strict Policy: Aligned with AGENTS.md, requiring [Project] tag in
-    /// ["fractal-git", "auto-refactor", "workspace-timing", "WebGames"], bilingual forbidden
-    /// terms from commit-msg-forbidden-terms.json, qualitative verification only, and Human UAC gate.
-    pub fn workspace_strict() -> Self {
+    /// Generalized Strict Policy: structured sections, bilingual forbidden terms, qualitative
+    /// verification, declaration anchors, and Human authority gate without project-specific hardcoding.
+    pub fn strict_default() -> Self {
         Self {
             name: crate::constants::policy::POLICY_WORKSPACE_STRICT.into(),
             allowed_types: vec![
@@ -243,27 +242,12 @@ impl TaxisPolicy {
                 "refactor".into(),
                 "perf".into(),
             ],
-            required_sections: vec![
-                "Project".into(),
-                "Why".into(),
-                "Changed".into(),
-                "Verification".into(),
-            ],
-            non_critical_required_sections: vec![
-                "Project".into(),
-                "Why".into(),
-                "Verification".into(),
-            ],
+            required_sections: vec!["Why".into(), "Changed".into(), "Verification".into()],
+            non_critical_required_sections: vec!["Why".into(), "Verification".into()],
             enforce_section_ordering: true,
             disallow_duplicate_sections: true,
-            require_project_tag: true,
-            allowed_projects: vec![
-                "fractal-git".into(),
-                "auto-refactor".into(),
-                "workspace-timing".into(),
-                "WebGames".into(),
-                "governance".into(),
-            ],
+            require_project_tag: false,
+            allowed_projects: Vec::new(),
             forbidden_terms: vec![
                 "wip".into(),
                 "temp".into(),

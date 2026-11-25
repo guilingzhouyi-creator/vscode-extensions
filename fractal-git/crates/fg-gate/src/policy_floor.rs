@@ -194,7 +194,7 @@ pub const fn preset_name_for_commit_tier(tier: EnforcementTier) -> &'static str 
 #[must_use]
 pub fn preset_for_tier(tier: EnforcementTier) -> TaxisPolicy {
     match tier {
-        EnforcementTier::Strict => TaxisPolicy::workspace_strict(),
+        EnforcementTier::Strict => TaxisPolicy::strict_default(),
         EnforcementTier::Conventional => TaxisPolicy::conventional_semantic(),
         EnforcementTier::Native => TaxisPolicy::git_native(),
     }
@@ -229,9 +229,7 @@ mod tests {
             floor.vault_health,
             PolicyVaultHealth::Verified { revision: 1, .. }
         ));
-        assert!(floor
-            .assert_permits(&TaxisPolicy::workspace_strict())
-            .is_ok());
+        assert!(floor.assert_permits(&TaxisPolicy::strict_default()).is_ok());
         assert!(floor.assert_permits(&TaxisPolicy::git_native()).is_err());
     }
 
@@ -256,7 +254,7 @@ mod tests {
             PolicyVaultHealth::MissingAfterInit { .. }
         ));
         let err_missing = missing_floor
-            .assert_permits(&TaxisPolicy::workspace_strict())
+            .assert_permits(&TaxisPolicy::strict_default())
             .expect_err("deleted vault must lock down writes fail-closed");
         assert!(err_missing.to_string().contains("taxis policy init"));
 
@@ -267,7 +265,7 @@ mod tests {
             PolicyVaultHealth::TamperedOrCorrupt { .. }
         ));
         assert!(corrupt_floor
-            .assert_permits(&TaxisPolicy::workspace_strict())
+            .assert_permits(&TaxisPolicy::strict_default())
             .is_err());
     }
 }

@@ -1,12 +1,11 @@
 //! Module: fg-core — Human Elevation & Staged Promotion Models
 //! File Path: crates/fg-core/src/models/elevation.rs
-//! Architecture Role: Strongly-typed models for human elevation authorization,
-//!   Auto quality scoring integration, 1-hour lease lifecycle, and score ratchet baselines.
+//! Architecture Role: Quality scoring envelope, human elevation attestation, and lease models.
 
 use crate::models::Oid;
 use serde::{Deserialize, Serialize};
 
-/// Quality scoring envelope aligned with auto-refactor's 30 analyzers and CAI telemetry.
+/// Quality scoring envelope aligned with multi-analyzer quality scoring and CAI telemetry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoQualityScoreEnvelope {
     /// Composite quality score (0.0 .. 100.0).

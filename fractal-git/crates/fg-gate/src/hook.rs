@@ -693,7 +693,7 @@ mod tests {
         std::fs::write(&clean_file, b"pub fn clean() -> u32 { 1 }\n").unwrap();
 
         let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
-        let policy = TaxisPolicy::workspace_strict();
+        let policy = TaxisPolicy::strict_default();
         let hook = HygieneConflictHook;
 
         let staged_empty = vec!["empty.rs".to_string()];
@@ -743,7 +743,7 @@ mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
 
         let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
-        let policy = TaxisPolicy::workspace_strict();
+        let policy = TaxisPolicy::strict_default();
         let hook = HygieneConflictHook;
 
         for bad_path in ["../escape.rs", "/etc/passwd", "a/../../secret.rs"] {
@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn test_topology_fractal_hook_fails_closed_on_unparseable_refs_in_strict() {
         let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
-        let strict_policy = TaxisPolicy::workspace_strict();
+        let strict_policy = TaxisPolicy::strict_default();
         let native_policy = TaxisPolicy::git_native();
         let hook = TopologyFractalHook::new(HookTier::SubToCard);
 
@@ -799,7 +799,7 @@ mod tests {
     #[test]
     fn test_diff_bounds_governance_hook_enforces_bounds_when_provided() {
         let actor = ActorIdentity::unverified_human("Tester", "tester@internal");
-        let strict_policy = TaxisPolicy::workspace_strict();
+        let strict_policy = TaxisPolicy::strict_default();
         let staged = vec!["src/existing.rs".to_string()];
 
         let overflow_hook = DiffBoundsGovernanceHook::with_bounds_input(DiffBoundsHookInput {
@@ -866,7 +866,7 @@ mod tests {
 
         let native_policy = TaxisPolicy::git_native();
         let conventional_policy = TaxisPolicy::conventional_semantic();
-        let strict_policy = TaxisPolicy::workspace_strict();
+        let strict_policy = TaxisPolicy::strict_default();
 
         let base_ctx = HookContext {
             tier: HookTier::SubToCard,

@@ -1,9 +1,7 @@
 //! Module: fg-algorithms — Anti-Gaming Conjunction & Shannon Entropy Guard
 //! File Path: crates/fg-algorithms/src/scoring/anti_gaming.rs
-//! Architecture Role: Pure-Rust implementation of `evaluateAntiGamingConjunction`, Shannon token/byte
-//!   entropy water-logging checks, and tautological assertion detection (`GOV-GAM-001` /
-//!   `BLOCK_GAMING_DETECTED`).
-//! Dependencies & Triggers: Matches `auto-refactor/src/core/scoring/antiGaming.ts`.
+//! Architecture Role: Pure-Rust anti-gaming conjunction, Shannon entropy check, and jump-chain guard.
+//! Dependencies & Triggers: Consumed by kernel audit gates (`GOV-GAM-001`).
 //! Responsibilities: Compute Shannon entropy, trivial forwarder counts, and the strict
 //!   conjunctive `BLOCK_GAMING_DETECTED` verdict.
 //! Exit Semantics & Design Rationale: Fail-closed circuit breaker with zero heap allocations inside

@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn ac_policy_matcher_matches_linear_reference() {
-        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let policy = fg_core::models::TaxisPolicy::strict_default();
         let cases = [
             "refactor(fg-gate): reuse cached automaton without copying",
             "attempt template matching for quick fixup without errors",

@@ -47,23 +47,11 @@ pub const BRANCH_GOVERNANCE_ENV: &str = "TAXIS_BRANCH_GOVERNANCE";
 /// Environment variable selecting an explicit branch bypass reason guard audit check.
 pub const BRANCH_BYPASS_MIN_REASON_CHARS: usize = 10;
 
-/// Recognized workspace domain cell identifiers for Tier 2/3/4 branch partitioning.
-pub const RECOGNIZED_CELLS: [&str; 7] = [
-    "auto-refactor",
-    "fractal-git",
-    "workspace-timing",
-    "webgames",
-    "infra",
-    "governance",
-    "core",
-];
+/// Default recognized domain cell identifiers (empty = accept any valid non-forbidden kebab-case cell).
+pub const RECOGNIZED_CELLS: [&str; 0] = [];
 
-/// Canonical cell alias mappings normalized before topological checks.
-pub const CELL_ALIASES: [(&str, &str); 3] = [
-    ("web-games", "webgames"),
-    ("fractalgit", "fractal-git"),
-    ("timing", "workspace-timing"),
-];
+/// Default canonical cell alias mappings (empty unless configured by repository policy vault).
+pub const CELL_ALIASES: [(&str, &str); 0] = [];
 
 /// Conventional facade prefixes permitted for human-facing Tier 3 branches (`<type>/<cell-id>/<desc>`).
 pub const FACADE_TYPES: [&str; 10] = [
@@ -159,9 +147,7 @@ mod tests {
 
     #[test]
     fn cell_alias_normalizes_compatibly() {
-        assert_eq!(canonicalize_cell_alias("web-games"), "webgames");
-        assert_eq!(canonicalize_cell_alias("fractalgit"), "fractal-git");
-        assert_eq!(canonicalize_cell_alias("timing"), "workspace-timing");
-        assert_eq!(canonicalize_cell_alias("auto-refactor"), "auto-refactor");
+        assert_eq!(canonicalize_cell_alias("app-core"), "app-core");
+        assert_eq!(canonicalize_cell_alias("service-api"), "service-api");
     }
 }

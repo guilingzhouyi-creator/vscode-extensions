@@ -45,8 +45,7 @@ fn collect_frozen_entries_from_value(
             return;
         };
         if raw_status.eq_ignore_ascii_case("frozen") {
-            let canonical_id = normalize_project_alias(raw_id.trim()).to_string();
-            dst.push((raw_id.to_string(), canonical_id));
+            dst.push((raw_id.to_string(), normalize_project_alias(raw_id.trim())));
         }
     };
     if let Some(map) = leases_val.as_object() {
@@ -130,7 +129,7 @@ fn check_cached_cwd_leases(declared: &[String], violations: &mut Vec<String>) {
         for (raw_id, canonical_id) in &cached.frozen {
             if declared
                 .iter()
-                .any(|candidate| normalize_project_alias(candidate.as_str()) == canonical_id)
+                .any(|candidate| normalize_project_alias(candidate.as_str()) == *canonical_id)
             {
                 push_frozen_violation(raw_id, violations);
             }
@@ -138,14 +137,9 @@ fn check_cached_cwd_leases(declared: &[String], violations: &mut Vec<String>) {
     });
 }
 
-/// Normalizes project aliases (`web-games` -> `webgames`, `fractalgit` -> `fractal-git`, `timing` -> `workspace-timing`).
-fn normalize_project_alias(raw: &str) -> &str {
-    match raw {
-        "web-games" => "webgames",
-        "fractalgit" => "fractal-git",
-        "timing" => "workspace-timing",
-        other => other,
-    }
+/// Normalizes project identifiers for case-insensitive matching.
+fn normalize_project_alias(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
 }
 
 /// Evaluates a single lease entry against the declared project slice.
@@ -163,9 +157,9 @@ fn check_single_lease_record(
     if !raw_status.eq_ignore_ascii_case("frozen") {
         return;
     }
-    let canonical_id = normalize_project_alias(raw_id.trim());
+    let canonical_id = normalize_project_alias(raw_id);
     for candidate in declared {
-        if normalize_project_alias(candidate.as_str()) == canonical_id {
+        if normalize_project_alias(candidate) == canonical_id {
             push_frozen_violation(raw_id, violations);
             break;
         }

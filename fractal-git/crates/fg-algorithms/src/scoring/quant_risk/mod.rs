@@ -1,7 +1,7 @@
 //! Module: fg-algorithms — SQALE, ADR-Q Quantitative Risk & CAI 2.0
 //! File Path: crates/fg-algorithms/src/scoring/quant_risk/mod.rs
-//! Architecture Role: Pure-Rust quantitative telemetry evaluator mirroring `auto-refactor`'s SQALE
-//!   remediation effort model, 8-metric ADR-Q stability ledger, and CAI 2.0 Bayesian autonomy score.
+//! Architecture Role: Pure-Rust SQALE remediation effort, 8-metric ADR-Q stability ledger,
+//!   and CAI 2.0 Bayesian autonomy score evaluator.
 //! Dependencies & Triggers: Uses `crate::math::evaluate_score_envelope` and `fg_core::models::QuantMetrics`.
 //! Responsibilities: Re-export SQALE/ADR-Q modules and evaluate CAI 2.0 plus DTO serialization.
 //! Exit Semantics & Design Rationale: Zero heap allocations during core loop evaluations; clean

@@ -131,6 +131,11 @@ impl BranchGovernanceFloor {
 }
 
 fn overlay_active_leases(git_dir: &Path, spec: &mut BranchPolicySpec) {
+    // Empty `recognized_cells` denotes an open cell policy (accepting any valid kebab-case cell);
+    // do not collapse it into a restrictive single-lease allowlist.
+    if spec.recognized_cells.is_empty() {
+        return;
+    }
     let common_dir = PolicyVaultStore::resolve_common_repo_dir(git_dir);
     let lease_file = common_dir
         .join(fg_topology::PROJECTS_DIR)

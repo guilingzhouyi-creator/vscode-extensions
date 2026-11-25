@@ -204,7 +204,7 @@ mod tests {
     #[test]
     fn scope_hook_cannot_be_bypassed_by_no_verify() {
         let actor = ActorIdentity::unverified_human("worker", "worker@taxis.local");
-        let policy = TaxisPolicy::workspace_strict();
+        let policy = TaxisPolicy::strict_default();
         let staged = vec!["crates/fg-gate/src/lib.rs".to_owned()];
 
         let scope_input = WorktreeScopeInput {
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn scope_hook_blocks_empty_commit_and_disallowed_artifacts() {
         let actor = ActorIdentity::unverified_human("worker", "worker@taxis.local");
-        let policy = TaxisPolicy::workspace_strict();
+        let policy = TaxisPolicy::strict_default();
 
         let empty_input = WorktreeScopeInput {
             worktree_path: "wt-sub".to_owned(),

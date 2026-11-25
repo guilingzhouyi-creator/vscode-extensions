@@ -178,7 +178,7 @@ impl PromotionStagingLedger {
         if !auto_score.anti_gaming_passed {
             return Err(FractalError::PolicyViolation(
                 concat!(
-                    "Promotion rejected: Auto-Refactor anti-gaming guard triggered ",
+                    "Promotion rejected: Taxis anti-gaming guard triggered ",
                     "(BLOCK_GAMING_DETECTED)"
                 )
                 .into(),

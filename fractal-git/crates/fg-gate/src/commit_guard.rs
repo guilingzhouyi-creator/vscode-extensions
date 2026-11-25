@@ -797,7 +797,7 @@ mod tests {
             "[Fixed / 修复内容]\n- check_type_specific_sections delegates to SectionSlot::Fixed resolution.\n\n",
             "[Verification / 验证结论]\n- test_fix_commit_accepts_bilingual_fixed_heading proves fix commits accept dual Fixed headings."
         );
-        let policy = TaxisPolicy::workspace_strict();
+        let policy = TaxisPolicy::strict_default();
         let touched = ["crates/fg-gate/src/verifier/mod.rs".to_string()];
         let res = CommitMessageGuard::parse_and_verify(msg, &policy, Some(&touched));
         assert!(

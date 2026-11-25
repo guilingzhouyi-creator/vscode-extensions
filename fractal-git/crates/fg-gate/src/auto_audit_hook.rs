@@ -695,7 +695,7 @@ mod tests {
         std::fs::write(&invalid_utf8, [0xffu8, 0xfe, 0x00]).expect("write invalid utf8");
 
         let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
-        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let policy = fg_core::models::TaxisPolicy::strict_default();
         let hook = AutoAuditHook::new(HookTier::SubToCard);
 
         let missing_files = vec![missing.to_string_lossy().into_owned()];
@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn auto_audit_hook_exempts_test_files_from_loop_alloc_while_keeping_path_jail() {
         let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
-        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let policy = fg_core::models::TaxisPolicy::strict_default();
         let hook = AutoAuditHook::new(HookTier::SubToCard);
 
         let allowed = vec!["crates/fg-demo/src/helper_tests.rs".to_owned()];
@@ -771,7 +771,7 @@ mod tests {
         use std::collections::BTreeMap;
 
         let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
-        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let policy = fg_core::models::TaxisPolicy::strict_default();
         let hook = AutoAuditHook::new(HookTier::SubToCard);
 
         let jump_chain = concat!(

@@ -291,16 +291,10 @@ fn is_prefixed_test_script_or_module(path: &str) -> bool {
     else {
         return false;
     };
-    (first == "scripts"
-        && second == "common"
-        && third.starts_with("test-")
-        && third.ends_with(".js")
-        && third.len() > 8)
-        || (first == "auto-refactor"
-            && second == "scripts"
-            && third.starts_with("validate-")
-            && (third.ends_with(".js") || third.ends_with(".ts"))
-            && third.len() > 12)
+    (first == "scripts" || second == "scripts")
+        && (third.starts_with("test-") || third.starts_with("validate-"))
+        && (third.ends_with(".js") || third.ends_with(".ts"))
+        && third.len() > 8
 }
 
 /// Classifies whether a repository-relative path belongs to the dedicated test-file track.

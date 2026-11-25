@@ -1,8 +1,7 @@
 //! Module: fg-algorithms — 10-Dimension Dual-Track Quality Scorer
 //! File Path: crates/fg-algorithms/src/scoring/ten_dimensions/mod.rs
-//! Architecture Role: Pure-Rust implementation matching `auto-refactor/src/core/scoring/quality-scorer.ts`,
-//!   aggregating linear finding deductions, hyperbolic density curves, epistemic/security ceilings,
-//!   and Popoviciu variance dispersion damping.
+//! Architecture Role: Pure-Rust 10-dimension dual-track quality scorer aggregating linear
+//!   finding deductions, hyperbolic density curves, epistemic/security ceilings, and dispersion damping.
 //! Dependencies & Triggers: Consumes `fg_core::models::TenDimensions`; partitions rules, curves, and
 //!   deduction accumulators cleanly into focused submodules.
 //! Responsibilities: Expose `evaluate_file_quality`, `evaluate_project_quality`, and all SSOT types.
