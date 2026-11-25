@@ -160,9 +160,16 @@ impl AutoAuditHook {
         let (mut block_summary, transient_allocs) = collect_verifier_blocks(&verifier_violations);
 
         let canary_report = self.canary.evaluate_slice(source_code, test_code);
-        let gaming_detected =
+        let canary_gaming =
             !canary_report.static_hygiene_passed && canary_report.tautological_assert_count > 0;
         append_canary_blocks(&canary_report, &mut block_summary);
+        let mut trampoline_gaming = false;
+        if !crate::audit_engine::rule_registry::is_test_or_fixture_path(rel_path) {
+            let before_len = block_summary.len();
+            append_trampoline_chain_blocks(rel_path, source_code.as_bytes(), &mut block_summary);
+            trampoline_gaming = block_summary.len() > before_len;
+        }
+        let gaming_detected = canary_gaming || trampoline_gaming;
 
         if !block_summary.is_empty() {
             if let Some(quarantine_dir) = self.quarantine_dir.as_ref().filter(|_| gaming_detected) {
@@ -389,9 +396,85 @@ impl AutoAuditHook {
                 }
                 let _ = write!(summary, "[{rule_id}] {path}:{line}: {message}");
             }
+            append_trampoline_chain_blocks(path, raw_bytes, &mut summary);
         }
         (!summary.is_empty()).then_some(summary)
     }
+}
+
+fn append_trampoline_chain_blocks(path: &str, raw_bytes: &[u8], summary: &mut String) {
+    use crate::audit_engine::{analyze_polyglot_slice, SnapshotFileSlice, SourceLanguage};
+
+    let language = SourceLanguage::detect(path);
+    let slice = SnapshotFileSlice {
+        rel_path: path,
+        content: raw_bytes,
+    };
+    match language {
+        SourceLanguage::TypeScript =>
+        {
+            #[cfg(feature = "ast-gate")]
+            match crate::audit_engine::analyze_typescript_ast(&slice) {
+                Ok(analysis) => {
+                    collect_blocking_trampoline_findings(path, &analysis.findings, summary)
+                }
+                Err(err) => append_trampoline_eval_error(path, &err, summary),
+            }
+        }
+        SourceLanguage::Rust =>
+        {
+            #[cfg(feature = "ast-gate")]
+            match analyze_polyglot_slice(&slice, language) {
+                Ok(analysis) => {
+                    collect_blocking_trampoline_findings(path, &analysis.findings, summary)
+                }
+                Err(err) => append_trampoline_eval_error(path, &err, summary),
+            }
+        }
+        SourceLanguage::Go | SourceLanguage::Python | SourceLanguage::GdScript => {
+            match analyze_polyglot_slice(&slice, language) {
+                Ok(analysis) => {
+                    collect_blocking_trampoline_findings(path, &analysis.findings, summary)
+                }
+                Err(err) => append_trampoline_eval_error(path, &err, summary),
+            }
+        }
+        SourceLanguage::Shell | SourceLanguage::Other => {}
+    }
+}
+
+fn collect_blocking_trampoline_findings(
+    path: &str,
+    findings: &[crate::audit_engine::AuditFinding],
+    summary: &mut String,
+) {
+    for finding in findings {
+        if finding.severity == crate::audit_engine::AuditSeverity::Error
+            && matches!(
+                finding.rule_id.as_str(),
+                "HYG-WRAP-001" | "HYG-WRAP-002" | "GOV-GAM-001"
+            )
+        {
+            if !summary.is_empty() {
+                summary.push_str("; ");
+            }
+            let _ = write!(
+                summary,
+                "[{}] {}:{}: {}",
+                finding.rule_id, path, finding.line, finding.message
+            );
+        }
+    }
+}
+
+fn append_trampoline_eval_error(path: &str, err: &FractalError, summary: &mut String) {
+    if !summary.is_empty() {
+        summary.push_str("; ");
+    }
+    let _ = write!(
+        summary,
+        "[GOV-GAM-001] {path}:1: trampoline audit failed closed: {err}"
+    );
 }
 
 fn audit_config_text_secrets(path: &str, raw_bytes: &[u8]) -> Option<String> {
@@ -680,5 +763,56 @@ mod tests {
             ..ctx_ok
         };
         assert!(!hook.evaluate(&ctx_jail).expect("eval").is_passing());
+    }
+
+    #[cfg(feature = "ast-gate")]
+    #[test]
+    fn auto_audit_hook_blocks_jump_chain_and_allows_trait_facade() {
+        use std::collections::BTreeMap;
+
+        let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
+        let policy = fg_core::models::TaxisPolicy::workspace_strict();
+        let hook = AutoAuditHook::new(HookTier::SubToCard);
+
+        let jump_chain = concat!(
+            "/// Hop A\npub fn hop_a(x: i32) -> i32 {\n    hop_b(x)\n}\n",
+            "fn hop_b(x: i32) -> i32 {\n    hop_c(x)\n}\n",
+            "fn hop_c(x: i32) -> i32 {\n    if x > 0 { x + 1 } else { 0 }\n}\n",
+        );
+        let files_bad = vec!["crates/fg-demo/src/chain.rs".to_owned()];
+        let mut blobs_bad = BTreeMap::new();
+        blobs_bad.insert(files_bad[0].clone(), jump_chain.as_bytes().to_vec());
+        let ctx_bad = HookContext {
+            tier: HookTier::SubToCard,
+            source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
+            target_ref: "refs/fractal/cell/c1/card/k1/main",
+            actor: &actor,
+            policy: &policy,
+            staged_files: &files_bad,
+            commit_message: None,
+            work_root: None,
+            staged_blobs: Some(&blobs_bad),
+        };
+        let verdict_bad = hook.evaluate(&ctx_bad).expect("eval");
+        assert!(!verdict_bad.is_passing());
+        let reason = format!("{verdict_bad:?}");
+        assert!(reason.contains("HYG-WRAP-002") || reason.contains("GOV-GAM-001"));
+
+        let valid_facade = concat!(
+            "/// Inner\npub struct Inner;\n",
+            "impl Inner {\n    /// Compute\n    pub fn compute(&self, x: i32) -> i32 { x + 1 }\n}\n",
+            "/// Facade\npub struct Facade { inner: Inner }\n",
+            "impl Facade {\n    /// Forward\n    pub fn compute(&self, x: i32) -> i32 { self.inner.compute(x) }\n}\n",
+            "impl Default for Inner { fn default() -> Self { Self } }\n",
+        );
+        let files_ok = vec!["crates/fg-demo/src/facade.rs".to_owned()];
+        let mut blobs_ok = BTreeMap::new();
+        blobs_ok.insert(files_ok[0].clone(), valid_facade.as_bytes().to_vec());
+        let ctx_ok = HookContext {
+            staged_files: &files_ok,
+            staged_blobs: Some(&blobs_ok),
+            ..ctx_bad
+        };
+        assert!(hook.evaluate(&ctx_ok).expect("eval").is_passing());
     }
 }

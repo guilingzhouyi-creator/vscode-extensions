@@ -6,11 +6,17 @@
 //! Responsibilities: Populate [`PolyglotAstAnalysis`] metrics and dependency targets for `.rs`.
 //! Exit Semantics & Design Rationale: Graceful empty fallback on unparseable partial Rust.
 
+use std::fmt::Write;
+
 use fg_core::error::FractalResult;
 use syn::visit::Visit;
-use syn::{Item, UseTree};
+use syn::{Item, UseTree, Visibility};
 
-use crate::audit_engine::rule_registry::{is_test_code_path, record_finding, AuditSeverity};
+use crate::audit_engine::rule_registry::{
+    is_test_code_path, record_finding, AuditSeverity, SourceLanguage,
+};
+use crate::audit_engine::source_mask::mask_source;
+use crate::audit_engine::trampoline::analyze_trampolines;
 
 use super::rust_visitor::RustSynVisitor;
 use super::{empty_polyglot_analysis, PolyglotAstAnalysis};
@@ -45,6 +51,22 @@ pub(super) fn analyze_rust_syn_ast(
         return Err(gate_err);
     }
 
+    let masked = mask_source(source, SourceLanguage::Rust);
+    let mut code_lines = 0usize;
+    let mut idx = 0usize;
+    while idx < masked.lines {
+        if !masked.is_blank_or_comment(idx) {
+            code_lines += 1;
+        }
+        idx += 1;
+    }
+    let tramp = analyze_trampolines(
+        rel_path,
+        &visitor.trampoline_candidates,
+        code_lines,
+        &mut visitor.findings,
+    )?;
+
     let mut internal_imports = Vec::with_capacity(8);
     let mut external_packages = Vec::with_capacity(8);
     collect_use_targets_from_items(
@@ -59,6 +81,9 @@ pub(super) fn analyze_rust_syn_ast(
         function_complexities: visitor.function_complexities,
         internal_imports,
         external_packages,
+        trivial_forwarders: tramp.trampoline_count,
+        trampoline_lines: tramp.trampoline_lines,
+        max_trampoline_chain_depth: tramp.max_chain_depth,
         findings: visitor.findings,
     })
 }
@@ -68,10 +93,28 @@ fn collect_use_targets_from_items(
     internal: &mut Vec<String>,
     external: &mut Vec<String>,
 ) {
-    for item in items {
-        match item {
-            Item::Use(item_use) => classify_use_tree(&item_use.tree, internal, external),
+    let mut declared_mods: Vec<&syn::Ident> = Vec::with_capacity(8);
+    for decl in items {
+        if let Item::Mod(item_mod) = decl {
+            declared_mods.push(&item_mod.ident);
+        }
+    }
+    let mut prefix = String::with_capacity(64);
+    for decl in items {
+        match decl {
+            Item::Use(item_use) => {
+                if matches!(item_use.vis, Visibility::Public(_))
+                    && is_direct_child_reexport(&item_use.tree, &declared_mods)
+                {
+                    continue;
+                }
+                prefix.clear();
+                classify_use_tree(&item_use.tree, &mut prefix, internal, external);
+            }
             Item::Mod(item_mod) => {
+                if RustSynVisitor::is_cfg_test(&item_mod.attrs) || item_mod.ident == "tests" {
+                    continue;
+                }
                 if let Some((_, inline_items)) = &item_mod.content {
                     collect_use_targets_from_items(inline_items, internal, external);
                 }
@@ -81,32 +124,68 @@ fn collect_use_targets_from_items(
     }
 }
 
-fn classify_use_tree(tree: &UseTree, internal: &mut Vec<String>, external: &mut Vec<String>) {
+fn is_direct_child_reexport(tree: &UseTree, declared_mods: &[&syn::Ident]) -> bool {
     match tree {
-        UseTree::Path(path_node) => {
-            record_root_ident(&path_node.ident.to_string(), internal, external)
-        }
-        UseTree::Name(name_node) => {
-            record_root_ident(&name_node.ident.to_string(), internal, external)
-        }
-        UseTree::Rename(rename_node) => {
-            record_root_ident(&rename_node.ident.to_string(), internal, external);
-        }
+        UseTree::Path(node) => declared_mods.contains(&&node.ident),
+        UseTree::Name(node) => declared_mods.contains(&&node.ident),
+        UseTree::Rename(node) => declared_mods.contains(&&node.ident),
         UseTree::Group(group) => {
-            for entry in &group.items {
-                classify_use_tree(entry, internal, external);
-            }
+            !group.items.is_empty()
+                && group
+                    .items
+                    .iter()
+                    .all(|entry| is_direct_child_reexport(entry, declared_mods))
         }
-        UseTree::Glob(_) => {}
+        UseTree::Glob(_) => false,
     }
 }
 
-fn record_root_ident(root_pkg: &str, internal: &mut Vec<String>, external: &mut Vec<String>) {
-    if root_pkg == "crate"
-        || root_pkg == "super"
-        || root_pkg == "self"
-        || root_pkg.starts_with("fg_")
-    {
+fn classify_use_tree(
+    tree: &UseTree,
+    prefix: &mut String,
+    internal: &mut Vec<String>,
+    external: &mut Vec<String>,
+) {
+    let saved_len = prefix.len();
+    match tree {
+        UseTree::Path(path_node) => {
+            append_segment(prefix, &path_node.ident);
+            classify_use_tree(&path_node.tree, prefix, internal, external);
+        }
+        UseTree::Name(name_node) => {
+            append_segment(prefix, &name_node.ident);
+            record_use_path(prefix, internal, external);
+        }
+        UseTree::Rename(rename_node) => {
+            append_segment(prefix, &rename_node.ident);
+            record_use_path(prefix, internal, external);
+        }
+        UseTree::Group(group) => {
+            for entry in &group.items {
+                classify_use_tree(entry, prefix, internal, external);
+            }
+        }
+        UseTree::Glob(_) => {
+            if !prefix.is_empty() {
+                record_use_path(prefix, internal, external);
+            }
+        }
+    }
+    prefix.truncate(saved_len);
+}
+
+fn append_segment(prefix: &mut String, ident: &syn::Ident) {
+    if !prefix.is_empty() {
+        prefix.push_str("::");
+    }
+    let _ = write!(prefix, "{ident}");
+}
+
+fn record_use_path(full_path: &str, internal: &mut Vec<String>, external: &mut Vec<String>) {
+    let root_pkg = full_path.split("::").next().unwrap_or("");
+    if root_pkg == "crate" || root_pkg == "super" {
+        push_unique_string(internal, full_path);
+    } else if root_pkg == "self" || root_pkg.starts_with("fg_") {
         push_unique_string(internal, root_pkg);
     } else if root_pkg != "std" && root_pkg != "core" && root_pkg != "alloc" && !root_pkg.is_empty()
     {
@@ -135,7 +214,15 @@ pub use super::rust_visitor;
 "#;
         let analysis = analyze_rust_syn_ast("crates/fg-gate/src/sample.rs", src)
             .expect("valid rust AST must analyze");
-        assert_eq!(analysis.internal_imports, vec!["crate", "fg_core", "super"]);
+        assert_eq!(
+            analysis.internal_imports,
+            vec![
+                "crate::audit_engine::rule_registry",
+                "crate::audit_engine::polyglot_experts",
+                "fg_core",
+                "super::rust_visitor",
+            ]
+        );
         assert_eq!(analysis.external_packages, vec!["serde"]);
     }
 }

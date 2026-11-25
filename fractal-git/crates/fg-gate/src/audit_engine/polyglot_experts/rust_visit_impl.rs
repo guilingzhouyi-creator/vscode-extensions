@@ -10,7 +10,7 @@
 use syn::visit::{self, Visit};
 use syn::{
     ExprBinary, ExprForLoop, ExprIf, ExprLoop, ExprMatch, ExprMethodCall, ExprUnsafe, ExprWhile,
-    ImplItemFn, ItemEnum, ItemFn, ItemMod, ItemStruct, Macro, TraitItemFn,
+    ImplItemFn, ItemEnum, ItemFn, ItemImpl, ItemMod, ItemStruct, Macro, TraitItemFn,
 };
 
 use crate::audit_engine::rule_registry::AuditSeverity;
@@ -39,12 +39,23 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
         visit::visit_item_enum(self, item_enum);
     }
 
+    fn visit_item_impl(&mut self, item_impl: &'ast ItemImpl) {
+        let prev_trait = self.in_trait_impl;
+        let prev_inherent = self.in_inherent_impl;
+        self.in_trait_impl = item_impl.trait_.is_some();
+        self.in_inherent_impl = item_impl.trait_.is_none();
+        visit::visit_item_impl(self, item_impl);
+        self.in_trait_impl = prev_trait;
+        self.in_inherent_impl = prev_inherent;
+    }
+
     fn visit_item_fn(&mut self, item_fn: &'ast ItemFn) {
         let prev_test = self.in_test_scope;
         if Self::has_attr(&item_fn.attrs, "test") || Self::is_cfg_test(&item_fn.attrs) {
             self.in_test_scope = true;
         }
         self.inspect_fn_signature(Some(&item_fn.vis), &item_fn.attrs, &item_fn.sig);
+        self.inspect_rust_trampoline(&item_fn.vis, &item_fn.sig, &item_fn.block);
         self.cc_stack.push(1);
         visit::visit_item_fn(self, item_fn);
         self.finish_fn_complexity(item_fn.sig.ident.span().start().line);
@@ -57,6 +68,7 @@ impl<'ast, 'a> Visit<'ast> for RustSynVisitor<'a> {
             self.in_test_scope = true;
         }
         self.inspect_fn_signature(Some(&method.vis), &method.attrs, &method.sig);
+        self.inspect_rust_trampoline(&method.vis, &method.sig, &method.block);
         self.cc_stack.push(1);
         visit::visit_impl_item_fn(self, method);
         self.finish_fn_complexity(method.sig.ident.span().start().line);

@@ -69,6 +69,10 @@ pub const MIN_TSPR: f64 = 0.40;
 pub const TSPR_HARD_CEILING: f64 = 0.75;
 /// TSPR threshold above which dense payload vouches for the substantive ratio down to floor.
 pub const TSPR_VOUCH_FOR_DENSITY: f64 = 0.85;
+/// Minimum added trampoline lines before `BLOCK_TRAMPOLINE_PADDING` engages on non-test files.
+pub const MIN_TRAMPOLINE_PADDING_LINES: usize = 6;
+/// Maximum allowed trampoline fraction among added non-comment lines on non-test files.
+pub const MAX_ADDED_TRAMPOLINE_FRACTION: f64 = 0.35;
 
 /// Additional per-file line counts used to recognize pure structured doc-comment backfills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -107,6 +111,8 @@ pub struct SingleFile5dBounds {
     pub non_comment_non_blank_added: usize,
     /// Executable or trampoline lines deleted.
     pub executable_lines_deleted: usize,
+    /// Trampoline pass-through lines added (zero 5D ELOC weight).
+    pub trampoline_lines_added: usize,
     /// Backward-compatible aliases:
     pub phys_add: usize,
     pub phys_del: usize,
@@ -142,6 +148,7 @@ impl SingleFile5dBounds {
             blank_lines_added: 0,
             non_comment_non_blank_added: 0,
             executable_lines_deleted: 0,
+            trampoline_lines_added: 0,
             phys_add: physical_lines_added,
             phys_del: physical_lines_deleted,
             eloc_5d_add: effective_lines_added,
@@ -165,6 +172,13 @@ impl SingleFile5dBounds {
         self.blank_lines_added = metrics.blank_added;
         self.non_comment_non_blank_added = metrics.non_comment_non_blank_added;
         self.executable_lines_deleted = metrics.executable_deleted;
+        self
+    }
+
+    /// Attaches the count of added trampoline pass-through lines to this single-file snapshot.
+    #[must_use]
+    pub const fn with_trampoline_lines_added(mut self, trampoline_lines_added: usize) -> Self {
+        self.trampoline_lines_added = trampoline_lines_added;
         self
     }
 
@@ -466,6 +480,31 @@ pub fn audit_single_file_envelope_with_batch(
                 }
             ),
         });
+    }
+
+    if !is_test_file_path(file_path)
+        && file_envelope.trampoline_lines_added >= MIN_TRAMPOLINE_PADDING_LINES
+    {
+        let added_code_denom = if file_envelope.non_comment_non_blank_added > 0 {
+            file_envelope.non_comment_non_blank_added as f64
+        } else {
+            (file_envelope.effective_lines_added.max(0.0)
+                + file_envelope.trampoline_lines_added as f64)
+                .max(1.0)
+        };
+        let trampoline_fraction = (file_envelope.trampoline_lines_added as f64) / added_code_denom;
+        if trampoline_fraction > MAX_ADDED_TRAMPOLINE_FRACTION {
+            return Err(MicroEnvelopeViolation {
+                rule_id: "BLOCK_TRAMPOLINE_PADDING",
+                file_path: file_path.to_string(),
+                message: format!(
+                    "Added {} trampoline line(s) ({:.1}% of added code > {:.1}% limit)",
+                    file_envelope.trampoline_lines_added,
+                    trampoline_fraction * 100.0,
+                    MAX_ADDED_TRAMPOLINE_FRACTION * 100.0
+                ),
+            });
+        }
     }
 
     if file_envelope.physical_lines_added >= MIN_PHYS_ADD_SAMPLE_WIDTH
@@ -851,5 +890,33 @@ mod tests {
         let small_del =
             SingleFile5dBounds::new(false, 0, 10, 0.0, 10.0, 1.0, 1.0).with_original_line_count(15);
         assert!(audit_single_file_envelope("src/tiny.rs", &small_del, false).is_ok());
+    }
+
+    #[test]
+    fn test_trampoline_padding_blocks_production_and_exempts_tests() {
+        let padded_prod = SingleFile5dBounds::new(false, 12, 0, 4.0, 0.0, 0.90, 0.40)
+            .with_doc_backfill_metrics(DocBackfillMetrics {
+                doc_comment_added: 0,
+                blank_added: 0,
+                non_comment_non_blank_added: 12,
+                executable_deleted: 0,
+            })
+            .with_trampoline_lines_added(8);
+        let err = audit_single_file_envelope("src/padding.rs", &padded_prod, false).unwrap_err();
+        assert_eq!(err.rule_id, "BLOCK_TRAMPOLINE_PADDING");
+
+        let test_padded = SingleFile5dBounds::new(false, 12, 0, 4.0, 0.0, 0.90, 0.40)
+            .with_trampoline_lines_added(8);
+        assert!(audit_single_file_envelope("tests/padding_test.rs", &test_padded, false).is_ok());
+
+        let low_fraction = SingleFile5dBounds::new(false, 30, 0, 24.0, 0.0, 0.90, 0.80)
+            .with_doc_backfill_metrics(DocBackfillMetrics {
+                doc_comment_added: 0,
+                blank_added: 0,
+                non_comment_non_blank_added: 30,
+                executable_deleted: 0,
+            })
+            .with_trampoline_lines_added(6);
+        assert!(audit_single_file_envelope("src/mostly_real.rs", &low_fraction, false).is_ok());
     }
 }
