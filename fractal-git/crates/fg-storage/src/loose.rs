@@ -56,7 +56,11 @@ pub struct LooseWriteScratch {
 
 impl Default for LooseWriteScratch {
     fn default() -> Self {
-        Self::new()
+        Self {
+            compressor: Compress::new(Compression::new(1), true),
+            compressed: Vec::with_capacity(64 * 1024),
+            framed: Vec::with_capacity(64 * 1024),
+        }
     }
 }
 

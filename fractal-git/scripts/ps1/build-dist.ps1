@@ -27,6 +27,9 @@ $ManifestPath = Join-Path $ProjectRoot "Cargo.toml"
 $DistDir = Join-Path $ProjectRoot "target\dist"
 $CompactBin = Join-Path $ProjectRoot "target\release-compact\taxis.exe"
 
+# Disable incremental compilation during release packaging so sccache hits cleanly.
+$env:CARGO_INCREMENTAL = '0'
+
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 
 function Build-TaxisDistVariant {
@@ -69,7 +72,8 @@ function Build-TaxisDistVariant {
         }
     }
 
-    Write-Host ("  [OK] {0} ({1:N0} bytes) | {2} | hygiene=PASS" -f $OutputName, $info.Length, $verLine) -ForegroundColor Green
+    $sha256 = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Host ("  [OK] {0} ({1:N2} MiB / {2:N0} bytes) | sha256={3} | {4} | hygiene=PASS" -f $OutputName, ($info.Length / 1MB), $info.Length, $sha256.Substring(0, 16), $verLine) -ForegroundColor Green
 }
 
 if ($Variant -eq "all" -or $Variant -eq "ast") {
@@ -77,4 +81,10 @@ if ($Variant -eq "all" -or $Variant -eq "ast") {
 }
 if ($Variant -eq "all" -or $Variant -eq "slim") {
     Build-TaxisDistVariant -FeatureBundle "dist-slim" -OutputName "taxis-slim.exe"
+}
+if ($Variant -eq "all") {
+    $legacyDistBin = Join-Path $DistDir "taxis.exe"
+    if (Test-Path -LiteralPath $legacyDistBin) {
+        Remove-Item -LiteralPath $legacyDistBin -Force
+    }
 }

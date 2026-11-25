@@ -34,7 +34,7 @@ use flate2::Crc;
 use fg_core::decode_git_offset_varint;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, FastOidMap, ObjectKind, Oid};
-use fg_pools::ByteLruCache;
+use fg_pools::ShardedSieveCache;
 
 use crate::backends::pack_inflate_cache::{
     corrupt_pack, inflate_pack_prefix, inflate_pack_stream, new_delta_cache, with_pack_scratch,
@@ -252,7 +252,7 @@ pub struct PackFile {
     path: PathBuf,
     buffer: PackBuffer,
     object_count: u32,
-    delta_cache: ByteLruCache<u64, CachedDeltaEntry>,
+    delta_cache: ShardedSieveCache<u64, CachedDeltaEntry>,
 }
 
 impl fmt::Debug for PackFile {
@@ -405,7 +405,7 @@ impl PackFile {
     /// Scans and indexes every object in the packfile, returning the pack SHA-1 trailer and entry metadata.
     ///
     /// Inflates each object stream once with a reused `flate2::Decompress` and scratch buffers,
-    /// streams CRC32 without copying, and caches resolved bases in bounded `ByteLruCache` instances.
+    /// streams CRC32 without copying, and caches resolved bases in bounded `ShardedSieveCache` instances.
     pub fn index_objects(
         &self,
         resolver: &dyn DeltaBaseSource,
@@ -428,8 +428,8 @@ impl PackFile {
         let pack_cap = (self.buffer.len() / 2).min(MAX_INDEX_PREALLOC_ENTRIES);
         let capacity = (self.object_count as usize).min(pack_cap);
         let mut entries = Vec::with_capacity(capacity);
-        let by_offset = ByteLruCache::new(cache_budget_bytes);
-        let by_oid = ByteLruCache::new(cache_budget_bytes);
+        let by_offset = ShardedSieveCache::new(cache_budget_bytes);
+        let by_oid = ShardedSieveCache::new(cache_budget_bytes);
         let mut oid_to_offset: FastOidMap<u64> =
             HashMap::with_capacity_and_hasher(capacity, Default::default());
         let mut scratch = InflateScratch::new();
@@ -471,8 +471,8 @@ impl PackFile {
         &self,
         cursor: usize,
         resolver: &dyn DeltaBaseSource,
-        by_offset: &ByteLruCache<u64, (ObjectKind, Arc<[u8]>)>,
-        by_oid: &ByteLruCache<Oid, (ObjectKind, Arc<[u8]>)>,
+        by_offset: &ShardedSieveCache<u64, (ObjectKind, Arc<[u8]>)>,
+        by_oid: &ShardedSieveCache<Oid, (ObjectKind, Arc<[u8]>)>,
         oid_to_offset: &FastOidMap<u64>,
         scratch: &mut InflateScratch,
     ) -> FractalResult<(ObjectKind, Arc<[u8]>, usize)> {

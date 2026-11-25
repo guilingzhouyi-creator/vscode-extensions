@@ -12,10 +12,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
-/// Default maximum log file size before rotation: 5 MiB.
-pub const DEFAULT_MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+/// Default maximum log file size before rotation: 1 MiB.
+pub const DEFAULT_MAX_LOG_BYTES: u64 = 1024 * 1024;
 /// Default maximum number of rotated backups retained.
-pub const DEFAULT_MAX_BACKUPS: usize = 3;
+pub const DEFAULT_MAX_BACKUPS: usize = 2;
 
 /// Rotating file sink that appends lines to a log file and automatically
 /// rotates old log files when the capacity ceiling is reached.

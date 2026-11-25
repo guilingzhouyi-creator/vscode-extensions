@@ -77,6 +77,11 @@ parking_lot = "0.12"
 flate2 = { version = "1.0", default-features = false, features = ["zlib-rs"] }
 tempfile = "3.8"
 
+# Keep dev/test binaries compact with line-tables-only DWARF (~70% smaller on Windows GNU)
+# while preserving full file:line panic backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
 # Hot crypto/compression/bitmap/AST dependencies are compiled at opt-level = 2 even in dev
 # so `cargo test` runs significantly faster while keeping local crate edits at opt-level = 0.
 [profile.dev.package.zlib-rs]
@@ -162,12 +167,12 @@ opt-level = "s"
 [profile.release.package."syn:2.0.119"]
 opt-level = "s"
 
-# Maximum-compactness CLI distribution profile: root CLI at `opt-level = "s"` + `panic = "abort"`,
+# Maximum-compactness CLI distribution profile: root CLI at `opt-level = "z"` + `panic = "abort"`,
 # while explicitly keeping all hot Git kernel, storage, crypto, compression, diff, hash, and
 # allocator crates at `opt-level = 3` + Fat LTO.
 [profile.release-compact]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 panic = "abort"
 
 [profile.release-compact.package.fg-core]

@@ -21,7 +21,7 @@ use super::{RevsetExpr, RevsetGraph};
 /// `RevsetExpr::Symbol` literals so explicit symbol/range queries work without polluting
 /// `all()`, `heads()`, `roots()`, `merges()`, or `~x`.
 pub(super) struct GraphIndex {
-    data: CsrGraphData,
+    csr_graph: CsrGraphData,
     pub(super) all_bitmap: RoaringBitmap,
 }
 
@@ -29,30 +29,33 @@ impl GraphIndex {
     /// Collects reachable commits from `all_heads()`, `HEAD`, and any resolvable `Symbol`
     /// literals in `expr` not already reachable, calling `graph.parents()` at most once per node.
     pub(super) fn collect_for_expr<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> Self {
-        let data = collect_csr_data(graph, expr);
+        let csr_graph = collect_csr_data(graph, expr);
         let mut all_bitmap = RoaringBitmap::new();
-        all_bitmap.insert_range(0..data.reachable_len);
-        Self { data, all_bitmap }
+        all_bitmap.insert_range(0..csr_graph.reachable_len);
+        Self {
+            csr_graph,
+            all_bitmap,
+        }
     }
 
     #[inline]
     pub(super) fn reachable_len(&self) -> u32 {
-        self.data.reachable_len
+        self.csr_graph.reachable_len
     }
 
     #[inline]
     pub(super) fn oid_of(&self, idx: u32) -> Option<&Oid> {
-        self.data.oids.get(idx as usize)
+        self.csr_graph.oids.get(idx as usize)
     }
 
     #[inline]
     pub(super) fn index_of(&self, oid: &Oid) -> Option<u32> {
-        self.data.oid_to_idx.get(oid).copied()
+        self.csr_graph.oid_to_idx.get(oid).copied()
     }
 
     #[inline]
     pub(super) fn raw_parent_count(&self, idx: u32) -> u16 {
-        self.data
+        self.csr_graph
             .parent_counts
             .get(idx as usize)
             .copied()
@@ -61,12 +64,20 @@ impl GraphIndex {
 
     #[inline]
     pub(super) fn parents_of(&self, idx: u32) -> &[u32] {
-        csr_slice(&self.data.parent_offsets, &self.data.parent_ids, idx)
+        csr_slice(
+            &self.csr_graph.parent_offsets,
+            &self.csr_graph.parent_ids,
+            idx,
+        )
     }
 
     #[inline]
     pub(super) fn children_of(&self, idx: u32) -> &[u32] {
-        csr_slice(&self.data.child_offsets, &self.data.child_ids, idx)
+        csr_slice(
+            &self.csr_graph.child_offsets,
+            &self.csr_graph.child_ids,
+            idx,
+        )
     }
 }
 

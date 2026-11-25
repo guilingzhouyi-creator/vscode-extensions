@@ -17,7 +17,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{FastOidMap, ObjectKind, Oid};
-use fg_pools::ByteLruCache;
+use fg_pools::ShardedSieveCache;
 
 use crate::backends::pack_file::{DeltaBaseSource, PackBuffer, PackFile, MAX_CHAIN_DEPTH};
 
@@ -62,9 +62,9 @@ thread_local! {
     static PACK_SCRATCH: RefCell<InflateScratch> = RefCell::new(InflateScratch::new());
 }
 
-/// Constructs a bounded delta-base LRU cache for a `PackFile`.
-pub(crate) fn new_delta_cache() -> ByteLruCache<u64, CachedDeltaEntry> {
-    ByteLruCache::new(DELTA_BASE_CACHE_BYTES)
+/// Constructs a bounded scan-resistant delta-base SIEVE cache for a `PackFile`.
+pub(crate) fn new_delta_cache() -> ShardedSieveCache<u64, CachedDeltaEntry> {
+    ShardedSieveCache::new(DELTA_BASE_CACHE_BYTES)
 }
 
 /// Runs `op` with a thread-local reusable [`InflateScratch`], falling back on re-entrancy.
@@ -229,7 +229,7 @@ pub(crate) fn inflate_pack_prefix(
 pub(crate) struct IndexDeltaSource<'a> {
     pub(crate) pack: &'a PackFile,
     pub(crate) resolver: &'a dyn DeltaBaseSource,
-    pub(crate) by_oid: &'a ByteLruCache<Oid, (ObjectKind, Arc<[u8]>)>,
+    pub(crate) by_oid: &'a ShardedSieveCache<Oid, (ObjectKind, Arc<[u8]>)>,
     pub(crate) oid_to_offset: &'a FastOidMap<u64>,
 }
 
