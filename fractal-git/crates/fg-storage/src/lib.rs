@@ -24,8 +24,8 @@ pub mod repack;
 pub mod synth_spec;
 #[cfg(any(test, feature = "bench"))]
 pub mod synth_write;
-
 pub mod wal_journal;
+pub mod warm_slot_ring;
 
 #[cfg(feature = "archive")]
 pub use archive::{ArchiveEntry, ArchiveFormat, ArchiveGenerator, TarWriter, ZipWriter};
@@ -67,6 +67,11 @@ pub use synth_spec::{SynthRepo, SynthRepoSpec, SynthRepoStats};
 #[cfg(any(test, feature = "bench"))]
 pub use synth_write::generate;
 pub use wal_journal::{WalJournal, WalRecord};
+pub use warm_slot_ring::{
+    reslice_slot_incremental, ClaimedWarmSlot, RecycleSlotMeta, ResliceStats, ResliceTargetEntry,
+    SlotManifestEntry, WarmSlotHealthSummary, WarmSlotPruneReport, WarmSlotRecord, WarmSlotRing,
+    DEFAULT_MAX_WARM_SLOTS,
+};
 
 // Re-export InMemoryIndexTree from fg-index for storage convenience
 pub use fg_index::InMemoryIndexTree;
