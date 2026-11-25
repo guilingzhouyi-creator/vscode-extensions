@@ -20,8 +20,8 @@ pub fn remove_slot_tree_safe(root: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    if root_meta.file_type().is_symlink() || fs::read_link(root).is_ok() {
-        return remove_reparse_link(root);
+    if is_reparse_or_symlink(root, &root_meta) {
+        return remove_reparse_link(root, &root_meta);
     }
     if !root_meta.is_dir() {
         clear_readonly_attr(root, &root_meta);
@@ -44,8 +44,8 @@ pub fn remove_slot_tree_safe(root: &Path) -> io::Result<()> {
             let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
                 continue;
             };
-            if child_meta.file_type().is_symlink() || fs::read_link(&child_path).is_ok() {
-                let _ = remove_reparse_link(&child_path);
+            if is_reparse_or_symlink(&child_path, &child_meta) {
+                remove_reparse_link(&child_path, &child_meta)?;
                 continue;
             }
             clear_readonly_attr(&child_path, &child_meta);
@@ -70,8 +70,8 @@ pub fn sanitize_slot_directory(
 ) -> io::Result<Vec<SlotManifestEntry>> {
     let pointer_file = slot_dir.join(".taxis");
     if let Ok(meta) = fs::symlink_metadata(&pointer_file) {
-        if meta.file_type().is_symlink() || fs::read_link(&pointer_file).is_ok() {
-            let _ = remove_reparse_link(&pointer_file);
+        if is_reparse_or_symlink(&pointer_file, &meta) {
+            remove_reparse_link(&pointer_file, &meta)?;
         } else if meta.is_dir() {
             let _ = remove_slot_tree_safe(&pointer_file);
         } else {
@@ -99,8 +99,8 @@ pub fn sanitize_slot_directory(
             let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
                 continue;
             };
-            if child_meta.file_type().is_symlink() || fs::read_link(&child_path).is_ok() {
-                let _ = remove_reparse_link(&child_path);
+            if is_reparse_or_symlink(&child_path, &child_meta) {
+                remove_reparse_link(&child_path, &child_meta)?;
                 continue;
             }
             let file_name = child_entry.file_name();
@@ -191,8 +191,28 @@ fn purge_unknown_entry(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     }
 }
 
-fn remove_reparse_link(path: &Path) -> io::Result<()> {
-    fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+fn is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    fs::read_link(path).is_ok()
+}
+
+fn remove_reparse_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
+    clear_readonly_attr(path, meta);
+    if meta.is_dir() {
+        fs::remove_dir(path).or_else(|_| fs::remove_file(path))
+    } else {
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+    }
 }
 
 fn clear_readonly_attr(path: &Path, meta: &fs::Metadata) {

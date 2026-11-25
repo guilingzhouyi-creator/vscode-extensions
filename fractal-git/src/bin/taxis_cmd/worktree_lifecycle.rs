@@ -36,8 +36,8 @@ pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> 
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    if root_meta.file_type().is_symlink() || fs::read_link(root).is_ok() {
-        return remove_reparse_or_symlink(root);
+    if is_reparse_or_symlink(root, &root_meta) {
+        return remove_reparse_or_symlink(root, &root_meta);
     }
     if !root_meta.is_dir() {
         clear_readonly_attr(root, &root_meta);
@@ -60,8 +60,8 @@ pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> 
             let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
                 continue;
             };
-            if child_meta.file_type().is_symlink() || fs::read_link(&child_path).is_ok() {
-                let _ = remove_reparse_or_symlink(&child_path);
+            if is_reparse_or_symlink(&child_path, &child_meta) {
+                remove_reparse_or_symlink(&child_path, &child_meta)?;
                 continue;
             }
             clear_readonly_attr(&child_path, &child_meta);
@@ -78,8 +78,28 @@ pub(crate) fn remove_tree_clearing_readonly(root: &Path) -> std::io::Result<()> 
     }
 }
 
-fn remove_reparse_or_symlink(path: &Path) -> std::io::Result<()> {
-    fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+fn is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    fs::read_link(path).is_ok()
+}
+
+fn remove_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> std::io::Result<()> {
+    clear_readonly_attr(path, meta);
+    if meta.is_dir() {
+        fs::remove_dir(path).or_else(|_| fs::remove_file(path))
+    } else {
+        fs::remove_file(path).or_else(|_| fs::remove_dir(path))
+    }
 }
 
 fn clear_readonly_attr(path: &Path, meta: &fs::Metadata) {
