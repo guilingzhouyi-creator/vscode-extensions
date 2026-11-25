@@ -4,6 +4,7 @@
 //!   and aggregates L2 reslice + VFS overlay benchmarks under `taxis bench --cache`.
 
 use std::collections::VecDeque;
+use std::fmt::Display;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -56,15 +57,47 @@ pub fn run_cache_benchmark_suite() -> CacheBenchReport {
         engine: "taxis".to_owned(),
         operation: "cache_bench".to_owned(),
         metrics: vec![
-            bench_sieve_vs_fifo_scan_resistance(),
-            bench_worktree_add_cold_vs_l1_cas_hit(),
-            bench_worktree_reslice_warm_slot_20diff(),
-            bench_daemon_vfs_overlay_100steps(),
+            unwrap_or_err_metric(
+                "sieve_vs_fifo_scan_resistance",
+                bench_sieve_vs_fifo_scan_resistance(),
+            ),
+            unwrap_or_err_metric(
+                "worktree_add_cold_vs_l1_cas_hit",
+                bench_worktree_add_cold_vs_l1_cas_hit(),
+            ),
+            unwrap_or_err_metric(
+                "worktree_reslice_warm_slot_20diff",
+                bench_worktree_reslice_warm_slot_20diff(),
+            ),
+            unwrap_or_err_metric(
+                "daemon_vfs_overlay_100steps",
+                bench_daemon_vfs_overlay_100steps(),
+            ),
         ],
     }
 }
 
-fn bench_sieve_vs_fifo_scan_resistance() -> CacheBenchMetric {
+#[cold]
+fn unwrap_or_err_metric(name: &str, outcome: Result<CacheBenchMetric, String>) -> CacheBenchMetric {
+    match outcome {
+        Ok(metric) => metric,
+        Err(reason) => CacheBenchMetric {
+            name: name.to_owned(),
+            iterations: 0,
+            total_duration_us: 0,
+            avg_latency_ns: 0,
+            ops_per_sec: 0,
+            detail: reason,
+        },
+    }
+}
+
+#[cold]
+pub(super) fn bench_err(stage: &str, err: impl Display) -> String {
+    format!("{stage}: {err}")
+}
+
+fn bench_sieve_vs_fifo_scan_resistance() -> Result<CacheBenchMetric, String> {
     const BLOB_BYTES: u64 = 1024;
     const HOT_COUNT: usize = 8;
     const SCAN_COUNT: usize = 24;
@@ -105,19 +138,24 @@ fn bench_sieve_vs_fifo_scan_resistance() -> CacheBenchMetric {
         }
     }
     let fifo_hits = hot_oids.iter().filter(|oid| fifo.contains(oid)).count();
-    assert!(sieve_hits >= fifo_hits);
+    if sieve_hits < fifo_hits {
+        return Err(format!(
+            "sieve hits {sieve_hits} regressed below fifo hits {fifo_hits}"
+        ));
+    }
 
-    build_metric(
+    Ok(build_metric(
         "sieve_vs_fifo_scan_resistance",
         HOT_COUNT * 2 + SCAN_COUNT,
         duration,
         format!("sieve_hot_hits={sieve_hits}/{HOT_COUNT}, fifo_hot_hits={fifo_hits}/{HOT_COUNT}"),
-    )
+    ))
 }
 
-fn bench_worktree_add_cold_vs_l1_cas_hit() -> CacheBenchMetric {
+fn bench_worktree_add_cold_vs_l1_cas_hit() -> Result<CacheBenchMetric, String> {
     const FILE_COUNT: usize = 64;
-    let scratch_path = create_bench_temp_dir("cache_bench_l1").expect("create l1 bench dir");
+    let scratch_path =
+        create_bench_temp_dir("cache_bench_l1").map_err(|err| bench_err("create l1 dir", err))?;
     let _guard = BenchDirGuard(scratch_path.clone());
     let repo_dir = scratch_path.join("repo");
     let wt_cold = scratch_path.join("wt_cold");
@@ -132,17 +170,20 @@ fn bench_worktree_add_cold_vs_l1_cas_hit() -> CacheBenchMetric {
     for idx in 0..FILE_COUNT {
         let oid = odb_write
             .write_object("blob", &build_bench_blob(idx, 4096))
-            .expect("write blob");
+            .map_err(|err| bench_err("write bench blob", err))?;
         cold_targets.push((oid, wt_cold.join(indexed_file_name("cold", idx))));
         warm_targets.push((oid, wt_warm.join(indexed_file_name("warm", idx))));
     }
 
-    let router = OdbRouter::open(repo_dir.join("objects")).expect("open router");
+    let router = OdbRouter::open(repo_dir.join("objects"))
+        .map_err(|err| bench_err("open odb router", err))?;
     let pool = MaterializedBlobPool::open(repo_dir.join("cache/blobs"), 16 * 1024 * 1024);
     let mut populated = Vec::with_capacity(FILE_COUNT);
     let cold_started = Instant::now();
     for (oid, dst_path) in &cold_targets {
-        let (_, payload) = router.read_shared_required(oid).expect("read odb");
+        let (_, payload) = router
+            .read_shared_required(oid)
+            .map_err(|err| bench_err("read odb blob", err))?;
         let _ = pool
             .populate_and_materialize(
                 oid,
@@ -150,10 +191,12 @@ fn bench_worktree_add_cold_vs_l1_cas_hit() -> CacheBenchMetric {
                 dst_path,
                 MaterializeTargetKind::WritableInScope,
             )
-            .expect("cold populate");
+            .map_err(|err| bench_err("cold populate", err))?;
         populated.push((*oid, payload.len() as u64));
     }
-    let _ = pool.commit_ring_batch(&populated).expect("commit ring");
+    let _ = pool
+        .commit_ring_batch(&populated)
+        .map_err(|err| bench_err("commit ring batch", err))?;
     let cold_us = cold_started.elapsed().as_micros() as u64;
 
     let same_vol = pool.is_same_volume_as(&wt_warm);
@@ -177,9 +220,11 @@ fn bench_worktree_add_cold_vs_l1_cas_hit() -> CacheBenchMetric {
         })
         .count();
     let warm_elapsed = warm_started.elapsed();
-    assert_eq!(hit_count, FILE_COUNT);
+    if hit_count != FILE_COUNT {
+        return Err(format!("expected {FILE_COUNT} CAS hits, got {hit_count}"));
+    }
 
-    build_metric(
+    Ok(build_metric(
         "worktree_add_cold_vs_l1_cas_hit",
         FILE_COUNT,
         warm_elapsed,
@@ -187,7 +232,7 @@ fn bench_worktree_add_cold_vs_l1_cas_hit() -> CacheBenchMetric {
             "cold_us={cold_us}, l1_hit_us={}, cas_hits={hit_count}/{FILE_COUNT}",
             warm_elapsed.as_micros()
         ),
-    )
+    ))
 }
 
 #[cold]

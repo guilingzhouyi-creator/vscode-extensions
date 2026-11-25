@@ -17,14 +17,15 @@ use fg_storage::{
 };
 
 use super::cache_bench::{
-    build_bench_blob, build_metric, indexed_file_name, BenchDirGuard, CacheBenchMetric,
+    bench_err, build_bench_blob, build_metric, indexed_file_name, BenchDirGuard, CacheBenchMetric,
 };
 use crate::bench::e2e::create_bench_temp_dir;
 
-pub(super) fn bench_worktree_reslice_warm_slot_20diff() -> CacheBenchMetric {
+pub(super) fn bench_worktree_reslice_warm_slot_20diff() -> Result<CacheBenchMetric, String> {
     const TOTAL_FILES: usize = 100;
     const CHANGED_FILES: usize = 20;
-    let scratch_path = create_bench_temp_dir("cache_bench_l2").expect("create l2 bench dir");
+    let scratch_path =
+        create_bench_temp_dir("cache_bench_l2").map_err(|err| bench_err("create l2 dir", err))?;
     let _guard = BenchDirGuard(scratch_path.clone());
     let repo_dir = scratch_path.join("repo");
     let slot_dir = scratch_path.join("warm_slot");
@@ -44,19 +45,25 @@ pub(super) fn bench_worktree_reslice_warm_slot_20diff() -> CacheBenchMetric {
             &slot_dir,
             &mut prev_manifest,
             &mut target_entries,
-        );
+        )?;
     }
 
-    let router = OdbRouter::open(repo_dir.join("objects")).expect("open router");
+    let router = OdbRouter::open(repo_dir.join("objects"))
+        .map_err(|err| bench_err("open reslice router", err))?;
     let started = Instant::now();
     let stats =
         reslice_slot_incremental(&slot_dir, &prev_manifest, &target_entries, &router, &pool)
-            .expect("reslice incremental");
+            .map_err(|err| bench_err("reslice incremental", err))?;
     let duration = started.elapsed();
-    assert_eq!(stats.noop_files, TOTAL_FILES - CHANGED_FILES);
-    assert_eq!(stats.diff_written, CHANGED_FILES);
+    let expected_noop = TOTAL_FILES - CHANGED_FILES;
+    if stats.noop_files != expected_noop || stats.diff_written != CHANGED_FILES {
+        return Err(format!(
+            "unexpected reslice counts: noop={}, diff_written={}",
+            stats.noop_files, stats.diff_written
+        ));
+    }
 
-    build_metric(
+    Ok(build_metric(
         "worktree_reslice_warm_slot_20diff",
         TOTAL_FILES,
         duration,
@@ -64,7 +71,7 @@ pub(super) fn bench_worktree_reslice_warm_slot_20diff() -> CacheBenchMetric {
             "noop={}, diff_written={}, cas_hits={}",
             stats.noop_files, stats.diff_written, stats.cas_hits
         ),
-    )
+    ))
 }
 
 #[cold]
@@ -76,12 +83,12 @@ fn seed_reslice_entry(
     slot_dir: &Path,
     prev_manifest: &mut Vec<SlotManifestEntry>,
     target_entries: &mut Vec<ResliceTargetEntry>,
-) {
+) -> Result<(), String> {
     let rel_path = indexed_file_name("module/file", idx);
     let base_payload = build_bench_blob(idx, 1024);
     let base_oid = odb_write
         .write_object("blob", &base_payload)
-        .expect("write base");
+        .map_err(|err| bench_err("write base blob", err))?;
     let _ = pool
         .populate_and_materialize(
             &base_oid,
@@ -89,7 +96,7 @@ fn seed_reslice_entry(
             &slot_dir.join(&rel_path),
             MaterializeTargetKind::ReadOnlyGhost,
         )
-        .expect("seed slot");
+        .map_err(|err| bench_err("seed slot file", err))?;
     prev_manifest.push(SlotManifestEntry {
         rel_path: rel_path.clone(),
         oid: base_oid,
@@ -100,7 +107,7 @@ fn seed_reslice_entry(
     let next_oid = if idx < changed_files {
         odb_write
             .write_object("blob", &build_bench_blob(idx + 500, 1024))
-            .expect("write next")
+            .map_err(|err| bench_err("write changed blob", err))?
     } else {
         base_oid
     };
@@ -111,12 +118,14 @@ fn seed_reslice_entry(
         size: 1024,
         in_scope: idx < changed_files,
     });
+    Ok(())
 }
 
-pub(super) fn bench_daemon_vfs_overlay_100steps() -> CacheBenchMetric {
+pub(super) fn bench_daemon_vfs_overlay_100steps() -> Result<CacheBenchMetric, String> {
     const STEPS: usize = 100;
     const SLOTS: usize = 8;
-    let scratch_path = create_bench_temp_dir("cache_bench_vfs").expect("create vfs bench dir");
+    let scratch_path = create_bench_temp_dir("cache_bench_vfs")
+        .map_err(|err| bench_err("create vfs bench dir", err))?;
     let _guard = BenchDirGuard(scratch_path.clone());
     let repo_dir = scratch_path.join("repo");
     let _ = fs::create_dir_all(repo_dir.join("objects"));
@@ -128,7 +137,7 @@ pub(super) fn bench_daemon_vfs_overlay_100steps() -> CacheBenchMetric {
         let rel_path = indexed_file_name("src/unit", idx);
         let oid = odb_write
             .write_object("blob", b"fn base() -> u32 { 1 }\n")
-            .expect("write base");
+            .map_err(|err| bench_err("write vfs base", err))?;
         base_tree.insert(
             rel_path.clone(),
             BaseTreeEntry {
@@ -140,7 +149,8 @@ pub(super) fn bench_daemon_vfs_overlay_100steps() -> CacheBenchMetric {
     }
 
     let payloads: Vec<Vec<u8>> = (0..STEPS).map(|idx| build_bench_blob(idx, 256)).collect();
-    let router = OdbRouter::open(repo_dir.join("objects")).expect("open router");
+    let router = OdbRouter::open(repo_dir.join("objects"))
+        .map_err(|err| bench_err("open vfs router", err))?;
     let store = OverlayStore::open(scratch_path.join("overlays"));
     let mut overlay = EphemeralOverlay::empty(Oid::ZERO, 0);
 
@@ -153,16 +163,16 @@ pub(super) fn bench_daemon_vfs_overlay_100steps() -> CacheBenchMetric {
             &router,
             &slot_paths[step % SLOTS],
             payload,
-        );
+        )?;
     }
     let duration = started.elapsed();
 
-    build_metric(
+    Ok(build_metric(
         "daemon_vfs_overlay_100steps",
         STEPS,
         duration,
         format!("steps={STEPS}, active_entries={}", overlay.entries.len()),
-    )
+    ))
 }
 
 fn step_vfs_cycle(
@@ -172,10 +182,16 @@ fn step_vfs_cycle(
     router: &OdbRouter,
     rel_path: &str,
     payload: Vec<u8>,
-) {
-    vfs_write(overlay, rel_path, payload, FileMode::RegularFile).expect("vfs write");
-    let _ = vfs_read(base_tree, overlay, router, rel_path).expect("vfs read");
-    let _ = vfs_stat(base_tree, overlay, router, rel_path).expect("vfs stat");
+) -> Result<(), String> {
+    vfs_write(overlay, rel_path, payload, FileMode::RegularFile)
+        .map_err(|err| bench_err("vfs write", err))?;
+    let _ =
+        vfs_read(base_tree, overlay, router, rel_path).map_err(|err| bench_err("vfs read", err))?;
+    let _ =
+        vfs_stat(base_tree, overlay, router, rel_path).map_err(|err| bench_err("vfs stat", err))?;
     let _ = vfs_diff_summary(base_tree, overlay);
-    store.save("bench-session", overlay).expect("save overlay");
+    store
+        .save("bench-session", overlay)
+        .map_err(|err| bench_err("save overlay", err))?;
+    Ok(())
 }
