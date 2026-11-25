@@ -52,11 +52,12 @@ pub use env_seed::{
     EnvSeedPruneReport, EnvSeedRecord, EnvSeedStore, MountOutcome, ENV_SEED_SUBDIR,
 };
 pub use ephemeral_overlay::{
-    flush_overlay_to_worktree, normalize_overlay_rel_path, validate_session_id, vfs_diff_summary,
-    vfs_edit_replace, vfs_edit_splice, vfs_grep, vfs_list, vfs_read, vfs_remove, vfs_stat,
-    vfs_write, BaseTreeEntry, EphemeralOverlay, OverlayEntry, OverlayHealthSummary,
-    OverlayPruneReport, OverlaySource, OverlayStore, VfsDiffSummary, VfsEditOutcome, VfsFlushStats,
-    VfsGrepHit, VfsStat, OVERLAY_SUBDIR,
+    flush_overlay_to_worktree, normalize_overlay_rel_path, project_overlay_tree,
+    validate_session_id, vfs_diff_summary, vfs_edit_replace, vfs_edit_splice, vfs_grep, vfs_list,
+    vfs_read, vfs_remove, vfs_stat, vfs_write, BaseTreeEntry, EphemeralOverlay, OverlayEntry,
+    OverlayHealthSummary, OverlayLayerSummary, OverlayPruneReport, OverlaySource, OverlayStore,
+    ProjectedOverlayEntry, VfsDiffSummary, VfsEditOutcome, VfsFlushStats, VfsGrepHit, VfsStat,
+    OVERLAY_SUBDIR,
 };
 #[cfg(feature = "archive")]
 pub use in_place::{

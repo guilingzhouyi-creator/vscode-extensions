@@ -4,6 +4,7 @@
 //!   agents can perform zero-disk exploration and sequential edits before flushing incrementally.
 
 pub mod codec;
+pub mod layers;
 pub mod ops_read;
 pub mod ops_write;
 pub mod paths;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use fg_core::models::Oid;
 
 pub use codec::{EphemeralOverlay, OverlayEntry};
+pub use layers::{project_overlay_tree, OverlayLayerSummary, ProjectedOverlayEntry};
 pub use ops_read::{
     vfs_diff_summary, vfs_grep, vfs_list, vfs_read, vfs_stat, BaseTreeEntry, OverlaySource,
     VfsDiffSummary, VfsGrepHit, VfsStat,

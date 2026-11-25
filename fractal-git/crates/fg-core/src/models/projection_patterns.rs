@@ -21,6 +21,21 @@
 use super::projection::ProjectionScope;
 use super::repo_path::path_matches_scope;
 pub(super) fn region_within(pattern: &str, parent: &ProjectionScope) -> bool {
+    if let Some(files_dir) = strip_files_dir(pattern) {
+        if files_dir == "." || files_dir.is_empty() {
+            return parent
+                .include_patterns
+                .iter()
+                .any(|p| p == "files:." || p == "**" || p == "*");
+        }
+        return parent.include_patterns.iter().any(|parent_pattern| {
+            if let Some(parent_files_dir) = strip_files_dir(parent_pattern) {
+                return parent_files_dir == files_dir;
+            }
+            pattern_matches(parent_pattern, files_dir)
+                || path_matches_scope(files_dir, parent_pattern)
+        });
+    }
     if let Some(prefix) = pattern.strip_suffix("/**") {
         let prefix = prefix.trim_end_matches('/');
         if prefix.is_empty() {
@@ -28,6 +43,9 @@ pub(super) fn region_within(pattern: &str, parent: &ProjectionScope) -> bool {
             return false;
         }
         return parent.include_patterns.iter().any(|parent_pattern| {
+            if strip_files_dir(parent_pattern).is_some() {
+                return false;
+            }
             let parent_prefix = parent_pattern
                 .strip_suffix("/**")
                 .unwrap_or(parent_pattern)
@@ -54,6 +72,12 @@ pub(super) fn region_within(pattern: &str, parent: &ProjectionScope) -> bool {
 /// the question is the reverse: is the scope's own pattern nested under a directory we are about to
 /// skip? Getting the direction wrong prunes exactly the subtrees the slice needs.
 pub(super) fn prefix_of(prefix: &str, path: &str) -> bool {
+    if let Some(files_dir) = strip_files_dir(prefix) {
+        if files_dir == "." || files_dir.is_empty() {
+            return path.trim_matches('/').is_empty();
+        }
+        return path_matches_scope(files_dir, path);
+    }
     let prefix = prefix.trim_end_matches("/**").trim_end_matches('/');
     if prefix.is_empty() {
         return true;
@@ -61,9 +85,19 @@ pub(super) fn prefix_of(prefix: &str, path: &str) -> bool {
     path_matches_scope(prefix, path) || path_matches_scope(path, prefix)
 }
 
-pub(super) fn pattern_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn pattern_matches(pattern: &str, path: &str) -> bool {
     if pattern == "**" || pattern == "*" {
         return true;
+    }
+    if let Some(files_dir) = strip_files_dir(pattern) {
+        let clean_path = path.trim_matches('/');
+        if files_dir == "." || files_dir.is_empty() {
+            return !clean_path.is_empty() && !clean_path.contains('/');
+        }
+        return clean_path
+            .strip_prefix(files_dir)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|child| !child.is_empty() && !child.contains('/'));
     }
     if let Some(prefix) = pattern.strip_suffix("/**") {
         return path_matches_scope(path, prefix);
@@ -74,4 +108,26 @@ pub(super) fn pattern_matches(pattern: &str, path: &str) -> bool {
             .is_some_and(|(_, extension)| extension == suffix);
     }
     pattern == path
+}
+
+pub(super) fn pattern_may_contain_dir(pattern: &str, directory: &str) -> bool {
+    if strip_files_dir(pattern).is_some() {
+        return prefix_of(pattern, directory);
+    }
+    path_matches_scope(pattern, directory)
+        || prefix_of(pattern, directory)
+        || pattern_matches(pattern, directory)
+}
+
+pub(super) fn pattern_excludes_dir(pattern: &str, directory: &str) -> bool {
+    if strip_files_dir(pattern).is_some() {
+        return false;
+    }
+    pattern == directory || prefix_of(pattern, directory)
+}
+
+fn strip_files_dir(pattern: &str) -> Option<&str> {
+    pattern
+        .strip_prefix("files:")
+        .map(|rest| rest.trim_matches('/'))
 }

@@ -29,9 +29,8 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-TOP-001`: Fractal topology reference guard
 
-use super::projection_patterns::{pattern_matches, prefix_of, region_within};
+use super::projection_patterns::{pattern_matches, region_within};
 pub use super::projection_tier::ProjectionTier;
-use super::repo_path::path_matches_scope;
 use crate::error::{FractalError, FractalResult};
 use serde::{Deserialize, Serialize};
 
@@ -124,17 +123,13 @@ impl ProjectionScope {
         if self
             .exclude_patterns
             .iter()
-            .any(|pattern| pattern == directory || prefix_of(pattern, directory))
+            .any(|pattern| super::projection_patterns::pattern_excludes_dir(pattern, directory))
         {
             return false;
         }
-        self.include_patterns.iter().any(|pattern| {
-            // Either the pattern points inside this directory, or it is at or below it. Both mean
-            // the directory is on a path to something included.
-            path_matches_scope(pattern, directory)
-                || prefix_of(pattern, directory)
-                || pattern_matches(pattern, directory)
-        })
+        self.include_patterns
+            .iter()
+            .any(|pattern| super::projection_patterns::pattern_may_contain_dir(pattern, directory))
     }
 
     /// Reports whether `path` is visible at this tier.
@@ -290,5 +285,128 @@ impl ProjectionScope {
             });
         }
         Ok(())
+    }
+
+    /// Returns a canonically normalized copy of this scope: deduplicated, sorted, structured
+    /// `(include|exclude):(dir|files|exact):<path>` patterns normalized, and subsumed narrower
+    /// includes pruned when no intervening exclude carves them out differently.
+    #[must_use]
+    pub fn canonicalize(&self) -> Self {
+        super::projection_explain::canonicalize_scope_parts(
+            self.tier,
+            &self.include_patterns,
+            &self.exclude_patterns,
+        )
+    }
+
+    /// Explains why `path` is admitted or hidden by this scope, identifying the deciding rule.
+    #[must_use]
+    pub fn explain_path(&self, path: &str) -> super::projection_explain::PathVisibilityExplain {
+        super::projection_explain::evaluate_path_explain(self, path)
+    }
+
+    /// Explains why `path` is visible or hidden under this scope constrained by an `ancestor` scope.
+    #[must_use]
+    pub fn explain_path_within(
+        &self,
+        path: &str,
+        ancestor: &Self,
+    ) -> super::projection_explain::PathVisibilityExplain {
+        let local = super::projection_explain::evaluate_path_explain(self, path);
+        if !local.visible {
+            return local;
+        }
+        let parent = super::projection_explain::evaluate_path_explain(ancestor, path);
+        if parent.visible {
+            return local;
+        }
+        super::projection_explain::PathVisibilityExplain {
+            path: local.path,
+            visible: false,
+            verdict: if parent.verdict
+                == super::projection_explain::PathVisibilityVerdict::ExcludedByRule
+            {
+                super::projection_explain::PathVisibilityVerdict::ExcludedByRule
+            } else {
+                super::projection_explain::PathVisibilityVerdict::OutsideParentScope
+            },
+            matched_rule: parent.matched_rule,
+            tier: self.tier,
+        }
+    }
+}
+
+#[cfg(test)]
+mod rules_tests {
+    use super::ProjectionScope;
+    use crate::models::projection_explain::PathVisibilityVerdict;
+    use crate::models::projection_rules::{SparseRule, SparseRuleAction, SparseRuleKind};
+    use crate::models::ProjectionTier;
+
+    #[test]
+    fn sparse_rule_parses_structured_and_non_recursive_files_rules() {
+        let files_rule = SparseRule::parse("include:files:crates/fg-core").expect("parse");
+        assert_eq!(files_rule.action, SparseRuleAction::Include);
+        assert_eq!(files_rule.kind, SparseRuleKind::Files);
+        assert_eq!(files_rule.path, "crates/fg-core");
+        assert_eq!(files_rule.to_scope_pattern(), "files:crates/fg-core");
+
+        let scope = ProjectionScope::restricted(
+            ProjectionTier::AgentCard,
+            vec![files_rule.to_scope_pattern()],
+            Vec::new(),
+        )
+        .expect("restricted files scope");
+        assert!(scope.admits("crates/fg-core/Cargo.toml"));
+        assert!(!scope.admits("crates/fg-core/src/lib.rs"));
+        assert!(scope.may_contain("crates"));
+        assert!(scope.may_contain("crates/fg-core"));
+        assert!(!scope.may_contain("crates/fg-core/src"));
+    }
+
+    #[test]
+    fn canonicalize_prunes_redundant_includes_and_explain_reports_verdicts() {
+        let scope = ProjectionScope::restricted(
+            ProjectionTier::AgentCard,
+            vec![
+                "include:dir:crates/".to_owned(),
+                "crates/fg-core/**".to_owned(),
+            ],
+            vec!["exclude:dir:crates/fg-gate".to_owned()],
+        )
+        .expect("restricted scope")
+        .canonicalize();
+        assert_eq!(scope.include_patterns, vec!["crates/**".to_owned()]);
+        assert_eq!(scope.exclude_patterns, vec!["crates/fg-gate/**".to_owned()]);
+
+        let visible = scope.explain_path("crates/fg-core/src/lib.rs");
+        assert!(visible.visible);
+        assert_eq!(visible.verdict, PathVisibilityVerdict::Visible);
+        assert_eq!(visible.matched_rule.as_deref(), Some("crates/**"));
+
+        let excluded = scope.explain_path("crates/fg-gate/src/lib.rs");
+        assert!(!excluded.visible);
+        assert_eq!(excluded.verdict, PathVisibilityVerdict::ExcludedByRule);
+        assert_eq!(excluded.matched_rule.as_deref(), Some("crates/fg-gate/**"));
+
+        let outside = scope.explain_path("src/main.rs");
+        assert!(!outside.visible);
+        assert_eq!(outside.verdict, PathVisibilityVerdict::OutsideInclude);
+
+        let parent = ProjectionScope::restricted(
+            ProjectionTier::IntegrationCell,
+            vec!["crates/fg-core/**".to_owned()],
+            Vec::new(),
+        )
+        .expect("parent scope");
+        let child = ProjectionScope::restricted(
+            ProjectionTier::AgentCard,
+            vec!["crates/**".to_owned()],
+            Vec::new(),
+        )
+        .expect("child scope");
+        let bounded = child.explain_path_within("crates/fg-native/src/lib.rs", &parent);
+        assert!(!bounded.visible);
+        assert_eq!(bounded.verdict, PathVisibilityVerdict::OutsideParentScope);
     }
 }

@@ -29,6 +29,7 @@ pub mod oid;
 pub mod policy;
 pub mod project;
 pub mod projection;
+pub mod projection_explain;
 pub mod projection_patterns;
 pub mod projection_rules;
 pub mod projection_tier;
@@ -91,9 +92,8 @@ pub use project::{
     DEFAULT_PROJECT_MASTER_TTL_SECONDS, DEFAULT_SUBAGENT_TTL_SECONDS,
 };
 pub use projection::{ProjectionScope, ProjectionTier};
-pub use projection_rules::{
-    PathVisibilityExplain, PathVisibilityVerdict, SparseRule, SparseRuleAction, SparseRuleKind,
-};
+pub use projection_explain::{PathVisibilityExplain, PathVisibilityVerdict};
+pub use projection_rules::{SparseRule, SparseRuleAction, SparseRuleKind};
 pub use promotion::{
     parse_commit_header, CommitHeader, FoldedRange, PromotionSummary, PROMOTION_SUMMARY_SUBJECT,
 };
