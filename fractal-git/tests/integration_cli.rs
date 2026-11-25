@@ -7,6 +7,8 @@
 pub mod branch_test_fixtures;
 #[path = "rust/support/cli_harness.rs"]
 pub mod cli_harness;
+#[path = "rust/support/wave2_fixtures.rs"]
+pub mod wave2_fixtures;
 
 #[path = "rust/test_cli_contract_parity.rs"]
 mod test_cli_contract_parity;
@@ -71,6 +73,10 @@ mod test_kernel_policy_vault;
 mod test_kernel_review_hardening;
 #[path = "rust/test_kernel_strict_bypasses.rs"]
 mod test_kernel_strict_bypasses;
+#[path = "rust/test_kernel_strict_wave2.rs"]
+mod test_kernel_strict_wave2;
+#[path = "rust/test_kernel_strict_wave2_guards.rs"]
+mod test_kernel_strict_wave2_guards;
 #[path = "rust/test_lineage_commands.rs"]
 mod test_lineage_commands;
 #[path = "rust/test_list_files_parity.rs"]
