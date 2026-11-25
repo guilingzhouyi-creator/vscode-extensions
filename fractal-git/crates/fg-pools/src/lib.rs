@@ -19,7 +19,7 @@ pub mod sieve_ring;
 
 pub use buffer_pool::{BufferSizeClass, PageBufferPool, PooledBuffer};
 pub use lru_cache::ByteLruCache;
-pub use sieve_ring::{SieveCacheStats, SieveRingCache};
+pub use sieve_ring::{ShardedSieveCache, SieveCacheStats, SieveRingCache};
 
 /// Canonical contract version for the `fg-pools` resource management facade.
 pub const POOL_CONTRACT_VERSION: u16 = 1;

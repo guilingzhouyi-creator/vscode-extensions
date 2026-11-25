@@ -7,6 +7,9 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::atomic::AtomicBool;
 
+pub(super) const DEFAULT_SHARD_COUNT: usize = 16;
+pub(super) const MIN_SHARDED_BUDGET_BYTES: usize = 16 * 1024;
+
 /// Fast non-cryptographic hasher matching `ByteLruCache` without SipHash overhead.
 #[derive(Default)]
 pub struct SieveHasher {
@@ -32,6 +35,13 @@ impl Hasher for SieveHasher {
         }
         self.state = hash;
     }
+}
+
+#[inline]
+pub(super) fn hash_sieve_key<K: Hash>(key: &K) -> u64 {
+    let mut hasher = SieveHasher::default();
+    key.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub(super) struct SieveSlot<K, V> {
@@ -120,20 +130,95 @@ impl<K: Hash + Eq + Clone, V> SieveInner<K, V> {
         Some((slot.key, slot.value, slot.size_bytes))
     }
 
+    pub(super) fn insert_with_budget(
+        &mut self,
+        key: K,
+        value: V,
+        budget: (usize, usize),
+    ) -> (bool, u64) {
+        let (raw_size, shard_budget) = budget;
+        let size_bytes = raw_size.max(1);
+        if shard_budget == 0 || size_bytes > shard_budget {
+            return (false, 0);
+        }
+        let mut incoming = value;
+        if let Some(&idx) = self.entries.get(&key) {
+            match self.try_update_existing(idx, incoming, (size_bytes, shard_budget)) {
+                Ok(true) => return (true, 0),
+                Ok(false) => {
+                    self.entries.remove(&key);
+                    return (false, 0);
+                }
+                Err(returned_val) => {
+                    incoming = returned_val;
+                    if let Some((_, _, freed)) = self.detach_and_free(idx) {
+                        self.entries.remove(&key);
+                        self.current_bytes = self.current_bytes.saturating_sub(freed);
+                    }
+                }
+            }
+        }
+        let mut evicted_here = 0u64;
+        while self
+            .current_bytes
+            .checked_add(size_bytes)
+            .is_none_or(|next| next > shard_budget)
+        {
+            if !self.evict_one_sieve() {
+                break;
+            }
+            evicted_here = evicted_here.saturating_add(1);
+        }
+        let idx = self.alloc_slot(SieveSlot {
+            key: key.clone(),
+            value: incoming,
+            size_bytes,
+            visited: AtomicBool::new(false),
+            prev: None,
+            next: None,
+        });
+        self.push_front(idx);
+        self.entries.insert(key, idx);
+        self.current_bytes = self.current_bytes.saturating_add(size_bytes);
+        (true, evicted_here)
+    }
+
+    pub(super) fn remove_entry(&mut self, key: &K) -> Option<(V, usize)> {
+        let idx = self.entries.remove(key)?;
+        let (_, val, freed) = self.detach_and_free(idx)?;
+        self.current_bytes = self.current_bytes.saturating_sub(freed);
+        Some((val, freed))
+    }
+
+    pub(super) fn clear_all(&mut self) -> usize {
+        let cleared = self.current_bytes;
+        self.current_bytes = 0;
+        self.entries.clear();
+        self.slots.clear();
+        self.free_slots.clear();
+        self.head = None;
+        self.tail = None;
+        self.hand = None;
+        cleared
+    }
+
     pub(super) fn try_update_existing(
         &mut self,
         idx: usize,
         value: V,
-        size_bytes: usize,
-        max_bytes: usize,
+        budget: (usize, usize),
     ) -> Result<bool, V> {
+        let (size_bytes, max_bytes) = budget;
         let base_bytes = self.current_bytes;
         let Some(Some(slot)) = self.slots.get_mut(idx) else {
             return Ok(false);
         };
-        let needed = base_bytes
+        let Some(needed) = base_bytes
             .saturating_sub(slot.size_bytes)
-            .saturating_add(size_bytes);
+            .checked_add(size_bytes)
+        else {
+            return Err(value);
+        };
         if needed > max_bytes {
             return Err(value);
         }
@@ -145,9 +230,24 @@ impl<K: Hash + Eq + Clone, V> SieveInner<K, V> {
     }
 
     pub(super) fn evict_one_sieve(&mut self) -> bool {
-        let Some(mut cursor) = self.hand.or(self.tail) else {
-            return false;
-        };
+        self.evict_one_sieve_bytes().is_some()
+    }
+
+    pub(super) fn evict_up_to_bytes(&mut self, target_bytes: usize) -> (usize, u64) {
+        let mut freed_total = 0usize;
+        let mut evicted_count = 0u64;
+        while freed_total < target_bytes {
+            let Some(freed) = self.evict_one_sieve_bytes() else {
+                break;
+            };
+            freed_total = freed_total.saturating_add(freed);
+            evicted_count = evicted_count.saturating_add(1);
+        }
+        (freed_total, evicted_count)
+    }
+
+    pub(super) fn evict_one_sieve_bytes(&mut self) -> Option<usize> {
+        let mut cursor = self.hand.or(self.tail)?;
         let steps_limit = self.entries.len().saturating_mul(2).max(1);
         for _ in 0..steps_limit {
             let Some(Some(slot)) = self.slots.get_mut(cursor) else {
@@ -163,11 +263,11 @@ impl<K: Hash + Eq + Clone, V> SieveInner<K, V> {
                     self.entries.remove(&evicted_key);
                     self.current_bytes = self.current_bytes.saturating_sub(freed);
                     self.hand = next_hand;
-                    return true;
+                    return Some(freed);
                 }
-                return false;
+                return None;
             }
         }
-        false
+        None
     }
 }

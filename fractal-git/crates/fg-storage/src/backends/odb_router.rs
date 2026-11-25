@@ -31,7 +31,7 @@ use flate2::{Decompress, FlushDecompress, Status};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, parse_loose_header, ObjectKind, Oid};
-use fg_pools::{ByteLruCache, PageBufferPool};
+use fg_pools::{PageBufferPool, ShardedSieveCache};
 
 use crate::backends::idx_file::PackIndex;
 use crate::backends::midx_file::MultiPackIndex;
@@ -64,7 +64,7 @@ pub struct OdbRouter {
     midx_pack_to_slot: Vec<Option<usize>>,
     packs: Vec<LoadedPack>,
     uncovered_packs: Vec<usize>,
-    cache: Option<ByteLruCache<Oid, CachedObject>>,
+    cache: Option<ShardedSieveCache<Oid, CachedObject>>,
     loose_shard_mask: OnceLock<[u64; 4]>,
     pool: PageBufferPool,
 }
@@ -166,7 +166,7 @@ impl OdbRouter {
             packs,
             uncovered_packs,
             cache: if max_cache_bytes > 0 {
-                Some(ByteLruCache::new(max_cache_bytes))
+                Some(ShardedSieveCache::new(max_cache_bytes))
             } else {
                 None
             },
@@ -388,7 +388,7 @@ impl OdbRouter {
     /// inflating pack entries or resolving delta chains.
     pub fn contains(&self, oid: &Oid) -> bool {
         if let Some(cache) = self.cache.as_ref() {
-            if cache.get(oid).is_some() {
+            if cache.contains(oid) {
                 return true;
             }
         }

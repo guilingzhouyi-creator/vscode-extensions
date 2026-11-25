@@ -5,10 +5,10 @@
 //! Dependencies & Triggers: Consumed by commit materialization, CAS bridge, projection, and CLI reads.
 //! Responsibilities: Persist canonical `<type> <len>\0<payload>` loose objects atomically with zlib
 //!   level-1 framing, decompress loose objects through thread-cached `PageBufferPool` guards without
-//!   draining pool capacity, and serve hot reads from an `Arc<[u8]>` byte-budgeted LRU cache.
+//!   draining pool capacity, and serve hot reads from an `Arc<[u8]>` byte-budgeted sharded SIEVE cache.
 //! Exit Semantics & Design Rationale:
-//!   - `ByteLruCache` stores `Arc<[u8]>` so cache lookups bump an atomic reference count under the
-//!     mutex instead of cloning multi-megabyte buffers while holding the shard lock (`FGT-PRF-001`).
+//!   - `ShardedSieveCache` stores `Arc<[u8]>` and uses shared read-lock `AtomicBool` hit marking so
+//!     concurrent readers bump an atomic refcount without contending on a write lock (`FGT-PRF-001`).
 //!   - `PooledBuffer` is borrowed as `&[u8]` rather than `take()`n so buffers return to the pool warm.
 //!
 //! ### Domain Governance Rules (SSOT):
@@ -29,7 +29,7 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{ObjectKind, Oid};
 use fg_core::traits::OdbStore;
 use fg_core::write_file_atomic;
-use fg_pools::{BufferSizeClass, ByteLruCache, PageBufferPool};
+use fg_pools::{BufferSizeClass, PageBufferPool, ShardedSieveCache};
 
 /// Default in-memory object cache capacity for LooseOdb (32 MiB).
 pub const DEFAULT_ODB_CACHE_BYTES: usize = 32 * 1024 * 1024;
@@ -150,10 +150,10 @@ fn encode_oid_hex_stack<'a>(oid: &Oid, out: &'a mut [u8; 64]) -> &'a str {
     std::str::from_utf8(&out[..pos]).unwrap_or("")
 }
 
-/// On-disk loose object database backend with integrated byte-budgeted LRU cache.
+/// On-disk loose object database backend with integrated byte-budgeted sharded SIEVE cache.
 pub struct LooseOdb {
     git_dir: PathBuf,
-    cache: Option<ByteLruCache<Oid, Arc<[u8]>>>,
+    cache: Option<ShardedSieveCache<Oid, Arc<[u8]>>>,
     pool: PageBufferPool,
 }
 
@@ -164,13 +164,13 @@ impl LooseOdb {
         Self::with_cache_budget(git_dir, DEFAULT_ODB_CACHE_BYTES)
     }
 
-    /// Creates a loose object database handle with a custom byte-budgeted LRU cache.
+    /// Creates a loose object database handle with a custom byte-budgeted sharded SIEVE cache.
     pub fn with_cache_budget(git_dir: impl Into<PathBuf>, max_bytes: usize) -> Self {
         let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(&git_dir.into());
         Self {
             git_dir: common_dir,
             cache: if max_bytes > 0 {
-                Some(ByteLruCache::new(max_bytes))
+                Some(ShardedSieveCache::new(max_bytes))
             } else {
                 None
             },
@@ -366,7 +366,9 @@ impl LooseOdb {
 
         if let Some(ref cache) = self.cache {
             let size = pooled_buffer.len();
-            cache.insert(oid, Arc::<[u8]>::from(pooled_buffer.as_slice()), size);
+            if size <= cache.max_bytes() {
+                cache.insert(oid, Arc::<[u8]>::from(pooled_buffer.as_slice()), size);
+            }
         }
 
         Ok(oid)

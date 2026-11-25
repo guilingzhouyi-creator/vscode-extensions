@@ -9,16 +9,19 @@ mod sieve_ring_inner;
 #[cfg(test)]
 #[path = "sieve_ring_tests.rs"]
 mod sieve_ring_tests;
+#[path = "sieve_sharded.rs"]
+mod sieve_sharded;
 
 use std::hash::Hash;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use parking_lot::RwLock;
 
 pub use sieve_ring_inner::SieveHasher;
-use sieve_ring_inner::{SieveInner, SieveSlot};
+use sieve_ring_inner::SieveInner;
+pub use sieve_sharded::ShardedSieveCache;
 
-/// Runtime telemetry counters for [`SieveRingCache`].
+/// Runtime telemetry counters for [`SieveRingCache`] and [`ShardedSieveCache`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SieveCacheStats {
     pub entries: usize,
@@ -75,71 +78,28 @@ impl<K: Hash + Eq + Clone, V> SieveRingCache<K, V> {
 
     /// Inserts or replaces `(key, value)` accounting for `size_bytes`, evicting via SIEVE.
     pub fn insert(&self, key: K, value: V, size_bytes: usize) -> bool {
-        if self.max_bytes == 0 || size_bytes > self.max_bytes {
+        let accounted_bytes = size_bytes.max(1);
+        if self.max_bytes == 0 || accounted_bytes > self.max_bytes {
+            let _ = self.inner.write().remove_entry(&key);
             return false;
         }
         let mut guard = self.inner.write();
-        let mut incoming = value;
-        if let Some(&idx) = guard.entries.get(&key) {
-            match guard.try_update_existing(idx, incoming, size_bytes, self.max_bytes) {
-                Ok(true) => return true,
-                Ok(false) => {
-                    guard.entries.remove(&key);
-                    return false;
-                }
-                Err(returned_val) => {
-                    incoming = returned_val;
-                    if let Some((_, _, freed)) = guard.detach_and_free(idx) {
-                        guard.entries.remove(&key);
-                        guard.current_bytes = guard.current_bytes.saturating_sub(freed);
-                    }
-                }
-            }
-        }
-
-        let mut evicted_here = 0u64;
-        while guard.current_bytes.saturating_add(size_bytes) > self.max_bytes {
-            if !guard.evict_one_sieve() {
-                break;
-            }
-            evicted_here = evicted_here.saturating_add(1);
-        }
+        let (inserted, evicted_here) =
+            guard.insert_with_budget(key, value, (accounted_bytes, self.max_bytes));
         if evicted_here > 0 {
             self.evictions.fetch_add(evicted_here, Ordering::Relaxed);
         }
-        let idx = guard.alloc_slot(SieveSlot {
-            key: key.clone(),
-            value: incoming,
-            size_bytes,
-            visited: AtomicBool::new(false),
-            prev: None,
-            next: None,
-        });
-        guard.push_front(idx);
-        guard.entries.insert(key, idx);
-        guard.current_bytes = guard.current_bytes.saturating_add(size_bytes);
-        true
+        inserted
     }
 
     /// Removes `key` from the cache, returning its stored value if present.
     pub fn remove(&self, key: &K) -> Option<V> {
-        let mut guard = self.inner.write();
-        let idx = guard.entries.remove(key)?;
-        let (_, val, freed) = guard.detach_and_free(idx)?;
-        guard.current_bytes = guard.current_bytes.saturating_sub(freed);
-        Some(val)
+        self.inner.write().remove_entry(key).map(|(val, _)| val)
     }
 
     /// Clears all entries and resets internal ring pointers.
     pub fn clear(&self) {
-        let mut guard = self.inner.write();
-        guard.current_bytes = 0;
-        guard.entries.clear();
-        guard.slots.clear();
-        guard.free_slots.clear();
-        guard.head = None;
-        guard.tail = None;
-        guard.hand = None;
+        let _ = self.inner.write().clear_all();
     }
 
     /// Number of active entries.
