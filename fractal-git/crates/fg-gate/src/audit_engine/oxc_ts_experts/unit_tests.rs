@@ -136,6 +136,28 @@ mod tests {
     }
 
     #[test]
+    fn oxc_detects_arrow_and_function_trampoline_chains() {
+        let code = concat!(
+            "const hopA = (x: number) => hopB(x);\n",
+            "function hopB(x: number) {\n  return realCompute(x);\n}\n",
+            "function realCompute(x: number) {\n  if (x > 0) { return x * 2; }\n  return 0;\n}\n",
+        );
+        let slice = SnapshotFileSlice {
+            rel_path: "src/tramp.ts",
+            content: code.as_bytes(),
+        };
+        let analysis = analyze_typescript_ast(&slice).expect("ts trampoline");
+        assert_eq!(analysis.max_trampoline_chain_depth, 2);
+        assert_eq!(analysis.trivial_forwarders, 2);
+        assert_eq!(analysis.trampoline_lines, 4);
+        assert!(analysis
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "HYG-WRAP-002"));
+        assert!(analysis.findings.iter().any(|f| f.rule_id == "GOV-GAM-001"));
+    }
+
+    #[test]
     fn oxc_syntax_error_fails_closed_and_multibyte_utf8_jsdoc_is_safe() {
         let bad = SnapshotFileSlice {
             rel_path: "src/bad_syntax.ts",

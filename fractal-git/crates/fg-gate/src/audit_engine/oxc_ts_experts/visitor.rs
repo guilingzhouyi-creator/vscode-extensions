@@ -7,20 +7,23 @@
 //! Exit Semantics & Design Rationale: Shared `visit_branch_nested` helper flattens loop handlers.
 
 use oxc_ast::ast::{
-    ArrowFunctionBody, ArrowFunctionExpression, CallExpression, CatchClause, DoWhileStatement,
+    ArrowFunctionExpression, BindingPattern, CallExpression, CatchClause, DoWhileStatement,
     ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration, ExportFromDeclaration,
     ExportNamedDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
-    IfStatement, ImportDeclaration, LogicalExpression, NewExpression, Program, SwitchStatement,
-    TSAnyKeyword, TryStatement, VariableDeclaration, VariableDeclarationKind, WhileStatement,
+    IfStatement, ImportDeclaration, LogicalExpression, MethodDefinition, NewExpression, Program,
+    SwitchStatement, TSAnyKeyword, TryStatement, VariableDeclaration, VariableDeclarationKind,
+    VariableDeclarator, WhileStatement,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_syntax::scope::ScopeFlags;
 
 use super::checks::{
-    check_tautology_binary, check_trampoline_function, classify_import_specifier,
-    inspect_call_expression, inspect_export_declaration,
+    check_tautology_binary, check_trampoline_arrow, check_trampoline_function,
+    classify_import_specifier, inspect_call_expression, inspect_export_declaration,
+    record_named_function_trampoline,
 };
 use crate::audit_engine::rule_registry::{build_registered_finding, AuditFinding, AuditSeverity};
+use crate::audit_engine::trampoline::TrampolineCandidate;
 
 pub(crate) struct OxcTsVisitor<'s> {
     pub(crate) rel_path: &'s str,
@@ -28,14 +31,16 @@ pub(crate) struct OxcTsVisitor<'s> {
     pub(crate) line_starts: &'s [usize],
     pub(crate) is_daemon_path: bool,
     pub(crate) is_test_file: bool,
+    pub(crate) in_export: bool,
+    pub(crate) active_fn_name: Option<String>,
     pub(crate) control_depth: usize,
     pub(crate) max_nesting_depth: usize,
     pub(crate) exported_symbols: usize,
-    pub(crate) trivial_forwarders: usize,
     pub(crate) cc_stack: Vec<u32>,
     pub(crate) function_complexities: Vec<f64>,
     pub(crate) internal_imports: Vec<String>,
     pub(crate) external_packages: Vec<String>,
+    pub(crate) trampoline_candidates: Vec<TrampolineCandidate>,
     pub(crate) findings: Vec<AuditFinding>,
     pub(crate) deferred_error: Option<fg_core::error::FractalError>,
 }
@@ -173,7 +178,10 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
     }
     fn visit_export_named_declaration(&mut self, decl: &ExportNamedDeclaration<'a>) {
         self.exported_symbols += decl.specifiers.len().max(1);
+        let prev = self.in_export;
+        self.in_export = true;
         walk::walk_export_named_declaration(self, decl);
+        self.in_export = prev;
     }
     fn visit_export_from_declaration(&mut self, decl: &ExportFromDeclaration<'a>) {
         self.exported_symbols += decl.specifiers.len().max(1);
@@ -191,12 +199,45 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
     }
     fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
         self.exported_symbols += 1;
+        let prev = self.in_export;
+        self.in_export = true;
         walk::walk_export_default_declaration(self, decl);
+        self.in_export = prev;
+    }
+    fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+        let prev_name = self.active_fn_name.take();
+        if let BindingPattern::BindingIdentifier(ref ident) = decl.id {
+            self.active_fn_name = Some(ident.name.as_str().to_owned());
+        }
+        walk::walk_variable_declarator(self, decl);
+        self.active_fn_name = prev_name;
+    }
+    fn visit_method_definition(&mut self, def: &MethodDefinition<'a>) {
+        let prev_name = self.active_fn_name.take();
+        if let Some(prop) = def.key.static_name() {
+            if let Some(name) = prop.as_str() {
+                self.active_fn_name = Some(name.to_owned());
+            }
+        }
+        walk::walk_method_definition(self, def);
+        self.active_fn_name = prev_name;
     }
     fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {
-        if let Some(ref body) = func.body {
+        if func.body.is_some() {
             self.cc_stack.push(1);
-            check_trampoline_function(self, func.span.start, func.span.end, &body.statements);
+            let fallback_name = self.active_fn_name.clone();
+            if func.id.is_some() {
+                record_named_function_trampoline(self, func, self.in_export);
+            } else if let Some(ref body) = func.body {
+                check_trampoline_function(
+                    self,
+                    fallback_name.as_deref(),
+                    self.in_export,
+                    func.span.start,
+                    func.span.end,
+                    &body.statements,
+                );
+            }
             walk::walk_function(self, func, flags);
             self.finish_function_cc(func.span.start, "Function");
         } else {
@@ -205,9 +246,8 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
     }
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
         self.cc_stack.push(1);
-        if let ArrowFunctionBody::FunctionBody(ref body) = arrow.body {
-            check_trampoline_function(self, arrow.span.start, arrow.span.end, &body.statements);
-        }
+        let name = self.active_fn_name.take();
+        check_trampoline_arrow(self, name.as_deref(), self.in_export, arrow);
         walk::walk_arrow_function_expression(self, arrow);
         self.finish_function_cc(arrow.span.start, "Arrow function");
     }

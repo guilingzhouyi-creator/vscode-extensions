@@ -1,15 +1,16 @@
-//! Module: fg-gate — Cross-File TS/JS Import Graph & Cycle Expert
+//! Module: fg-gate — Cross-Language Import Graph & Tarjan Cycle Expert
 //! File Path: crates/fg-gate/src/audit_engine/oxc_ts_experts/cycles.rs
-//! Architecture Role: Resolves relative ES/TS import paths across snapshot files and runs
-//!   native Tarjan SCC analysis to emit verified `import-cycle` findings.
+//! Architecture Role: Resolves relative/crate/package import paths across TS/JS, Rust, Python,
+//!   and Go snapshot files and runs native Tarjan SCC analysis to emit `import-cycle` findings.
 //! Dependencies & Triggers: Self-contained within `fg-gate` (`fg_core::error` only).
-//! Responsibilities: Group TS internal imports cleanly and detect circular dependency SCCs.
+//! Responsibilities: Group internal imports cleanly and detect circular dependency SCCs.
 //! Exit Semantics & Design Rationale: Operates strictly over immutable snapshot maps in memory.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use fg_core::error::FractalResult;
 
+use super::cycles_resolve::{resolve_go_import, resolve_python_import, resolve_rust_import};
 use crate::audit_engine::rule_registry::{
     build_registered_finding, AuditFinding, AuditSeverity, FileAuditOutcome, SourceLanguage,
 };
@@ -40,7 +41,8 @@ impl<'a> GraphIndex<'a> {
             return;
         };
         for specifier in imports {
-            let Some(target_file) = resolve_relative_ts_import(source_file, specifier, &self.known)
+            let Some(target_file) =
+                resolve_cross_language_import(source_file, specifier, &self.known)
             else {
                 continue;
             };
@@ -180,6 +182,20 @@ fn append_cycle_finding(
     Ok(())
 }
 
+fn resolve_cross_language_import<'a>(
+    from_file: &str,
+    specifier: &str,
+    known_files: &HashSet<&'a str>,
+) -> Option<&'a str> {
+    match SourceLanguage::detect(from_file) {
+        SourceLanguage::TypeScript => resolve_relative_ts_import(from_file, specifier, known_files),
+        SourceLanguage::Rust => resolve_rust_import(from_file, specifier, known_files),
+        SourceLanguage::Python => resolve_python_import(from_file, specifier, known_files),
+        SourceLanguage::Go => resolve_go_import(from_file, specifier, known_files),
+        _ => None,
+    }
+}
+
 fn resolve_relative_ts_import<'a>(
     from_file: &str,
     specifier: &str,
@@ -237,16 +253,39 @@ fn resolve_relative_ts_import<'a>(
         })
 }
 
-/// Builds a deterministic per-file import map entry slice for cycle checking.
+/// Builds a deterministic per-file import map entry slice for cross-language cycle checking.
 #[must_use]
 pub fn group_ts_imports(outcomes: &[FileAuditOutcome]) -> BTreeMap<&str, &[String]> {
     let mut map = BTreeMap::new();
     for entry in outcomes {
-        if entry.language == SourceLanguage::TypeScript {
+        if matches!(
+            entry.language,
+            SourceLanguage::TypeScript
+                | SourceLanguage::Rust
+                | SourceLanguage::Python
+                | SourceLanguage::Go
+        ) {
             map.insert(entry.file.as_str(), entry.internal_imports.as_slice());
         }
     }
     map
+}
+
+/// Alias for [`group_ts_imports`] covering all supported cross-file import languages.
+#[must_use]
+pub fn group_cross_language_imports(outcomes: &[FileAuditOutcome]) -> BTreeMap<&str, &[String]> {
+    group_ts_imports(outcomes)
+}
+
+/// Alias for [`analyze_ts_dependency_cycles`] covering TS/JS, Rust, Python, and Go cycles.
+///
+/// # Errors
+///
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if rule closure fails.
+pub fn analyze_dependency_cycles(
+    file_imports: &[(&str, &[String])],
+) -> FractalResult<Vec<AuditFinding>> {
+    analyze_ts_dependency_cycles(file_imports)
 }
 
 /// Scans TS/JS source text for tautological assertion padding (`GOV-GAM-001`).

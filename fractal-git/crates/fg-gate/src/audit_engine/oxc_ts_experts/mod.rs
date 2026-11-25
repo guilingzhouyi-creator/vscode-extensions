@@ -9,12 +9,16 @@
 #[cfg(feature = "ast-gate")]
 mod checks;
 mod cycles;
+mod cycles_resolve;
 #[cfg(all(test, feature = "ast-gate"))]
 mod unit_tests;
 #[cfg(feature = "ast-gate")]
 mod visitor;
 
-pub use cycles::{analyze_ts_dependency_cycles, group_ts_imports, scan_ts_tautological_calls};
+pub use cycles::{
+    analyze_dependency_cycles, analyze_ts_dependency_cycles, group_cross_language_imports,
+    group_ts_imports, scan_ts_tautological_calls,
+};
 
 #[cfg(not(feature = "ast-gate"))]
 use fg_core::error::FractalError;
@@ -29,8 +33,14 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 #[cfg(feature = "ast-gate")]
-use crate::audit_engine::rule_registry::{is_test_code_path, record_finding, AuditSeverity};
+use crate::audit_engine::rule_registry::{
+    is_test_code_path, record_finding, AuditSeverity, SourceLanguage,
+};
 use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice};
+#[cfg(feature = "ast-gate")]
+use crate::audit_engine::source_mask::mask_source;
+#[cfg(feature = "ast-gate")]
+use crate::audit_engine::trampoline::analyze_trampolines;
 #[cfg(feature = "ast-gate")]
 use visitor::OxcTsVisitor;
 
@@ -47,8 +57,12 @@ pub struct TsAstAnalysis {
     pub internal_imports: Vec<String>,
     /// External third-party package imports outside workspace files.
     pub external_packages: Vec<String>,
-    /// Count of trivial <= 3-line forwarding wrapper functions.
+    /// Count of active pass-through forwarding wrapper functions.
     pub trivial_forwarders: usize,
+    /// Physical lines spanned by active trampoline jump wrappers.
+    pub trampoline_lines: usize,
+    /// Maximum intra-file trampoline jump-call chain depth.
+    pub max_trampoline_chain_depth: usize,
     /// Verified AST findings collected for this file.
     pub findings: Vec<AuditFinding>,
 }
@@ -100,6 +114,8 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
             internal_imports: Vec::new(),
             external_packages: Vec::new(),
             trivial_forwarders: 0,
+            trampoline_lines: 0,
+            max_trampoline_chain_depth: 0,
             findings,
         });
     };
@@ -116,14 +132,16 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         line_starts: &line_starts,
         is_daemon_path: slice.rel_path.contains("/daemon") || slice.rel_path.contains("server."),
         is_test_file,
+        in_export: false,
+        active_fn_name: None,
         control_depth: 0,
         max_nesting_depth: 0,
         exported_symbols: 0,
-        trivial_forwarders: 0,
         cc_stack: Vec::with_capacity(8),
         function_complexities: Vec::with_capacity(16),
         internal_imports: Vec::with_capacity(8),
         external_packages: Vec::with_capacity(8),
+        trampoline_candidates: Vec::with_capacity(8),
         findings: Vec::with_capacity(8),
         deferred_error: None,
     };
@@ -148,13 +166,31 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         return Err(gate_err);
     }
 
+    let masked = mask_source(source, SourceLanguage::TypeScript);
+    let mut code_lines = 0usize;
+    let mut idx = 0usize;
+    while idx < masked.lines {
+        if !masked.is_blank_or_comment(idx) {
+            code_lines += 1;
+        }
+        idx += 1;
+    }
+    let tramp = analyze_trampolines(
+        slice.rel_path,
+        &visitor.trampoline_candidates,
+        code_lines,
+        &mut visitor.findings,
+    )?;
+
     Ok(TsAstAnalysis {
         max_nesting_depth: visitor.max_nesting_depth,
         exported_symbols: visitor.exported_symbols,
         function_complexities: visitor.function_complexities,
         internal_imports: visitor.internal_imports,
         external_packages: visitor.external_packages,
-        trivial_forwarders: visitor.trivial_forwarders,
+        trivial_forwarders: tramp.trampoline_count,
+        trampoline_lines: tramp.trampoline_lines,
+        max_trampoline_chain_depth: tramp.max_chain_depth,
         findings: visitor.findings,
     })
 }
