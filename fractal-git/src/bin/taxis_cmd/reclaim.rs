@@ -65,14 +65,18 @@ fn move_target_to_trash(target: &Path, trash_dir: &Path) -> std::io::Result<Recl
     }
 }
 
+struct RepoCachePruneReports {
+    cas: fg_storage::CachePruneReport,
+    warm: fg_storage::WarmSlotPruneReport,
+    overlays: fg_storage::OverlayPruneReport,
+    seeds: fg_storage::EnvSeedPruneReport,
+}
+
 struct ReclaimCounts {
     reclaimed: usize,
     retained: usize,
     skipped_locked: usize,
-    cache_prune: Option<(
-        fg_storage::CachePruneReport,
-        fg_storage::WarmSlotPruneReport,
-    )>,
+    cache_prune: Option<RepoCachePruneReports>,
 }
 
 /// Reclaims worktree directories or lineage-verified ephemeral branches (`--branch <ref>`).
@@ -219,12 +223,7 @@ pub fn handle_reclaim(ctx: &CliContext) {
     }
 }
 
-fn prune_repo_cache(
-    common_dir: &Path,
-) -> (
-    fg_storage::CachePruneReport,
-    fg_storage::WarmSlotPruneReport,
-) {
+fn prune_repo_cache(common_dir: &Path) -> RepoCachePruneReports {
     let cas =
         match super::worktree_projection::open_materialized_pool_for_repo(common_dir).prune_all() {
             Ok(report) => report,
@@ -235,7 +234,20 @@ fn prune_repo_cache(
             Ok(report) => report,
             Err(err) => fail_io("prune warm worktree slots", err),
         };
-    (cas, warm)
+    let overlays = match fg_storage::OverlayStore::open_default(common_dir).prune_all() {
+        Ok(report) => report,
+        Err(err) => fail_io("prune ephemeral overlays", err),
+    };
+    let seeds = match fg_storage::EnvSeedStore::open_for_repo(common_dir).prune_all() {
+        Ok(report) => report,
+        Err(err) => fail_io("prune env seeds", err),
+    };
+    RepoCachePruneReports {
+        cas,
+        warm,
+        overlays,
+        seeds,
+    }
 }
 
 /// Prints the reclamation outcome in the requested format.
@@ -249,10 +261,12 @@ fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) 
             "skipped_locked": counts.skipped_locked,
             "failures": failures,
         });
-        if let Some((cas, warm)) = counts.cache_prune {
-            reclaim_payload["cache_pruned_entries"] = serde_json::json!(cas.entries_removed);
-            reclaim_payload["cache_reclaimed_bytes"] = serde_json::json!(cas.bytes_reclaimed);
-            reclaim_payload["warm_slots_pruned"] = serde_json::json!(warm.slots_removed);
+        if let Some(ref cp) = counts.cache_prune {
+            reclaim_payload["cache_pruned_entries"] = serde_json::json!(cp.cas.entries_removed);
+            reclaim_payload["cache_reclaimed_bytes"] = serde_json::json!(cp.cas.bytes_reclaimed);
+            reclaim_payload["warm_slots_pruned"] = serde_json::json!(cp.warm.slots_removed);
+            reclaim_payload["overlays_pruned"] = serde_json::json!(cp.overlays.sessions_removed);
+            reclaim_payload["env_seeds_pruned"] = serde_json::json!(cp.seeds.removed_seeds);
         }
         print_json(&reclaim_payload);
         return;
@@ -273,10 +287,14 @@ fn report_reclaim(ctx: &CliContext, counts: ReclaimCounts, failures: &[String]) 
             counts.skipped_locked
         );
     }
-    if let Some((cas, warm)) = counts.cache_prune {
+    if let Some(ref cp) = counts.cache_prune {
         println!(
-            "[RECLAIM] Pruned materialized cache   : {} entries ({} B), {} warm slot(s)",
-            cas.entries_removed, cas.bytes_reclaimed, warm.slots_removed
+            "[RECLAIM] Pruned materialized cache   : {} entries ({} B), {} warm slot(s), {} overlay(s), {} seed(s)",
+            cp.cas.entries_removed,
+            cp.cas.bytes_reclaimed,
+            cp.warm.slots_removed,
+            cp.overlays.sessions_removed,
+            cp.seeds.removed_seeds
         );
     }
     for failure in failures {

@@ -16,9 +16,9 @@
 #[cfg(feature = "archive")]
 use super::{archive, unarchive};
 use super::{
-    audit_cmd, bisect, blame, bundle, changed, config, daemon, diagnostics_tool, maintenance,
-    maintenance_ops, pack_plumbing, preflight, project, quality, quarantine, reclaim, repack,
-    schema_cmd, submodule, topology_cmd,
+    audit_cmd, bisect, blame, bundle, changed, checkpoint_cmd, config, daemon, diagnostics_tool,
+    maintenance, maintenance_ops, pack_plumbing, preflight, project, quality, quarantine, reclaim,
+    repack, schema_cmd, seed_cmd, submodule, topology_cmd, vfs_cmd,
 };
 #[cfg(feature = "network")]
 use super::{clone, remote};
@@ -108,6 +108,13 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["topology", "topo"],
         topology_cmd::handle_topology,
     ),
+    cmd("vfs", &["vfs"], vfs_cmd::handle_vfs),
+    cmd(
+        "checkpoint",
+        &["ckpt", "checkpoint"],
+        checkpoint_cmd::handle_checkpoint,
+    ),
+    cmd("seed", &["seed"], seed_cmd::handle_seed),
     cmd("version", &["version", "-v", "--version"], handle_version),
     cmd("help", &["help", "-h", "--help"], handle_help),
 ];

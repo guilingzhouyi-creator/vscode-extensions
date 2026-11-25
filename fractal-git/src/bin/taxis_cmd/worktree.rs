@@ -513,6 +513,12 @@ fn handle_worktree_add(ctx: &CliContext) {
         let _ = super::worktree_lifecycle::remove_tree_clearing_readonly(&destination);
         reject(CliTag::ERROR, link_err);
     }
+    let mounted_seeds = mount_worktree_seeds(
+        &common_dir,
+        &destination,
+        &options.seed_mounts,
+        &preflight.plan,
+    );
     let creation_latency_us = started_at.elapsed().as_micros() as u64;
     let mut record = if projection.is_full {
         WorktreeRecord::full(normalized_target.clone())
@@ -567,6 +573,7 @@ fn handle_worktree_add(ctx: &CliContext) {
             "mode": format!("{:?}", mode),
             "materialized_entries": materialized,
             "warm_slot_hit": warm_stats.is_some(),
+            "mounted_seeds": mounted_seeds,
             "creation_latency_us": creation_latency_us
         });
         if let Some(stats) = warm_stats {
@@ -765,6 +772,8 @@ pub(super) struct WorktreeAddOptions {
     pub(super) from_workspace: bool,
     /// Opt out of claiming a recycled warm slot when allocating a new projection.
     pub(super) no_warm_slot: bool,
+    /// Orthogonal env seeds (`<seed-id[:rel_dir]>`) mounted after materialization.
+    pub(super) seed_mounts: Vec<String>,
 }
 
 impl WorktreeAddOptions {
@@ -808,6 +817,7 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
         facade_type: None,
         from_workspace: false,
         no_warm_slot: false,
+        seed_mounts: Vec::new(),
     };
 
     let mut target_commit_slice: Option<&str> = None;
@@ -876,6 +886,10 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
                 options.no_warm_slot = true;
                 cursor += 1;
             }
+            "--seed-mount" if cursor + 1 < args.len() => {
+                options.seed_mounts.push(args[cursor + 1].clone());
+                cursor += 2;
+            }
             other
                 if !other.starts_with('-')
                     && options.target_commit.is_none()
@@ -892,4 +906,53 @@ fn parse_worktree_add_options(args: &[String]) -> WorktreeAddOptions {
     }
 
     options
+}
+
+fn mount_worktree_seeds(
+    common_dir: &Path,
+    destination: &Path,
+    specs: &[String],
+    plan: &super::worktree_projection::MaterializationPlan,
+) -> Vec<String> {
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let tracked: Vec<String> = match plan {
+        super::worktree_projection::MaterializationPlan::Odb(entries) => {
+            entries.iter().map(|entry| entry.rel_path.clone()).collect()
+        }
+        super::worktree_projection::MaterializationPlan::Workspace(entries) => {
+            entries.iter().map(|entry| entry.rel_path.clone()).collect()
+        }
+        super::worktree_projection::MaterializationPlan::Virtual => Vec::new(),
+    };
+    let store = fg_storage::EnvSeedStore::open_for_repo(common_dir);
+    let mut mounted = Vec::with_capacity(specs.len());
+    for raw_spec in specs {
+        let (seed_id, mount_override) = match raw_spec.split_once(':') {
+            Some((id, rel)) => (id, Some(rel)),
+            None => (raw_spec.as_str(), None),
+        };
+        match store.mount_seed(seed_id, destination, mount_override, false, &tracked) {
+            Ok(outcome) => {
+                push_mounted_seed_label(&mut mounted, &outcome.seed_id, &outcome.mount_rel_path)
+            }
+            Err(err) => reject_seed_mount_err(destination, raw_spec, err),
+        }
+    }
+    mounted
+}
+
+fn push_mounted_seed_label(mounted: &mut Vec<String>, seed_id: &str, mount_rel_path: &str) {
+    let mut label = String::with_capacity(seed_id.len() + mount_rel_path.len() + 1);
+    label.push_str(seed_id);
+    label.push(':');
+    label.push_str(mount_rel_path);
+    mounted.push(label);
+}
+
+#[cold]
+fn reject_seed_mount_err(destination: &Path, raw_spec: &str, err: std::io::Error) -> ! {
+    let _ = super::worktree_lifecycle::remove_tree_clearing_readonly(destination);
+    reject(CliTag::ERROR, format!("mount env seed '{raw_spec}': {err}"));
 }

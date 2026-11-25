@@ -158,6 +158,8 @@ fn inspect(workspace_root: &Path) -> Vec<Finding> {
     check_legacy_branches(&repo_dir, &mut findings);
     check_materialized_cache(&repo_dir, &mut findings);
     check_warm_slot_ring(&repo_dir, &mut findings);
+    check_ephemeral_overlays(&repo_dir, &mut findings);
+    check_env_seed_store(&repo_dir, &mut findings);
     check_hidden(&repo_dir, &mut findings);
 
     findings
@@ -366,6 +368,42 @@ fn check_warm_slot_ring(repo_dir: &Path, findings: &mut Vec<Finding>) {
         check: "warm slot ring",
         status: if summary.healthy { "PASS" } else { "WARN" },
         detail: summary.detail,
+    });
+}
+
+/// Verifies persisted `.txo` ephemeral overlay files (`TXOV` CRC32C integrity).
+fn check_ephemeral_overlays(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary = fg_storage::OverlayStore::open_default(repo_dir).inspect_health();
+    findings.push(Finding {
+        check: "ephemeral overlays",
+        status: if summary.healthy { "PASS" } else { "WARN" },
+        detail: summary.detail,
+    });
+}
+
+/// Verifies `<common_dir>/cache/env-seeds/seeds.txm` (`TXES` CRC32C integrity and payload presence).
+fn check_env_seed_store(repo_dir: &Path, findings: &mut Vec<Finding>) {
+    let summary = fg_storage::EnvSeedStore::open_for_repo(repo_dir).inspect_health();
+    let healthy = !summary.index_corrupt && summary.missing_payloads == 0;
+    let detail = if summary.index_corrupt {
+        "corrupt cache/env-seeds/seeds.txm CRC32C".to_owned()
+    } else if summary.missing_payloads > 0 {
+        format!(
+            "{} env seed payload(s) missing on disk",
+            summary.missing_payloads
+        )
+    } else if summary.seed_count == 0 {
+        "no env seeds stored yet".to_owned()
+    } else {
+        format!(
+            "{} env seed(s) verified ({} B)",
+            summary.seed_count, summary.total_bytes
+        )
+    };
+    findings.push(Finding {
+        check: "env seed store",
+        status: if healthy { "PASS" } else { "WARN" },
+        detail,
     });
 }
 

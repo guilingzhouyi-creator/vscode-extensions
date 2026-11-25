@@ -668,7 +668,7 @@ pub fn handle_gc(ctx: &CliContext) {
         return;
     }
 
-    let (cache_prune, warm_prune) = if prune_cache {
+    let (cache_prune, warm_prune, overlay_prune, seed_prune) = if prune_cache {
         let cas = match super::worktree_projection::open_materialized_pool_for_repo(view.git_dir())
             .prune_all()
         {
@@ -681,9 +681,17 @@ pub fn handle_gc(ctx: &CliContext) {
             Ok(report) => report,
             Err(err) => fail_io("prune warm worktree slots", err),
         };
-        (Some(cas), Some(warm))
+        let overlays = match fg_storage::OverlayStore::open_default(view.git_dir()).prune_all() {
+            Ok(report) => report,
+            Err(err) => fail_io("prune ephemeral overlays", err),
+        };
+        let seeds = match fg_storage::EnvSeedStore::open_for_repo(view.git_dir()).prune_all() {
+            Ok(report) => report,
+            Err(err) => fail_io("prune env seeds", err),
+        };
+        (Some(cas), Some(warm), Some(overlays), Some(seeds))
     } else {
-        (None, None)
+        (None, None, None, None)
     };
 
     if ctx.json_mode {
@@ -701,6 +709,12 @@ pub fn handle_gc(ctx: &CliContext) {
         if let Some(warm) = warm_prune {
             payload["warm_slots_pruned"] = serde_json::json!(warm.slots_removed);
         }
+        if let Some(ov) = overlay_prune {
+            payload["overlays_pruned"] = serde_json::json!(ov.sessions_removed);
+        }
+        if let Some(seeds) = seed_prune {
+            payload["env_seeds_pruned"] = serde_json::json!(seeds.removed_seeds);
+        }
         print_json(&payload);
     } else if !quiet {
         if let Some(report) = repack_report {
@@ -717,6 +731,18 @@ pub fn handle_gc(ctx: &CliContext) {
         }
         if let Some(warm) = warm_prune {
             println!("Pruned {} warm worktree slot(s).", warm.slots_removed);
+        }
+        if let Some(ov) = overlay_prune {
+            println!(
+                "Pruned {} ephemeral overlay session(s).",
+                ov.sessions_removed
+            );
+        }
+        if let Some(seeds) = seed_prune {
+            println!(
+                "Pruned {} env seed(s) ({} B).",
+                seeds.removed_seeds, seeds.freed_bytes
+            );
         }
     }
 }
