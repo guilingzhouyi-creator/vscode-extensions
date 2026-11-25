@@ -14,9 +14,9 @@ use std::time::Instant;
 
 use super::{BenchmarkMetric, METRIC_COMMIT_GUARD};
 
-/// Benchmarks the commit-message governance guard on a fully populated workspace message.
+/// Benchmarks the commit-message governance guard on a fully populated strict policy message.
 pub fn bench_commit_message_guard(iterations: usize) -> BenchmarkMetric {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = concat!(
         "feat(gate): 新增提交信息区块槽位解析与双语别名\n\n",
         "[Project / 项目归属]\n- fractal-git\n\n",

@@ -677,7 +677,7 @@ fn resolve_odb_actor_and_policy(
     let policy_name = find_arg_value(&ctx.args, &["--policy"]).unwrap_or("workspace-strict");
     let mut policy = match policy_name {
         "rust-strict" => TaxisPolicy::rust_strict(),
-        _ => TaxisPolicy::workspace_strict(),
+        _ => TaxisPolicy::strict_default(),
     };
     let authority_secret = human_author
         .as_deref()

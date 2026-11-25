@@ -345,7 +345,7 @@ fn test_anti_inflation_commit_telemetry() {
 
 #[test]
 fn test_strict_commit_contract_hardening() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
 
     // 1. Missing scope rejection (require_scope: true)
     let no_scope = r#"feat: add new cas feature

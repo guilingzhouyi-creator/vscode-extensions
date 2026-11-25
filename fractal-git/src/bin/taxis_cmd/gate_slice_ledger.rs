@@ -1,6 +1,6 @@
 //! Module: taxis_cmd::gate_slice_ledger — Dual Admission Ledger Tail Reader
 //! File Path: src/bin/taxis_cmd/gate_slice_ledger.rs
-//! Architecture Role: Bounded tail reader and parser for Taxis and auto-refactor NDJSON ledgers.
+//! Architecture Role: Bounded tail reader and parser for Taxis admission NDJSON ledgers.
 //! Domain Governance Rules: FGT-GAT-001, FGT-PRF-001.
 
 use std::collections::BTreeSet;
@@ -34,7 +34,7 @@ struct ParsedLedgerRecord {
     sample: AdmissionSample,
 }
 
-/// Reads recent Jeffreys admission samples across both Taxis and auto-refactor NDJSON ledgers.
+/// Reads recent Jeffreys admission samples across configured Taxis NDJSON ledgers.
 #[cfg(test)]
 pub(super) fn load_dual_ledger_samples(git_dir: &Path, work_root: &Path) -> Vec<AdmissionSample> {
     load_all_ledger_records(git_dir, work_root)
@@ -168,22 +168,19 @@ fn find_slice_and_witness<'a>(
 fn load_all_ledger_records(git_dir: &Path, work_root: &Path) -> Vec<ParsedLedgerRecord> {
     let mut records = Vec::new();
     let common_dir = super::repo_view::resolve_common_dir(git_dir);
-    let common_root = super::repo_view_locate::resolve_work_root(&common_dir);
-    let taxis_work_ledger = work_root.join(".taxis/telemetry/admission_ledger.ndjson");
-    let common_ledger = common_dir.join("telemetry/admission_ledger.ndjson");
-    let git_dir_ledger = git_dir.join("telemetry/admission_ledger.ndjson");
-    let ar_root_ledger = common_root.join(".auto-refactor-cache/admission-turnover-ledger.ndjson");
-    let ar_sub_ledger =
-        common_root.join("auto-refactor/.auto-refactor-cache/admission-turnover-ledger.ndjson");
+    let mut candidates = vec![
+        work_root.join(".taxis/telemetry/admission_ledger.ndjson"),
+        work_root.join(".taxis/runtime/admission-ledger.ndjson"),
+        common_dir.join("telemetry/admission_ledger.ndjson"),
+        git_dir.join("telemetry/admission_ledger.ndjson"),
+    ];
+    if let Some(ext) = std::env::var_os("TAXIS_EXTERNAL_LEDGER_PATH") {
+        if !ext.is_empty() {
+            candidates.push(PathBuf::from(ext));
+        }
+    }
 
     let mut seen = BTreeSet::new();
-    let candidates = [
-        taxis_work_ledger,
-        common_ledger,
-        git_dir_ledger,
-        ar_root_ledger,
-        ar_sub_ledger,
-    ];
     for ledger_path in &candidates {
         let dedup_key = canonical_or_self(ledger_path);
         if seen.insert(dedup_key) {
@@ -239,7 +236,7 @@ fn append_ledger_records_from_file(ledger_path: &Path, records: &mut Vec<ParsedL
     }
 }
 
-/// Parses one JSONL record supporting both `taxis` and `auto-refactor` ledger schemas.
+/// Parses one JSONL record using either `turnover` or `netSemanticTurnover` schema fields.
 #[cfg(test)]
 pub(super) fn parse_ledger_sample_line(trimmed_json: &str) -> Option<AdmissionSample> {
     parse_ledger_record_line(trimmed_json).map(|record| record.sample)

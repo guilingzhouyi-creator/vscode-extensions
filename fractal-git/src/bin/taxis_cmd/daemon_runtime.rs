@@ -413,11 +413,11 @@ impl DaemonHotCore {
         let policy = match (dev_single, strict, policy_floor.tier) {
             (true, _, _) | (_, true, EnforcementTier::Native) => TaxisPolicy::git_native(),
             (_, true, EnforcementTier::Conventional) => TaxisPolicy::conventional_semantic(),
-            (_, true, EnforcementTier::Strict) => TaxisPolicy::workspace_strict(),
+            (_, true, EnforcementTier::Strict) => TaxisPolicy::strict_default(),
             _ => TaxisPolicy {
                 require_blank_line: false,
                 min_body_chars: 0,
-                forbidden_terms: TaxisPolicy::workspace_strict().forbidden_terms,
+                forbidden_terms: TaxisPolicy::strict_default().forbidden_terms,
                 diff_coherence: DiffCoherenceMode::Disabled,
                 ..TaxisPolicy::conventional_semantic()
             },

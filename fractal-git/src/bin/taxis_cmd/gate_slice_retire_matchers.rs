@@ -92,7 +92,16 @@ fn has_import_or_require_keyword(prefix: &str) -> bool {
 /// Quoted paths concatenated with other tokens remain ambiguous.
 fn has_live_script_basename(line_text: &str, deleted_path: &str, base: &str) -> bool {
     let mut occurrences = line_text.match_indices(base);
-    if !base.ends_with(".js") || deleted_path.strip_prefix("auto-refactor/scripts/") != Some(base) {
+    let Some(script_prefix) = deleted_path.strip_suffix(base).and_then(|dir_prefix| {
+        if dir_prefix == "scripts/" {
+            Some("")
+        } else {
+            dir_prefix.strip_suffix("scripts/")
+        }
+    }) else {
+        return occurrences.next().is_some();
+    };
+    if !base.ends_with(".js") {
         return occurrences.next().is_some();
     }
 
@@ -104,7 +113,11 @@ fn has_live_script_basename(line_text: &str, deleted_path: &str, base: &str) -> 
         else {
             return true;
         };
-        let left = before.strip_suffix("auto-refactor/").unwrap_or(before);
+        let left = if script_prefix.is_empty() {
+            before
+        } else {
+            before.strip_suffix(script_prefix).unwrap_or(before)
+        };
         let right = &line_text[start + base.len()..];
         !is_delimited_script_path(left, right)
     })

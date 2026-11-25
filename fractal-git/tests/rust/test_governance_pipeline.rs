@@ -35,7 +35,9 @@ use fractal_git::{
 
 #[test]
 fn test_workspace_strict_commit_policy() {
-    let policy = TaxisPolicy::workspace_strict();
+    let mut policy = TaxisPolicy::strict_default();
+    policy.require_project_tag = true;
+    policy.allowed_projects = vec!["fractal-git".into(), "app-core".into()];
     assert_eq!(policy.name, "workspace-strict");
     assert!(policy.require_project_tag);
     assert!(policy.human_controlled_trunks);
@@ -147,7 +149,7 @@ fn test_force_push_pre_receive_barriers() {
         role: "coder".to_string(),
         is_force_push: false,
     });
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     assert!(PreReceiveGuard::assert_actor_authorized(&sub_ref, &agent_normal, &policy).is_ok());
 }
 
@@ -235,7 +237,7 @@ fn test_fractal_hook_pipeline() {
         Err(issue_err) => panic!("fixture authority token: {issue_err}"),
     };
     let actor = ActorIdentity::human("Guiling", "guiling@example.com", token);
-    let mut policy = TaxisPolicy::workspace_strict();
+    let mut policy = TaxisPolicy::strict_default();
     policy.authority_secret = Some(secret);
     let staged_clean = vec!["crates/fg-gate/src/hook.rs".to_string()];
 

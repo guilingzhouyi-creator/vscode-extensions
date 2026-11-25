@@ -286,7 +286,7 @@ pub(super) fn run_tiered_bounds_and_scope_hook_stress() {
     assert!(doc_verdict.is_admitted);
 
     let actor = fg_core::models::ActorIdentity::unverified_human("w", "w@taxis.local");
-    let policy = fg_core::models::TaxisPolicy::workspace_strict();
+    let policy = fg_core::models::TaxisPolicy::strict_default();
     let staged = vec!["crates/fg-gate/src/lib.rs".to_owned()];
     for _ in 0..1_000usize {
         let pipe = HookPipeline::with_full_options(

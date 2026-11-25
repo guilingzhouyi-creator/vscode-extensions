@@ -207,7 +207,7 @@ fn valid_rust_trait_impl_and_single_hop_facade_are_not_blocked() {
         .any(|d| d.rule.starts_with("HYG-WRAP")));
 
     let actor = fg_core::models::ActorIdentity::unverified_human("Op", "op@internal");
-    let policy = fg_core::models::TaxisPolicy::workspace_strict();
+    let policy = fg_core::models::TaxisPolicy::strict_default();
     let hook = AutoAuditHook::new(HookTier::SubToCard);
     let staged = vec!["crates/demo/src/facade.rs".to_owned()];
     let mut blobs = std::collections::BTreeMap::new();

@@ -114,8 +114,8 @@ pub fn parse_archetype_flag(args: &[String]) -> ProjectArchetype {
         .map(|pair| pair[1].as_str())
         .or_else(|| args.iter().find_map(|arg| arg.strip_prefix("--archetype=")));
     match raw {
-        Some("systems" | "systems-runtime" | "fractal-git") => ProjectArchetype::SystemsRuntime,
-        Some("game" | "webgames") => ProjectArchetype::Game,
+        Some("systems" | "systems-runtime") => ProjectArchetype::SystemsRuntime,
+        Some("game" | "simulation" | "engine") => ProjectArchetype::Game,
         Some("library" | "lib") => ProjectArchetype::Library,
         Some("stdlib") => ProjectArchetype::Stdlib,
         Some("web") => ProjectArchetype::Web,

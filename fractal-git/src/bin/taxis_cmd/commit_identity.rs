@@ -66,7 +66,7 @@ pub(super) fn resolve_commit_policy(policy_name: &str) -> TaxisPolicy {
         "conventional" | "conventional-semantic" => TaxisPolicy::conventional_semantic(),
         "native" | "git-native" => TaxisPolicy::git_native(),
         "rust-strict" => TaxisPolicy::rust_strict(),
-        _ => TaxisPolicy::workspace_strict(),
+        _ => TaxisPolicy::strict_default(),
     }
 }
 

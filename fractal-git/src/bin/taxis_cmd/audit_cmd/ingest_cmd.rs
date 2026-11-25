@@ -1,7 +1,7 @@
 //! Module: taxis_cmd::audit_cmd — Ring 1 External Analysis Evidence Ingestion CLI
 //! File Path: src/bin/taxis_cmd/audit_cmd/ingest_cmd.rs
 //! Architecture Role: Verifies externally generated schema-v1 `AnalysisEvidence` payloads from
-//!   Ring 1 (`auto-refactor` / Praxis), binds them to candidate commit trees, signs an HMAC-SM3
+//!   Ring 1 external analysis harness, binds them to candidate commit trees, signs an HMAC-SM3
 //!   `TrustedReviewReceipt`, and seals the bundle into `refs/fractal/audit/...`.
 //! Dependencies & Triggers: Dispatched by `taxis audit ingest`.
 //! Responsibilities: Fail-closed evidence parsing, tree-OID parity verification, SM3 canonical

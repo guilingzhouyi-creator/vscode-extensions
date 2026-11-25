@@ -9,12 +9,12 @@
 #[path = "topology_parse.rs"]
 mod topology_parse;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use self::topology_parse::{
     detect_dependency_cycles, extract_escaping_path_deps, extract_internal_deps,
-    extract_workspace_members,
+    extract_topology_metadata, extract_workspace_members, TopologyMetadataConfig,
 };
 
 /// Report produced by the pure-Rust workspace DAG topology audit.
@@ -28,43 +28,8 @@ pub(super) struct TopologyAuditReport {
     pub(super) violations: Vec<String>,
 }
 
-const CRATE_LAYERS: &[(&str, u8)] = &[
-    ("fg-core", 1),
-    ("fg-object", 1),
-    ("fg-index", 1),
-    ("fg-algorithms", 1),
-    ("fg-pools", 2),
-    ("fg-native", 2),
-    ("fg-storage", 2),
-    ("fg-topology", 3),
-    ("fg-gate", 3),
-    ("fg-transport", 3),
-];
-
-const ALLOWED_INTERNAL_DEPS: &[(&str, &[&str])] = &[
-    ("fg-core", &[]),
-    ("fg-object", &["fg-core"]),
-    ("fg-index", &["fg-core", "fg-object"]),
-    ("fg-algorithms", &["fg-core", "fg-object"]),
-    ("fg-pools", &["fg-core", "fg-object"]),
-    ("fg-native", &["fg-core"]),
-    (
-        "fg-storage",
-        &[
-            "fg-core",
-            "fg-object",
-            "fg-index",
-            "fg-algorithms",
-            "fg-pools",
-            "fg-native",
-        ],
-    ),
-    ("fg-topology", &["fg-core", "fg-native"]),
-    ("fg-gate", &["fg-core", "fg-object", "fg-topology"]),
-    ("fg-transport", &["fg-core", "fg-object", "fg-topology"]),
-];
-
-/// Validates workspace member crates' internal dependency DAG against layer boundaries.
+/// Validates workspace member crates' internal dependency DAG against `[workspace.metadata.taxis.topology]`
+/// when declared, falling back to generic workspace acyclic + path-containment validation otherwise.
 pub(super) fn audit_crate_topology(project_root: &Path) -> TopologyAuditReport {
     let mut violations = Vec::new();
     let root_manifest_path = project_root.join("Cargo.toml");
@@ -93,16 +58,19 @@ pub(super) fn audit_crate_topology(project_root: &Path) -> TopologyAuditReport {
         };
     }
 
-    let crates_dir = project_root.join("crates");
+    let topo_cfg = extract_topology_metadata(&root_manifest);
+    let member_names: BTreeSet<String> = members.iter().map(|(name, _)| name.clone()).collect();
     let mut graph: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for crate_name in &members {
-        let manifest_path = crates_dir.join(crate_name).join("Cargo.toml");
+    for (crate_name, member_rel_path) in &members {
+        let manifest_path = project_root.join(member_rel_path).join("Cargo.toml");
         let Ok(content) = std::fs::read_to_string(&manifest_path) else {
-            push_missing_manifest(&mut violations, crate_name);
+            push_missing_manifest(&mut violations, crate_name, member_rel_path);
             continue;
         };
-        let deps = extract_internal_deps(&content);
-        validate_crate_deps(crate_name, &deps, &mut violations);
+        let deps = extract_internal_deps(&content, &member_names);
+        if topo_cfg.is_configured() {
+            validate_crate_deps(&topo_cfg, crate_name, &deps, &mut violations);
+        }
         for (dep_name, dep_path) in &extract_escaping_path_deps(&content) {
             push_escaping_path_dep(&mut violations, crate_name, (dep_name, dep_path));
         }
@@ -118,29 +86,21 @@ pub(super) fn audit_crate_topology(project_root: &Path) -> TopologyAuditReport {
     }
 }
 
-fn layer_of(crate_name: &str) -> Option<u8> {
-    CRATE_LAYERS
-        .iter()
-        .find(|(name, _)| *name == crate_name)
-        .map(|(_, layer)| *layer)
-}
-
-fn allowed_deps_of(crate_name: &str) -> Option<&'static [&'static str]> {
-    ALLOWED_INTERNAL_DEPS
-        .iter()
-        .find(|(name, _)| *name == crate_name)
-        .map(|(_, allowed)| *allowed)
-}
-
-fn validate_crate_deps(crate_name: &str, deps: &[String], violations: &mut Vec<String>) {
-    let (Some(current_layer), Some(allowed)) = (layer_of(crate_name), allowed_deps_of(crate_name))
+fn validate_crate_deps(
+    cfg: &TopologyMetadataConfig,
+    crate_name: &str,
+    deps: &[String],
+    violations: &mut Vec<String>,
+) {
+    let (Some(&current_layer), Some(allowed)) =
+        (cfg.layers.get(crate_name), cfg.allowed_deps.get(crate_name))
     else {
         push_unregistered_crate(violations, crate_name);
         return;
     };
 
     for dep in deps {
-        let Some(dep_layer) = layer_of(dep) else {
+        let Some(&dep_layer) = cfg.layers.get(dep) else {
             push_unknown_dep(violations, crate_name, dep);
             continue;
         };
@@ -156,23 +116,23 @@ fn validate_crate_deps(crate_name: &str, deps: &[String], violations: &mut Vec<S
             );
             continue;
         }
-        if !allowed.contains(&dep.as_str()) {
+        if !allowed.iter().any(|candidate| candidate == dep) {
             push_forbidden_dep(violations, (crate_name, dep), allowed);
         }
     }
 }
 
 #[cold]
-fn push_missing_manifest(violations: &mut Vec<String>, crate_name: &str) {
+fn push_missing_manifest(violations: &mut Vec<String>, crate_name: &str, member_rel_path: &str) {
     violations.push(format!(
-        "FGT-DEP-001: Missing manifest for registered subsystem at crates/{crate_name}/Cargo.toml"
+        "FGT-DEP-001: Missing manifest for workspace crate '{crate_name}' at {member_rel_path}/Cargo.toml"
     ));
 }
 
 #[cold]
 fn push_unregistered_crate(violations: &mut Vec<String>, crate_name: &str) {
     violations.push(format!(
-        "FGT-DEP-001: Unregistered kernel subsystem '{crate_name}' not mapped in architecture layer matrix"
+        "FGT-DEP-001: Unregistered kernel subsystem '{crate_name}' not mapped in [workspace.metadata.taxis.topology]"
     ));
 }
 
@@ -204,7 +164,7 @@ fn push_reverse_layer(violations: &mut Vec<String>, edge: LayerEdge<'_>) {
 }
 
 #[cold]
-fn push_forbidden_dep(violations: &mut Vec<String>, pair: (&str, &str), allowed: &[&str]) {
+fn push_forbidden_dep(violations: &mut Vec<String>, pair: (&str, &str), allowed: &[String]) {
     let (crate_name, dep) = pair;
     violations.push(format!(
         "FGT-DEP-001: Crate '{crate_name}' violates dependency boundary: '{dep}' is not in allowed whitelist [{}]",

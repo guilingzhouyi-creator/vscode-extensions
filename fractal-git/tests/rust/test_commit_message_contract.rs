@@ -25,7 +25,7 @@ const TEMPLATE_CONFORMANT: &str = r#"feat(gate): 新增提交信息区块槽位�
 
 #[test]
 fn template_spelling_with_dual_name_heading_passes() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let result = CommitMessageGuard::parse_and_verify(TEMPLATE_CONFORMANT, &policy, None);
     assert!(
         result.is_ok(),
@@ -36,7 +36,7 @@ fn template_spelling_with_dual_name_heading_passes() {
 
 #[test]
 fn bilingual_single_name_headings_pass() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"fix(gate): 修复区块名比较导致的模板写法误杀
 
 [项目归属]
@@ -61,7 +61,7 @@ fn bilingual_single_name_headings_pass() {
 
 #[test]
 fn added_slot_satisfies_the_change_obligation() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git
@@ -85,7 +85,7 @@ fn added_slot_satisfies_the_change_obligation() {
 
 #[test]
 fn legitimate_engineering_terms_survive_the_vocabulary_scan() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     // "template" contains "temp", and "临时文件" is whitelisted engineering vocabulary.
     let message = r#"feat(gate): 新增提交模板渲染与临时文件清理
 
@@ -110,7 +110,9 @@ fn legitimate_engineering_terms_survive_the_vocabulary_scan() {
 
 #[test]
 fn unauthorized_project_prefix_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let mut policy = TaxisPolicy::strict_default();
+    policy.require_project_tag = true;
+    policy.allowed_projects = vec!["fractal-git".into()];
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git-evil
@@ -141,7 +143,7 @@ fn unauthorized_project_prefix_is_rejected() {
 
 #[test]
 fn unresolved_marker_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git
@@ -168,7 +170,7 @@ fn unresolved_marker_is_rejected() {
 
 #[test]
 fn template_placeholder_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增 <scope> 区块槽位解析能力
 
 [Project] fractal-git
@@ -195,7 +197,7 @@ fn template_placeholder_is_rejected() {
 
 #[test]
 fn batch_codename_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力 phase2
 
 [Project] fractal-git
@@ -222,7 +224,7 @@ fn batch_codename_is_rejected() {
 
 #[test]
 fn empty_shell_section_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git
@@ -251,7 +253,7 @@ fn optimization_did_not_change_whitelist_behaviour() {
     // These cases cover the code paths that were rewritten for speed: the whitelist subtraction
     // early exit, the borrowed-slice tokenizer, and the sorted vocabulary tables. If an optimization
     // changed which terms are accepted, one of these flips.
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
 
     let accepted = [
         ("临时文件", "whitelisted compound must survive subtraction"),
@@ -294,7 +296,7 @@ fn optimization_did_not_change_whitelist_behaviour() {
 
 #[test]
 fn thin_why_section_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git
@@ -321,7 +323,7 @@ fn thin_why_section_is_rejected() {
 
 #[test]
 fn stub_bullet_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git
@@ -348,7 +350,7 @@ fn stub_bullet_is_rejected() {
 
 #[test]
 fn first_person_pronoun_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 新增区块槽位解析能力
 
 [Project] fractal-git
@@ -375,7 +377,7 @@ fn first_person_pronoun_is_rejected() {
 
 #[test]
 fn narrative_subject_is_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = r#"feat(gate): 已修复了区块名比较问题
 
 [Project] fractal-git
@@ -402,7 +404,7 @@ fn narrative_subject_is_rejected() {
 
 #[test]
 fn uppercase_commit_type_is_rejected_due_to_case_sensitivity() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = TEMPLATE_CONFORMANT.replace("feat(gate):", "FEAT(gate):");
     let result = CommitMessageGuard::parse_and_verify(&message, &policy, None);
     let error = result.err().map(|e| format!("{e:?}")).unwrap_or_default();
@@ -414,7 +416,7 @@ fn uppercase_commit_type_is_rejected_due_to_case_sensitivity() {
 
 #[test]
 fn breaking_change_bang_requires_breaking_changes_section() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let message = TEMPLATE_CONFORMANT.replace("feat(gate):", "feat(gate)!:");
     let result = CommitMessageGuard::parse_and_verify(&message, &policy, None);
     let error = result.err().map(|e| format!("{e:?}")).unwrap_or_default();
@@ -439,7 +441,7 @@ fn breaking_change_bang_requires_breaking_changes_section() {
 
 #[test]
 fn feat_commit_requires_added_section_and_refactor_requires_changed() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let feat_with_changed_only =
         TEMPLATE_CONFORMANT.replace("[Added / 新增内容]", "[Changed / 变更调整]");
     let feat_err = CommitMessageGuard::parse_and_verify(&feat_with_changed_only, &policy, None)
@@ -465,7 +467,7 @@ fn feat_commit_requires_added_section_and_refactor_requires_changed() {
 
 #[test]
 fn forbidden_terms_inside_backticks_and_urls_are_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let backtick_wip = TEMPLATE_CONFORMANT.replace(
         "新增语义槽位解析与双语别名表。",
         "新增语义槽位解析与 `wip` 暂存逻辑验证。",
@@ -495,7 +497,7 @@ fn forbidden_terms_inside_backticks_and_urls_are_rejected() {
 
 #[test]
 fn english_first_person_pronouns_and_verb_inflections_are_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let we_message = TEMPLATE_CONFORMANT.replace(
         "门禁按字面量比较区块名，导致模板推荐的双名写法被误判为缺少区块。",
         "We implemented the semantic slot resolver to avoid false rejections.",
@@ -538,7 +540,7 @@ fn english_first_person_pronouns_and_verb_inflections_are_rejected() {
 
 #[test]
 fn invalid_bullet_markers_consecutive_blank_lines_and_fullwidth_brackets_are_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
+    let policy = TaxisPolicy::strict_default();
     let star_bullet = TEMPLATE_CONFORMANT.replace(
         "- 新增语义槽位解析与双语别名表。",
         "* 新增语义槽位解析与双语别名表。",
@@ -574,18 +576,8 @@ fn invalid_bullet_markers_consecutive_blank_lines_and_fullwidth_brackets_are_rej
 }
 
 #[test]
-fn timing_extension_misnomer_and_intent_prefix_are_rejected() {
-    let policy = TaxisPolicy::workspace_strict();
-    let misnomer = TEMPLATE_CONFORMANT.replace("fractal-git", "timing扩展");
-    let err_mis = CommitMessageGuard::parse_and_verify(&misnomer, &policy, None)
-        .err()
-        .map(|e| format!("{e:?}"))
-        .unwrap_or_default();
-    assert!(
-        err_mis.contains("FGT-MSG-007"),
-        "misnomer timing扩展 must be rejected: {err_mis}"
-    );
-
+fn intent_prefix_is_rejected() {
+    let policy = TaxisPolicy::strict_default();
     let intent = TEMPLATE_CONFORMANT.replace(
         "新增提交信息区块槽位解析与双语别名",
         "希望能支持语义槽位解析",
