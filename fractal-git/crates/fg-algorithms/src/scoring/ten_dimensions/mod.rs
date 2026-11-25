@@ -33,7 +33,7 @@ pub use taxonomy::{
     FindingSeverity, ProjectArchetype, QualityDimension, QualityWeightVector, ScoringFinding,
 };
 
-use ceilings::round_two;
+use crate::scoring::round_two;
 use deductions::accumulate_finding_deductions;
 use fg_core::models::quality_contracts::TenDimensions;
 

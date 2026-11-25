@@ -7,13 +7,14 @@
 //! Exit Semantics & Design Rationale: Bit-accurate mirror of `scorer-formulas.ts` formulas.
 
 use super::ceilings::{
-    compute_epistemic_ceiling, compute_security_ceiling, round_two, QualityCurveConfig,
-    CONFIDENCE_FLOOR, CONFIDENCE_LINE_CAP, CONFIDENCE_LINE_SCALE, DEFAULT_DISPERSION_PENALTY_RATIO,
+    compute_epistemic_ceiling, compute_security_ceiling, QualityCurveConfig, CONFIDENCE_FLOOR,
+    CONFIDENCE_LINE_CAP, CONFIDENCE_LINE_SCALE, DEFAULT_DISPERSION_PENALTY_RATIO,
     DEFAULT_SCALE_REFERENCE_LINES, DIMENSION_MAX_SCORE, GRADE_A_MIN, GRADE_A_PLUS_MIN, GRADE_B_MIN,
     GRADE_C_MIN, GRADE_D_MIN, MIN_EPISTEMIC_GAP, POPOVICIU_MAX_SIGMA, PROJECT_SCALE_FACTOR,
     SCALE_FACTOR_PRECISION,
 };
 use super::taxonomy::{FileMetricSummary, QualityDimension, QualityWeightVector};
+use crate::scoring::round_two;
 
 fn round_four(val: f64) -> f64 {
     (val * SCALE_FACTOR_PRECISION).round() / SCALE_FACTOR_PRECISION

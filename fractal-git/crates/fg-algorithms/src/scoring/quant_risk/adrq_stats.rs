@@ -8,16 +8,13 @@
 //! Exit Semantics & Design Rationale: Zero panics; bounded inputs guard division-by-zero cleanly.
 
 use crate::scoring::quant_risk::adrq_ratios::{compute_rcr, compute_risk_ratios};
+use crate::scoring::round_two;
 
 const EPSILON_FLOAT: f64 = 1e-6;
 const MIN_RISK_SAMPLE_SIZE: usize = 3;
 const MAX_RISK_WINDOW_SIZE: usize = 500;
 const MIN_KURTOSIS_SAMPLES: usize = 4;
 const NORMAL_KURTOSIS: f64 = 3.0;
-
-fn round_two(val: f64) -> f64 {
-    (val * 100.0).round() / 100.0
-}
 
 /// Quantitative risk ledger outputs (`ADR-Q` 8 metrics).
 #[derive(Debug, Clone, Copy, PartialEq)]

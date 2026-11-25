@@ -6,6 +6,8 @@
 //! Responsibilities: Compute time-series quality stability indicators parity-matched with TS model.
 //! Exit Semantics & Design Rationale: Bounded sliding window caps complexity at linear cost.
 
+use crate::scoring::round_two;
+
 const RATIO_SATURATION_CEILING: f64 = 100.0;
 const EPSILON_FLOAT: f64 = 1e-6;
 const MIN_RISK_DEV_EPSILON: f64 = 0.01;
@@ -13,10 +15,6 @@ const MIN_RISK_SAMPLE_SIZE: usize = 3;
 const MAX_RISK_WINDOW_SIZE: usize = 500;
 const GAUSSIAN_Z_95: f64 = 1.64485;
 const PERCENT_SCALE: f64 = 100.0;
-
-fn round_two(val: f64) -> f64 {
-    (val * 100.0).round() / 100.0
-}
 
 pub(crate) fn compute_rcr(
     file_debts: &[f64],

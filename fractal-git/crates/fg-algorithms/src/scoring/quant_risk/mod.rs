@@ -20,6 +20,7 @@ pub use sqale::{
 };
 
 use crate::math::evaluate_score_envelope;
+use crate::scoring::round_two;
 use crate::scoring::ten_dimensions::{
     calculate_confidence_from_volume, QualityWeightVector, THEORETICAL_SCORE_CEILING,
 };
@@ -131,8 +132,4 @@ pub fn build_quant_metrics_dto(
         tdr: ((sqale.technical_debt_ratio.max(0.0)) * 10_000.0).round() / 10_000.0,
         confidence,
     }
-}
-
-fn round_two(val: f64) -> f64 {
-    (val * 100.0).round() / 100.0
 }

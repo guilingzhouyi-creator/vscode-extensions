@@ -323,14 +323,8 @@ fn resolve_receipt_destinations(ctx: &CliContext) -> Vec<PathBuf> {
 
 /// Computes lowercase hex SM3 digest of a canonical payload string.
 pub(crate) fn compute_sm3_hex(payload: &str) -> String {
-    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
     let digest = fg_core::crypto::sm3_hash(payload.as_bytes());
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in &digest {
-        out.push(HEX_DIGITS[(byte >> 4) as usize] as char);
-        out.push(HEX_DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    out
+    fg_core::models::hex::encode_hex(&digest)
 }
 
 /// Prints the four gate tier results in the requested format.

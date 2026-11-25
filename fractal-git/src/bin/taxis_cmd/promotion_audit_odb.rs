@@ -126,11 +126,5 @@ pub(super) fn read_candidate_commit_tree_oid(odb: &LooseOdb, candidate_oid: &Oid
 }
 
 fn digest_to_lower_hex(bytes: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for &byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    fg_core::models::hex::encode_hex(bytes)
 }

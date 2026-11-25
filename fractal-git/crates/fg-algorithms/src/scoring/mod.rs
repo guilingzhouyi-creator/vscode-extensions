@@ -11,6 +11,11 @@ pub mod polyglot;
 pub mod quant_risk;
 pub mod ten_dimensions;
 
+#[inline]
+pub(crate) fn round_two(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
 pub use anti_gaming::{
     compute_text_shannon_entropy, evaluate_anti_gaming_conjunction, AntiGamingInputs,
     AntiGamingVerdict, LOW_ENTROPY_MIN_LINES, LOW_ENTROPY_SHANNON_THRESHOLD,

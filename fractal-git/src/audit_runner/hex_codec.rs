@@ -5,16 +5,8 @@
 //! Responsibilities: Provide panic-free encode and constant-structure decode helpers.
 //! Exit Semantics & Design Rationale: Eliminates an extra external hex crate dependency.
 
-const TABLE: &[u8; 16] = b"0123456789abcdef";
-
 pub(super) fn encode(bytes: impl AsRef<[u8]>) -> String {
-    let slice = bytes.as_ref();
-    let mut out = String::with_capacity(slice.len() * 2);
-    for &byte in slice {
-        out.push(TABLE[(byte >> 4) as usize] as char);
-        out.push(TABLE[(byte & 0x0f) as usize] as char);
-    }
-    out
+    fg_core::models::hex::encode_hex(bytes.as_ref())
 }
 
 pub(super) fn decode(hex_str: &str) -> Result<Vec<u8>, ()> {

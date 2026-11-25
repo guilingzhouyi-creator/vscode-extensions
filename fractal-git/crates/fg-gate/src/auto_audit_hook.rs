@@ -496,14 +496,8 @@ fn extract_module_id(path: &str) -> String {
 
 /// Computes the lowercase hex SM3 digest over a canonical audit payload.
 fn compute_payload_sm3_hex(payload: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = fg_core::crypto::sm3_hash(payload.as_bytes());
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in &digest {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    fg_core::models::hex::encode_hex(&digest)
 }
 
 #[cfg(test)]

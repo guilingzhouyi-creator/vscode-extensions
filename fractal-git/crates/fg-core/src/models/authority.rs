@@ -220,12 +220,18 @@ impl AuthoritySecret {
     }
 }
 
-/// Returns the current Unix time in seconds, clamped at zero.
-pub fn current_unix_seconds() -> i64 {
+/// Returns the current Unix time in seconds as `u64`, clamped at zero.
+#[inline]
+#[must_use]
+pub fn current_unix_seconds_u64() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// Returns the current Unix time in seconds, clamped at zero.
+pub fn current_unix_seconds() -> i64 {
+    i64::try_from(current_unix_seconds_u64()).unwrap_or(i64::MAX)
 }
 
 /// RFC 2104 HMAC-SHA1 over the given key and message.
