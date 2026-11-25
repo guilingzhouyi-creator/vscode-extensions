@@ -15,9 +15,9 @@ use fg_algorithms::scoring::{
 };
 use fg_core::error::FractalResult;
 use fg_core::models::quality_encoding::{canonical_review_json, canonical_review_sm3};
-use fg_gate::audit_engine::audit_snapshot_slices;
 
 use super::binding::{build_review_binding, determine_receipt_decision, seal_trusted_receipt};
+use super::cache::audit_snapshot_slices_cached;
 use super::cai_eval::{
     build_cai_inputs, compute_adrq_yield_pair, compute_manifest_sm3_hex, compute_pattern_penalty,
     count_severities, hex_sm3,
@@ -38,7 +38,7 @@ pub fn evaluate_and_seal_snapshot(
     req: &SnapshotAuditRequest<'_>,
 ) -> FractalResult<NativeAuditOutcome> {
     let started = Instant::now();
-    let bundle = audit_snapshot_slices(req.slices)?;
+    let bundle = audit_snapshot_slices_cached(req.slices)?;
     let curve = QualityCurveConfig::default();
 
     let per_file = evaluate_per_file_scores(&bundle, req.archetype, &curve);
@@ -102,6 +102,9 @@ pub fn evaluate_and_seal_snapshot(
         claims_score_gain,
         pattern_penalty,
         min_large_file_entropy: per_file.min_large_entropy,
+        trampoline_functions: per_file.max_trampoline_functions_per_file,
+        trampoline_lines: per_file.total_trampoline_lines,
+        trampoline_chain_depth: per_file.max_trampoline_chain_depth,
     });
 
     let config_hex = hex_sm3(

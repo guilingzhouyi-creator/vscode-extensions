@@ -17,6 +17,9 @@ mod boundary_tokens;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use fg_gate::audit_engine::source_mask::mask_source;
+use fg_gate::audit_engine::SourceLanguage;
+
 use self::boundary_rules::{
     advance_safety_proof, check_error_propagation, check_forbidden_jargon, check_loop_allocation,
     check_public_rustdoc, check_unsafe_proof, check_vague_identifier,
@@ -168,44 +171,93 @@ fn scan_rust_file(project_root: &Path, file_path: &Path, violations: &mut Vec<St
         .unwrap_or(file_path)
         .to_string_lossy()
         .replace('\\', "/");
+    scan_rust_source_boundary(&rel, &content, violations);
+}
+
+pub(super) fn scan_rust_source_boundary(rel: &str, content: &str, violations: &mut Vec<String>) {
+    let masked = mask_source(content, SourceLanguage::Rust);
     let mut state = FileScanState::default();
 
-    for (idx, line) in content.lines().enumerate() {
+    for idx in 0..masked.lines {
         let line_num = idx + 1;
-        let trimmed = line.trim();
-        if advance_raw_string_state(trimmed, &mut state.raw_hashes) {
+        let raw_line = masked.raw_line(idx);
+        let raw_trimmed = raw_line.trim();
+        let masked_line = masked.masked_line(idx);
+        let masked_trimmed = masked_line.trim();
+
+        if advance_raw_string_state(raw_trimmed, &mut state.raw_hashes) {
             continue;
         }
-        let is_comment =
-            trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*');
-        advance_test_module_state(&mut state, trimmed);
+        let is_comment = raw_trimmed.starts_with("//")
+            || raw_trimmed.starts_with("/*")
+            || raw_trimmed.starts_with('*');
+        advance_test_module_state(&mut state, masked_trimmed);
         let is_prod = !is_comment && !state.in_test_module;
 
         if is_prod {
-            check_error_propagation(line, &rel, line_num, violations);
-            check_vague_identifier(line, &rel, line_num, violations);
+            check_error_propagation(masked_line, rel, line_num, violations);
+            check_vague_identifier(masked_line, rel, line_num, violations);
         }
         check_loop_allocation(
-            line, trimmed, is_prod, is_comment, &rel, line_num, &mut state, violations,
+            masked_line,
+            masked_trimmed,
+            is_prod,
+            is_comment,
+            rel,
+            line_num,
+            &mut state,
+            violations,
         );
         check_unsafe_proof(
-            trimmed,
+            masked_trimmed,
             state.safety_proof_pending,
-            &rel,
+            rel,
             line_num,
             violations,
         );
         check_public_rustdoc(
-            trimmed,
+            raw_trimmed,
+            masked_trimmed,
             is_prod,
             &mut state.has_pending_doc,
-            &rel,
+            rel,
             line_num,
             violations,
         );
         if is_comment {
-            check_forbidden_jargon(trimmed, &rel, line_num, violations);
+            check_forbidden_jargon(raw_trimmed, rel, line_num, violations);
         }
-        state.safety_proof_pending = advance_safety_proof(trimmed, state.safety_proof_pending);
+        state.safety_proof_pending = advance_safety_proof(raw_trimmed, state.safety_proof_pending);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scan_rust_source_boundary;
+
+    #[test]
+    fn boundary_scanner_ignores_string_literals_and_comments() {
+        let src = concat!(
+            "/// Public helper\n",
+            "pub fn format_label(label: &str) -> String {\n",
+            "    let pattern = \"unsafe {label}\";\n",
+            "    let mut out = String::with_capacity(64);\n",
+            "    for ch in label.chars() {\n",
+            "        let fake_alloc = \"Vec::new() String::from Box::new\";\n",
+            "        let fake_panic = \".unwrap() panic!(todo!)\";\n",
+            "        out.push(ch);\n",
+            "        let _ = (pattern, fake_alloc, fake_panic);\n",
+            "    }\n",
+            "    // unsafe { in comment } and x.unwrap()\n",
+            "    out\n",
+            "}\n",
+        );
+        let mut violations = Vec::new();
+        scan_rust_source_boundary("src/demo.rs", src, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "expected zero false positives, got: {:?}",
+            violations
+        );
     }
 }

@@ -180,6 +180,8 @@ fn analyze_side(rel_path: &str, bytes_opt: Option<&[u8]>) -> Option<FileAuditOut
                 external_packages: Vec::new(),
                 shannon_entropy: hygiene.shannon_entropy,
                 trivial_forwarders: 0,
+                trampoline_lines: 0,
+                max_trampoline_chain_depth: 0,
                 findings,
             });
         }

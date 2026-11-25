@@ -643,7 +643,8 @@ pub(super) fn build_evaluated_slice_entry(
             blank_added: delta.blank_lines_added,
             non_comment_non_blank_added: delta.non_comment_non_blank_added,
             executable_deleted: delta.executable_lines_deleted,
-        }),
+        })
+        .with_trampoline_lines_added(delta.trampoline_lines_added),
     })
 }
 

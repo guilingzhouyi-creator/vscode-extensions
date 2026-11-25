@@ -11,6 +11,7 @@
 //!   unwrapped panic paths.
 
 mod binding;
+pub mod cache;
 mod cai_eval;
 mod eval;
 mod evidence;

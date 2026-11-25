@@ -32,11 +32,16 @@ pub(super) fn compute_adrq_yield_pair(
 }
 
 pub(super) fn compute_pattern_penalty(findings: &[AuditFinding]) -> f64 {
-    findings
-        .iter()
-        .filter(|finding| finding.rule_id == "GOV-GAM-001")
-        .map(|_| 20.0)
-        .sum()
+    let mut total = 0.0_f64;
+    for finding in findings {
+        match finding.rule_id.as_str() {
+            "GOV-GAM-001" => total += 20.0,
+            "HYG-WRAP-002" => total += 25.0,
+            "HYG-WRAP-001" if finding.severity == AuditSeverity::Error => total += 15.0,
+            _ => {}
+        }
+    }
+    total
 }
 
 pub(super) fn build_cai_inputs(

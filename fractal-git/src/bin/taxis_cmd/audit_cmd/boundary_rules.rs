@@ -134,24 +134,25 @@ pub(super) fn check_unsafe_proof(
 }
 
 pub(super) fn check_public_rustdoc(
-    trimmed: &str,
+    raw_trimmed: &str,
+    masked_trimmed: &str,
     is_prod: bool,
     has_pending_doc: &mut bool,
     rel: &str,
     line_num: usize,
     violations: &mut Vec<String>,
 ) {
-    if trimmed.starts_with("///") || trimmed.starts_with("//!") {
+    if raw_trimmed.starts_with("///") || raw_trimmed.starts_with("//!") {
         *has_pending_doc = true;
         return;
     }
-    if trimmed.starts_with("#[") {
+    if masked_trimmed.starts_with("#[") {
         return;
     }
-    if is_prod && starts_with_pub_decl(trimmed) && !*has_pending_doc {
-        push_pub_doc_violation(violations, rel, line_num, trimmed);
+    if is_prod && starts_with_pub_decl(masked_trimmed) && !*has_pending_doc {
+        push_pub_doc_violation(violations, rel, line_num, raw_trimmed);
     }
-    if !trimmed.is_empty() && !trimmed.starts_with("//") {
+    if !masked_trimmed.is_empty() {
         *has_pending_doc = false;
     }
 }

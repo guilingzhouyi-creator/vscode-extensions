@@ -58,3 +58,6 @@ mod test_taxis_async_audit_e2e;
 
 #[path = "rust/test_submodules.rs"]
 mod test_submodules;
+
+#[path = "rust/test_kernel_audit_antigaming.rs"]
+mod test_kernel_audit_antigaming;
