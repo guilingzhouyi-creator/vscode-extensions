@@ -20,6 +20,8 @@ pub(crate) const DEFAULT_DAEMON_HOT_BLOB_CACHE_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_DAEMON_HOT_BLOB_BYTES: usize = 256 * 1024;
 /// Byte budget for cached `(tree_oid, scope_hash, mode)` preflight inventories (16 MiB).
 pub(crate) const DEFAULT_DAEMON_PREFLIGHT_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Byte budget for resident `EphemeralOverlay` sessions inside `DaemonHotCaches` (16 MiB).
+pub(crate) const DEFAULT_DAEMON_OVERLAY_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Cache key identifying an immutable tree projection + scope + mode combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,12 +46,14 @@ pub(crate) struct CachedPreflightItem {
 pub struct DaemonHotCacheStats {
     pub blobs: SieveCacheStats,
     pub preflight: SieveCacheStats,
+    pub overlays: SieveCacheStats,
 }
 
 /// Resident L3 SIEVE ring caches owned by a `DaemonHotCore`.
 pub(crate) struct DaemonHotCaches {
     pub(crate) blobs: SieveRingCache<Oid, Arc<[u8]>>,
     pub(crate) preflight: SieveRingCache<CachedPreflightKey, Arc<[CachedPreflightItem]>>,
+    pub(crate) overlays: SieveRingCache<String, Arc<fg_storage::EphemeralOverlay>>,
 }
 
 impl Default for DaemonHotCaches {
@@ -65,6 +69,7 @@ impl DaemonHotCaches {
         Self {
             blobs: SieveRingCache::new(DEFAULT_DAEMON_HOT_BLOB_CACHE_BYTES),
             preflight: SieveRingCache::new(DEFAULT_DAEMON_PREFLIGHT_CACHE_BYTES),
+            overlays: SieveRingCache::new(DEFAULT_DAEMON_OVERLAY_CACHE_BYTES),
         }
     }
 
@@ -122,17 +127,44 @@ impl DaemonHotCaches {
         self.preflight.insert(key, items, approx_bytes)
     }
 
+    /// Retrieves a resident session overlay snapshot from the L3 overlay ring.
+    #[allow(dead_code)]
+    pub(crate) fn get_overlay(
+        &self,
+        session_id: &str,
+    ) -> Option<Arc<fg_storage::EphemeralOverlay>> {
+        self.overlays.get_cloned(&session_id.to_owned())
+    }
+
+    /// Inserts or updates a resident session overlay bounded by its byte footprint.
+    #[allow(dead_code)]
+    pub(crate) fn put_overlay(
+        &self,
+        session_id: String,
+        overlay: Arc<fg_storage::EphemeralOverlay>,
+    ) -> bool {
+        let weight = overlay.approx_bytes();
+        self.overlays.insert(session_id, overlay, weight)
+    }
+
+    /// Removes a flushed or cleared session overlay from the L3 ring.
+    #[allow(dead_code)]
+    pub(crate) fn invalidate_overlay(&self, session_id: &str) -> bool {
+        self.overlays.remove(&session_id.to_owned()).is_some()
+    }
+
     /// Invalidates preflight cache state on pack/ref refresh (blobs are immutable by OID).
     pub(crate) fn clear_on_pack_refresh(&self) {
         self.preflight.clear();
     }
 
-    /// Returns a combined snapshot of blob and preflight SIEVE ring counters.
+    /// Returns a combined snapshot of blob, preflight, and overlay SIEVE ring counters.
     #[must_use]
     pub(crate) fn stats(&self) -> DaemonHotCacheStats {
         DaemonHotCacheStats {
             blobs: self.blobs.stats(),
             preflight: self.preflight.stats(),
+            overlays: self.overlays.stats(),
         }
     }
 }
