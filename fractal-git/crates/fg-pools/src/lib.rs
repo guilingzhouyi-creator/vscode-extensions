@@ -15,9 +15,11 @@ use fg_core::error::{FractalError, FractalResult};
 
 pub mod buffer_pool;
 pub mod lru_cache;
+pub mod sieve_ring;
 
 pub use buffer_pool::{BufferSizeClass, PageBufferPool, PooledBuffer};
 pub use lru_cache::ByteLruCache;
+pub use sieve_ring::{SieveCacheStats, SieveRingCache};
 
 /// Canonical contract version for the `fg-pools` resource management facade.
 pub const POOL_CONTRACT_VERSION: u16 = 1;

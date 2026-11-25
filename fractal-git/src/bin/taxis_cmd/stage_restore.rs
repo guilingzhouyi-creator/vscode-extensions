@@ -202,8 +202,9 @@ fn restore_index_from_tree(
             continue;
         }
         if let Some(tree_entry) = source_tree.get(path) {
-            let full_path = view.work_root().join(path);
-            let (size, mtime_seconds, mtime_nanos) = worktree_stat(&full_path, 0);
+            // Clear stat metadata when restoring an index entry from a tree so `taxis status`
+            // treats the entry as racily-clean and verifies content OIDs rather than trusting
+            // stale worktree timestamps/sizes.
             index_map.insert(
                 path.clone(),
                 IndexEntry {
@@ -211,9 +212,9 @@ fn restore_index_from_tree(
                     mode: tree_entry.mode,
                     oid: tree_entry.oid,
                     stage: IndexStage::Normal,
-                    size,
-                    mtime_seconds,
-                    mtime_nanos,
+                    size: 0,
+                    mtime_seconds: 0,
+                    mtime_nanos: 0,
                     assume_valid: false,
                     skip_worktree: false,
                     intent_to_add: false,
@@ -324,8 +325,20 @@ fn write_blob_to_worktree(view: &RepoView, rel_path: &str, mode_and_oid: (FileMo
 /// Loads the flattened tree of `rev`, returning an empty map when `HEAD` is unborn.
 fn load_revision_tree_or_empty(view: &RepoView, rev: &str) -> BTreeMap<String, TreeEntry> {
     if rev == "HEAD" {
-        if let Ok(None) = view.head_commit() {
-            return BTreeMap::new();
+        match view.effective_head_commit() {
+            Ok(Some((_, oid))) => {
+                let (_, tree_oid) = match view.resolve_tree(&oid.to_hex()) {
+                    Ok(resolved) => resolved,
+                    Err(err) => fail_fatal(err),
+                };
+                let mut tree = BTreeMap::new();
+                if let Err(err) = flatten_tree_for_diff(view, &tree_oid, "", &mut tree) {
+                    fail_fatal(err);
+                }
+                return tree;
+            }
+            Ok(None) => return BTreeMap::new(),
+            Err(_) => {}
         }
     }
     let (_, tree_oid) = match view.resolve_tree(rev) {
