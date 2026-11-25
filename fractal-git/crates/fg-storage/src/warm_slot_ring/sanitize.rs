@@ -191,7 +191,7 @@ fn purge_unknown_entry(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     }
 }
 
-fn is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -215,11 +215,22 @@ fn remove_reparse_link(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     }
 }
 
-fn clear_readonly_attr(path: &Path, meta: &fs::Metadata) {
+pub(crate) fn clear_readonly_attr(path: &Path, meta: &fs::Metadata) {
     let mut perms = meta.permissions();
     if perms.readonly() {
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         let _ = fs::set_permissions(path, perms);
     }
+}
+
+pub(crate) fn clear_readonly_path(path: &Path) -> io::Result<()> {
+    let meta = fs::metadata(path)?;
+    let mut perms = meta.permissions();
+    if perms.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(path, perms)?;
+    }
+    Ok(())
 }

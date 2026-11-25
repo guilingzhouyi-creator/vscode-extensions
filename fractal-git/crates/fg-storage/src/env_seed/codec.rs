@@ -7,7 +7,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use crate::ephemeral_overlay::paths::{read_u16, read_u32, read_u64};
+use crate::cache_codec::{
+    normalize_safe_rel_path, push_len_str, read_len_str, read_u32, read_u64, verify_crc32c_frame,
+};
 
 /// Container-relative directory storing shared environment seed payloads and index metadata.
 pub const ENV_SEED_SUBDIR: &str = "cache/env-seeds";
@@ -15,7 +17,6 @@ pub const ENV_SEED_SUBDIR: &str = "cache/env-seeds";
 const SEED_INDEX_MAGIC: [u8; 4] = *b"TXES";
 const SEED_INDEX_VERSION: u16 = 1;
 const HEADER_LEN: usize = 10;
-const TRAILER_LEN: usize = 4;
 
 /// Single shared dependency/build seed registered in `seeds.txm`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,20 +84,13 @@ impl EnvSeedIndex {
 
     /// Decodes and CRC32C-verifies raw `TXES` index bytes.
     pub fn decode_verified(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < HEADER_LEN + TRAILER_LEN {
-            return Err("env seed index truncated".to_owned());
-        }
-        if bytes[0..4] != SEED_INDEX_MAGIC {
-            return Err("env seed index magic mismatch (expected TXES)".to_owned());
-        }
-        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != SEED_INDEX_VERSION {
-            return Err(format!("unsupported TXES version {version}"));
-        }
-        let body_end = bytes.len() - TRAILER_LEN;
-        if read_u32(bytes, body_end)? != fg_native::crc32c(&bytes[..body_end]) {
-            return Err("env seed index CRC32C mismatch".to_owned());
-        }
+        let body_end = verify_crc32c_frame(
+            bytes,
+            SEED_INDEX_MAGIC,
+            SEED_INDEX_VERSION,
+            HEADER_LEN,
+            "env seed index",
+        )?;
 
         let count = read_u32(bytes, 6)? as usize;
         let mut cursor = HEADER_LEN;
@@ -131,23 +125,7 @@ impl EnvSeedIndex {
 
 /// Validates and normalizes a repository-relative seed mount path (e.g. `node_modules` or `target`).
 pub fn normalize_seed_mount_rel(raw: &str) -> io::Result<String> {
-    if raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
-        return Err(invalid_mount_err(raw));
-    }
-    if fg_core::validate_repo_relative_path(raw).is_err() {
-        return Err(invalid_mount_err(raw));
-    }
-    let trimmed = raw.trim_start_matches("./").trim_end_matches('/');
-    if trimmed.is_empty()
-        || trimmed == "."
-        || trimmed == ".."
-        || trimmed
-            .split('/')
-            .any(|seg| matches!(seg, ".git" | ".taxis"))
-    {
-        return Err(invalid_mount_err(raw));
-    }
-    Ok(trimmed.to_owned())
+    normalize_safe_rel_path(raw, "seed mount")
 }
 
 /// Validates a seed token (`seed_id` or `kind`) against safe filename grammar.
@@ -164,18 +142,11 @@ pub fn validate_seed_token(raw: &str, label: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn push_len_str(buf: &mut Vec<u8>, text: &str) {
-    let raw = text.as_bytes();
-    let len = u16::try_from(raw.len()).unwrap_or(u16::MAX);
-    buf.extend_from_slice(&len.to_le_bytes());
-    buf.extend_from_slice(&raw[..len as usize]);
-}
-
 fn decode_record(bytes: &[u8], cursor: &mut usize) -> Result<EnvSeedRecord, String> {
-    let seed_id = read_len_str(bytes, cursor)?;
-    let kind = read_len_str(bytes, cursor)?;
-    let lockfile_hash = read_len_str(bytes, cursor)?;
-    let default_mount_path = read_len_str(bytes, cursor)?;
+    let seed_id = read_len_str(bytes, cursor, "env seed string")?.to_owned();
+    let kind = read_len_str(bytes, cursor, "env seed string")?.to_owned();
+    let lockfile_hash = read_len_str(bytes, cursor, "env seed string")?.to_owned();
+    let default_mount_path = read_len_str(bytes, cursor, "env seed string")?.to_owned();
     let created_epoch = read_u64(bytes, *cursor)?;
     *cursor += 8;
     let total_bytes = read_u64(bytes, *cursor)?;
@@ -188,25 +159,6 @@ fn decode_record(bytes: &[u8], cursor: &mut usize) -> Result<EnvSeedRecord, Stri
         created_epoch,
         total_bytes,
     })
-}
-
-fn read_len_str(bytes: &[u8], cursor: &mut usize) -> Result<String, String> {
-    let len = read_u16(bytes, *cursor)? as usize;
-    *cursor += 2;
-    let slice = bytes
-        .get(*cursor..*cursor + len)
-        .ok_or_else(|| "truncated env seed string".to_owned())?;
-    let text = std::str::from_utf8(slice).map_err(|_| "non-utf8 env seed string".to_owned())?;
-    *cursor += len;
-    Ok(text.to_owned())
-}
-
-#[cold]
-fn invalid_mount_err(raw: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!("unsafe seed mount path '{raw}'"),
-    )
 }
 
 #[cold]

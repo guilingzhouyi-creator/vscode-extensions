@@ -13,11 +13,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fg_core::models::Oid;
+use fg_core::models::{current_unix_seconds_u64, Oid};
 
 pub use fs_ops::same_volume;
 use fs_ops::{
-    count_tmp_files, encode_oid_hex, now_epoch_secs, project_cached_file, prune_cache_shards,
+    count_tmp_files, encode_oid_hex, project_cached_file, prune_cache_shards,
     try_populate_cas_file, volume_anchor, write_target_direct, VolumeAnchor,
 };
 pub use ring_index::{RingIndex, RingIndexEntry};
@@ -203,7 +203,7 @@ impl MaterializedBlobPool {
         };
         ring.max_bytes = self.max_bytes;
 
-        let evicted = ring.record_batch(populated, now_epoch_secs());
+        let evicted = ring.record_batch(populated, current_unix_seconds_u64());
         ring.save_atomic(&idx_path)?;
 
         let mut removed = 0usize;

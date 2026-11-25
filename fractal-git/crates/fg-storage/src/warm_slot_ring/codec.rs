@@ -9,10 +9,13 @@ use std::path::Path;
 
 use fg_core::models::{FileMode, Oid};
 
+use crate::cache_codec::{
+    push_len_str, read_len_str, read_u16, read_u32, read_u64, verify_crc32c_frame,
+};
+
 const SLOTS_MAGIC: [u8; 4] = *b"TXWS";
 const SLOTS_VERSION: u16 = 1;
 const HEADER_LEN: usize = 20;
-const TRAILER_LEN: usize = 4;
 
 /// Single verified file entry materialized inside a cached warm slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,10 +89,7 @@ impl WarmSlotIndex {
             let mlen = u32::try_from(slot.manifest.len()).unwrap_or(u32::MAX);
             buf.extend_from_slice(&mlen.to_le_bytes());
             for manifest_entry in &slot.manifest {
-                let path_bytes = manifest_entry.rel_path.as_bytes();
-                let plen = u16::try_from(path_bytes.len()).unwrap_or(u16::MAX);
-                buf.extend_from_slice(&plen.to_le_bytes());
-                buf.extend_from_slice(&path_bytes[..plen as usize]);
+                push_len_str(&mut buf, &manifest_entry.rel_path);
                 buf.extend_from_slice(manifest_entry.oid.as_bytes());
                 buf.extend_from_slice(&manifest_entry.mode.to_u32().to_le_bytes());
                 buf.extend_from_slice(&manifest_entry.size.to_le_bytes());
@@ -103,23 +103,15 @@ impl WarmSlotIndex {
 
     /// Decodes and CRC32C-verifies raw `TXWS` bytes.
     pub fn decode_verified(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < HEADER_LEN + TRAILER_LEN {
-            return Err("warm slot index truncated".to_owned());
-        }
-        if bytes[0..4] != SLOTS_MAGIC {
-            return Err("warm slot index magic mismatch (expected TXWS)".to_owned());
-        }
-        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != SLOTS_VERSION {
-            return Err(format!("unsupported TXWS version {version}"));
-        }
-        let body_end = bytes.len() - TRAILER_LEN;
-        let stored_crc = read_u32(bytes, body_end)?;
-        if stored_crc != fg_native::crc32c(&bytes[..body_end]) {
-            return Err("warm slot index CRC32C mismatch".to_owned());
-        }
+        let body_end = verify_crc32c_frame(
+            bytes,
+            SLOTS_MAGIC,
+            SLOTS_VERSION,
+            HEADER_LEN,
+            "warm slot index",
+        )?;
 
-        let max_slots = u16::from_le_bytes([bytes[6], bytes[7]]) as usize;
+        let max_slots = read_u16(bytes, 6)? as usize;
         let next_slot_id = read_u64(bytes, 8)?;
         let slot_count = read_u32(bytes, 16)? as usize;
 
@@ -146,22 +138,7 @@ impl WarmSlotIndex {
             cursor += 4;
             let mut manifest = Vec::with_capacity(mcount.min(4096));
             for _ in 0..mcount {
-                let plen = u16::from_le_bytes([
-                    *bytes
-                        .get(cursor)
-                        .ok_or_else(|| "truncated plen0".to_owned())?,
-                    *bytes
-                        .get(cursor + 1)
-                        .ok_or_else(|| "truncated plen1".to_owned())?,
-                ]) as usize;
-                cursor += 2;
-                let path_slice = bytes
-                    .get(cursor..cursor + plen)
-                    .ok_or_else(|| "truncated manifest path".to_owned())?;
-                let rel_path = std::str::from_utf8(path_slice)
-                    .map_err(|_| "non-utf8 manifest path".to_owned())?
-                    .to_owned();
-                cursor += plen;
+                let rel_path = read_len_str(bytes, &mut cursor, "manifest path")?.to_owned();
                 let eoid_slice = bytes
                     .get(cursor..cursor + 20)
                     .ok_or_else(|| "truncated entry oid".to_owned())?;
@@ -205,21 +182,4 @@ impl WarmSlotIndex {
             slots,
         })
     }
-}
-
-fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
-    let slice = bytes
-        .get(offset..offset + 4)
-        .ok_or_else(|| "truncated u32 field".to_owned())?;
-    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
-    let slice = bytes
-        .get(offset..offset + 8)
-        .ok_or_else(|| "truncated u64 field".to_owned())?;
-    let arr: [u8; 8] = slice
-        .try_into()
-        .map_err(|_| "u64 slice conversion".to_owned())?;
-    Ok(u64::from_le_bytes(arr))
 }

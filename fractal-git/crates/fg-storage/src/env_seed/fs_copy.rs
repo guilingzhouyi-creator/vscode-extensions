@@ -6,9 +6,8 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+use crate::warm_slot_ring::sanitize::is_reparse_or_symlink;
 
 /// Verifies that mounting at `mount_rel` does not shadow or nest under any tracked path.
 pub(super) fn assert_no_tracked_collision(
@@ -30,22 +29,6 @@ pub(super) fn assert_no_tracked_collision(
         }
     }
     Ok(())
-}
-
-/// Checks whether a filesystem entry is a symlink or Windows NTFS reparse point.
-pub(super) fn is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    fs::read_link(path).is_ok()
 }
 
 /// Recursively copies `src_dir` into `dst_dir`, skipping reparse points and symlinks.
@@ -116,21 +99,6 @@ pub(super) fn mount_link_dir(mount_abs: &Path, payload_dir: &Path) -> io::Result
         std::os::unix::fs::symlink(payload_dir, mount_abs)?;
         Ok("unix_symlink".to_owned())
     }
-}
-
-pub(super) fn encode_hex_sm3(digest: &[u8; fg_core::crypto::SM3_DIGEST_SIZE_BYTES]) -> String {
-    let mut chars = String::with_capacity(digest.len() * 2);
-    for &byte in digest {
-        chars.push(HEX_DIGITS[(byte >> 4) as usize] as char);
-        chars.push(HEX_DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    chars
-}
-
-pub(super) fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 #[cold]

@@ -10,6 +10,8 @@ use std::path::Path;
 
 use fg_core::models::Oid;
 
+use crate::cache_codec::{read_u32, read_u64};
+
 const RING_INDEX_MAGIC: [u8; 4] = *b"TXMR";
 const RING_INDEX_VERSION: u16 = 1;
 const HEADER_LEN: usize = 24;
@@ -65,9 +67,9 @@ impl RingIndex {
         if version != RING_INDEX_VERSION {
             return Err(format!("unsupported TXMR version {version}"));
         }
-        let max_bytes = u64::from_le_bytes(bytes[8..16].try_into().map_err(|_| "hdr max_bytes")?);
-        let hand = u32::from_le_bytes(bytes[16..20].try_into().map_err(|_| "hdr hand")?) as usize;
-        let count = u32::from_le_bytes(bytes[20..24].try_into().map_err(|_| "hdr count")?) as usize;
+        let max_bytes = read_u64(bytes, 8)?;
+        let hand = read_u32(bytes, 16)? as usize;
+        let count = read_u32(bytes, 20)? as usize;
 
         let expected_len = HEADER_LEN
             .checked_add(count.saturating_mul(RECORD_LEN))
@@ -78,11 +80,7 @@ impl RingIndex {
         }
 
         let body_end = bytes.len() - TRAILER_LEN;
-        let stored_crc = u32::from_le_bytes(
-            bytes[body_end..body_end + 4]
-                .try_into()
-                .map_err(|_| "trailer crc")?,
-        );
+        let stored_crc = read_u32(bytes, body_end)?;
         let actual_crc = fg_native::crc32c(&bytes[..body_end]);
         if stored_crc != actual_crc {
             return Err("ring index CRC32C mismatch".to_owned());

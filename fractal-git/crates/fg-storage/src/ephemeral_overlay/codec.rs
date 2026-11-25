@@ -9,12 +9,12 @@ use std::path::Path;
 
 use fg_core::models::{FileMode, Oid};
 
-use super::paths::{normalize_overlay_rel_path, read_u16, read_u32, read_u64};
+use super::paths::normalize_overlay_rel_path;
+use crate::cache_codec::{push_len_str, read_len_str, read_u32, read_u64, verify_crc32c_frame};
 
 const OVERLAY_MAGIC: [u8; 4] = *b"TXOV";
 const OVERLAY_VERSION: u16 = 1;
 const HEADER_LEN: usize = 38;
-const TRAILER_LEN: usize = 4;
 
 /// Single mutated entry stored inside an [`EphemeralOverlay`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,10 +69,7 @@ impl EphemeralOverlay {
         buf.extend_from_slice(&count.to_le_bytes());
 
         for (rel_path, entry) in &self.entries {
-            let path_bytes = rel_path.as_bytes();
-            let path_len = u16::try_from(path_bytes.len()).unwrap_or(u16::MAX);
-            buf.extend_from_slice(&path_len.to_le_bytes());
-            buf.extend_from_slice(&path_bytes[..path_len as usize]);
+            push_len_str(&mut buf, rel_path);
             match entry {
                 OverlayEntry::Upsert { bytes, mode } => {
                     buf.push(1u8);
@@ -93,21 +90,13 @@ impl EphemeralOverlay {
 
     /// Decodes and CRC32C-verifies raw `TXOV` bytes.
     pub fn decode_verified(bytes: &[u8]) -> Result<Self, String> {
-        if bytes.len() < HEADER_LEN + TRAILER_LEN {
-            return Err("ephemeral overlay truncated".to_owned());
-        }
-        if bytes[0..4] != OVERLAY_MAGIC {
-            return Err("ephemeral overlay magic mismatch (expected TXOV)".to_owned());
-        }
-        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != OVERLAY_VERSION {
-            return Err(format!("unsupported TXOV version {version}"));
-        }
-        let body_end = bytes.len() - TRAILER_LEN;
-        let stored_crc = read_u32(bytes, body_end)?;
-        if stored_crc != fg_native::crc32c(&bytes[..body_end]) {
-            return Err("ephemeral overlay CRC32C mismatch".to_owned());
-        }
+        let body_end = verify_crc32c_frame(
+            bytes,
+            OVERLAY_MAGIC,
+            OVERLAY_VERSION,
+            HEADER_LEN,
+            "ephemeral overlay",
+        )?;
 
         let mut raw_commit = [0u8; 20];
         raw_commit.copy_from_slice(&bytes[6..26]);
@@ -117,15 +106,8 @@ impl EphemeralOverlay {
         let mut cursor = HEADER_LEN;
         let mut entries = BTreeMap::new();
         for _ in 0..count {
-            let path_len = read_u16(bytes, cursor)? as usize;
-            cursor += 2;
-            let path_slice = bytes
-                .get(cursor..cursor + path_len)
-                .ok_or_else(|| "truncated overlay path".to_owned())?;
-            let raw_path =
-                std::str::from_utf8(path_slice).map_err(|_| "non-utf8 overlay path".to_owned())?;
+            let raw_path = read_len_str(bytes, &mut cursor, "overlay path")?;
             let rel_path = normalize_overlay_rel_path(raw_path).map_err(overlay_io_err_msg)?;
-            cursor += path_len;
 
             let op_kind = *bytes
                 .get(cursor)

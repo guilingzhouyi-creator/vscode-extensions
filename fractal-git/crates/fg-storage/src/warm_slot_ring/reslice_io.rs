@@ -112,12 +112,7 @@ pub(super) fn remove_existing_slot_file(
     if meta.is_dir() {
         return super::sanitize::remove_slot_tree_safe(dst);
     }
-    if meta.permissions().readonly() {
-        let mut perms = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = fs::set_permissions(dst, perms);
-    }
+    super::sanitize::clear_readonly_attr(dst, &meta);
     fs::remove_file(dst)?;
     if let Some(prev) = prev_entry {
         if !prev.in_scope {

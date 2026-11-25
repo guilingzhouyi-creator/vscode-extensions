@@ -18,9 +18,8 @@ mod unit_tests;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use fg_core::models::Oid;
+use fg_core::models::{current_unix_seconds_u64, Oid};
 
 pub use codec::{SlotManifestEntry, WarmSlotIndex, WarmSlotRecord};
 pub use health::{WarmSlotHealthSummary, WarmSlotPruneReport};
@@ -121,7 +120,7 @@ impl WarmSlotRing {
             base_tree_oid: meta.base_tree_oid,
             scope_hash: meta.scope_hash,
             mode_discriminant: meta.mode_discriminant,
-            last_used_epoch: now_epoch_secs(),
+            last_used_epoch: current_unix_seconds_u64(),
             manifest: clean_manifest,
         });
 
@@ -207,11 +206,4 @@ fn load_or_empty_index(idx_path: &Path, max_slots: usize) -> WarmSlotIndex {
     } else {
         WarmSlotIndex::empty(max_slots)
     }
-}
-
-fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

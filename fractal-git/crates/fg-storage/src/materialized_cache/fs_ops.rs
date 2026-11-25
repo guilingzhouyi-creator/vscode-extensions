@@ -7,7 +7,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use fg_core::models::Oid;
 
@@ -165,14 +164,7 @@ pub(super) fn write_target_direct(
 }
 
 pub(super) fn clear_readonly_if_needed(path: &Path) -> io::Result<()> {
-    let meta = fs::metadata(path)?;
-    let mut perms = meta.permissions();
-    if perms.readonly() {
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        fs::set_permissions(path, perms)?;
-    }
-    Ok(())
+    crate::warm_slot_ring::sanitize::clear_readonly_path(path)
 }
 
 pub(super) fn count_tmp_files(root: &Path) -> usize {
@@ -225,11 +217,4 @@ pub(super) fn prune_cache_shards(cache_root: &Path) -> io::Result<CachePruneRepo
         entries_removed: removed,
         bytes_reclaimed: reclaimed,
     })
-}
-
-pub(super) fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }

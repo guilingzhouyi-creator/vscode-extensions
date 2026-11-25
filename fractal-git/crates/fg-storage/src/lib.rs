@@ -12,6 +12,7 @@
 pub mod archive;
 pub mod backends;
 pub mod bundle;
+pub(crate) mod cache_codec;
 pub mod commit_graph;
 pub mod commit_materializer;
 pub mod delta_git;

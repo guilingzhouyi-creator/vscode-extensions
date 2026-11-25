@@ -178,12 +178,7 @@ fn remove_worktree_target(dst: &Path) -> io::Result<bool> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(err),
     };
-    if meta.permissions().readonly() {
-        let mut perms = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        let _ = fs::set_permissions(dst, perms);
-    }
+    crate::warm_slot_ring::sanitize::clear_readonly_attr(dst, &meta);
     fs::remove_file(dst)?;
     Ok(true)
 }

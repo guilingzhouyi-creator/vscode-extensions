@@ -24,8 +24,7 @@ pub use codec::{
 };
 use fs_copy::{
     already_exists_err, assert_no_tracked_collision, copy_dir_tree_no_links, dir_tree_bytes,
-    encode_hex_sm3, missing_payload_err, missing_source_err, mount_link_dir, now_epoch_secs,
-    seed_not_found_err,
+    missing_payload_err, missing_source_err, mount_link_dir, seed_not_found_err,
 };
 
 pub(super) const INDEX_FILENAME: &str = "seeds.txm";
@@ -63,7 +62,7 @@ impl EnvSeedStore {
     pub fn derive_identity(kind: &str, lockfile_bytes: &[u8]) -> io::Result<(String, String)> {
         validate_seed_token(kind, "kind")?;
         let digest = fg_core::crypto::sm3_hash(lockfile_bytes);
-        let full_hex = encode_hex_sm3(&digest);
+        let full_hex = fg_core::models::hex::encode_hex(&digest);
         let seed_id = format!("{kind}-{}", &full_hex[..16]);
         Ok((seed_id, full_hex))
     }
@@ -106,7 +105,7 @@ impl EnvSeedStore {
             kind: kind.to_owned(),
             lockfile_hash,
             default_mount_path: mount_rel,
-            created_epoch: now_epoch_secs(),
+            created_epoch: fg_core::models::current_unix_seconds_u64(),
             total_bytes,
         };
         index.records.retain(|existing| existing.seed_id != seed_id);
