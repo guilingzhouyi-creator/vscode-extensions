@@ -21,7 +21,8 @@ use super::common::fail_fatal;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fg_algorithms::merge::{
-    BlockThreeWayMerge, ConflictEntry, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
+    evaluate_lww_eligibility, select_lww_winner, BlockThreeWayMerge, ConflictEntry, LwwDecision,
+    LwwRuleSet, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
 };
 use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{
@@ -622,8 +623,12 @@ fn execute_three_way_merge(
             mut merged_tree,
             conflicts,
         } => {
-            let remaining_conflicts =
-                resolve_auto_mergable_conflicts(view, &opts.target, (&mut merged_tree, conflicts));
+            let remaining_conflicts = resolve_auto_mergable_conflicts(
+                view,
+                &opts.target,
+                (&ours_commit, &theirs_commit),
+                (&mut merged_tree, conflicts),
+            );
             if remaining_conflicts.is_empty() {
                 let m_ctx = CleanMergeContext {
                     view,
@@ -656,24 +661,115 @@ fn execute_three_way_merge(
     }
 }
 
-/// Attempts text 3-way merge and semantic block fallback on tree-level conflicts.
+/// Attempts text 3-way merge, semantic block fallback, and policy-gated `.taxis-lww` resolution.
 fn resolve_auto_mergable_conflicts(
     view: &RepoView,
     target_label: &str,
+    commits: (&Oid, &Oid),
     tree_and_conflicts: (&mut BTreeMap<String, Oid>, Vec<ConflictEntry>),
 ) -> Vec<ConflictEntry> {
+    let (ours_commit, theirs_commit) = commits;
     let (merged_tree, conflicts) = tree_and_conflicts;
     let mut remaining_conflicts = Vec::new();
     let odb = LooseOdb::new(view.git_dir());
+    let lww_ctx = load_lww_merge_context(view, ours_commit, theirs_commit);
 
     for conflict in conflicts {
         if let Some(new_oid) = try_auto_merge_conflict_blob(view, &odb, (&conflict, target_label)) {
             merged_tree.insert(conflict.path.clone(), new_oid);
+        } else if let Some(lww_oid) = try_lww_conflict_resolution(&lww_ctx, &conflict) {
+            merged_tree.insert(conflict.path.clone(), lww_oid);
         } else {
             remaining_conflicts.push(conflict);
         }
     }
     remaining_conflicts
+}
+
+struct LwwMergeContext {
+    rules: LwwRuleSet,
+    policy_enabled: bool,
+    taxonomy: FileTaxonomyPolicy,
+    ours_epoch: i64,
+    theirs_epoch: i64,
+}
+
+fn load_lww_merge_context(
+    view: &RepoView,
+    ours_commit: &Oid,
+    theirs_commit: &Oid,
+) -> LwwMergeContext {
+    let common_dir = super::repo_view_locate::resolve_common_dir(view.git_dir());
+    let policy_enabled = super::config::load_repo_config(view.git_dir()).allow_lww();
+    let lww_path = view.work_root().join(".taxis-lww");
+    let rules = std::fs::read_to_string(&lww_path)
+        .map(|text| LwwRuleSet::parse(&text))
+        .unwrap_or_default();
+    let (taxonomy, _) = super::worktree_projection::load_policy_taxonomy_and_limits(&common_dir);
+    let ours_epoch = read_commit_epoch(view, ours_commit);
+    let theirs_epoch = read_commit_epoch(view, theirs_commit);
+    LwwMergeContext {
+        rules,
+        policy_enabled,
+        taxonomy,
+        ours_epoch,
+        theirs_epoch,
+    }
+}
+
+fn read_commit_epoch(view: &RepoView, commit_oid: &Oid) -> i64 {
+    view.object(commit_oid)
+        .ok()
+        .filter(|obj| obj.kind == ObjectKind::Commit)
+        .and_then(|obj| {
+            fg_object::borrowed::GitCommitRef::parse(&obj.payload)
+                .ok()
+                .and_then(|commit| {
+                    commit
+                        .committer()
+                        .rsplit_once('>')
+                        .and_then(|(_, ts_text)| ts_text.split_whitespace().next())
+                        .and_then(|seconds| seconds.parse::<i64>().ok())
+                })
+        })
+        .unwrap_or(0)
+}
+
+fn try_lww_conflict_resolution(ctx: &LwwMergeContext, conflict: &ConflictEntry) -> Option<Oid> {
+    let (ours_oid, theirs_oid) = (conflict.ours_oid?, conflict.theirs_oid?);
+    let kind = ctx.taxonomy.classify_path(&conflict.path, false).kind;
+    match evaluate_lww_eligibility(&conflict.path, kind, &ctx.rules, ctx.policy_enabled) {
+        LwwDecision::Admitted => {
+            let (winner_oid, winner_side) =
+                select_lww_winner(ours_oid, theirs_oid, ctx.ours_epoch, ctx.theirs_epoch);
+            fg_core::diag_info!(
+                "merge",
+                "resolved '{}' via .taxis-lww winner={} (ours_epoch={}, theirs_epoch={})",
+                conflict.path,
+                winner_side,
+                ctx.ours_epoch,
+                ctx.theirs_epoch
+            );
+            Some(winner_oid)
+        }
+        LwwDecision::ForbiddenSourceCode => {
+            fg_core::diag_warn!(
+                "merge",
+                ".taxis-lww refused SourceCode file '{}'; keeping explicit conflict",
+                conflict.path
+            );
+            None
+        }
+        LwwDecision::DisabledByPolicy => {
+            fg_core::diag_warn!(
+                "merge",
+                ".taxis-lww matched '{}' but merge.allowlww=true is not enabled",
+                conflict.path
+            );
+            None
+        }
+        LwwDecision::NotMatched => None,
+    }
 }
 
 /// Attempts text or block-level 3-way merge for a single conflicting file.

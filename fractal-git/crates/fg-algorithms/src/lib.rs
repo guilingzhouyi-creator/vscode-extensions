@@ -43,9 +43,10 @@ pub use diff::{
 };
 pub use math::{compute_jeffreys_credible_lower, evaluate_score_envelope, PosteriorScoreEstimate};
 pub use merge::{
-    three_way_linear_scan, AlgebraicMerge, BlockMergeResult, BlockThreeWayMerge,
-    CanonicalConflictEntry, CanonicalMergeResult, CompactTreeEntry, ConflictEntry, FastPathMerge,
-    PathArena, PathId, TextMergeResult, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
+    evaluate_lww_eligibility, select_lww_winner, three_way_linear_scan, AlgebraicMerge,
+    BlockMergeResult, BlockThreeWayMerge, CanonicalConflictEntry, CanonicalMergeResult,
+    CompactTreeEntry, ConflictEntry, FastPathMerge, LwwDecision, LwwRuleSet, PathArena, PathId,
+    TextMergeResult, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
     VirtualMergeBaseSynthesizer,
 };
 pub use pack::{

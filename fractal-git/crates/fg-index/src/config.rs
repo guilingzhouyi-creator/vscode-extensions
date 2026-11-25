@@ -213,6 +213,7 @@ pub struct RepoConfig {
     trust_executable_bit: bool,
     auto_crlf: AutoCrlf,
     conflict_mode: ConflictPresentationMode,
+    allow_lww: bool,
 }
 
 impl Default for RepoConfig {
@@ -221,6 +222,7 @@ impl Default for RepoConfig {
             trust_executable_bit: true,
             auto_crlf: AutoCrlf::False,
             conflict_mode: ConflictPresentationMode::AgentAlgebraic,
+            allow_lww: false,
         }
     }
 }
@@ -287,6 +289,9 @@ impl RepoConfig {
                     }
                 }
             }
+            ("merge", None, "allowlww") => {
+                self.allow_lww = parse_bool(value).unwrap_or(false);
+            }
             _ => {}
         }
     }
@@ -304,6 +309,11 @@ impl RepoConfig {
     /// Returns conflict.mode, determining presentation of unmerged stages in working tree.
     pub fn conflict_mode(&self) -> ConflictPresentationMode {
         self.conflict_mode
+    }
+
+    /// Returns merge.allowlww, controlling policy-gated `.taxis-lww` auto-resolution.
+    pub const fn allow_lww(&self) -> bool {
+        self.allow_lww
     }
 }
 
