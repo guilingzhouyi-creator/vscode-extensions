@@ -127,6 +127,10 @@ mod test_linked_worktree_isolation;
 #[path = "rust/test_worktree_lifecycle.rs"]
 mod test_worktree_lifecycle;
 
+#[path = "rust/test_env_seed_last_write_wins_and_schema.rs"]
+mod test_env_seed_last_write_wins_and_schema;
+#[path = "rust/test_overlay_and_checkpoints.rs"]
+mod test_overlay_and_checkpoints;
 #[path = "rust/test_ring_cache_phase1.rs"]
 mod test_ring_cache_phase1;
 #[path = "rust/test_warm_slot_reslice_phase2.rs"]
