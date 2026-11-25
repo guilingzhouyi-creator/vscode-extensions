@@ -23,6 +23,13 @@ impl TopologyVerifier {
     /// Validates whether merging `source` into `target` is mathematically
     /// and architecturally legal.
     pub fn assert_legal_merge(source: &FractalRef, target: &FractalRef) -> FractalResult<()> {
+        if source.is_ephemeral_checkpoint() || target.is_ephemeral_checkpoint() {
+            return Err(FractalError::TopologyBreach {
+                source_ref: source.to_git_ref(),
+                target_ref: target.to_git_ref(),
+                reason: "Ephemeral checkpoint refs cannot be directly merged; use 'taxis checkpoint promote' so Ring 0 gates run".into(),
+            });
+        }
         match (source, target) {
             // Level 1: SubAgent can only merge into its direct parent Card worktree
             (

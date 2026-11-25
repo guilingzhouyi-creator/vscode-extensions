@@ -93,6 +93,22 @@ impl BranchGuard {
     ) -> FractalResult<Vec<String>> {
         Self::assert_vault_healthy(floor)?;
 
+        let pre_src = FractalRef::parse(source_raw);
+        let pre_dst = FractalRef::parse(target_raw);
+        if pre_src
+            .as_ref()
+            .is_some_and(FractalRef::is_ephemeral_checkpoint)
+            || pre_dst
+                .as_ref()
+                .is_some_and(FractalRef::is_ephemeral_checkpoint)
+        {
+            return Err(FractalError::TopologyBreach {
+                source_ref: source_raw.to_owned(),
+                target_ref: target_raw.to_owned(),
+                reason: "FGT-TOP-001: ephemeral checkpoint refs cannot be directly merged or rebased; use 'taxis checkpoint promote' so Ring 0 gates run".to_owned(),
+            });
+        }
+
         if floor.tier == BranchEnforcementTier::Strict {
             let src_ref = FractalRef::from_git_ref_checked(source_raw, &floor.spec)?;
             let dst_ref = FractalRef::from_git_ref_checked(target_raw, &floor.spec)?;

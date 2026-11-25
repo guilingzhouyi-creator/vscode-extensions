@@ -96,6 +96,13 @@ pub enum FractalRef {
         card_id: String,
         subagent_id: String,
     },
+    /// Ephemeral MCTS checkpoint (`refs/fractal/ephemeral/{cell_id}/{card_id}/{agent_id}/{checkpoint_id}`).
+    EphemeralCheckpoint {
+        cell_id: String,
+        card_id: String,
+        agent_id: String,
+        checkpoint_id: String,
+    },
 }
 
 /// Resolved position of the repository's `HEAD`.
@@ -164,6 +171,12 @@ impl FractalRef {
             | Self::AuditCellMain { .. }
             | Self::AuditCard { .. }
             | Self::AuditSubAgent { .. } => self.format_audit_ref(),
+            Self::EphemeralCheckpoint {
+                cell_id,
+                card_id,
+                agent_id,
+                checkpoint_id,
+            } => format!("{REF_EPHEMERAL_PREFIX}{cell_id}/{card_id}/{agent_id}/{checkpoint_id}"),
         }
     }
 
@@ -230,8 +243,27 @@ impl FractalRef {
             "cell" => Self::parse_fractal_cell_ref(parts),
             "telemetry" => Self::parse_fractal_telemetry_ref(parts),
             "audit" => Self::parse_fractal_audit_ref(parts),
+            "ephemeral" => Self::parse_fractal_ephemeral_ref(parts),
             _ => None,
         }
+    }
+
+    /// Returns `true` when this reference is an isolated MCTS ephemeral checkpoint.
+    #[must_use]
+    pub fn is_ephemeral_checkpoint(&self) -> bool {
+        matches!(self, Self::EphemeralCheckpoint { .. })
+    }
+
+    fn parse_fractal_ephemeral_ref(parts: &[&str]) -> Option<Self> {
+        if parts.len() == 7 {
+            return Some(Self::EphemeralCheckpoint {
+                cell_id: parts[3].to_string(),
+                card_id: parts[4].to_string(),
+                agent_id: parts[5].to_string(),
+                checkpoint_id: parts[6].to_string(),
+            });
+        }
+        None
     }
 
     fn parse_fractal_telemetry_ref(parts: &[&str]) -> Option<Self> {

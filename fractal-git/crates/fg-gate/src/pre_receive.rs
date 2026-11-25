@@ -156,6 +156,13 @@ impl PreReceiveGuard {
                     reason: "Direct agent push to audit tree is forbidden; must be issued by kernel audit hook".into(),
                 });
             }
+            FractalRef::EphemeralCheckpoint { .. } => {
+                return Err(FractalError::TopologyBreach {
+                    source_ref,
+                    target_ref: target_ref.to_git_ref(),
+                    reason: "Direct push to ephemeral checkpoint ref is forbidden; promote through 'taxis checkpoint promote' first".into(),
+                });
+            }
             FractalRef::SubAgentWorktree { cell_id, .. } => (cell_id, "subagent"),
             FractalRef::CardWorktree { cell_id, .. } => (cell_id, "card"),
             FractalRef::CellMain { cell_id } => (cell_id, "cell main"),
@@ -197,11 +204,12 @@ impl PreReceiveGuard {
             | FractalRef::AuditTrunk
             | FractalRef::AuditCellMain { .. }
             | FractalRef::AuditCard { .. }
-            | FractalRef::AuditSubAgent { .. } => {
+            | FractalRef::AuditSubAgent { .. }
+            | FractalRef::EphemeralCheckpoint { .. } => {
                 Err(FractalError::TopologyBreach {
                     source_ref: actor.display_name(),
                     target_ref: target_ref.to_git_ref(),
-                    reason: "Force push (--force) is categorically forbidden on trunk, cell-main, and protected telemetry references; use 'revert' instead"
+                    reason: "Force push (--force) is categorically forbidden on trunk, cell-main, ephemeral checkpoint, and protected telemetry references; use 'revert' instead"
                         .into(),
                 })
             }
