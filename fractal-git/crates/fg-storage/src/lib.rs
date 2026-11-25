@@ -17,6 +17,7 @@ pub mod commit_materializer;
 pub mod delta_git;
 pub mod in_place;
 pub mod loose;
+pub mod materialized_cache;
 pub mod reflink;
 pub mod repack;
 #[cfg(any(test, feature = "bench"))]
@@ -52,6 +53,10 @@ pub use in_place::{
 };
 pub use in_place::{BundleConsumeReport, InPlaceBundleConsumer, TailTruncator};
 pub use loose::{write_loose_object, LooseOdb};
+pub use materialized_cache::{
+    CacheHealthSummary, CachePruneReport, MaterializeOutcome, MaterializeTargetKind,
+    MaterializedBlobPool, DEFAULT_MATERIALIZED_CACHE_BYTES,
+};
 pub use reflink::{
     clone_file_cow, clone_file_writable_in_prepared_dir, detach_for_write, is_readonly,
     set_readonly, ReflinkKind,
