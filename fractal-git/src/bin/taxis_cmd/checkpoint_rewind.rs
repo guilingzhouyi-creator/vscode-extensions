@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use fg_core::models::Oid;
+use fg_core::models::{compute_object_oid, ObjectKind, Oid};
 use fg_index::IndexEntry;
 use fg_storage::{reslice_slot_incremental, ResliceTargetEntry, SlotManifestEntry};
 
@@ -16,6 +16,28 @@ use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::tree_view::flatten_commit_tree;
 use super::worktree_projection::open_materialized_pool_for_repo;
+
+fn observed_disk_oid(
+    wt_root: &Path,
+    rel_path: &str,
+    cached_stat: Option<(u32, u32, u32)>,
+    expected_oid: Oid,
+) -> Option<Oid> {
+    let full = fg_core::safe_join(wt_root, rel_path).ok()?;
+    if !full.is_file() {
+        return None;
+    }
+    if let Some(expected_stat) = cached_stat {
+        if expected_stat.0 > 0 && worktree_stat(&full, 0) == expected_stat {
+            return Some(expected_oid);
+        }
+    }
+    Some(
+        std::fs::read(&full)
+            .map(|bytes| compute_object_oid(ObjectKind::Blob, &bytes))
+            .unwrap_or(Oid::ZERO),
+    )
+}
 
 pub(super) fn apply_tree_to_worktree(
     _ctx: &CliContext,
@@ -44,12 +66,20 @@ pub(super) fn apply_tree_to_worktree(
                 staging
                     .entries()
                     .iter()
-                    .map(|entry| SlotManifestEntry {
-                        rel_path: entry.path.clone(),
-                        oid: entry.oid,
-                        mode: entry.mode,
-                        size: u64::from(entry.size),
-                        in_scope: !entry.skip_worktree,
+                    .filter_map(|entry| {
+                        let oid = observed_disk_oid(
+                            wt_root,
+                            &entry.path,
+                            Some((entry.size, entry.mtime_seconds, entry.mtime_nanos)),
+                            entry.oid,
+                        )?;
+                        Some(SlotManifestEntry {
+                            rel_path: entry.path.clone(),
+                            oid,
+                            mode: entry.mode,
+                            size: u64::from(entry.size),
+                            in_scope: !entry.skip_worktree,
+                        })
                     })
                     .collect()
             })
@@ -58,12 +88,15 @@ pub(super) fn apply_tree_to_worktree(
         resolve_head_oid_and_tree(view)
             .1
             .iter()
-            .map(|(rel_path, tree_entry)| SlotManifestEntry {
-                rel_path: rel_path.clone(),
-                oid: tree_entry.oid,
-                mode: tree_entry.mode,
-                size: 0,
-                in_scope: true,
+            .filter_map(|(rel_path, tree_entry)| {
+                let oid = observed_disk_oid(wt_root, rel_path, None, tree_entry.oid)?;
+                Some(SlotManifestEntry {
+                    rel_path: rel_path.clone(),
+                    oid,
+                    mode: tree_entry.mode,
+                    size: 0,
+                    in_scope: true,
+                })
             })
             .collect()
     };
