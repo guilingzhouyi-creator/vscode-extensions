@@ -135,3 +135,8 @@ mod test_overlay_and_checkpoints;
 mod test_ring_cache_phase1;
 #[path = "rust/test_warm_slot_reslice_phase2.rs"]
 mod test_warm_slot_reslice_phase2;
+
+#[path = "rust/test_projection_view_visibility.rs"]
+mod test_projection_view_visibility;
+#[path = "rust/test_repo_mode_immutability.rs"]
+mod test_repo_mode_immutability;

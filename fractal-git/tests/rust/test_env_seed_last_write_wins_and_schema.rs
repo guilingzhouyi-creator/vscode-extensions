@@ -187,7 +187,11 @@ fn schema_calls_json_matches_registered_commands() {
     let parsed: serde_json::Value = serde_json::from_str(&all_json).expect("schema calls json");
     assert_eq!(parsed["ok"], serde_json::json!(true));
     assert_eq!(parsed["surface"], serde_json::json!("cli-only-stub"));
-    assert_eq!(parsed["total_commands"], serde_json::json!(103));
+    let expected_commands = if cfg!(feature = "bench") { 104 } else { 103 };
+    assert_eq!(
+        parsed["total_commands"],
+        serde_json::json!(expected_commands)
+    );
     let codes = parsed["refusal_codes"].as_array().expect("refusal_codes");
     assert!(codes
         .iter()
