@@ -220,3 +220,43 @@ fn container_file_lock_mutual_exclusion_and_preservation() {
     assert_eq!(std::fs::read(&preserve_path).expect("read"), sentinel);
     let _ = std::fs::remove_file(&preserve_path);
 }
+
+#[test]
+fn write_patched_container_matches_container_builder_bytes_and_crc() {
+    let path = crate::test_support::scratch_path("patched-parity.txc");
+    sample_builder()
+        .write_atomic(&path)
+        .expect("seed container");
+
+    let new_indx = b"patched-indx-zero-copy-payload-0123456789".to_vec();
+    let original = std::fs::read(&path).expect("read original");
+    let view = ContainerView::parse(&original).expect("parse original");
+    let lock_path = path.with_extension("txc.lock");
+    let lock_guard = ContainerFileLock::acquire(&lock_path, 500).expect("lock");
+    super::write_patched_container_with_lock(
+        &path,
+        (&view, &lock_guard),
+        &[(SectionTag::Indx, new_indx.clone())],
+    )
+    .expect("zero-copy republish");
+    drop(lock_guard);
+
+    let patched_bytes = std::fs::read(&path).expect("read patched");
+    let patched_view = ContainerView::parse(&patched_bytes).expect("parse patched");
+    assert!(patched_view.verify_all_sections().is_empty());
+
+    let mut builder = ContainerBuilder::new();
+    for tag in SectionTag::ALL {
+        let payload = if tag == SectionTag::Indx {
+            new_indx.clone()
+        } else {
+            format!("payload-{}", tag.as_str()).into_bytes()
+        };
+        builder.add_section(tag, payload).expect("add section");
+    }
+    let expected_bytes = builder.try_build().expect("expected build");
+    assert_eq!(patched_bytes, expected_bytes);
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&lock_path);
+}

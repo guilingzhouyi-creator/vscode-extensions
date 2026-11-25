@@ -282,6 +282,19 @@ impl IgnoreMatcher {
             .is_some_and(|decided| decided.ignored)
     }
 
+    /// Evaluates direct rules against `relative_path` without re-checking already-walked parents.
+    pub fn is_ignored_direct(&self, relative_path: &str, is_directory: bool) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
+        let trimmed = relative_path.trim_matches('/');
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.direct_match_rule(trimmed, is_directory)
+            .is_some_and(|(_, ignored)| ignored)
+    }
+
     /// Finds the last rule that matches the path directly without cloning on `is_ignored`.
     fn direct_match_rule(
         &self,
@@ -890,6 +903,35 @@ mod tests {
         assert!(ancestor.is_ignored("pkg/sub/a.log", false));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_ignored_direct_matches_is_ignored_when_ancestors_are_unignored() {
+        let matcher = IgnoreMatcher::from_rules(vec![
+            rule("*.log"),
+            rule("/root_only.tmp"),
+            rule("sub/*.tmp"),
+            rule("!sub/keep.tmp"),
+            rule("ignored_dir/"),
+        ]);
+
+        for &(path, is_dir) in &[
+            ("src", true),
+            ("src/app.log", false),
+            ("src/main.rs", false),
+            ("sub", true),
+            ("sub/a.tmp", false),
+            ("sub/keep.tmp", false),
+            ("root_only.tmp", false),
+            ("nested/root_only.tmp", false),
+            ("ignored_dir", true),
+        ] {
+            assert_eq!(
+                matcher.is_ignored_direct(path, is_dir),
+                matcher.is_ignored(path, is_dir),
+                "mismatch for {path} (is_dir={is_dir})"
+            );
+        }
     }
 }
 

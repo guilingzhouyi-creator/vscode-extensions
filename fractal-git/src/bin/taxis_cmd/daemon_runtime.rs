@@ -57,7 +57,7 @@ struct DaemonHotCore {
     cache_generation: u64,
     request_count: AtomicU64,
     container_mtime: Option<SystemTime>,
-    pack_sig: (Option<SystemTime>, Option<SystemTime>, usize),
+    pack_sig: (Option<SystemTime>, Option<SystemTime>),
     odb_router: Option<Arc<OdbRouter>>,
 }
 
@@ -375,10 +375,17 @@ impl DaemonHotCore {
         let policy_floor = PolicyFloor::resolve(&self.git_dir);
         policy_floor.assert_healthy()?;
         let txc_path = fg_native::container_path(&self.git_dir);
-        let resolved_ref: Cow<'_, str> = if r == "HEAD" && txc_path.is_file() {
-            match RepoDocument::load_head_and_refs(&txc_path) {
-                Ok((NativeHeadState::Symbolic { target }, _)) => Cow::Owned(target),
-                _ => Cow::Borrowed(r),
+        let resolved_ref: Cow<'_, str> = if r == "HEAD" {
+            if txc_path.is_file() {
+                match RepoDocument::load_head_and_refs(&txc_path) {
+                    Ok((NativeHeadState::Symbolic { target }, _)) => Cow::Owned(target),
+                    _ => Cow::Borrowed(r),
+                }
+            } else {
+                match resolve_head_ref(&self.git_dir) {
+                    Some(target) if target.starts_with("refs/") => Cow::Owned(target),
+                    _ => Cow::Borrowed(r),
+                }
             }
         } else {
             Cow::Borrowed(r)
@@ -462,22 +469,161 @@ impl DaemonHotCore {
                 )));
             }
         }
-        if policy.enforcement_tier() != EnforcementTier::Native && !e.is_empty() {
+        if policy.enforcement_tier() != EnforcementTier::Native {
             let commit_type = msg.split(['(', ':', ' ']).next().unwrap_or("feat");
             let strict_vault = branch_floor.tier == BranchEnforcementTier::Strict;
-            enforce_inline_entry_hygiene(&self.git_dir, active_tier, commit_type, strict_vault, e)?;
+            let payloads = self.collect_guard_payloads(resolved_ref.as_ref(), e)?;
+            if !payloads.is_empty() {
+                enforce_staged_payload_hygiene(
+                    &self.git_dir,
+                    (active_tier, commit_type, strict_vault),
+                    &payloads,
+                )?;
+            }
         }
         Ok(())
     }
+
+    fn collect_guard_payloads<'a>(
+        &'a self,
+        resolved_ref: &str,
+        entries: &'a [IpcStageEntry],
+    ) -> FractalResult<Vec<DaemonGuardEntry<'a>>> {
+        if !entries.is_empty() {
+            let mut out = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let mode = parse_ipc_mode(&entry.mode)?;
+                if !matches!(mode, FileMode::RegularFile | FileMode::ExecutableFile) {
+                    continue;
+                }
+                if let Some(ref content) = entry.content {
+                    out.push(DaemonGuardEntry {
+                        path: entry.path.as_str(),
+                        bytes: Cow::Borrowed(content.as_bytes()),
+                    });
+                } else {
+                    push_oid_guard_payload(
+                        (&self.git_dir, self.odb_router.as_deref()),
+                        entry,
+                        &mut out,
+                    )?;
+                }
+            }
+            return Ok(out);
+        }
+
+        let staged = self.cached_indx.entries();
+        if staged.is_empty() {
+            return Ok(Vec::new());
+        }
+        let head_tree = resolve_daemon_ref_oid(&self.git_dir, resolved_ref).and_then(|oid| {
+            fg_algorithms::traverse::flatten_commit_tree_with(&oid, &|obj_oid| {
+                read_daemon_object_payload(&self.git_dir, self.odb_router.as_deref(), obj_oid)
+            })
+            .ok()
+        });
+        let mut out = Vec::with_capacity(staged.len());
+        for entry in staged {
+            if entry.stage != fg_core::models::IndexStage::Normal
+                || !matches!(entry.mode, FileMode::RegularFile | FileMode::ExecutableFile)
+            {
+                continue;
+            }
+            if let Some(ref tree) = head_tree {
+                if tree
+                    .get(&entry.path)
+                    .is_some_and(|te| te.oid == entry.oid && te.mode == entry.mode)
+                {
+                    continue;
+                }
+            }
+            push_native_indx_guard_payload(
+                (&self.git_dir, self.odb_router.as_deref()),
+                entry,
+                &mut out,
+            )?;
+        }
+        Ok(out)
+    }
 }
 
-fn enforce_inline_entry_hygiene(
-    git_dir: &Path,
-    tier: fg_core::models::ProjectionTier,
-    commit_type: &str,
-    is_strict: bool,
-    entries: &[IpcStageEntry],
+const MAX_DAEMON_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
+
+struct DaemonGuardEntry<'a> {
+    path: &'a str,
+    bytes: Cow<'a, [u8]>,
+}
+
+fn push_oid_guard_payload<'a>(
+    store: (&Path, Option<&OdbRouter>),
+    entry: &'a IpcStageEntry,
+    out: &mut Vec<DaemonGuardEntry<'a>>,
 ) -> FractalResult<()> {
+    let oid_hex = entry.oid.as_deref().ok_or_else(|| {
+        FractalError::ObjectCodec(format!("Missing IPC oid for '{}'", entry.path))
+    })?;
+    let oid = Oid::from_hex(oid_hex)?;
+    let bytes = read_daemon_object_payload(store.0, store.1, &oid)?;
+    out.push(DaemonGuardEntry {
+        path: entry.path.as_str(),
+        bytes: Cow::Owned(bytes),
+    });
+    Ok(())
+}
+
+fn push_native_indx_guard_payload<'a>(
+    store: (&Path, Option<&OdbRouter>),
+    entry: &'a NativeIndexEntry,
+    out: &mut Vec<DaemonGuardEntry<'a>>,
+) -> FractalResult<()> {
+    let bytes = read_daemon_object_payload(store.0, store.1, &entry.oid)?;
+    out.push(DaemonGuardEntry {
+        path: entry.path.as_str(),
+        bytes: Cow::Owned(bytes),
+    });
+    Ok(())
+}
+
+fn read_daemon_object_payload(
+    git_dir: &Path,
+    odb_router: Option<&OdbRouter>,
+    oid: &Oid,
+) -> FractalResult<Vec<u8>> {
+    if let Some(router) = odb_router {
+        if let Some((_, shared)) = router.read_shared(oid)? {
+            return Ok(shared.as_ref().to_vec());
+        }
+    }
+    let odb = LooseOdb::new(git_dir);
+    let raw = odb.read_object(oid)?;
+    let (_, body) = fg_core::models::parse_loose_header(&raw)?;
+    Ok(body.to_vec())
+}
+
+fn resolve_daemon_ref_oid(git_dir: &Path, ref_name: &str) -> Option<Oid> {
+    let txc_path = fg_native::container_path(git_dir);
+    if txc_path.is_file() {
+        if let Ok((head_state, refs)) = RepoDocument::load_head_and_refs(&txc_path) {
+            if let Some(found) = refs.get(ref_name) {
+                return Some(found.oid);
+            }
+            if ref_name == "HEAD" {
+                return match head_state {
+                    NativeHeadState::Detached { oid } => Some(oid),
+                    NativeHeadState::Symbolic { target } => refs.get(&target).map(|r| r.oid),
+                };
+            }
+        }
+    }
+    DiskRefStore::new(git_dir).get_ref(ref_name).ok().flatten()
+}
+
+fn enforce_staged_payload_hygiene(
+    git_dir: &Path,
+    tier_cfg: (fg_core::models::ProjectionTier, &str, bool),
+    entries: &[DaemonGuardEntry<'_>],
+) -> FractalResult<()> {
+    let (tier, commit_type, is_strict) = tier_cfg;
     let (taxonomy, overrides) =
         crate::taxis_cmd::worktree_projection::load_policy_taxonomy_and_limits(git_dir);
     let mut bounds_store: Vec<SingleFile5dBounds> = Vec::with_capacity(entries.len());
@@ -489,55 +635,66 @@ fn enforce_inline_entry_hygiene(
     let mut total_eloc_del = 0.0f64;
 
     for entry in entries {
-        let Some(ref content) = entry.content else {
-            continue;
-        };
-        let bytes = content.as_bytes();
+        let bytes = entry.bytes.as_ref();
+        if is_strict
+            && bytes.len() > MAX_DAEMON_HOOK_BLOB_BYTES
+            && fg_gate::auto_audit_hook::is_auditable_or_secret_path(entry.path)
+        {
+            return reject_daemon_oversize_entry(entry.path, bytes.len());
+        }
         let is_binary = bytes.iter().take(8000).any(|b| *b == 0);
-        let resolved = taxonomy.classify_path(&entry.path, is_binary);
-        if !is_binary
-            && matches!(
+        let resolved = taxonomy.classify_path(entry.path, is_binary);
+        let needs_text_audit = !is_binary
+            && (matches!(
                 resolved.kind,
                 fg_core::models::FileArtifactKind::SourceCode
                     | fg_core::models::FileArtifactKind::Documentation
-            )
-        {
-            ConflictGuard::assert_clean_content(&entry.path, bytes)?;
-            if !is_test_or_fixture_path(&entry.path) {
-                check_inline_security_guards(&entry.path, content)?;
+            ) || fg_gate::auto_audit_hook::is_auditable_or_secret_path(entry.path));
+        if needs_text_audit {
+            ConflictGuard::assert_clean_content(entry.path, bytes)?;
+            match std::str::from_utf8(bytes) {
+                Ok(content) => {
+                    if !is_test_or_fixture_path(entry.path) {
+                        check_inline_security_guards(entry.path, content)?;
+                    }
+                    if matches!(
+                        resolved.kind,
+                        fg_core::models::FileArtifactKind::SourceCode
+                            | fg_core::models::FileArtifactKind::Documentation
+                    ) {
+                        let delta = evaluate_file_diff_5d_eloc_for_path(entry.path, "", content);
+                        let bounds = SingleFile5dBounds::new(
+                            true,
+                            delta.physical_lines_added,
+                            delta.physical_lines_deleted,
+                            delta.effective_lines_added,
+                            delta.effective_lines_deleted,
+                            delta.substantive_ratio_added,
+                            delta.preservation_ratio_added,
+                        );
+                        total_phys_add += bounds.physical_lines_added;
+                        total_phys_del += bounds.physical_lines_deleted;
+                        total_eloc_add += bounds.effective_lines_added;
+                        total_eloc_del += bounds.effective_lines_deleted;
+                        let idx = bounds_store.len();
+                        bounds_store.push(bounds);
+                        meta_store.push((entry.path, bytes.len() as u64, is_binary, resolved, idx));
+                        continue;
+                    }
+                }
+                Err(_) if is_strict => {
+                    return reject_daemon_invalid_utf8(entry.path);
+                }
+                Err(_) => {}
             }
-            let delta = evaluate_file_diff_5d_eloc_for_path(&entry.path, "", content);
-            let bounds = SingleFile5dBounds::new(
-                true,
-                delta.physical_lines_added,
-                delta.physical_lines_deleted,
-                delta.effective_lines_added,
-                delta.effective_lines_deleted,
-                delta.substantive_ratio_added,
-                delta.preservation_ratio_added,
-            );
-            total_phys_add += bounds.physical_lines_added;
-            total_phys_del += bounds.physical_lines_deleted;
-            total_eloc_add += bounds.effective_lines_added;
-            total_eloc_del += bounds.effective_lines_deleted;
-            let idx = bounds_store.len();
-            bounds_store.push(bounds);
-            meta_store.push((
-                entry.path.as_str(),
-                bytes.len() as u64,
-                is_binary,
-                resolved,
-                idx,
-            ));
-        } else {
-            meta_store.push((
-                entry.path.as_str(),
-                bytes.len() as u64,
-                is_binary,
-                resolved,
-                usize::MAX,
-            ));
         }
+        meta_store.push((
+            entry.path,
+            bytes.len() as u64,
+            is_binary,
+            resolved,
+            usize::MAX,
+        ));
     }
     if meta_store.is_empty() {
         return Ok(());
@@ -591,6 +748,24 @@ fn enforce_inline_entry_hygiene(
     Ok(())
 }
 
+fn reject_daemon_oversize_entry(path: &str, byte_len: usize) -> FractalResult<()> {
+    Err(FractalError::GateRejection {
+        score: 0.0,
+        violations: vec![format!(
+            "FGT-POL-001: staged auditable/config file '{path}' ({byte_len} B) exceeds hook inspection limit under Strict governance"
+        )],
+    })
+}
+
+fn reject_daemon_invalid_utf8(path: &str) -> FractalResult<()> {
+    Err(FractalError::GateRejection {
+        score: 0.0,
+        violations: vec![format!(
+            "[FGT-VRF-001] {path}:1 non-UTF-8 auditable/config content is invalid under Strict governance"
+        )],
+    })
+}
+
 /// Audits one inline staged text entry under strict enforcement for credential leaks and shell taint.
 fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> {
     if let Some((line, reason)) = scan_content_secrets(content).into_iter().next() {
@@ -610,24 +785,14 @@ fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> 
 
 fn pack_dir_signature_changed(
     git_dir: &Path,
-    cached: (Option<SystemTime>, Option<SystemTime>, usize),
+    cached: (Option<SystemTime>, Option<SystemTime>),
 ) -> bool {
-    let p = git_dir.join("objects").join("pack");
-    let dir_mtime = path_mtime(&p);
-    let midx_mtime = path_mtime(&p.join("multi-pack-index"));
-    if dir_mtime != cached.0 || midx_mtime != cached.1 {
-        return true;
-    }
-    dir_mtime.is_some() && std::fs::read_dir(&p).map_or(0, Iterator::count) != cached.2
+    compute_pack_dir_signature(git_dir) != cached
 }
 
-fn compute_pack_dir_signature(git_dir: &Path) -> (Option<SystemTime>, Option<SystemTime>, usize) {
+fn compute_pack_dir_signature(git_dir: &Path) -> (Option<SystemTime>, Option<SystemTime>) {
     let p = git_dir.join("objects").join("pack");
-    (
-        path_mtime(&p),
-        path_mtime(&p.join("multi-pack-index")),
-        std::fs::read_dir(&p).map_or(0, Iterator::count),
-    )
+    (path_mtime(&p), path_mtime(&p.join("multi-pack-index")))
 }
 
 fn path_mtime(path: &Path) -> Option<SystemTime> {

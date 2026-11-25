@@ -159,18 +159,19 @@ pub(crate) fn finalize_commit_wal(
     commit_oid: Oid,
 ) {
     if let Some(w) = wal {
-        if let Err(err) = w.append(&WalRecord::UpdateRef {
-            tx_id: tx_id.to_string(),
-            git_ref: target_ref.to_git_ref(),
-            new_oid: commit_oid,
-        }) {
-            reject(CliTag::ERROR, format!("append WAL UpdateRef: {err}"));
-        }
-        if let Err(err) = w.append(&WalRecord::CommitTx {
-            tx_id: tx_id.to_string(),
-            commit_oid,
-        }) {
-            reject(CliTag::ERROR, format!("append WAL CommitTx: {err}"));
+        let final_records = [
+            WalRecord::UpdateRef {
+                tx_id: tx_id.to_string(),
+                git_ref: target_ref.to_git_ref(),
+                new_oid: commit_oid,
+            },
+            WalRecord::CommitTx {
+                tx_id: tx_id.to_string(),
+                commit_oid,
+            },
+        ];
+        if let Err(err) = w.append_batch(&final_records) {
+            reject(CliTag::ERROR, format!("append WAL finalize batch: {err}"));
         }
         if let Err(err) = w.checkpoint() {
             reject(CliTag::ERROR, format!("checkpoint commit WAL: {err}"));
@@ -212,6 +213,11 @@ pub(crate) fn upsert_staged_entries_after_commit(
     let (work_root, tx_id, wal) = env_ctx;
     let (staged_files, blob_oids, modes) = staged_data;
     let (index_entry_map, native_indx) = targets;
+    let mut wal_batch = if wal.is_some() {
+        Vec::with_capacity(staged_files.len())
+    } else {
+        Vec::new()
+    };
 
     for (i, path) in staged_files.iter().enumerate() {
         let blob_oid = blob_oids.get(i).copied().unwrap_or(Oid::ZERO);
@@ -219,8 +225,8 @@ pub(crate) fn upsert_staged_entries_after_commit(
         let (size, mtime_sec, mtime_nano) = worktree_stat(&full_path, 0);
         let mode = modes.get(i).copied().unwrap_or(FileMode::RegularFile);
 
-        if let Some(w) = wal {
-            append_stage_file_wal(w, tx_id, (path, blob_oid));
+        if wal.is_some() {
+            push_stage_file_wal_record(&mut wal_batch, tx_id, (path, blob_oid));
         }
 
         index_entry_map.insert(
@@ -259,17 +265,23 @@ pub(crate) fn upsert_staged_entries_after_commit(
             reject_upsert_native_index_err(path, &err);
         }
     }
+
+    if let Some(w) = wal {
+        if !wal_batch.is_empty() {
+            if let Err(err) = w.append_batch(&wal_batch) {
+                reject(CliTag::ERROR, format!("append WAL StageFile batch: {err}"));
+            }
+        }
+    }
 }
 
-fn append_stage_file_wal(w: &WalJournal, tx_id: &str, entry: (&str, Oid)) {
+fn push_stage_file_wal_record(batch: &mut Vec<WalRecord>, tx_id: &str, entry: (&str, Oid)) {
     let (path, oid) = entry;
-    if let Err(err) = w.append(&WalRecord::StageFile {
+    batch.push(WalRecord::StageFile {
         tx_id: tx_id.to_owned(),
         path: path.to_owned(),
         oid,
-    }) {
-        reject(CliTag::ERROR, format!("append WAL StageFile: {err}"));
-    }
+    });
 }
 
 #[cold]

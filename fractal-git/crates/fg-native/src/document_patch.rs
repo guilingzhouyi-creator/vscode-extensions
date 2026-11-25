@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use crate::container::{ContainerBuilder, ContainerFileLock, ContainerView};
+use crate::container::{write_patched_container_with_lock, ContainerFileLock, ContainerView};
 use crate::document::{decode_or_default, RepoDocument};
 use crate::error::NativeResult;
 use crate::section_tag::SectionTag;
@@ -193,6 +193,14 @@ impl RepoDocument {
         })
     }
 
+    /// Atomically replaces `INDX` under the container file lock without decoding prior `INDX` bytes.
+    pub fn replace_indx_atomic(path: &Path, indx: IndxSection) -> NativeResult<()> {
+        Self::mutate_sections_atomic(path, |txn| {
+            txn.replace_indx(indx);
+            Ok(MutationOutcome::Commit(()))
+        })
+    }
+
     /// Atomically mutates only `INDX` under the container file lock.
     pub fn update_indx_atomic<F, R>(path: &Path, mutate: F) -> NativeResult<R>
     where
@@ -263,26 +271,7 @@ fn republish_with_overrides(
     overrides: &[(SectionTag, Vec<u8>)],
     lock_guard: &ContainerFileLock,
 ) -> NativeResult<()> {
-    let mut builder = ContainerBuilder::new().with_flags(view.header().flags);
-    for entry in view.entries() {
-        if overrides.iter().any(|(tag, _)| *tag == entry.tag) {
-            continue;
-        }
-        copy_section_into_builder(&mut builder, view, entry.tag)?;
-    }
-    for (tag, payload) in overrides {
-        builder.add_section(*tag, payload.clone())?;
-    }
-    builder.write_atomic_with_lock(path, lock_guard)
-}
-
-fn copy_section_into_builder(
-    builder: &mut ContainerBuilder,
-    view: &ContainerView<'_>,
-    tag: SectionTag,
-) -> NativeResult<()> {
-    let raw = view.raw_payload(tag)?;
-    builder.add_section(tag, raw.to_vec())
+    write_patched_container_with_lock(path, (view, lock_guard), overrides)
 }
 
 #[cfg(test)]

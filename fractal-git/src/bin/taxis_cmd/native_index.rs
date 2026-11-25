@@ -91,6 +91,9 @@ impl StagingIndex {
         if super::repo_view_locate::is_linked_worktree(git_dir) {
             let replacement = Self::to_native_section(entries)?;
             let encoded = replacement.encode().map_err(map_native_err)?;
+            let _worktree_lock =
+                fg_native::ContainerFileLock::acquire(&git_dir.join("worktree.lock"), 5000)
+                    .map_err(map_native_err)?;
             return fg_core::write_file_atomic(
                 &git_dir.join(LINKED_INDEX_FILENAME),
                 &encoded,
@@ -106,11 +109,7 @@ impl StagingIndex {
             )));
         }
         let replacement = Self::to_native_section(entries)?;
-        RepoDocument::update_indx_atomic(&container_path, |indx| {
-            *indx = replacement.clone();
-            Ok(())
-        })
-        .map_err(map_native_err)
+        RepoDocument::replace_indx_atomic(&container_path, replacement).map_err(map_native_err)
     }
 
     /// Projects a decoded TAXC `IndxSection` onto `StagingIndex`.

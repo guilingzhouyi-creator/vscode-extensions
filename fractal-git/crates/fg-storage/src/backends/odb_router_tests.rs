@@ -506,3 +506,72 @@ fn odb_router_contains_checks_pack_idx_and_loose_without_decoding() {
     assert!(!router.contains(&missing_oid));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uncovered_pack_is_resolved_alongside_midx() {
+    let dir = scratch_dir("uncovered_pack_midx");
+    let pack_dir = dir.join("pack");
+    fs::create_dir_all(&pack_dir).expect("create pack dir");
+
+    let (covered_oid, covered_off) = write_single_blob_pack(&pack_dir, "pack-covered", b"covered");
+    let (uncovered_oid, _) = write_single_blob_pack(&pack_dir, "pack-uncovered", b"uncovered");
+    let missing_oid = compute_object_oid(ObjectKind::Blob, b"absent");
+
+    let mut pnam = b"pack-covered.idx\0".to_vec();
+    while !pnam.len().is_multiple_of(4) {
+        pnam.push(0);
+    }
+    let pnam_start = 12 + 5 * 12;
+    let oidf_start = pnam_start + pnam.len();
+    let oidl_start = oidf_start + 256 * 4;
+    let ooff_start = oidl_start + 20;
+    let payload_end = ooff_start + 8;
+
+    let mut midx_bytes = Vec::with_capacity(payload_end + 20);
+    midx_bytes.extend_from_slice(b"MIDX");
+    midx_bytes.extend_from_slice(&[1, 1, 4, 0]);
+    midx_bytes.extend_from_slice(&1u32.to_be_bytes());
+    for (id, off) in [
+        (*b"PNAM", pnam_start as u64),
+        (*b"OIDF", oidf_start as u64),
+        (*b"OIDL", oidl_start as u64),
+        (*b"OOFF", ooff_start as u64),
+        ([0u8; 4], payload_end as u64),
+    ] {
+        midx_bytes.extend_from_slice(&id);
+        midx_bytes.extend_from_slice(&off.to_be_bytes());
+    }
+    midx_bytes.extend_from_slice(&pnam);
+    let first_b = covered_oid.as_bytes()[0] as usize;
+    for bucket in 0..256usize {
+        let count = if bucket >= first_b { 1u32 } else { 0u32 };
+        midx_bytes.extend_from_slice(&count.to_be_bytes());
+    }
+    midx_bytes.extend_from_slice(covered_oid.as_bytes());
+    midx_bytes.extend_from_slice(&0u32.to_be_bytes());
+    midx_bytes.extend_from_slice(&(covered_off as u32).to_be_bytes());
+    let mut hasher = Sha1::new();
+    hasher.update(&midx_bytes);
+    let sum: [u8; 20] = hasher.finalize().into();
+    midx_bytes.extend_from_slice(&sum);
+    fs::write(pack_dir.join("multi-pack-index"), &midx_bytes).expect("write midx");
+
+    let router = OdbRouter::open(&dir).expect("open router");
+    assert_eq!(router.packs.len(), 2);
+    assert_eq!(router.uncovered_packs.len(), 1);
+    assert!(router.contains(&covered_oid));
+    assert!(router.contains(&uncovered_oid));
+    assert!(!router.contains(&missing_oid));
+    assert_eq!(
+        router.read_required(&covered_oid).expect("covered").payload,
+        b"covered"
+    );
+    assert_eq!(
+        router
+            .read_required(&uncovered_oid)
+            .expect("uncovered")
+            .payload,
+        b"uncovered"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

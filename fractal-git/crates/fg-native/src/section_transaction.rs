@@ -238,6 +238,12 @@ impl<'a> SectionTxn<'a> {
             .load_opt_mut(self.view, SectionTag::Indx, IndxSection::decode)
     }
 
+    /// Replaces `INDX` wholesale without decoding prior container `INDX` bytes.
+    pub fn replace_indx(&mut self, indx: IndxSection) {
+        self.indx.value = Some(indx);
+        self.indx.dirty = true;
+    }
+
     /// Lazily loads `CONF` and marks it dirty for publication on commit.
     pub fn conf_mut(&mut self) -> NativeResult<&mut ConfSection> {
         self.conf

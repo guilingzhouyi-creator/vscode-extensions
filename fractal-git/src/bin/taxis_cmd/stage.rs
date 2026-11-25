@@ -149,6 +149,7 @@ pub fn handle_add(ctx: &CliContext) {
     }
 
     if !options.dry_run {
+        LooseOdb::sync_objects_dir(view.common_dir());
         persist_index_state(view.git_dir(), &index_map);
         super::daemon::daemon_transport::notify_daemon_async_audit(view.git_dir(), None);
     }
@@ -177,6 +178,7 @@ pub(crate) fn stage_tracked_for_commit(ctx: &CliContext) {
         &options,
         &mut index_map,
     );
+    LooseOdb::sync_objects_dir(view.common_dir());
     persist_index_state(view.git_dir(), &index_map);
 }
 
@@ -421,7 +423,7 @@ fn collect_worktree_files(
     let Ok(read_dir) = fs::read_dir(&dir_path) else {
         return;
     };
-    let mut children: Vec<(String, PathBuf, bool)> = Vec::new();
+    let mut children: Vec<(String, bool)> = Vec::new();
     let mut has_gitignore = false;
     for entry_result in read_dir {
         let Ok(entry) = entry_result else {
@@ -436,7 +438,7 @@ fn collect_worktree_files(
         if !is_dir && name == ".gitignore" {
             has_gitignore = true;
         }
-        children.push((child_rel, entry.path(), is_dir));
+        children.push((child_rel, is_dir));
     }
     children.sort_by(|left, right| left.0.cmp(&right.0));
     let saved_rules = if has_gitignore && !prefix.is_empty() {
@@ -452,7 +454,7 @@ fn collect_worktree_files(
         None
     };
 
-    for (child_rel, _, is_dir) in children {
+    for (child_rel, is_dir) in children {
         if is_dir {
             if !walk_ctx.force
                 && walk_ctx.matcher.is_ignored(&child_rel, true)
@@ -528,7 +530,7 @@ fn stage_single_file(
         if prev.stage == IndexStage::Normal
             && prev.mode == mode
             && stat_cache_matches_nanos(prev, metadata.len(), fs_mtime, s_ctx.index_timestamp)
-            && (s_ctx.odb.has_object(&prev.oid) || s_ctx.view.object(&prev.oid).is_ok())
+            && (s_ctx.odb.has_object(&prev.oid) || s_ctx.view.odb_router().contains(&prev.oid))
         {
             return;
         }
@@ -541,7 +543,7 @@ fn stage_single_file(
         Ok(bytes) => bytes,
         Err(err) => fail_fatal(format!("unable to read '{rel_path}': {err}")),
     };
-    let blob_oid = match s_ctx.odb.write_object(OBJ_BLOB, &payload) {
+    let blob_oid = match s_ctx.odb.write_object_nosync(OBJ_BLOB, &payload) {
         Ok(oid) => oid,
         Err(err) => fail_fatal(format!("unable to write blob for '{rel_path}': {err}")),
     };

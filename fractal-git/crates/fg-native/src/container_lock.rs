@@ -98,7 +98,7 @@ impl ContainerFileLock {
 
         let start = std::time::Instant::now();
         let timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut sleep_ms = 5u64;
+        let mut sleep_ms = 0u64;
 
         loop {
             let mut overlapped = Win32Overlapped {
@@ -127,12 +127,32 @@ impl ContainerFileLock {
                 return Ok(Self { handle });
             }
 
+            let err = std::io::Error::last_os_error();
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            const ERROR_LOCK_VIOLATION: i32 = 33;
+            if !matches!(
+                err.raw_os_error(),
+                Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+            ) {
+                // SAFETY:
+                // - Preconditions: `handle` was opened above and is not wrapped in `ContainerFileLock`.
+                // - Invariants: Closed once before returning on non-contention Win32 error.
+                // - Postconditions: Kernel descriptor is released without leaking.
+                unsafe { CloseHandle(handle) };
+                return Err(NativeError::Io(err));
+            }
+
             if start.elapsed() >= timeout {
                 break;
             }
 
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-            sleep_ms = (sleep_ms * 2).min(100);
+            if sleep_ms == 0 {
+                std::thread::yield_now();
+                sleep_ms = 1;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(50);
+            }
         }
 
         // SAFETY:
@@ -210,7 +230,7 @@ impl ContainerFileLock {
 
         let start = std::time::Instant::now();
         let timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut sleep_ms = 5u64;
+        let mut sleep_ms = 0u64;
 
         loop {
             // SAFETY:
@@ -222,12 +242,25 @@ impl ContainerFileLock {
                 return Ok(Self { file });
             }
 
+            let err = std::io::Error::last_os_error();
+            if !matches!(
+                err.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+            ) {
+                return Err(NativeError::Io(err));
+            }
+
             if start.elapsed() >= timeout {
                 break;
             }
 
-            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-            sleep_ms = (sleep_ms * 2).min(100);
+            if sleep_ms == 0 {
+                std::thread::yield_now();
+                sleep_ms = 1;
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                sleep_ms = (sleep_ms * 2).min(50);
+            }
         }
 
         Err(NativeError::Io(std::io::Error::new(

@@ -183,7 +183,7 @@ fn process_unified_dir(
             .push_str(&scratch.dir_entries[idx].file_name);
 
         if is_dir {
-            if matcher.is_ignored(&scratch.path_buf, true) {
+            if matcher.is_ignored_direct(&scratch.path_buf, true) {
                 continue;
             }
             let dir_path = scratch.dir_entries[idx].dir_entry.path();
@@ -218,7 +218,7 @@ fn process_unified_dir(
                     scratch.dir_seen[cursor - scratch.base_offset] = true;
                 }
                 cursor += 1;
-            } else if !matcher.is_ignored(&scratch.path_buf, false) {
+            } else if !matcher.is_ignored_direct(&scratch.path_buf, false) {
                 scratch.untracked.push(scratch.path_buf.clone());
             }
         }

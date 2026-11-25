@@ -160,7 +160,7 @@ fn scan_root_level(
     let end = tracked.len();
     for item in entries {
         if item.is_dir {
-            if matcher.is_ignored(&item.file_name, true) {
+            if matcher.is_ignored_direct(&item.file_name, true) {
                 continue;
             }
             let path = item.dir_entry.path();
@@ -181,7 +181,7 @@ fn scan_root_level(
             let is_tracked = tracked
                 .get(cursor)
                 .is_some_and(|item_path| *item_path == item.file_name.as_str());
-            if !is_tracked && !matcher.is_ignored(&item.file_name, false) {
+            if !is_tracked && !matcher.is_ignored_direct(&item.file_name, false) {
                 untracked_paths.push(item.file_name);
             }
         }
@@ -305,7 +305,7 @@ fn process_tracked_directory(
             .path_buf
             .push_str(&scratch.dir_entries[idx].file_name);
         if is_dir {
-            if matcher.is_ignored(&scratch.path_buf, true) {
+            if matcher.is_ignored_direct(&scratch.path_buf, true) {
                 continue;
             }
             let dir_path = scratch.dir_entries[idx].dir_entry.path();
@@ -327,7 +327,7 @@ fn process_tracked_directory(
             let is_tracked = tracked
                 .get(cursor)
                 .is_some_and(|item| *item == scratch.path_buf.as_str());
-            if !is_tracked && !matcher.is_ignored(&scratch.path_buf, false) {
+            if !is_tracked && !matcher.is_ignored_direct(&scratch.path_buf, false) {
                 scratch.untracked.push(scratch.path_buf.clone());
             }
         }
@@ -370,10 +370,10 @@ pub(super) fn contains_untracked_file_scoped(
                     path_buf.truncate(base_len);
                     path_buf.push_str(&item.file_name);
                     if item.is_dir {
-                        if !matcher.is_ignored(&path_buf, true) {
+                        if !matcher.is_ignored_direct(&path_buf, true) {
                             stack.push(ScanFrame::Enter(item.dir_entry.path(), path_buf.clone()));
                         }
-                    } else if !matcher.is_ignored(&path_buf, false) {
+                    } else if !matcher.is_ignored_direct(&path_buf, false) {
                         found = true;
                         break;
                     }

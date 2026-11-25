@@ -63,6 +63,7 @@ pub struct OdbRouter {
     midx: Option<MultiPackIndex>,
     midx_pack_to_slot: Vec<Option<usize>>,
     packs: Vec<LoadedPack>,
+    uncovered_packs: Vec<usize>,
     cache: Option<ByteLruCache<Oid, CachedObject>>,
     loose_shard_mask: OnceLock<[u64; 4]>,
     pool: PageBufferPool,
@@ -129,7 +130,7 @@ impl OdbRouter {
             Err(io_err) => return Err(FractalError::Io(io_err)),
         }
 
-        let midx_pack_to_slot = match midx.as_ref() {
+        let midx_pack_to_slot: Vec<Option<usize>> = match midx.as_ref() {
             Some(index) => index
                 .pack_names()
                 .iter()
@@ -142,12 +143,28 @@ impl OdbRouter {
                 .collect(),
             None => Vec::new(),
         };
+        let uncovered_packs: Vec<usize> = if midx.is_some() {
+            let mut covered = vec![false; packs.len()];
+            for slot in midx_pack_to_slot.iter().flatten() {
+                if let Some(flag) = covered.get_mut(*slot) {
+                    *flag = true;
+                }
+            }
+            covered
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, is_cov)| (!is_cov).then_some(idx))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         Ok(Self {
             objects_dir,
             midx,
             midx_pack_to_slot,
             packs,
+            uncovered_packs,
             cache: if max_cache_bytes > 0 {
                 Some(ByteLruCache::new(max_cache_bytes))
             } else {
@@ -375,14 +392,19 @@ impl OdbRouter {
                 return true;
             }
         }
-        if self
-            .midx
-            .as_ref()
-            .is_some_and(|midx| midx.lookup(oid).is_some())
-        {
-            return true;
-        }
-        if self
+        if let Some(midx) = self.midx.as_ref() {
+            if midx.lookup(oid).is_some() {
+                return true;
+            }
+            if self
+                .uncovered_packs
+                .iter()
+                .filter_map(|&idx| self.packs.get(idx))
+                .any(|pack| pack.index.lookup(oid).is_some())
+            {
+                return true;
+            }
+        } else if self
             .packs
             .iter()
             .any(|pack| pack.index.lookup(oid).is_some())
@@ -559,9 +581,20 @@ impl OdbRouter {
                 }
             }
         }
-        for pack in &self.packs {
-            if let Some(offset) = pack.index.lookup(oid) {
-                return read_at(&pack.pack, offset).map(Some);
+        if self.midx.is_some() && midx_err.is_none() {
+            for &idx in &self.uncovered_packs {
+                let Some(pack) = self.packs.get(idx) else {
+                    continue;
+                };
+                if let Some(offset) = pack.index.lookup(oid) {
+                    return read_at(&pack.pack, offset).map(Some);
+                }
+            }
+        } else {
+            for pack in &self.packs {
+                if let Some(offset) = pack.index.lookup(oid) {
+                    return read_at(&pack.pack, offset).map(Some);
+                }
             }
         }
         match midx_err {

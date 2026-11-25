@@ -803,6 +803,183 @@ impl ContainerBuilder {
     }
 }
 
+/// Patched section descriptor borrowing either an untouched container slice or override bytes.
+struct MergedSection<'a> {
+    tag: SectionTag,
+    payload: &'a [u8],
+    crc: u32,
+}
+
+/// Republishes a container under `lock` reusing untouched section bytes and existing CRC32C sums.
+pub(crate) fn write_patched_container_with_lock(
+    path: &Path,
+    view_and_lock: (&ContainerView<'_>, &ContainerFileLock),
+    overrides: &[(SectionTag, Vec<u8>)],
+) -> NativeResult<()> {
+    let (view, _lock) = view_and_lock;
+    let flags = view.header().flags;
+    if flags & FLAG_ZLIB_SECTIONS != 0 {
+        return Err(NativeError::UnsupportedFlags {
+            context: "container header",
+            flags: u32::from(flags),
+        });
+    }
+
+    let mut merged: Vec<MergedSection<'_>> =
+        Vec::with_capacity(view.section_count().saturating_add(overrides.len()));
+    for entry in view.entries() {
+        if overrides.iter().any(|(tag, _)| *tag == entry.tag) {
+            continue;
+        }
+        let payload = view.raw_payload(entry.tag)?;
+        merged.push(MergedSection {
+            tag: entry.tag,
+            payload,
+            crc: entry.crc32c,
+        });
+    }
+    for (tag, payload) in overrides {
+        let len_u64 = u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
+            context: "section payload length",
+        })?;
+        if len_u64 > MAX_SECTION_PAYLOAD_LEN {
+            return Err(NativeError::SectionPayloadExceeded {
+                tag: tag.as_str(),
+                length: len_u64,
+                ceiling: MAX_SECTION_PAYLOAD_LEN,
+            });
+        }
+        let next = MergedSection {
+            tag: *tag,
+            payload: payload.as_slice(),
+            crc: crc32c(payload),
+        };
+        if let Some(pos) = merged.iter().position(|item| item.tag == *tag) {
+            merged[pos] = next;
+        } else {
+            merged.push(next);
+        }
+    }
+    merged.sort_unstable_by_key(|item| item.tag);
+
+    let section_count = merged.len();
+    if section_count > MAX_SECTION_COUNT as usize {
+        return Err(NativeError::TooManySections {
+            requested: section_count,
+            ceiling: MAX_SECTION_COUNT as usize,
+        });
+    }
+    let section_count_u32 =
+        u32::try_from(section_count).map_err(|_| NativeError::TooManySections {
+            requested: section_count,
+            ceiling: MAX_SECTION_COUNT as usize,
+        })?;
+    let table_len =
+        section_count
+            .checked_mul(SECTION_ENTRY_LEN)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "section table byte length",
+            })?;
+    let table_end = HEADER_LEN
+        .checked_add(table_len)
+        .ok_or(NativeError::IntegerOverflow {
+            context: "section table end offset",
+        })?;
+    let table_end_u64 = u64::try_from(table_end).map_err(|_| NativeError::IntegerOverflow {
+        context: "section table end u64",
+    })?;
+
+    let mut payload_offsets = Vec::with_capacity(section_count);
+    let mut cursor = align_up_checked(table_end_u64)?;
+    let mut payload_end = cursor;
+    for item in &merged {
+        let payload_len =
+            u64::try_from(item.payload.len()).map_err(|_| NativeError::IntegerOverflow {
+                context: "section payload u64 length",
+            })?;
+        if payload_len > MAX_SECTION_PAYLOAD_LEN {
+            return Err(NativeError::SectionPayloadExceeded {
+                tag: item.tag.as_str(),
+                length: payload_len,
+                ceiling: MAX_SECTION_PAYLOAD_LEN,
+            });
+        }
+        payload_offsets.push(cursor);
+        payload_end = cursor
+            .checked_add(payload_len)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "section payload end offset",
+            })?;
+        cursor = align_up_checked(payload_end)?;
+    }
+
+    let body_len = payload_end
+        .checked_sub(table_end_u64)
+        .ok_or(NativeError::IntegerOverflow {
+            context: "container body length",
+        })?;
+    let trailer_u64 = u64::try_from(TRAILER_LEN).map_err(|_| NativeError::IntegerOverflow {
+        context: "trailer length",
+    })?;
+    let total_len_u64 =
+        payload_end
+            .checked_add(trailer_u64)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "container total length",
+            })?;
+    let total_len = usize::try_from(total_len_u64).map_err(|_| NativeError::IntegerOverflow {
+        context: "container total usize length",
+    })?;
+
+    let mut output = Vec::with_capacity(total_len);
+    output.extend_from_slice(&TAXC_MAGIC);
+    output.extend_from_slice(&TAXC_FORMAT_VERSION.to_le_bytes());
+    output.extend_from_slice(&flags.to_le_bytes());
+    output.extend_from_slice(&section_count_u32.to_le_bytes());
+    output.extend_from_slice(&body_len.to_le_bytes());
+    output.extend_from_slice(&0u32.to_le_bytes());
+
+    for (item, offset) in merged.iter().zip(payload_offsets.iter()) {
+        let len_u64 =
+            u64::try_from(item.payload.len()).map_err(|_| NativeError::IntegerOverflow {
+                context: "section table entry length",
+            })?;
+        output.extend_from_slice(&item.tag.as_bytes());
+        output.extend_from_slice(&offset.to_le_bytes());
+        output.extend_from_slice(&len_u64.to_le_bytes());
+        output.extend_from_slice(&item.crc.to_le_bytes());
+        output.extend_from_slice(&0u32.to_le_bytes());
+    }
+
+    for (item, offset) in merged.iter().zip(payload_offsets.iter()) {
+        let current = u64::try_from(output.len()).map_err(|_| NativeError::IntegerOverflow {
+            context: "current output offset",
+        })?;
+        let pad_u64 = offset
+            .checked_sub(current)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "section alignment padding",
+            })?;
+        let pad = usize::try_from(pad_u64).map_err(|_| NativeError::IntegerOverflow {
+            context: "section padding usize",
+        })?;
+        let padded_len = output
+            .len()
+            .checked_add(pad)
+            .ok_or(NativeError::IntegerOverflow {
+                context: "padded output length",
+            })?;
+        output.resize(padded_len, 0);
+        output.extend_from_slice(item.payload);
+    }
+
+    let table_crc = crc32c(&output[..table_end]);
+    output.extend_from_slice(&table_crc.to_le_bytes());
+    output.extend_from_slice(&TAXC_MAGIC);
+    fg_core::write_file_atomic(path, &output, true)?;
+    Ok(())
+}
+
 /// Verifies every byte in `bytes[start..end]` is zero.
 fn check_zero_padding(bytes: &[u8], start: usize, end: usize) -> NativeResult<()> {
     if start >= end {
