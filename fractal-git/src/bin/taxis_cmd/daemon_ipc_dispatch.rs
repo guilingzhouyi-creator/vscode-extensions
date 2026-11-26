@@ -128,6 +128,10 @@ fn dispatch_persistent_ipc(
             scheduler.status_message()
         }
         IpcMessage::QueryAuditStatus => scheduler.status_message(),
+        IpcMessage::QueryFsMonitorDirty {
+            monitor_instance_id,
+            since_epoch,
+        } => session.query_fsmonitor_dirty(*monitor_instance_id, *since_epoch),
         IpcMessage::QueryAuditReport { target_ref } => {
             match query_latest_audit_report(git_dir, target_ref.as_deref()) {
                 Ok(report_msg) => report_msg,

@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Instant, SystemTime};
 
+use super::super::daemon_fsmonitor::{resolve_worktree_root_for_monitor, DaemonFsMonitor};
 use super::daemon_hot_cache::{DaemonHotCacheStats, DaemonHotCaches};
 use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
 use fg_core::constants::git::{OBJ_BLOB, OBJ_COMMIT, OBJ_TREE};
@@ -67,6 +68,7 @@ struct DaemonHotCore {
 #[derive(Clone)]
 pub struct DaemonHotSession {
     core: Arc<RwLock<DaemonHotCore>>,
+    fsmonitor: DaemonFsMonitor,
 }
 
 impl DaemonHotSession {
@@ -74,6 +76,10 @@ impl DaemonHotSession {
     #[must_use]
     pub fn open(git_dir: &Path) -> Self {
         let (cached_indx, index_tree, container_mtime) = load_session_from_disk(git_dir);
+        let fsmonitor = match resolve_worktree_root_for_monitor(git_dir) {
+            Some(worktree_root) => DaemonFsMonitor::start(&worktree_root),
+            None => DaemonFsMonitor::inactive(),
+        };
         Self {
             core: Arc::new(RwLock::new(DaemonHotCore {
                 git_dir: git_dir.to_path_buf(),
@@ -86,6 +92,25 @@ impl DaemonHotSession {
                 odb_router: OdbRouter::open(git_dir.join("objects")).ok().map(Arc::new),
                 hot_caches: DaemonHotCaches::open(git_dir),
             })),
+            fsmonitor,
+        }
+    }
+
+    /// Queries the resident OS-native FSMonitor for dirty paths strictly after `since_epoch`.
+    #[must_use]
+    pub(crate) fn query_fsmonitor_dirty(
+        &self,
+        since_instance_id: u64,
+        since_epoch: u64,
+    ) -> IpcMessage {
+        let delta = self.fsmonitor.query_since(since_instance_id, since_epoch);
+        IpcMessage::FsMonitorDirtyReply {
+            active: delta.active,
+            monitor_instance_id: delta.monitor_instance_id,
+            current_epoch: delta.current_epoch,
+            full_rescan_required: delta.full_rescan_required,
+            dirty_paths: delta.dirty_paths,
+            dirty_dirs: delta.dirty_dirs,
         }
     }
 
@@ -635,6 +660,14 @@ fn enforce_staged_payload_hygiene(
     let (tier, commit_type, is_strict) = tier_cfg;
     let (taxonomy, overrides) =
         crate::taxis_cmd::worktree_projection::load_policy_taxonomy_and_limits(git_dir);
+    let vault_bundle = crate::taxis_cmd::pipeline_hooks::load_vault_hook_bundle(git_dir);
+    let hygiene_caps = vault_bundle.hygiene.unwrap_or_else(|| {
+        if is_strict {
+            fg_core::models::HygieneProfile::Strict.default_capabilities()
+        } else {
+            fg_core::models::HygieneProfile::Standard.default_capabilities()
+        }
+    });
     let mut bounds_store: Vec<SingleFile5dBounds> = Vec::with_capacity(entries.len());
     let mut meta_store: Vec<(&str, u64, bool, fg_core::models::ResolvedFilePolicy, usize)> =
         Vec::with_capacity(entries.len());
@@ -647,7 +680,11 @@ fn enforce_staged_payload_hygiene(
         let bytes = entry.bytes.as_ref();
         if is_strict
             && bytes.len() > MAX_DAEMON_HOOK_BLOB_BYTES
-            && fg_gate::auto_audit_hook::is_auditable_or_secret_path(entry.path)
+            && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
+                entry.path,
+                &vault_bundle.taxonomy,
+                hygiene_caps,
+            )
         {
             return reject_daemon_oversize_entry(entry.path, bytes.len());
         }
@@ -658,7 +695,11 @@ fn enforce_staged_payload_hygiene(
                 resolved.kind,
                 fg_core::models::FileArtifactKind::SourceCode
                     | fg_core::models::FileArtifactKind::Documentation
-            ) || fg_gate::auto_audit_hook::is_auditable_or_secret_path(entry.path));
+            ) || fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
+                entry.path,
+                &vault_bundle.taxonomy,
+                hygiene_caps,
+            ));
         if needs_text_audit {
             ConflictGuard::assert_clean_content(entry.path, bytes)?;
             match std::str::from_utf8(bytes) {
@@ -955,12 +996,26 @@ mod tests {
     use fg_native::{LayoutMode, RepoLayout};
     use std::time::Duration;
 
-    #[test]
-    fn refresh_from_disk_if_stale_picks_up_external_container_index_write() {
+    fn init_dev_repo() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
         let layout = RepoLayout::dev(dir.path());
         layout.initialize().expect("init native repo");
         let taxis_dir = layout.repo_dir().to_path_buf();
+        (dir, taxis_dir)
+    }
+
+    fn stage_entry(path: &str, content: Option<&str>, oid: Option<String>) -> IpcStageEntry {
+        IpcStageEntry {
+            path: path.to_owned(),
+            mode: "100644".to_owned(),
+            content: content.map(str::to_owned),
+            oid,
+        }
+    }
+
+    #[test]
+    fn refresh_from_disk_if_stale_picks_up_external_container_index_write() {
+        let (_dir, taxis_dir) = init_dev_repo();
         let txc_path = fg_native::container_path(&taxis_dir);
 
         let blob_a = Oid::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").expect("oid a");
@@ -1016,22 +1071,14 @@ mod tests {
 
     #[test]
     fn hot_session_reuses_odb_router_when_pack_sig_is_unchanged() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let layout = RepoLayout::dev(dir.path());
-        layout.initialize().expect("init native repo");
-        let taxis_dir = layout.repo_dir().to_path_buf();
+        let (_dir, taxis_dir) = init_dev_repo();
         let mut session = DaemonHotSession::open(&taxis_dir);
         let initial_ptr = session.odb_router_ptr().expect("odb router present");
 
         let ping = session.execute(&IpcMessage::Ping { timestamp_ms: 1 });
         assert!(ping.ok);
         let stage = session.execute(&IpcMessage::Stage {
-            entries: vec![IpcStageEntry {
-                path: "src/ok.rs".to_owned(),
-                mode: "100644".to_owned(),
-                content: Some("pub fn ok() {}\n".to_owned()),
-                oid: None,
-            }],
+            entries: vec![stage_entry("src/ok.rs", Some("pub fn ok() {}\n"), None)],
         });
         assert!(stage.ok);
         assert_eq!(session.odb_router_ptr(), Some(initial_ptr));
@@ -1039,51 +1086,37 @@ mod tests {
 
     #[test]
     fn hot_caches_sieve_blob_ring_hits_on_repeated_oid_reads() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let layout = RepoLayout::dev(dir.path());
-        layout.initialize().expect("init native repo");
-        let taxis_dir = layout.repo_dir().to_path_buf();
+        let (_dir, taxis_dir) = init_dev_repo();
         let odb = LooseOdb::new(&taxis_dir);
         let blob_oid = odb
             .write_object(OBJ_BLOB, b"pub fn cached_fast() -> u8 { 7 }\n")
             .expect("write blob");
 
         let session = DaemonHotSession::open(&taxis_dir);
-        let first = {
+        let read_blob = || {
             let core = session.core.read().expect("read");
             read_daemon_object_payload(core.odb_router.as_deref(), &core.hot_caches, &blob_oid)
-                .expect("first read")
+                .expect("read blob")
         };
-        let second = {
-            let core = session.core.read().expect("read");
-            read_daemon_object_payload(core.odb_router.as_deref(), &core.hot_caches, &blob_oid)
-                .expect("second read")
-        };
-        assert_eq!(first, second);
+        assert_eq!(read_blob(), read_blob());
         let stats = session.hot_cache_stats().expect("stats");
-        assert_eq!(stats.blobs.entries, 1);
-        assert!(stats.blobs.misses >= 1);
-        assert!(stats.blobs.hits >= 1);
+        assert!(stats.blobs.entries == 1 && stats.blobs.misses >= 1 && stats.blobs.hits >= 1);
     }
 
     #[test]
     fn hot_caches_record_real_blob_and_commit_tree_hits_and_clear_on_refresh() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let layout = RepoLayout::dev(dir.path());
-        layout.initialize().expect("init native repo");
-        let taxis_dir = layout.repo_dir().to_path_buf();
+        let (_dir, taxis_dir) = init_dev_repo();
         let mut session = DaemonHotSession::open(&taxis_dir);
 
         // Seed an initial commit with one tracked file on refs/heads/dev-cache so HEAD tree exists.
         let initial_commit = session.execute(&IpcMessage::Commit {
             target_ref: "refs/heads/dev-cache".to_owned(),
             parent_oids: Vec::new(),
-            entries: vec![IpcStageEntry {
-                path: "src/base.rs".to_owned(),
-                mode: "100644".to_owned(),
-                content: Some("pub fn base() -> u32 { 1 }\n".to_owned()),
-                oid: None,
-            }],
+            entries: vec![stage_entry(
+                "src/base.rs",
+                Some("pub fn base() -> u32 { 1 }\n"),
+                None,
+            )],
             message: "feat(cache): seed initial tree".to_owned(),
             author_name: "Agent".to_owned(),
             author_email: "agent@example.com".to_owned(),
@@ -1100,47 +1133,38 @@ mod tests {
         // collect_guard_payloads reads both the committed HEAD tree (preflight cache) and the
         // newly staged blob (blobs cache).
         let stage = session.execute(&IpcMessage::Stage {
-            entries: vec![IpcStageEntry {
-                path: "src/extra.rs".to_owned(),
-                mode: "100644".to_owned(),
-                content: Some("pub fn extra() -> u32 { 2 }\n".to_owned()),
-                oid: None,
-            }],
+            entries: vec![stage_entry(
+                "src/extra.rs",
+                Some("pub fn extra() -> u32 { 2 }\n"),
+                None,
+            )],
         });
         assert!(stage.ok, "stage failed: {}", stage.detail);
 
         {
             let core = session.core.read().expect("read");
-            let first = core
-                .collect_guard_payloads("refs/heads/dev-cache", &[])
-                .expect("first guard payload collection");
-            assert_eq!(first.len(), 1);
-            assert_eq!(first[0].path, "src/extra.rs");
-
-            let second = core
-                .collect_guard_payloads("refs/heads/dev-cache", &[])
-                .expect("second guard payload collection");
-            assert_eq!(second.len(), 1);
-            assert_eq!(second[0].path, "src/extra.rs");
+            for pass in 0..2 {
+                let collected = core
+                    .collect_guard_payloads("refs/heads/dev-cache", &[])
+                    .expect("guard payload collection");
+                assert_eq!(collected.len(), 1, "pass {pass}");
+                assert_eq!(collected[0].path, "src/extra.rs");
+            }
         }
 
         let stats = session.hot_cache_stats().expect("stats");
-        assert!(stats.blobs.entries >= 1, "expected cached blob entry");
         assert!(
-            stats.blobs.hits >= 1,
-            "expected blob SIEVE hit, got {:?}",
+            stats.blobs.entries >= 1 && stats.blobs.hits >= 1,
+            "blobs={:?}",
             stats.blobs
         );
-        assert_eq!(
-            stats.preflight.entries, 1,
-            "expected cached commit-tree entry"
-        );
         assert!(
-            stats.preflight.hits >= 1,
-            "expected preflight commit-tree SIEVE hit, got {:?}",
+            stats.preflight.entries == 1
+                && stats.preflight.hits >= 1
+                && stats.preflight.current_bytes > 0,
+            "preflight={:?}",
             stats.preflight
         );
-        assert!(stats.preflight.current_bytes > 0);
 
         {
             let core = session.core.read().expect("read");
@@ -1154,10 +1178,7 @@ mod tests {
 
     #[test]
     fn commit_guards_inspect_oid_when_both_oid_and_content_are_supplied() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let layout = RepoLayout::dev(dir.path());
-        layout.initialize().expect("init native repo");
-        let taxis_dir = layout.repo_dir().to_path_buf();
+        let (_dir, taxis_dir) = init_dev_repo();
         let odb = LooseOdb::without_cache(&taxis_dir);
         let secret_payload = format!("const KEY: &str = \"{}{}\";\n", "AK", "IAIOSFODNN7QWER1234");
         let secret_oid = odb
@@ -1166,12 +1187,11 @@ mod tests {
 
         let session = DaemonHotSession::open(&taxis_dir);
         let core = session.core.read().expect("read");
-        let dual_entry = vec![IpcStageEntry {
-            path: "src/config.rs".to_owned(),
-            mode: "100644".to_owned(),
-            content: Some("pub fn benign() {}\n".to_owned()),
-            oid: Some(secret_oid.to_hex()),
-        }];
+        let dual_entry = vec![stage_entry(
+            "src/config.rs",
+            Some("pub fn benign() {}\n"),
+            Some(secret_oid.to_hex()),
+        )];
 
         let collected = core
             .collect_guard_payloads("refs/heads/dev-guard", &dual_entry)

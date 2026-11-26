@@ -25,9 +25,11 @@ use fractal_git::{FractalRef, LooseOdb};
 
 use super::common::CliContext;
 use super::daemon::daemon_transport::{read_daemon_meta, send_daemon_ipc_request_with_timeout};
+use super::daemon_fsmonitor::FsMonitorDelta;
 use super::repo_view::RepoView;
 
 const FAST_BRIDGE_TIMEOUT_MS: u64 = 300;
+const FSMONITOR_BRIDGE_TIMEOUT_MS: u64 = 150;
 
 /// Attempts to forward one IPC message to a live local `taxis daemon`.
 ///
@@ -137,4 +139,123 @@ pub(crate) fn try_forward_commit(
         tz_offset: None,
     };
     forward_daemon_ipc(&ctx.git_dir, &request)
+}
+
+/// Queries the live daemon's OS-native FSMonitor for incremental worktree changes since
+/// `(since_instance_id, since_epoch)`.
+///
+/// Returns `None` silently when `.taxis/daemon.json` is absent or unreachable so offline CLI
+/// invocations pay near-zero overhead.
+#[must_use]
+pub(crate) fn try_query_daemon_fsmonitor(
+    git_dir: &Path,
+    since_instance_id: u64,
+    since_epoch: u64,
+) -> Option<FsMonitorDelta> {
+    read_daemon_meta(git_dir)?;
+    let timeout = Duration::from_millis(FSMONITOR_BRIDGE_TIMEOUT_MS);
+    let request = IpcMessage::QueryFsMonitorDirty {
+        monitor_instance_id: since_instance_id,
+        since_epoch,
+    };
+    match send_daemon_ipc_request_with_timeout(git_dir, &request, timeout) {
+        Ok(IpcMessage::FsMonitorDirtyReply {
+            active,
+            monitor_instance_id,
+            current_epoch,
+            full_rescan_required,
+            dirty_paths,
+            dirty_dirs,
+        }) => Some(FsMonitorDelta {
+            active,
+            monitor_instance_id,
+            current_epoch,
+            full_rescan_required,
+            dirty_paths,
+            dirty_dirs,
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    use fractal_git::IpcCodec;
+
+    use super::super::daemon::daemon_transport::{
+        resolve_taxis_runtime_dir, DaemonRuntimeMeta, DAEMON_META_FILENAME,
+    };
+    use super::super::daemon::DaemonHotSession;
+
+    #[test]
+    fn try_query_daemon_fsmonitor_returns_none_offline_and_queries_authenticated_daemon() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let taxis_dir = dir.path().join(".taxis");
+        std::fs::create_dir_all(&taxis_dir).expect("mkdir .taxis");
+        assert!(try_query_daemon_fsmonitor(dir.path(), 0, 0).is_none());
+
+        let session = DaemonHotSession::open(&taxis_dir);
+        let (instance_id, initial) = match session.query_fsmonitor_dirty(0, 0) {
+            IpcMessage::FsMonitorDirtyReply {
+                monitor_instance_id,
+                current_epoch,
+                ..
+            } => (monitor_instance_id, current_epoch),
+            other => panic!("unexpected reply: {other:?}"),
+        };
+        assert!(instance_id != 0 && initial >= 1);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let endpoint = listener.local_addr().expect("addr").to_string();
+        let token_hex = String::from("0123456789abcdef0123456789abcdef");
+        let meta = DaemonRuntimeMeta {
+            pid: std::process::id(),
+            transport: String::from("tcp"),
+            endpoint,
+            token_hex: token_hex.clone(),
+            manages_async_audit: true,
+            started_at_ms: 1,
+        };
+        std::fs::write(
+            resolve_taxis_runtime_dir(&taxis_dir).join(DAEMON_META_FILENAME),
+            serde_json::to_vec(&meta).expect("serialize meta"),
+        )
+        .expect("write meta");
+
+        std::fs::write(dir.path().join("changed.txt"), b"hello").expect("write watched file");
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let auth = IpcCodec::read_bounded_frame(&mut stream, &mut buf)
+                .expect("read auth")
+                .expect("auth frame");
+            assert_eq!(auth, IpcMessage::HelloAuth { token: token_hex });
+            let req = IpcCodec::read_bounded_frame(&mut stream, &mut buf)
+                .expect("read req")
+                .expect("req frame");
+            let (req_instance_id, since_epoch) = match req {
+                IpcMessage::QueryFsMonitorDirty {
+                    monitor_instance_id,
+                    since_epoch,
+                } => (monitor_instance_id, since_epoch),
+                other => panic!("unexpected request: {other:?}"),
+            };
+            let reply = session.query_fsmonitor_dirty(req_instance_id, since_epoch);
+            let encoded = IpcCodec::encode(&reply).expect("encode reply");
+            std::io::Write::write_all(&mut stream, &encoded).expect("write reply");
+        });
+
+        let delta = try_query_daemon_fsmonitor(&taxis_dir, instance_id, initial)
+            .expect("delta from daemon");
+        assert!(delta.active);
+        assert_eq!(delta.monitor_instance_id, instance_id);
+        assert!(!delta.full_rescan_required);
+        assert!(delta.current_epoch >= initial);
+        assert!(delta.dirty_paths.iter().any(|p| p == "changed.txt"));
+        server.join().expect("server thread");
+    }
 }
