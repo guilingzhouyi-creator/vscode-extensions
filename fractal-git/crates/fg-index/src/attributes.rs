@@ -42,10 +42,10 @@ const ATTRIBUTE_FILE: &str = ".gitattributes";
 pub enum CrlfAction {
     /// The bytes pass through untouched: `-text`, or no attribute with `core.autocrlf` false.
     Binary,
-    /// Convert CRLF to LF unconditionally: `text`, or `core.autocrlf`.
+    /// Convert CRLF to LF unconditionally: explicit `text` or `eol=lf`/`eol=crlf`.
     Text,
     /// Convert CRLF to LF only when the file does not look binary and the stored blob has no CRLF:
-    /// `text=auto`.
+    /// `text=auto`, or unmarked path with `core.autocrlf=true` or `core.autocrlf=input`.
     Auto,
 }
 
@@ -280,7 +280,7 @@ fn text_action(text: Option<&AttributeValue>) -> Option<CrlfAction> {
 fn auto_fallback(auto_crlf: AutoCrlf) -> CrlfAction {
     match auto_crlf {
         AutoCrlf::False => CrlfAction::Binary,
-        AutoCrlf::True | AutoCrlf::Input => CrlfAction::Text,
+        AutoCrlf::True | AutoCrlf::Input => CrlfAction::Auto,
     }
 }
 
@@ -332,6 +332,7 @@ impl TextStats {
                     index += 1;
                 }
                 b'\r' => stats.lone_cr += 1,
+                b'\n' => {}
                 0x7f => stats.nonprintable += 1,
                 b'\x08' | b'\t' | 0x1b | 0x0c => stats.printable += 1,
                 _ if byte < 0x20 => {
@@ -520,8 +521,10 @@ mod tests {
     #[test]
     fn an_unmarked_path_converts_when_autocrlf_is_true() {
         let action = resolve_action(None, None, AutoCrlf::True);
-        assert_eq!(action, CrlfAction::Text);
+        assert_eq!(action, CrlfAction::Auto);
         assert_eq!(&*to_git_bytes(b"a\r\nb\r\n", action, false), b"a\nb\n");
+        assert_eq!(&*to_git_bytes(b"a\0\r\n", action, false), b"a\0\r\n");
+        assert_eq!(&*to_git_bytes(b"a\nb\r\n", action, false), b"a\nb\n");
     }
 
     #[test]
@@ -563,7 +566,9 @@ mod tests {
     #[test]
     fn an_unspecified_text_attribute_falls_through_to_autocrlf() {
         let action = resolve_action(Some(&AttributeValue::Unspecified), None, AutoCrlf::Input);
-        assert_eq!(action, CrlfAction::Text);
+        assert_eq!(action, CrlfAction::Auto);
+        assert_eq!(&*to_git_bytes(b"a\0\r\n", action, false), b"a\0\r\n");
+        assert_eq!(&*to_git_bytes(b"a\r\nb\r\n", action, false), b"a\nb\n");
     }
 
     #[test]
