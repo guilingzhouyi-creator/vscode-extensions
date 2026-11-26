@@ -23,10 +23,9 @@ use fg_core::models::{
 use fg_core::traits::{OdbStore, RefStore};
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::read_commit_header;
 use crate::refs::{DiskRefStore, FractalRef};
-use odb_read::{
-    collect_commit_parents, extract_commit_summary_line, find_blob_in_tree, read_commit_header_oid,
-};
+use odb_read::{extract_commit_summary_line, find_blob_in_tree};
 use trie::{
     format_audit_commit_payload, insert_trie_entry, sanitize_ref_component, write_tree_node,
     TreeNode,
@@ -85,6 +84,62 @@ pub struct AuditCommitTrace {
 /// Pure-ODB materializer for dedicated worktree-free Fractal Audit Trees.
 pub struct AuditTreeMaterializer;
 
+struct MaterializeContext<'a, O: OdbStore> {
+    odb: &'a O,
+    ref_store: &'a DiskRefStore,
+}
+
+fn write_base_trie(
+    odb: &impl OdbStore,
+    entries: &[AuditArtifactEntry<'_>],
+) -> FractalResult<BTreeMap<String, TreeNode>> {
+    let mut root_trie: BTreeMap<String, TreeNode> = BTreeMap::new();
+    for entry in entries {
+        validate_repo_relative_path(entry.path)?;
+        let blob_oid = odb.write_object(OBJ_BLOB, entry.payload)?;
+        insert_trie_entry(&mut root_trie, entry.path, blob_oid)?;
+    }
+    Ok(root_trie)
+}
+
+fn commit_audit_trie<O: OdbStore>(
+    ctx: &MaterializeContext<'_, O>,
+    spec: &AuditCommitSpec<'_>,
+    root_trie: &BTreeMap<String, TreeNode>,
+) -> FractalResult<AuditMaterializeResult> {
+    if !spec.target_ref.is_audit_tree() {
+        return Err(FractalError::AccessDenied(format!(
+            "refusing audit tree write to non-audit ref '{}'",
+            spec.target_ref.to_git_ref()
+        )));
+    }
+    let tree_oid = write_tree_node(ctx.odb, root_trie)?;
+    let target_ref_name = spec.target_ref.to_git_ref();
+    let prev_oid = ctx.ref_store.get_ref(&target_ref_name)?;
+    let commit_payload = format_audit_commit_payload(
+        tree_oid,
+        prev_oid,
+        spec.rollup_parents,
+        spec.author,
+        spec.source_commit,
+        spec.message,
+    );
+    let commit_oid = ctx
+        .odb
+        .write_object(OBJ_COMMIT, commit_payload.as_bytes())?;
+    spec.target_ref
+        .verify_telemetry_update_policy(prev_oid, Some(commit_oid), false)?;
+    ctx.ref_store
+        .update_ref(&target_ref_name, &commit_oid, prev_oid.as_ref())?;
+    Ok(AuditMaterializeResult {
+        target_ref: target_ref_name,
+        commit_oid,
+        tree_oid,
+        parent_oid: prev_oid,
+        rolled_up_refs: Vec::new(),
+    })
+}
+
 impl AuditTreeMaterializer {
     /// Materializes a single commit on `spec.target_ref` directly inside `odb` and `git_dir`.
     ///
@@ -101,37 +156,13 @@ impl AuditTreeMaterializer {
                 spec.target_ref.to_git_ref()
             )));
         }
-        let mut root_trie: BTreeMap<String, TreeNode> = BTreeMap::new();
-        for entry in spec.entries {
-            validate_repo_relative_path(entry.path)?;
-            let blob_oid = odb.write_object(OBJ_BLOB, entry.payload)?;
-            insert_trie_entry(&mut root_trie, entry.path, blob_oid)?;
-        }
-        let tree_oid = write_tree_node(odb, &root_trie)?;
-        let prev_oid = spec.target_ref.read_oid(git_dir)?;
-        let commit_payload = format_audit_commit_payload(
-            tree_oid,
-            prev_oid,
-            spec.rollup_parents,
-            spec.author,
-            spec.source_commit,
-            spec.message,
-        );
-        let commit_oid = odb.write_object(OBJ_COMMIT, commit_payload.as_bytes())?;
-        spec.target_ref
-            .verify_telemetry_update_policy(prev_oid, Some(commit_oid), false)?;
-        DiskRefStore::new(git_dir).update_ref(
-            &spec.target_ref.to_git_ref(),
-            &commit_oid,
-            prev_oid.as_ref(),
-        )?;
-        Ok(AuditMaterializeResult {
-            target_ref: spec.target_ref.to_git_ref(),
-            commit_oid,
-            tree_oid,
-            parent_oid: prev_oid,
-            rolled_up_refs: Vec::new(),
-        })
+        let ref_store = DiskRefStore::new(git_dir);
+        let ctx = MaterializeContext {
+            odb,
+            ref_store: &ref_store,
+        };
+        let root_trie = write_base_trie(odb, spec.entries)?;
+        commit_audit_trie(&ctx, spec, &root_trie)
     }
 
     /// Materializes `spec.target_ref` and recursively rolls up ancestor audit refs.
@@ -145,7 +176,19 @@ impl AuditTreeMaterializer {
     ) -> FractalResult<AuditMaterializeResult> {
         use std::fmt::Write as _;
 
-        let mut base = Self::materialize_commit(odb, git_dir, spec)?;
+        if !spec.target_ref.is_audit_tree() {
+            return Err(FractalError::AccessDenied(format!(
+                "refusing audit tree write to non-audit ref '{}'",
+                spec.target_ref.to_git_ref()
+            )));
+        }
+        let ref_store = DiskRefStore::new(git_dir);
+        let ctx = MaterializeContext {
+            odb,
+            ref_store: &ref_store,
+        };
+        let base_trie = write_base_trie(odb, spec.entries)?;
+        let mut base = commit_audit_trie(&ctx, spec, &base_trie)?;
         let (mut cur_ref, mut cur_commit, mut cur_tree) =
             (spec.target_ref.clone(), base.commit_oid, base.tree_oid);
         let mut rollup_path = String::with_capacity(96);
@@ -160,19 +203,16 @@ impl AuditTreeMaterializer {
             let rollup_json = serde_json::to_vec_pretty(&meta).map_err(|err| {
                 FractalError::ObjectCodec(format!("failed to encode rollup meta: {err}"))
             })?;
+            let rollup_blob_oid = odb.write_object(OBJ_BLOB, &rollup_json)?;
             rollup_path.clear();
             let _ = write!(
                 rollup_path,
                 "rollups/{}.json",
                 sanitize_ref_component(&meta.child_ref)
             );
-            let mut merged: Vec<AuditArtifactEntry<'_>> =
-                Vec::with_capacity(spec.entries.len() + 1);
-            merged.extend_from_slice(spec.entries);
-            merged.push(AuditArtifactEntry {
-                path: &rollup_path,
-                payload: &rollup_json,
-            });
+            validate_repo_relative_path(&rollup_path)?;
+            let mut tier_trie = base_trie.clone();
+            insert_trie_entry(&mut tier_trie, &rollup_path, rollup_blob_oid)?;
             msg.clear();
             let _ = writeln!(
                 msg,
@@ -181,23 +221,20 @@ impl AuditTreeMaterializer {
                 parent_ref.to_git_ref()
             );
             let parents = [cur_commit];
-            let p_res = Self::materialize_commit(
-                odb,
-                git_dir,
-                &AuditCommitSpec {
-                    target_ref: &parent_ref,
-                    message: &msg,
-                    author: spec.author,
-                    source_commit: spec.source_commit,
-                    rollup_parents: &parents,
-                    entries: &merged,
-                },
-            )?;
+            let parent_spec = AuditCommitSpec {
+                target_ref: &parent_ref,
+                message: &msg,
+                author: spec.author,
+                source_commit: spec.source_commit,
+                rollup_parents: &parents,
+                entries: &[],
+            };
+            let parent_outcome = commit_audit_trie(&ctx, &parent_spec, &tier_trie)?;
             base.rolled_up_refs
-                .push((p_res.target_ref, p_res.commit_oid));
+                .push((parent_outcome.target_ref, parent_outcome.commit_oid));
             cur_ref = parent_ref;
-            cur_commit = p_res.commit_oid;
-            cur_tree = p_res.tree_oid;
+            cur_commit = parent_outcome.commit_oid;
+            cur_tree = parent_outcome.tree_oid;
         }
         Ok(base)
     }
@@ -221,7 +258,7 @@ impl AuditTreeMaterializer {
         let Some(commit_oid) = audit_ref.read_oid(git_dir)? else {
             return Ok(None);
         };
-        let header = read_commit_header_oid(odb, &commit_oid)?;
+        let header = read_commit_header(odb, &commit_oid)?;
         validate_repo_relative_path(rel_path)?;
         find_blob_in_tree(odb, &header.tree, rel_path)
     }
@@ -253,8 +290,7 @@ impl AuditTreeMaterializer {
                 )));
             }
             let header = parse_commit_header(payload)?;
-            let parents = collect_commit_parents(payload)?;
-            cursor = parents.first().copied();
+            cursor = header.parents.first().copied();
             let timestamp_sec = header
                 .committer
                 .split_whitespace()
@@ -264,7 +300,7 @@ impl AuditTreeMaterializer {
             traces.push(AuditCommitTrace {
                 commit_oid,
                 tree_oid: header.tree,
-                parents,
+                parents: header.parents,
                 summary: extract_commit_summary_line(payload),
                 timestamp_sec,
             });

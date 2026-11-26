@@ -18,6 +18,7 @@ const MODE_FILE_STR: &str = "100644";
 const MODE_DIR_STR: &str = "40000";
 const MAX_TRIE_DEPTH: usize = 128;
 
+#[derive(Clone)]
 pub(crate) enum TreeNode {
     Blob(Oid),
     Dir(BTreeMap<String, TreeNode>),

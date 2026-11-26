@@ -20,19 +20,20 @@ pub(super) fn normalize_pattern_for_core(raw: &str) -> String {
 }
 
 pub(super) fn matches_exclude(candidate: &str, pattern: &str) -> bool {
+    let clean_candidate = candidate.trim_matches(['/', '\\']);
     let trimmed = pattern.trim();
-    if trimmed.is_empty() {
+    if clean_candidate.is_empty() || trimmed.is_empty() {
         return false;
     }
     if trimmed == "*" || trimmed == "**" {
-        return !candidate.is_empty();
+        return true;
     }
     if let Some(ext) = trimmed.strip_prefix("*.") {
-        return candidate.rsplit_once('.').is_some_and(|(_, suffix)| {
-            !suffix.contains(['/', '\\']) && suffix.eq_ignore_ascii_case(ext)
-        });
+        return clean_candidate
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| !suffix.contains(['/', '\\']) && suffix == ext);
     }
-    path_matches_scope(candidate, trimmed)
+    path_matches_scope(clean_candidate, trimmed)
 }
 
 pub(super) fn scope_inside_exclude(scope: &str, exclude: &str) -> bool {
@@ -70,7 +71,7 @@ pub(super) fn exclude_covers_parent(child_exclude: &str, parent_exclude: &str) -
         return true;
     }
     if child_trim.starts_with("*.") || parent_trim.starts_with("*.") {
-        return child_trim.eq_ignore_ascii_case(parent_trim);
+        return false;
     }
     path_matches_scope(parent_trim, child_trim)
 }

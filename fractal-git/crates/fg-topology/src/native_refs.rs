@@ -14,11 +14,19 @@
 //!     `CONF` section under `(section="symref", subsection=Some(name), name="target")` so
 //!     case-sensitive reference names survive without creating any loose files on disk.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::SystemTime;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
-use fg_native::{HeadState as NativeHeadState, MutationOutcome, RefRecord, RepoDocument};
+use fg_native::{
+    ConfSection, ContainerView, HeadState as NativeHeadState, MutationOutcome, NativeError,
+    RefRecord, RefsSection, RepoDocument, SectionTag, TRAILER_LEN,
+};
 
 use crate::refs::{DiskRefStore, FractalRef, HeadState};
 use crate::refs_protection::validate_ref_name;
@@ -26,8 +34,24 @@ use crate::refs_protection::validate_ref_name;
 /// Canonical name of the checked-out symbolic pointer.
 pub(crate) const HEAD_NAME: &str = "HEAD";
 
+/// Canonical name of the pre-reset pseudo-reference.
+const ORIG_HEAD_NAME: &str = "ORIG_HEAD";
+
 /// Maximum symbolic indirection depth before rejecting a cycle.
 const MAX_NATIVE_SYMREF_DEPTH: usize = 8;
+
+/// Decoded `HEAD`, `REFS`, and `symref` lookup table loaded in a single `repo.txc` read.
+pub(crate) struct NativeRefSnapshot {
+    pub(crate) head: NativeHeadState,
+    pub(crate) refs: RefsSection,
+    pub(crate) symrefs: HashMap<String, String>,
+}
+
+/// Cached native container snapshot stamped with `(modified, len, trailer)` of `repo.txc`.
+pub(crate) struct NativeRefCache {
+    stamp: (SystemTime, u64, [u8; TRAILER_LEN]),
+    snapshot: Arc<NativeRefSnapshot>,
+}
 
 /// Maps a native container error onto the crate's `FractalError` taxonomy.
 fn map_native_err(err: fg_native::NativeError) -> FractalError {
@@ -37,12 +61,128 @@ fn map_native_err(err: fg_native::NativeError) -> FractalError {
     }
 }
 
+fn decode_section_or_default<T, F>(
+    payload: fg_native::NativeResult<&[u8]>,
+    decoder: F,
+) -> fg_native::NativeResult<T>
+where
+    T: Default,
+    F: FnOnce(&[u8]) -> fg_native::NativeResult<T>,
+{
+    match payload {
+        Ok(bytes) => decoder(bytes),
+        Err(NativeError::MissingSection { .. }) => Ok(T::default()),
+        Err(other) => Err(other),
+    }
+}
+
+fn build_symrefs_map(conf: &ConfSection) -> HashMap<String, String> {
+    let mut symrefs = HashMap::new();
+    for entry in conf.entries() {
+        if entry.section == "symref" && entry.name == "target" {
+            if let Some(ref sym_name) = entry.subsection {
+                symrefs.insert(sym_name.clone(), entry.value.clone());
+            }
+        }
+    }
+    symrefs
+}
+
+fn decode_snapshot_bytes(bytes: &[u8]) -> FractalResult<NativeRefSnapshot> {
+    let view = ContainerView::parse(bytes).map_err(map_native_err)?;
+    let head = NativeHeadState::decode(view.payload(SectionTag::Head).map_err(map_native_err)?)
+        .map_err(map_native_err)?;
+    let refs = decode_section_or_default(view.payload(SectionTag::Refs), RefsSection::decode)
+        .map_err(map_native_err)?;
+    let conf = decode_section_or_default(view.payload(SectionTag::Conf), ConfSection::decode)
+        .map_err(map_native_err)?;
+    let symrefs = build_symrefs_map(&conf);
+    Ok(NativeRefSnapshot {
+        head,
+        refs,
+        symrefs,
+    })
+}
+
+fn read_trailer_from_file(
+    file: &mut File,
+    file_len: u64,
+) -> FractalResult<Option<[u8; TRAILER_LEN]>> {
+    let trailer_u64 = TRAILER_LEN as u64;
+    if file_len < trailer_u64 {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(file_len - trailer_u64))
+        .map_err(FractalError::Io)?;
+    let mut trailer = [0u8; TRAILER_LEN];
+    match file.read_exact(&mut trailer) {
+        Ok(()) => Ok(Some(trailer)),
+        Err(io_err) if io_err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(io_err) => Err(FractalError::Io(io_err)),
+    }
+}
+
 impl DiskRefStore {
     /// Returns the path to common `repo.txc` when this repository uses a native TAXC container.
-    pub(crate) fn native_container(&self) -> Option<PathBuf> {
-        let common = fg_native::PolicyVaultStore::resolve_common_repo_dir(&self.git_dir);
-        let path = fg_native::container_path(&common);
-        path.is_file().then_some(path)
+    pub(crate) fn native_container(&self) -> Option<&Path> {
+        self.container_path
+            .is_file()
+            .then_some(self.container_path.as_path())
+    }
+
+    /// Invalidates the cached native container snapshot after any ref mutation.
+    pub(crate) fn invalidate_native_cache(&self) {
+        let mut guard = self
+            .native_cache
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+
+    fn load_native_snapshot(&self, container: &Path) -> FractalResult<Arc<NativeRefSnapshot>> {
+        let mut file = File::open(container).map_err(FractalError::Io)?;
+        let meta = file.metadata().map_err(FractalError::Io)?;
+        let file_len = meta.len();
+        let modified = meta.modified().ok();
+        let trailer = read_trailer_from_file(&mut file, file_len)?;
+        let file_stamp = modified
+            .zip(trailer)
+            .map(|(mtime, tail)| (mtime, file_len, tail));
+
+        if let Some(stamp) = file_stamp {
+            let guard = self
+                .native_cache
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                if cached.stamp == stamp {
+                    return Ok(Arc::clone(&cached.snapshot));
+                }
+            }
+        }
+
+        file.seek(SeekFrom::Start(0)).map_err(FractalError::Io)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
+        file.read_to_end(&mut bytes).map_err(FractalError::Io)?;
+        let snapshot = Arc::new(decode_snapshot_bytes(&bytes)?);
+
+        if let Some(stamp) = file_stamp {
+            let matches_parsed = bytes.len() as u64 == stamp.1
+                && bytes
+                    .get(bytes.len().saturating_sub(TRAILER_LEN)..)
+                    .is_some_and(|parsed_tail| parsed_tail == stamp.2);
+            if matches_parsed {
+                let mut guard = self
+                    .native_cache
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = Some(NativeRefCache {
+                    stamp,
+                    snapshot: Arc::clone(&snapshot),
+                });
+            }
+        }
+        Ok(snapshot)
     }
 
     fn is_linked_worktree(&self) -> bool {
@@ -74,24 +214,41 @@ impl DiskRefStore {
             .map_err(FractalError::Io)
     }
 
+    fn read_linked_orig_head(&self) -> FractalResult<Option<Oid>> {
+        let raw = match std::fs::read_to_string(self.git_dir.join(ORIG_HEAD_NAME)) {
+            Ok(body) => body,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(FractalError::Io(err)),
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Oid::from_hex(trimmed)?))
+    }
+
+    fn write_linked_orig_head_atomic(&self, oid: &Oid) -> FractalResult<()> {
+        let body = format!("{}\n", oid.to_hex());
+        fg_core::write_file_atomic(&self.git_dir.join(ORIG_HEAD_NAME), body.as_bytes(), false)
+            .map_err(FractalError::Io)
+    }
+
     /// Lists all `refs/*` references stored inside `repo.txc`, including resolved symbolic refs.
     pub(crate) fn native_list_all(&self, container: &Path) -> FractalResult<Vec<(String, Oid)>> {
-        let (_, refs) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
-        let conf = RepoDocument::load_conf_section(container).map_err(map_native_err)?;
-        let mut table: std::collections::BTreeMap<String, Oid> = refs
+        let snapshot = self.load_native_snapshot(container)?;
+        let mut table: std::collections::BTreeMap<String, Oid> = snapshot
+            .refs
             .records()
             .iter()
             .filter(|rec| rec.name.starts_with("refs/"))
             .map(|rec| (rec.name.clone(), rec.oid))
             .collect();
 
-        for entry in conf.entries() {
-            let Some(ref sym_name) = entry.subsection else {
-                continue;
-            };
-            if entry.section == "symref" && entry.name == "target" && sym_name.starts_with("refs/")
-            {
-                if let Some(oid) = resolve_in_tables(sym_name, &refs, &conf, 0)? {
+        for sym_name in snapshot.symrefs.keys() {
+            if sym_name.starts_with("refs/") {
+                if let Some(oid) =
+                    resolve_in_snapshot(sym_name, &snapshot.refs, &snapshot.symrefs, 0)?
+                {
                     table.insert(sym_name.clone(), oid);
                 }
             }
@@ -108,21 +265,20 @@ impl DiskRefStore {
             return Ok(match linked_head {
                 NativeHeadState::Detached { oid } => HeadState::Detached(oid),
                 NativeHeadState::Symbolic { target } => {
-                    let (_, refs) =
-                        RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
+                    let snapshot = self.load_native_snapshot(container)?;
                     HeadState::Symbolic {
-                        target: refs.get(&target).map(|rec| rec.oid),
+                        target: snapshot.refs.get(&target).map(|rec| rec.oid),
                         name: target,
                     }
                 }
             });
         }
-        let (head, refs) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
-        Ok(match head {
-            NativeHeadState::Detached { oid } => HeadState::Detached(oid),
+        let snapshot = self.load_native_snapshot(container)?;
+        Ok(match &snapshot.head {
+            NativeHeadState::Detached { oid } => HeadState::Detached(*oid),
             NativeHeadState::Symbolic { target } => HeadState::Symbolic {
-                target: refs.get(&target).map(|rec| rec.oid),
-                name: target,
+                target: snapshot.refs.get(target).map(|rec| rec.oid),
+                name: target.clone(),
             },
         })
     }
@@ -140,24 +296,27 @@ impl DiskRefStore {
             return Ok(match linked_head {
                 NativeHeadState::Detached { oid } => Some(oid),
                 NativeHeadState::Symbolic { target } => {
-                    let (_, refs) =
-                        RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
-                    refs.get(&target).map(|rec| rec.oid)
+                    let snapshot = self.load_native_snapshot(container)?;
+                    snapshot.refs.get(&target).map(|rec| rec.oid)
                 }
             });
         }
-        let (head, refs) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
+        if ref_name == ORIG_HEAD_NAME && self.is_linked_worktree() {
+            return self.read_linked_orig_head();
+        }
+        let snapshot = self.load_native_snapshot(container)?;
         if ref_name == HEAD_NAME {
-            return Ok(match head {
-                NativeHeadState::Detached { oid } => Some(oid),
-                NativeHeadState::Symbolic { target } => refs.get(&target).map(|rec| rec.oid),
+            return Ok(match &snapshot.head {
+                NativeHeadState::Detached { oid } => Some(*oid),
+                NativeHeadState::Symbolic { target } => {
+                    snapshot.refs.get(target).map(|rec| rec.oid)
+                }
             });
         }
-        if let Some(rec) = refs.get(ref_name) {
+        if let Some(rec) = snapshot.refs.get(ref_name) {
             return Ok(Some(rec.oid));
         }
-        let conf = RepoDocument::load_conf_section(container).map_err(map_native_err)?;
-        resolve_in_tables(ref_name, &refs, &conf, 0)
+        resolve_in_snapshot(ref_name, &snapshot.refs, &snapshot.symrefs, 0)
     }
 
     /// Reads a symbolic target from linked `HEAD` or `repo.txc` (`HEAD` / `CONF` `symref`).
@@ -171,14 +330,11 @@ impl DiskRefStore {
                 .read_linked_head()?
                 .and_then(|head| head.symbolic_target().map(str::to_owned)));
         }
+        let snapshot = self.load_native_snapshot(container)?;
         if ref_name == HEAD_NAME {
-            let (head, _) = RepoDocument::load_head_and_refs(container).map_err(map_native_err)?;
-            return Ok(head.symbolic_target().map(str::to_owned));
+            return Ok(snapshot.head.symbolic_target().map(str::to_owned));
         }
-        let conf = RepoDocument::load_conf_section(container).map_err(map_native_err)?;
-        Ok(conf
-            .get("symref", Some(ref_name), "target")
-            .map(str::to_owned))
+        Ok(snapshot.symrefs.get(ref_name).cloned())
     }
 
     /// Writes a symbolic reference inside linked `HEAD` or `repo.txc`.
@@ -193,8 +349,8 @@ impl DiskRefStore {
         if ref_name == HEAD_NAME && self.is_linked_worktree() {
             return self.write_linked_head_atomic(&format!("ref: {target}\n"));
         }
-        if ref_name == HEAD_NAME {
-            return RepoDocument::mutate_sections_atomic(container, |txn| {
+        let outcome = if ref_name == HEAD_NAME {
+            RepoDocument::mutate_sections_atomic(container, |txn| {
                 if txn.head()?.symbolic_target() == Some(target) {
                     return Ok(MutationOutcome::Unchanged(()));
                 }
@@ -203,17 +359,20 @@ impl DiskRefStore {
                 };
                 Ok(MutationOutcome::Commit(()))
             })
-            .map_err(map_native_err);
-        }
-        RepoDocument::mutate_sections_atomic(container, |txn| {
-            if txn.conf()?.get("symref", Some(ref_name), "target") == Some(target) {
-                return Ok(MutationOutcome::Unchanged(()));
-            }
-            txn.conf_mut()?
-                .set("symref", Some(ref_name), "target", target)?;
-            Ok(MutationOutcome::Commit(()))
-        })
-        .map_err(map_native_err)
+            .map_err(map_native_err)
+        } else {
+            RepoDocument::mutate_sections_atomic(container, |txn| {
+                if txn.conf()?.get("symref", Some(ref_name), "target") == Some(target) {
+                    return Ok(MutationOutcome::Unchanged(()));
+                }
+                txn.conf_mut()?
+                    .set("symref", Some(ref_name), "target", target)?;
+                Ok(MutationOutcome::Commit(()))
+            })
+            .map_err(map_native_err)
+        };
+        self.invalidate_native_cache();
+        outcome
     }
 
     /// Detaches `HEAD` onto `oid` inside linked `HEAD` or `repo.txc`.
@@ -225,34 +384,41 @@ impl DiskRefStore {
         if self.is_linked_worktree() {
             return self.write_linked_head_atomic(&format!("{}\n", oid.to_hex()));
         }
-        RepoDocument::mutate_sections_atomic(container, |txn| {
+        let outcome = RepoDocument::mutate_sections_atomic(container, |txn| {
             if txn.head()?.detached_oid() == Some(oid) {
                 return Ok(MutationOutcome::Unchanged(()));
             }
             *txn.head_mut()? = NativeHeadState::Detached { oid: *oid };
             Ok(MutationOutcome::Commit(()))
         })
-        .map_err(map_native_err)
+        .map_err(map_native_err);
+        self.invalidate_native_cache();
+        outcome
     }
 
-    /// Persists `ORIG_HEAD` inside `repo.txc` `REFS` without writing a loose file.
+    /// Persists `ORIG_HEAD` inside linked `<worktree_git_dir>/ORIG_HEAD` or `repo.txc` `REFS`.
     pub(crate) fn native_write_orig_head(&self, container: &Path, oid: &Oid) -> FractalResult<()> {
-        RepoDocument::mutate_sections_atomic(container, |txn| {
+        if self.is_linked_worktree() {
+            return self.write_linked_orig_head_atomic(oid);
+        }
+        let outcome = RepoDocument::mutate_sections_atomic(container, |txn| {
             if txn
                 .refs()?
-                .get("ORIG_HEAD")
+                .get(ORIG_HEAD_NAME)
                 .is_some_and(|rec| rec.oid == *oid && rec.peeled.is_none())
             {
                 return Ok(MutationOutcome::Unchanged(()));
             }
             txn.refs_mut()?.upsert(RefRecord {
-                name: "ORIG_HEAD".to_owned(),
+                name: ORIG_HEAD_NAME.to_owned(),
                 oid: *oid,
                 peeled: None,
             })?;
             Ok(MutationOutcome::Commit(()))
         })
-        .map_err(map_native_err)
+        .map_err(map_native_err);
+        self.invalidate_native_cache();
+        outcome
     }
 
     /// Performs a lock-protected compare-and-swap reference update inside linked `HEAD` or `repo.txc`.
@@ -267,10 +433,12 @@ impl DiskRefStore {
         if ref_name == HEAD_NAME && self.is_linked_worktree() {
             match self.read_linked_head()? {
                 Some(NativeHeadState::Symbolic { target }) => {
-                    return RepoDocument::mutate_sections_atomic(container, |txn| {
+                    let outcome = RepoDocument::mutate_sections_atomic(container, |txn| {
                         apply_native_ref_cas_txn(txn, &target, new_oid, expected_old)
                     })
                     .map_err(map_native_err)?;
+                    self.invalidate_native_cache();
+                    return outcome;
                 }
                 other => {
                     let current = other.and_then(|h| match h {
@@ -285,7 +453,7 @@ impl DiskRefStore {
                 }
             }
         }
-        RepoDocument::mutate_sections_atomic(container, |txn| {
+        let outcome = RepoDocument::mutate_sections_atomic(container, |txn| {
             let target_name = if ref_name == HEAD_NAME {
                 match txn.head()? {
                     NativeHeadState::Detached { oid: current } => {
@@ -306,7 +474,9 @@ impl DiskRefStore {
             };
             apply_native_ref_cas_txn(txn, &target_name, new_oid, expected_old)
         })
-        .map_err(map_native_err)?
+        .map_err(map_native_err)?;
+        self.invalidate_native_cache();
+        outcome
     }
 
     /// Performs a lock-protected compare-and-swap reference deletion inside `repo.txc`.
@@ -317,7 +487,7 @@ impl DiskRefStore {
         expected_old: Option<&Oid>,
     ) -> FractalResult<bool> {
         validate_ref_name(ref_name)?;
-        RepoDocument::mutate_sections_atomic(container, |txn| {
+        let outcome = RepoDocument::mutate_sections_atomic(container, |txn| {
             let previous = txn.refs()?.get(ref_name).map(|rec| rec.oid);
             if let Err(err) = check_cas(ref_name, previous, expected_old) {
                 return Ok(MutationOutcome::Unchanged(Err(err)));
@@ -339,7 +509,9 @@ impl DiskRefStore {
             }
             Ok(MutationOutcome::Commit(Ok(true)))
         })
-        .map_err(map_native_err)?
+        .map_err(map_native_err)?;
+        self.invalidate_native_cache();
+        outcome
     }
 }
 
@@ -403,10 +575,10 @@ fn check_cas(
     Ok(())
 }
 
-fn resolve_in_tables(
+fn resolve_in_snapshot(
     ref_name: &str,
-    refs: &fg_native::RefsSection,
-    conf: &fg_native::ConfSection,
+    refs: &RefsSection,
+    symrefs: &HashMap<String, String>,
     depth: usize,
 ) -> FractalResult<Option<Oid>> {
     if depth > MAX_NATIVE_SYMREF_DEPTH {
@@ -417,8 +589,12 @@ fn resolve_in_tables(
     if let Some(rec) = refs.get(ref_name) {
         return Ok(Some(rec.oid));
     }
-    if let Some(next_target) = conf.get("symref", Some(ref_name), "target") {
-        return resolve_in_tables(next_target, refs, conf, depth + 1);
+    if let Some(next_target) = symrefs.get(ref_name) {
+        return resolve_in_snapshot(next_target, refs, symrefs, depth + 1);
     }
     Ok(None)
 }
+
+#[cfg(test)]
+#[path = "native_refs_tests.rs"]
+mod tests;

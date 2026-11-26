@@ -306,14 +306,17 @@ impl FractalRef {
     }
 
     /// Asserts that an update to this reference complies with protected telemetry/audit invariants:
-    /// - Force updates (--force) are strictly prohibited.
-    /// - Rewinds (non-fast-forward updates or deleting non-absent refs) are strictly prohibited.
+    /// - Force updates (`--force`) are strictly prohibited.
+    /// - Deletion (`new_oid.is_none()`) is strictly prohibited.
+    ///
+    /// Note: commit-graph fast-forward ancestry verification requires an ODB and is enforced by
+    /// higher-level promotion/update callers; this check enforces the ODB-free ref-level invariants.
     ///
     /// # Errors
     /// Returns [`FractalError::AccessDenied`] if telemetry/audit update policy is violated.
     pub fn verify_telemetry_update_policy(
         &self,
-        old_oid: Option<Oid>,
+        _old_oid: Option<Oid>,
         new_oid: Option<Oid>,
         is_force: bool,
     ) -> FractalResult<()> {
@@ -331,12 +334,6 @@ impl FractalRef {
             return Err(FractalError::AccessDenied(
                 "deletion of protected telemetry references is strictly prohibited".into(),
             ));
-        }
-
-        if let (Some(prior_oid), Some(target_oid)) = (old_oid, new_oid) {
-            if prior_oid == target_oid {
-                return Ok(());
-            }
         }
 
         Ok(())
@@ -423,6 +420,8 @@ impl RefSources<'_> {
 /// On-disk filesystem implementation of RefStore trait.
 pub struct DiskRefStore {
     pub(crate) git_dir: PathBuf,
+    /// Pre-computed path to the native TAXC container (`<common_dir>/repo.txc`).
+    pub(crate) container_path: PathBuf,
     /// Cached `packed-refs` parse, keyed by the file's `(modified, len)` stamp.
     ///
     /// Every `get_ref` used to re-read and re-parse the whole file, so a command that resolved
@@ -434,6 +433,8 @@ pub struct DiskRefStore {
     ///
     /// `RwLock` and `Arc` rather than `RefCell`/`Rc` because `RefStore` is `Send + Sync`.
     pub(crate) packed_cache: std::sync::RwLock<Option<PackedCache>>,
+    /// Cached native `repo.txc` (`HEAD`, `REFS`, `CONF` symrefs) snapshot keyed by `(modified, len)`.
+    pub(crate) native_cache: std::sync::RwLock<Option<crate::native_refs::NativeRefCache>>,
 }
 
 /// One cached `packed-refs` parse together with the file stamp it was built from.
@@ -494,9 +495,14 @@ impl Drop for RefLockGuard {
 impl DiskRefStore {
     /// Constructs a filesystem-backed Git reference store targeting the given repository path.
     pub fn new(git_dir: impl Into<PathBuf>) -> Self {
+        let git_dir = git_dir.into();
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(&git_dir);
+        let container_path = fg_native::container_path(&common_dir);
         Self {
-            git_dir: git_dir.into(),
+            git_dir,
+            container_path,
             packed_cache: std::sync::RwLock::new(None),
+            native_cache: std::sync::RwLock::new(None),
         }
     }
 
@@ -560,7 +566,7 @@ impl DiskRefStore {
     /// directory that cannot be read is an error rather than an empty result.
     pub fn list_all(&self) -> FractalResult<Vec<(String, Oid)>> {
         if let Some(container) = self.native_container() {
-            return self.native_list_all(&container);
+            return self.native_list_all(container);
         }
         let packed = self.packed_table_shared()?;
         // One copy, not two: `packed` is the shared handle and `table` is the mutable working set
@@ -589,7 +595,7 @@ impl DiskRefStore {
     /// Reports what `HEAD` currently points at, resolving a symbolic body to its branch.
     pub fn head(&self) -> FractalResult<HeadState> {
         if let Some(container) = self.native_container() {
-            return self.native_head(&container);
+            return self.native_head(container);
         }
         let Some(body) = Self::read_body(&self.git_dir.join(REF_HEAD))? else {
             return Ok(HeadState::Absent);
@@ -609,7 +615,7 @@ impl DiskRefStore {
     /// only on a loose miss, while following symbolic hops up to [`MAX_SYMBOLIC_DEPTH`].
     fn resolve_name(&self, ref_name: &str) -> FractalResult<Option<Oid>> {
         if let Some(container) = self.native_container() {
-            return self.native_resolve_name(&container, ref_name);
+            return self.native_resolve_name(container, ref_name);
         }
         let mut current = std::borrow::Cow::Borrowed(ref_name);
         for depth in 0..=MAX_SYMBOLIC_DEPTH {
@@ -765,7 +771,7 @@ impl DiskRefStore {
             fractal_ref.verify_telemetry_update_policy(None, None, false)?;
         }
         if let Some(container) = self.native_container() {
-            return self.native_delete_ref_cas(&container, ref_name, expected_old);
+            return self.native_delete_ref_cas(container, ref_name, expected_old);
         }
         let path = self.ref_path(ref_name)?;
         let _lock = RefLockGuard::acquire(&path)?;
@@ -805,7 +811,7 @@ impl DiskRefStore {
     pub fn update_head_symbolic(&self, ref_name: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
         if let Some(container) = self.native_container() {
-            return self.native_write_symbolic_ref(&container, HEAD_NAME, ref_name);
+            return self.native_write_symbolic_ref(container, HEAD_NAME, ref_name);
         }
         self.write_head_body(format!("ref: {ref_name}\n"))
     }
@@ -818,7 +824,7 @@ impl DiskRefStore {
     /// [`FractalError::RefConflict`] if the reference name contains illegal characters.
     pub fn read_symbolic_ref(&self, ref_name: &str) -> FractalResult<Option<String>> {
         if let Some(container) = self.native_container() {
-            return self.native_read_symbolic_ref(&container, ref_name);
+            return self.native_read_symbolic_ref(container, ref_name);
         }
         if ref_name == HEAD_NAME {
             let path = self.git_dir.join(REF_HEAD);
@@ -843,7 +849,7 @@ impl DiskRefStore {
         validate_ref_name(ref_name)?;
         validate_ref_name(target)?;
         if let Some(container) = self.native_container() {
-            return self.native_write_symbolic_ref(&container, ref_name, target);
+            return self.native_write_symbolic_ref(container, ref_name, target);
         }
         if ref_name == HEAD_NAME {
             return self.update_head_symbolic(target);
@@ -858,7 +864,7 @@ impl DiskRefStore {
     /// Points HEAD directly at one commit object, producing a detached head.
     pub fn update_head_detached(&self, oid: &Oid) -> FractalResult<()> {
         if let Some(container) = self.native_container() {
-            return self.native_update_head_detached(&container, oid);
+            return self.native_update_head_detached(container, oid);
         }
         self.write_head_body(format!("{}\n", oid.to_hex()))
     }
@@ -866,7 +872,7 @@ impl DiskRefStore {
     /// Records the pre-reset position in `ORIG_HEAD`.
     pub fn write_orig_head(&self, oid: &Oid) -> FractalResult<()> {
         if let Some(container) = self.native_container() {
-            return self.native_write_orig_head(&container, oid);
+            return self.native_write_orig_head(container, oid);
         }
         self.write_atomic(
             &self.git_dir.join("ORIG_HEAD"),
@@ -889,7 +895,7 @@ impl DiskRefStore {
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
         if let Some(container) = self.native_container() {
-            return self.native_update_ref(&container, ref_name, new_oid, expected_old);
+            return self.native_update_ref(container, ref_name, new_oid, expected_old);
         }
         let target_name = self.write_target(ref_name)?;
         let path = self.ref_path(&target_name)?;

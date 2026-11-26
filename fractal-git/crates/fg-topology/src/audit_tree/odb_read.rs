@@ -7,23 +7,8 @@
 //! Exit Semantics & Design Rationale: Fails cleanly on corrupted or mismatched Git object kinds.
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{parse_commit_header, parse_loose_header, CommitHeader, ObjectKind, Oid};
+use fg_core::models::{parse_loose_header, ObjectKind, Oid};
 use fg_core::traits::OdbStore;
-
-pub(crate) fn read_commit_header_oid(
-    odb: &impl OdbStore,
-    commit_oid: &Oid,
-) -> FractalResult<CommitHeader> {
-    let raw = odb.read_object(commit_oid)?;
-    let (kind, payload) = parse_loose_header(&raw)?;
-    if kind != ObjectKind::Commit {
-        return Err(FractalError::ObjectCodec(format!(
-            "{commit_oid} is a {}, not a commit",
-            kind.as_str()
-        )));
-    }
-    parse_commit_header(payload)
-}
 
 pub(crate) fn find_blob_in_tree(
     odb: &impl OdbStore,
@@ -99,21 +84,6 @@ pub(crate) fn lookup_tree_entry(
         cursor = oid_start + 20;
     }
     Ok(None)
-}
-
-pub(crate) fn collect_commit_parents(payload: &[u8]) -> FractalResult<Vec<Oid>> {
-    let text = std::str::from_utf8(payload)
-        .map_err(|_| FractalError::ObjectCodec("commit header is not utf-8".into()))?;
-    let mut parents = Vec::new();
-    for line in text.lines() {
-        if line.is_empty() {
-            break;
-        }
-        if let Some(hex) = line.strip_prefix("parent ") {
-            parents.push(Oid::from_hex(hex.trim())?);
-        }
-    }
-    Ok(parents)
 }
 
 pub(crate) fn extract_commit_summary_line(payload: &[u8]) -> String {

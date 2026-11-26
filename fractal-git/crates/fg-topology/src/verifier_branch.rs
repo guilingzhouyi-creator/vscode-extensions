@@ -101,10 +101,10 @@ impl TopologyVerifier {
                     "deleting Tier 2 cell main 'cell/{cell_id}/main' requires verified human authority credentials"
                 ),
             }),
-            other if other.is_telemetry() => Err(FractalError::TopologyBreach {
+            other if other.is_telemetry() || other.is_audit_tree() => Err(FractalError::TopologyBreach {
                 source_ref: other.to_git_ref(),
                 target_ref: "delete".to_owned(),
-                reason: "telemetry reference is append-only and cannot be deleted".to_owned(),
+                reason: "telemetry/audit reference is append-only and cannot be deleted".to_owned(),
             }),
             _ => Ok(()),
         }

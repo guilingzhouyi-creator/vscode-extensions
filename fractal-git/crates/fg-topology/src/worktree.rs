@@ -144,7 +144,9 @@ impl ScopeProjection {
 
     /// Verifies if a path is included within this projection scope and not excluded.
     pub fn contains_path(&self, relative_path: &str) -> bool {
-        if !self.is_full && self.scopes.is_empty() {
+        if relative_path.trim_matches(['/', '\\']).is_empty()
+            || (!self.is_full && self.scopes.is_empty())
+        {
             return false;
         }
         if self
@@ -157,8 +159,9 @@ impl ScopeProjection {
         if self.is_full {
             return true;
         }
-        self.to_projection_scope(ProjectionTier::SubAgent)
-            .admits(relative_path)
+        self.scopes
+            .iter()
+            .any(|scope| matches_exclude(relative_path, scope))
     }
 
     /// Checks whether this projection intersects with a path or subpath prefix.
@@ -322,9 +325,17 @@ impl FractalWorktree {
         self.projection.assert_subsumes(&child.projection)
     }
 
-    /// Checks if a proposed file change violates this worktree's Path Jail.
+    /// Checks if a proposed file change violates this worktree's Path Jail or projection exclusions.
     pub fn check_write(&self, relative_path: &str) -> FractalResult<()> {
-        self.jail.assert_permitted(relative_path)
+        self.jail.assert_permitted(relative_path)?;
+        if !self.projection.contains_path(relative_path) {
+            return Err(topology_breach_err(
+                relative_path,
+                ("ProjectionExcludes", &self.projection.exclude_patterns),
+                "Path Jail violation: write targets a path excluded by worktree scope projection",
+            ));
+        }
+        Ok(())
     }
 
     /// Checks if this worktree has a dedicated physical directory on disk.
@@ -337,7 +348,46 @@ impl FractalWorktree {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathJail, ScopeProjection};
+    use super::{FractalWorktree, PathJail, ScopeProjection};
+    use crate::refs::FractalRef;
+
+    #[test]
+    fn check_write_enforces_projection_exclude_patterns() {
+        let projection =
+            ScopeProjection::scoped(vec!["crates/fg-core".to_string()]).with_excludes(vec![
+                "crates/fg-core/secret".to_string(),
+                "*.tmp".to_string(),
+            ]);
+        let worktree = FractalWorktree::with_projection(
+            "wt-excl-1",
+            FractalRef::CardWorktree {
+                cell_id: "cell-a".to_string(),
+                card_id: "card-1".to_string(),
+            },
+            None,
+            None,
+            projection,
+        );
+        assert!(worktree.check_write("crates/fg-core/src/lib.rs").is_ok());
+        assert!(worktree
+            .check_write("crates/fg-core/secret/key.rs")
+            .is_err());
+        assert!(worktree
+            .check_write("crates/fg-core/src/scratch.tmp")
+            .is_err());
+        assert!(worktree.check_write("crates/fg-other/src/lib.rs").is_err());
+
+        let full_with_excl = ScopeProjection::full().with_excludes(vec!["*.secret".to_string()]);
+        let full_wt = FractalWorktree::with_projection(
+            "wt-full-excl",
+            FractalRef::Trunk,
+            None,
+            None,
+            full_with_excl,
+        );
+        assert!(full_wt.check_write("README.md").is_ok());
+        assert!(full_wt.check_write("keys/prod.secret").is_err());
+    }
 
     #[test]
     fn path_jail_enforces_directory_component_boundaries() {
@@ -371,5 +421,37 @@ mod tests {
         assert!(restricted_parent
             .assert_subsumes(&valid_subsumed_child)
             .is_ok());
+    }
+
+    #[test]
+    fn contains_path_rejects_root_slashes_and_aligns_extension_case_with_core() {
+        use fg_core::models::ProjectionTier;
+
+        let full_proj = ScopeProjection::full().with_excludes(vec!["*.tmp".to_string()]);
+        assert!(!full_proj.contains_path(""));
+        assert!(!full_proj.contains_path("/"));
+        assert!(!full_proj.contains_path("\\"));
+        assert!(!full_proj.contains_path("///"));
+
+        let core_scope = full_proj.to_projection_scope(ProjectionTier::IntegrationCell);
+        assert_eq!(
+            full_proj.contains_path("dir/file.tmp"),
+            core_scope.admits("dir/file.tmp")
+        );
+        assert!(!full_proj.contains_path("dir/file.tmp"));
+        assert_eq!(
+            full_proj.contains_path("dir/file.TMP"),
+            core_scope.admits("dir/file.TMP")
+        );
+        assert!(full_proj.contains_path("dir/file.TMP"));
+
+        let parent = ScopeProjection::scoped(vec!["crates/fg-core".to_string()])
+            .with_excludes(vec!["*.tmp".to_string()]);
+        let upper_excl_child = ScopeProjection::scoped(vec!["crates/fg-core/src".to_string()])
+            .with_excludes(vec!["*.TMP".to_string()]);
+        assert!(
+            parent.assert_subsumes(&upper_excl_child).is_err(),
+            "case-mismatched *.TMP exclude must not satisfy parent *.tmp exclude"
+        );
     }
 }

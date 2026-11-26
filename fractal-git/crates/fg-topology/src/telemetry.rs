@@ -7,8 +7,8 @@
 
 use crate::refs::FractalRef;
 use fg_core::error::FractalResult;
-use fg_core::models::Oid;
-use std::collections::{HashSet, VecDeque};
+use fg_core::models::{FastOidSet, Oid};
+use std::collections::VecDeque;
 
 /// Configuration for commit counting telemetry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +79,7 @@ impl CommitCounter {
         };
 
         let mut queue = VecDeque::new();
-        let mut visited = HashSet::new();
+        let mut visited = FastOidSet::default();
         queue.push_back(head);
 
         let mut total_raw = 0;

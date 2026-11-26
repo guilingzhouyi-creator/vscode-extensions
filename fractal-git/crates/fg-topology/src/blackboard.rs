@@ -180,6 +180,15 @@ impl DiskBlackboardStore {
         if target_paths.is_empty() {
             return None;
         }
+        let has_active_foreign = boards.iter().any(|board| {
+            board.active_leases.iter().any(|lease| {
+                !lease.is_expired(now_ms)
+                    && !current_agent.is_some_and(|agent| agent == lease.agent_uid)
+            })
+        });
+        if !has_active_foreign {
+            return None;
+        }
         let normalized_targets: Vec<(&str, String)> = target_paths
             .iter()
             .map(|&raw| (raw, normalize_lease_path(raw)))
