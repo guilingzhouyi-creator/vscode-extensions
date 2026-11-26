@@ -565,8 +565,8 @@ impl DiskRefStore {
     /// omitted, because reporting a name with no object would misrepresent the repository. A
     /// directory that cannot be read is an error rather than an empty result.
     pub fn list_all(&self) -> FractalResult<Vec<(String, Oid)>> {
-        if let Some(container) = self.native_container() {
-            return self.native_list_all(container);
+        if self.container_path.is_file() {
+            return self.native_list_all(self.container_path.as_path());
         }
         let packed = self.packed_table_shared()?;
         // One copy, not two: `packed` is the shared handle and `table` is the mutable working set
@@ -594,8 +594,8 @@ impl DiskRefStore {
 
     /// Reports what `HEAD` currently points at, resolving a symbolic body to its branch.
     pub fn head(&self) -> FractalResult<HeadState> {
-        if let Some(container) = self.native_container() {
-            return self.native_head(container);
+        if self.container_path.is_file() {
+            return self.native_head(self.container_path.as_path());
         }
         let Some(body) = Self::read_body(&self.git_dir.join(REF_HEAD))? else {
             return Ok(HeadState::Absent);
@@ -614,8 +614,8 @@ impl DiskRefStore {
     /// Resolves one reference name through loose files first, loading `packed-refs` lazily
     /// only on a loose miss, while following symbolic hops up to [`MAX_SYMBOLIC_DEPTH`].
     fn resolve_name(&self, ref_name: &str) -> FractalResult<Option<Oid>> {
-        if let Some(container) = self.native_container() {
-            return self.native_resolve_name(container, ref_name);
+        if self.container_path.is_file() {
+            return self.native_resolve_name(self.container_path.as_path(), ref_name);
         }
         let mut current = std::borrow::Cow::Borrowed(ref_name);
         for depth in 0..=MAX_SYMBOLIC_DEPTH {
@@ -770,8 +770,12 @@ impl DiskRefStore {
         if let Some(fractal_ref) = FractalRef::parse(ref_name) {
             fractal_ref.verify_telemetry_update_policy(None, None, false)?;
         }
-        if let Some(container) = self.native_container() {
-            return self.native_delete_ref_cas(container, ref_name, expected_old);
+        if self.container_path.is_file() {
+            return self.native_delete_ref_cas(
+                self.container_path.as_path(),
+                ref_name,
+                expected_old,
+            );
         }
         let path = self.ref_path(ref_name)?;
         let _lock = RefLockGuard::acquire(&path)?;
@@ -802,18 +806,21 @@ impl DiskRefStore {
         Ok(removed)
     }
 
-    /// Deletes one reference from storage.
-    fn delete_ref_entry(&self, ref_name: &str) -> FractalResult<bool> {
-        self.delete_ref_cas(ref_name, None)
-    }
-
     /// Points HEAD at a symbolic branch reference.
     pub fn update_head_symbolic(&self, ref_name: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
-        if let Some(container) = self.native_container() {
-            return self.native_write_symbolic_ref(container, HEAD_NAME, ref_name);
+        if self.container_path.is_file() {
+            return self.native_write_symbolic_ref(
+                self.container_path.as_path(),
+                HEAD_NAME,
+                ref_name,
+            );
         }
-        self.write_head_body(format!("ref: {ref_name}\n"))
+        self.write_atomic(
+            &self.git_dir.join(REF_HEAD),
+            format!("ref: {ref_name}\n"),
+            false,
+        )
     }
 
     /// Reads the raw symbolic target if `ref_name` is a symbolic reference.
@@ -823,8 +830,8 @@ impl DiskRefStore {
     /// Returns [`FractalError::Io`] if reading the reference file fails, or
     /// [`FractalError::RefConflict`] if the reference name contains illegal characters.
     pub fn read_symbolic_ref(&self, ref_name: &str) -> FractalResult<Option<String>> {
-        if let Some(container) = self.native_container() {
-            return self.native_read_symbolic_ref(container, ref_name);
+        if self.container_path.is_file() {
+            return self.native_read_symbolic_ref(self.container_path.as_path(), ref_name);
         }
         if ref_name == HEAD_NAME {
             let path = self.git_dir.join(REF_HEAD);
@@ -848,8 +855,8 @@ impl DiskRefStore {
     pub fn write_symbolic_ref(&self, ref_name: &str, target: &str) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
         validate_ref_name(target)?;
-        if let Some(container) = self.native_container() {
-            return self.native_write_symbolic_ref(container, ref_name, target);
+        if self.container_path.is_file() {
+            return self.native_write_symbolic_ref(self.container_path.as_path(), ref_name, target);
         }
         if ref_name == HEAD_NAME {
             return self.update_head_symbolic(target);
@@ -863,16 +870,20 @@ impl DiskRefStore {
 
     /// Points HEAD directly at one commit object, producing a detached head.
     pub fn update_head_detached(&self, oid: &Oid) -> FractalResult<()> {
-        if let Some(container) = self.native_container() {
-            return self.native_update_head_detached(container, oid);
+        if self.container_path.is_file() {
+            return self.native_update_head_detached(self.container_path.as_path(), oid);
         }
-        self.write_head_body(format!("{}\n", oid.to_hex()))
+        self.write_atomic(
+            &self.git_dir.join(REF_HEAD),
+            format!("{}\n", oid.to_hex()),
+            false,
+        )
     }
 
     /// Records the pre-reset position in `ORIG_HEAD`.
     pub fn write_orig_head(&self, oid: &Oid) -> FractalResult<()> {
-        if let Some(container) = self.native_container() {
-            return self.native_write_orig_head(container, oid);
+        if self.container_path.is_file() {
+            return self.native_write_orig_head(self.container_path.as_path(), oid);
         }
         self.write_atomic(
             &self.git_dir.join("ORIG_HEAD"),
@@ -894,8 +905,13 @@ impl DiskRefStore {
         _message: &str,
     ) -> FractalResult<()> {
         validate_ref_name(ref_name)?;
-        if let Some(container) = self.native_container() {
-            return self.native_update_ref(container, ref_name, new_oid, expected_old);
+        if self.container_path.is_file() {
+            return self.native_update_ref(
+                self.container_path.as_path(),
+                ref_name,
+                new_oid,
+                expected_old,
+            );
         }
         let target_name = self.write_target(ref_name)?;
         let path = self.ref_path(&target_name)?;
@@ -930,11 +946,6 @@ impl DiskRefStore {
         self.write_atomic(&path, format!("{}\n", new_oid.to_hex()), protect_telemetry)?;
         Ok(())
     }
-
-    /// Writes the HEAD body through the same staging rename protocol as ordinary references.
-    fn write_head_body(&self, body: String) -> FractalResult<()> {
-        self.write_atomic(&self.git_dir.join(REF_HEAD), body, false)
-    }
 }
 
 impl RefStore for DiskRefStore {
@@ -953,6 +964,6 @@ impl RefStore for DiskRefStore {
     }
 
     fn delete_ref(&self, ref_name: &str) -> FractalResult<bool> {
-        self.delete_ref_entry(ref_name)
+        self.delete_ref_cas(ref_name, None)
     }
 }

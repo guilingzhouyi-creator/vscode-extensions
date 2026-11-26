@@ -123,13 +123,6 @@ fn read_trailer_from_file(
 }
 
 impl DiskRefStore {
-    /// Returns the path to common `repo.txc` when this repository uses a native TAXC container.
-    pub(crate) fn native_container(&self) -> Option<&Path> {
-        self.container_path
-            .is_file()
-            .then_some(self.container_path.as_path())
-    }
-
     /// Invalidates the cached native container snapshot after any ref mutation.
     pub(crate) fn invalidate_native_cache(&self) {
         let mut guard = self
