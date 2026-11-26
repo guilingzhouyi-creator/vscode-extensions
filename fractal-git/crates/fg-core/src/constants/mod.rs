@@ -58,6 +58,8 @@ pub fn is_valid_benchmark_metric(metric_name: &str) -> bool {
             | METRIC_FOSSIL_ROLLING_HASH
             | METRIC_FAST_CDC_STREAMING
             | METRIC_ROARING_BITMAP_OPS
+            | METRIC_ELIAS_FANO_ACCESS
+            | METRIC_IGNORE_GLOB_ADVERSARIAL
     )
 }
 

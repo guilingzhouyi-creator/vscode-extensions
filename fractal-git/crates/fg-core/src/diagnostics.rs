@@ -149,6 +149,26 @@ impl Default for Threshold {
 static THRESHOLD: AtomicU8 = AtomicU8::new(LogLevel::Warn as u8);
 /// Tracks whether a file sink has been installed so non-diagnostic callers skip locking `FILE_SINK`.
 static HAS_FILE_SINK: AtomicBool = AtomicBool::new(false);
+/// Cached diagnostic environment flags (`0` = uninitialized, `1` = false, `2` = true).
+static ENV_DIAGNOSTIC_CACHE: AtomicU8 = AtomicU8::new(0);
+
+fn read_env_diagnostic_flags() -> bool {
+    std::env::var_os("TAXIS_DIAGNOSTIC").is_some_and(|val| val == "1" || val == "true")
+        || std::env::var_os("TAXIS_DEV_MODE").is_some_and(|val| val == "1" || val == "true")
+}
+
+#[inline]
+fn env_diagnostic_mode_cached() -> bool {
+    match ENV_DIAGNOSTIC_CACHE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let active = read_env_diagnostic_flags();
+            ENV_DIAGNOSTIC_CACHE.store(if active { 2 } else { 1 }, Ordering::Relaxed);
+            active
+        }
+    }
+}
 
 /// Sets the process-wide threshold, returning the previous value.
 pub fn set_level(level: LogLevel) -> LogLevel {
@@ -184,6 +204,8 @@ impl LogLevel {
 
 /// Configures logging from an explicit flag, then the environment, then the default.
 pub fn configure(flag: Option<&str>) {
+    let env_diag = read_env_diagnostic_flags();
+    ENV_DIAGNOSTIC_CACHE.store(if env_diag { 2 } else { 1 }, Ordering::Relaxed);
     let selected = flag
         .and_then(LogLevel::parse_str)
         .or_else(|| {
@@ -191,25 +213,15 @@ pub fn configure(flag: Option<&str>) {
                 .ok()
                 .and_then(|value| LogLevel::parse_str(&value))
         })
-        .or_else(|| {
-            if std::env::var_os("TAXIS_DIAGNOSTIC").is_some_and(|val| val == "1" || val == "true")
-                || std::env::var_os("TAXIS_DEV_MODE").is_some_and(|val| val == "1" || val == "true")
-            {
-                Some(LogLevel::Debug)
-            } else {
-                None
-            }
-        });
-    if let Some(chosen) = selected {
-        set_level(chosen);
-    }
+        .or_else(|| env_diag.then_some(LogLevel::Debug))
+        .unwrap_or_else(|| Threshold::ambient().level());
+    set_level(selected);
 }
 
 /// Whether diagnostic / debug output is active.
+#[inline]
 pub fn is_diagnostic_mode() -> bool {
-    enabled(LogLevel::Debug)
-        || std::env::var_os("TAXIS_DIAGNOSTIC").is_some_and(|val| val == "1" || val == "true")
-        || std::env::var_os("TAXIS_DEV_MODE").is_some_and(|val| val == "1" || val == "true")
+    enabled(LogLevel::Debug) || env_diagnostic_mode_cached()
 }
 
 /// Whether a record at `level` would be emitted, checked before any formatting happens.
@@ -541,6 +553,21 @@ mod tests {
         assert_eq!(level(), LogLevel::Debug);
         assert_eq!(current_threshold(), Threshold::at(LogLevel::Debug));
         assert!(enabled(LogLevel::Debug));
+        set_level(previous);
+    }
+
+    #[test]
+    fn configure_none_resets_sticky_debug_to_ambient_warn() {
+        let _guard = threshold_guard();
+        let previous = set_level(LogLevel::Debug);
+        let env_overrides_present =
+            std::env::var_os("TAXIS_LOG").is_some() || read_env_diagnostic_flags();
+        if !env_overrides_present {
+            configure(Some("debug"));
+            assert_eq!(level(), LogLevel::Debug);
+            configure(None);
+            assert_eq!(level(), LogLevel::Warn);
+        }
         set_level(previous);
     }
 

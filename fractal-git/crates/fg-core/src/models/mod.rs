@@ -100,7 +100,10 @@ pub use log_retention::{
     LogRetentionPolicy, DEFAULT_ANOMALY_WINDOW_DAYS, DEFAULT_EXPIRE_AFTER_DAYS,
     DEFAULT_LOSSY_COMPRESS_AFTER_DAYS, DEFAULT_MAX_HOT_LOG_BYTES, MAX_LOG_RETENTION_DAYS,
 };
-pub use oid::{FastOidHasher, FastOidMap, FastOidSet, HashAlgorithm, Oid, TypedOid};
+pub use oid::{
+    FastFxBuildHasher, FastFxHasher, FastFxMap, FastOidHasher, FastOidMap, FastOidSet,
+    HashAlgorithm, Oid, TypedOid,
+};
 pub use policy::{ConflictPresentationMode, DiffCoherenceMode, EnforcementTier, TaxisPolicy};
 pub use project::{
     FractalSubLease, LeaseStatus, ProjectLease, ProjectLeaseCache, RegistrationOrigin,

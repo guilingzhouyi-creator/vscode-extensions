@@ -24,33 +24,97 @@ const fn permutation_p1(word: u32) -> u32 {
     word ^ word.rotate_left(15) ^ word.rotate_left(23)
 }
 
-#[inline(always)]
-const fn boolean_function_ff(words: (u32, u32, u32), round_index: usize) -> u32 {
-    let (word_x, word_y, word_z) = words;
-    if round_index < 16 {
-        word_x ^ word_y ^ word_z
-    } else {
-        (word_x & word_y) | (word_x & word_z) | (word_y & word_z)
+/// Precomputed rotated round constants `T_j <<< (j mod 32)` for all 64 SM3 compression rounds.
+const T_ROTATED: [u32; 64] = {
+    let mut table = [0u32; 64];
+    let mut round = 0usize;
+    while round < 64 {
+        let base: u32 = if round < 16 { 0x79cc_4519 } else { 0x7a87_9d8a };
+        table[round] = base.rotate_left((round % 32) as u32);
+        round += 1;
     }
-}
+    table
+};
 
-#[inline(always)]
-const fn boolean_function_gg(words: (u32, u32, u32), round_index: usize) -> u32 {
-    let (word_x, word_y, word_z) = words;
-    if round_index < 16 {
-        word_x ^ word_y ^ word_z
-    } else {
-        (word_x & word_y) | (!word_x & word_z)
+/// Compresses one 64-byte message block directly into `state` without intermediate copies.
+fn compress_block(state: &mut [u32; 8], block: &[u8; SM3_BLOCK_SIZE_BYTES]) {
+    let mut message_schedule_w = [0u32; 68];
+    let (word_chunks, _) = block.as_chunks::<4>();
+    for (word_slot, chunk) in message_schedule_w[..16].iter_mut().zip(word_chunks) {
+        *word_slot = u32::from_be_bytes(*chunk);
     }
-}
+    for round_index in 16..68 {
+        let intermediate_x = message_schedule_w[round_index - 16]
+            ^ message_schedule_w[round_index - 9]
+            ^ message_schedule_w[round_index - 3].rotate_left(15);
+        message_schedule_w[round_index] = permutation_p1(intermediate_x)
+            ^ message_schedule_w[round_index - 13].rotate_left(7)
+            ^ message_schedule_w[round_index - 6];
+    }
 
-#[inline(always)]
-const fn round_constant_t(round_index: usize) -> u32 {
-    if round_index < 16 {
-        0x79cc4519
-    } else {
-        0x7a879d8a
+    let (mut reg_a, mut reg_b, mut reg_c, mut reg_d) = (state[0], state[1], state[2], state[3]);
+    let (mut reg_e, mut reg_f, mut reg_g, mut reg_h) = (state[4], state[5], state[6], state[7]);
+
+    for round_index in 0..16 {
+        let a_rot12 = reg_a.rotate_left(12);
+        let shift_1 = a_rot12
+            .wrapping_add(reg_e)
+            .wrapping_add(T_ROTATED[round_index])
+            .rotate_left(7);
+        let shift_2 = shift_1 ^ a_rot12;
+        let temp_1 = (reg_a ^ reg_b ^ reg_c)
+            .wrapping_add(reg_d)
+            .wrapping_add(shift_2)
+            .wrapping_add(message_schedule_w[round_index] ^ message_schedule_w[round_index + 4]);
+        let temp_2 = (reg_e ^ reg_f ^ reg_g)
+            .wrapping_add(reg_h)
+            .wrapping_add(shift_1)
+            .wrapping_add(message_schedule_w[round_index]);
+        reg_d = reg_c;
+        reg_c = reg_b.rotate_left(9);
+        reg_b = reg_a;
+        reg_a = temp_1;
+        reg_h = reg_g;
+        reg_g = reg_f.rotate_left(19);
+        reg_f = reg_e;
+        reg_e = permutation_p0(temp_2);
     }
+
+    for round_index in 16..64 {
+        let a_rot12 = reg_a.rotate_left(12);
+        let shift_1 = a_rot12
+            .wrapping_add(reg_e)
+            .wrapping_add(T_ROTATED[round_index])
+            .rotate_left(7);
+        let shift_2 = shift_1 ^ a_rot12;
+        let ff_val = (reg_a & reg_b) | (reg_a & reg_c) | (reg_b & reg_c);
+        let gg_val = (reg_e & reg_f) | (!reg_e & reg_g);
+        let temp_1 = ff_val
+            .wrapping_add(reg_d)
+            .wrapping_add(shift_2)
+            .wrapping_add(message_schedule_w[round_index] ^ message_schedule_w[round_index + 4]);
+        let temp_2 = gg_val
+            .wrapping_add(reg_h)
+            .wrapping_add(shift_1)
+            .wrapping_add(message_schedule_w[round_index]);
+        reg_d = reg_c;
+        reg_c = reg_b.rotate_left(9);
+        reg_b = reg_a;
+        reg_a = temp_1;
+        reg_h = reg_g;
+        reg_g = reg_f.rotate_left(19);
+        reg_f = reg_e;
+        reg_e = permutation_p0(temp_2);
+    }
+
+    state[0] ^= reg_a;
+    state[1] ^= reg_b;
+    state[2] ^= reg_c;
+    state[3] ^= reg_d;
+    state[4] ^= reg_e;
+    state[5] ^= reg_f;
+    state[6] ^= reg_g;
+    state[7] ^= reg_h;
 }
 
 /// Streaming state machine for GB/T 32918.4 SM3 256-bit cryptographic digest.
@@ -95,20 +159,17 @@ impl Sm3Hasher {
             self.buffer_length += bytes_to_copy;
             payload_cursor += bytes_to_copy;
             if self.buffer_length == SM3_BLOCK_SIZE_BYTES {
-                self.compress_internal_buffer();
+                compress_block(&mut self.intermediate_state, &self.block_buffer);
                 self.buffer_length = 0;
             }
         }
-        while payload_cursor + SM3_BLOCK_SIZE_BYTES <= payload.len() {
-            let mut block = [0u8; SM3_BLOCK_SIZE_BYTES];
-            block.copy_from_slice(&payload[payload_cursor..payload_cursor + SM3_BLOCK_SIZE_BYTES]);
-            self.compress_block_chunk(&block);
-            payload_cursor += SM3_BLOCK_SIZE_BYTES;
+        let (chunks, remainder) = payload[payload_cursor..].as_chunks::<SM3_BLOCK_SIZE_BYTES>();
+        for block in chunks {
+            compress_block(&mut self.intermediate_state, block);
         }
-        if payload_cursor < payload.len() {
-            let remaining_bytes = payload.len() - payload_cursor;
-            self.block_buffer[..remaining_bytes].copy_from_slice(&payload[payload_cursor..]);
-            self.buffer_length = remaining_bytes;
+        if !remainder.is_empty() {
+            self.block_buffer[..remainder.len()].copy_from_slice(remainder);
+            self.buffer_length = remainder.len();
         }
     }
 
@@ -119,91 +180,20 @@ impl Sm3Hasher {
         self.buffer_length += 1;
         if self.buffer_length > 56 {
             self.block_buffer[self.buffer_length..SM3_BLOCK_SIZE_BYTES].fill(0);
-            self.compress_internal_buffer();
+            compress_block(&mut self.intermediate_state, &self.block_buffer);
             self.block_buffer.fill(0);
         } else {
             self.block_buffer[self.buffer_length..56].fill(0);
         }
         self.block_buffer[56..SM3_BLOCK_SIZE_BYTES]
             .copy_from_slice(&total_length_bits.to_be_bytes());
-        self.compress_internal_buffer();
+        compress_block(&mut self.intermediate_state, &self.block_buffer);
 
         let mut final_digest = [0u8; SM3_DIGEST_SIZE_BYTES];
         for (word_index, word) in self.intermediate_state.iter().enumerate() {
             final_digest[word_index * 4..(word_index + 1) * 4].copy_from_slice(&word.to_be_bytes());
         }
         final_digest
-    }
-
-    fn compress_internal_buffer(&mut self) {
-        let block_copy = self.block_buffer;
-        self.compress_block_chunk(&block_copy);
-    }
-
-    fn compress_block_chunk(&mut self, block: &[u8; SM3_BLOCK_SIZE_BYTES]) {
-        let mut message_schedule_w = [0u32; 68];
-        for round_index in 0..16 {
-            message_schedule_w[round_index] = u32::from_be_bytes([
-                block[round_index * 4],
-                block[round_index * 4 + 1],
-                block[round_index * 4 + 2],
-                block[round_index * 4 + 3],
-            ]);
-        }
-        for round_index in 16..68 {
-            let intermediate_x = message_schedule_w[round_index - 16]
-                ^ message_schedule_w[round_index - 9]
-                ^ message_schedule_w[round_index - 3].rotate_left(15);
-            message_schedule_w[round_index] = permutation_p1(intermediate_x)
-                ^ message_schedule_w[round_index - 13].rotate_left(7)
-                ^ message_schedule_w[round_index - 6];
-        }
-        let (mut reg_a, mut reg_b, mut reg_c, mut reg_d) = (
-            self.intermediate_state[0],
-            self.intermediate_state[1],
-            self.intermediate_state[2],
-            self.intermediate_state[3],
-        );
-        let (mut reg_e, mut reg_f, mut reg_g, mut reg_h) = (
-            self.intermediate_state[4],
-            self.intermediate_state[5],
-            self.intermediate_state[6],
-            self.intermediate_state[7],
-        );
-
-        for round_index in 0..64 {
-            let shift_intermediate_1 = (reg_a.rotate_left(12).wrapping_add(reg_e).wrapping_add(
-                round_constant_t(round_index).rotate_left((round_index % 32) as u32),
-            ))
-            .rotate_left(7);
-            let shift_intermediate_2 = shift_intermediate_1 ^ reg_a.rotate_left(12);
-            let temp_intermediate_1 = boolean_function_ff((reg_a, reg_b, reg_c), round_index)
-                .wrapping_add(reg_d)
-                .wrapping_add(shift_intermediate_2)
-                .wrapping_add(
-                    message_schedule_w[round_index] ^ message_schedule_w[round_index + 4],
-                );
-            let temp_intermediate_2 = boolean_function_gg((reg_e, reg_f, reg_g), round_index)
-                .wrapping_add(reg_h)
-                .wrapping_add(shift_intermediate_1)
-                .wrapping_add(message_schedule_w[round_index]);
-            reg_d = reg_c;
-            reg_c = reg_b.rotate_left(9);
-            reg_b = reg_a;
-            reg_a = temp_intermediate_1;
-            reg_h = reg_g;
-            reg_g = reg_f.rotate_left(19);
-            reg_f = reg_e;
-            reg_e = permutation_p0(temp_intermediate_2);
-        }
-        self.intermediate_state[0] ^= reg_a;
-        self.intermediate_state[1] ^= reg_b;
-        self.intermediate_state[2] ^= reg_c;
-        self.intermediate_state[3] ^= reg_d;
-        self.intermediate_state[4] ^= reg_e;
-        self.intermediate_state[5] ^= reg_f;
-        self.intermediate_state[6] ^= reg_g;
-        self.intermediate_state[7] ^= reg_h;
     }
 }
 
@@ -238,5 +228,18 @@ mod tests {
             hex_string,
             "debe9ff92275b8a138604889c18e5a4d6fdb70e5387e5765293dcba39c0c5732"
         );
+    }
+
+    #[test]
+    fn test_sm3_streaming_multi_block_equivalence() {
+        let payload: Vec<u8> = (0u8..=255).cycle().take(513).collect();
+        let oneshot = sm3_hash(&payload);
+        for step in [1usize, 7, 63, 64, 65, 130] {
+            let mut hasher = Sm3Hasher::new();
+            for chunk in payload.chunks(step) {
+                hasher.update(chunk);
+            }
+            assert_eq!(hasher.finalize(), oneshot, "mismatch for chunk step {step}");
+        }
     }
 }

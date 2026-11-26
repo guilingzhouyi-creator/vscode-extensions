@@ -442,33 +442,103 @@ impl<'de> Deserialize<'de> for Oid {
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-/// Lightweight direct-indexing hasher for uniformly distributed 20-byte Oid digests.
+/// Lightweight direct-indexing hasher for uniformly distributed Oid digests.
 #[derive(Default)]
 pub struct FastOidHasher(u64);
 
 impl Hasher for FastOidHasher {
+    #[inline]
     fn finish(&self) -> u64 {
         self.0
     }
 
+    #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        if bytes.len() >= 8 {
-            let mut arr = [0u8; 8];
-            arr.copy_from_slice(&bytes[..8]);
-            self.0 = u64::from_ne_bytes(arr);
+        const PRIME: u64 = 0x517c_c1b7_2722_0a95;
+        if let Some(prefix) = bytes.first_chunk::<8>() {
+            let chunk = u64::from_ne_bytes(*prefix);
+            self.0 = (self.0 ^ chunk).wrapping_mul(PRIME);
         } else {
             for &byte_val in bytes {
-                self.0 = self.0.wrapping_mul(31).wrapping_add(byte_val as u64);
+                self.0 = (self.0 ^ u64::from(byte_val)).wrapping_mul(PRIME);
             }
         }
     }
 }
 
-/// Zero-allocation, high-throughput HashSet specialized for 20-byte Oids.
+/// Zero-allocation, high-throughput HashSet specialized for Oids.
 pub type FastOidSet = HashSet<Oid, BuildHasherDefault<FastOidHasher>>;
 
-/// Zero-allocation, high-throughput HashMap specialized for 20-byte Oids.
+/// Zero-allocation, high-throughput HashMap specialized for Oids.
 pub type FastOidMap<V> = HashMap<Oid, V, BuildHasherDefault<FastOidHasher>>;
+
+/// Fast non-cryptographic Fx-style hasher for internal maps and caches without SipHash overhead.
+#[derive(Default, Clone, Copy)]
+pub struct FastFxHasher {
+    state: u64,
+}
+
+impl FastFxHasher {
+    const PRIME: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn mix_word(&mut self, word: u64) {
+        self.state = (self.state.rotate_left(5) ^ word).wrapping_mul(Self::PRIME);
+    }
+}
+
+impl Hasher for FastFxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.state
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = (self.state.rotate_left(5) ^ (bytes.len() as u64).wrapping_add(1))
+            .wrapping_mul(Self::PRIME);
+        let (chunks, remainder) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            let word = u64::from_le_bytes(*chunk);
+            hash = (hash.rotate_left(5) ^ word).wrapping_mul(Self::PRIME);
+        }
+        for &byte in remainder {
+            hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(Self::PRIME);
+        }
+        self.state = hash;
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.mix_word(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u16(&mut self, value: u16) {
+        self.mix_word(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, value: u32) {
+        self.mix_word(u64::from(value));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, value: u64) {
+        self.mix_word(value);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, value: usize) {
+        self.mix_word(value as u64);
+    }
+}
+
+/// BuildHasher factory producing [`FastFxHasher`] instances.
+pub type FastFxBuildHasher = BuildHasherDefault<FastFxHasher>;
+
+/// High-throughput `HashMap` backed by [`FastFxHasher`].
+pub type FastFxMap<K, V> = HashMap<K, V, FastFxBuildHasher>;
 
 #[cfg(test)]
 mod tests {
@@ -533,5 +603,54 @@ mod tests {
 
         let sm3 = Oid::from_sm3([0x33; 32]);
         assert_eq!(sm3.as_sha1_bytes(), None);
+    }
+
+    #[test]
+    fn test_fast_oid_hasher_distinguishes_hash_algorithms() {
+        use std::hash::Hash;
+
+        let hash_of = |oid: Oid| -> u64 {
+            let mut hasher = FastOidHasher::default();
+            oid.hash(&mut hasher);
+            hasher.finish()
+        };
+
+        let sha1 = Oid::from_bytes([0xab; 20]);
+        let sha256 = Oid::from_sha256([0xab; 32]);
+        let sm3 = Oid::from_sm3([0xab; 32]);
+
+        let h1 = hash_of(sha1);
+        let h2 = hash_of(sha256);
+        let h3 = hash_of(sm3);
+        assert_ne!(h1, h2);
+        assert_ne!(h2, h3);
+        assert_ne!(h1, h3);
+
+        let mut map: FastFxMap<&str, u32> = FastFxMap::default();
+        map.insert("alpha", 1);
+        map.insert("beta", 2);
+        assert_eq!(map.get("alpha"), Some(&1));
+        assert_eq!(map.get("beta"), Some(&2));
+    }
+
+    #[test]
+    fn test_fast_fx_hasher_avoids_empty_slice_involution_and_hashes_integers() {
+        let mut h0 = FastFxHasher::default();
+        let mut h1 = FastFxHasher::default();
+        h1.write(&[]);
+        let mut h2 = FastFxHasher::default();
+        h2.write(&[]);
+        h2.write(&[]);
+        assert_ne!(h0.finish(), h1.finish());
+        assert_ne!(h1.finish(), h2.finish());
+        assert_ne!(h0.finish(), h2.finish());
+
+        h0.write_u64(42);
+        let mut h_usize = FastFxHasher::default();
+        h_usize.write_usize(42);
+        assert_eq!(h0.finish(), h_usize.finish());
+        let mut h_other = FastFxHasher::default();
+        h_other.write_u64(43);
+        assert_ne!(h0.finish(), h_other.finish());
     }
 }
