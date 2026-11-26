@@ -104,11 +104,31 @@ impl PackIndex {
         }
         let fanout_start = V2_HEADER_LEN;
         let object_count = read_fanout_last(&bytes, fanout_start, &path)?;
-        let oid_table_start = fanout_start + FANOUT_BUCKETS * FANOUT_ENTRY_LEN;
-        let crc_table_start = oid_table_start + object_count * OID_LEN;
-        let offset_table_start = crc_table_start + object_count * CRC_ENTRY_LEN;
-        let large_offset_table_start = offset_table_start + object_count * OFFSET_ENTRY_LEN;
-        if large_offset_table_start + TRAILING_CHECKSUM_LEN > bytes.len() {
+        let overflow_err = || {
+            FractalError::CorruptStore(format!(
+                "pack index '{}' object count {object_count} overflows table layout",
+                path.display()
+            ))
+        };
+        let oid_table_start = fanout_start
+            .checked_add(FANOUT_BUCKETS * FANOUT_ENTRY_LEN)
+            .ok_or_else(overflow_err)?;
+        let crc_table_start = object_count
+            .checked_mul(OID_LEN)
+            .and_then(|span| oid_table_start.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let offset_table_start = object_count
+            .checked_mul(CRC_ENTRY_LEN)
+            .and_then(|span| crc_table_start.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let large_offset_table_start = object_count
+            .checked_mul(OFFSET_ENTRY_LEN)
+            .and_then(|span| offset_table_start.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let min_len = large_offset_table_start
+            .checked_add(TRAILING_CHECKSUM_LEN)
+            .ok_or_else(overflow_err)?;
+        if min_len > bytes.len() {
             return Err(FractalError::CorruptStore(format!(
                 "pack index '{}' declares {object_count} objects but is only {} bytes",
                 path.display(),
@@ -129,11 +149,24 @@ impl PackIndex {
     /// Parses the version 1 layout: a bare fanout table followed by `(offset, oid)` pairs.
     fn parse_version_one(path: PathBuf, bytes: Vec<u8>) -> FractalResult<Self> {
         let object_count = read_fanout_last(&bytes, 0, &path)?;
+        let overflow_err = || {
+            FractalError::CorruptStore(format!(
+                "version 1 pack index '{}' object count {object_count} overflows table layout",
+                path.display()
+            ))
+        };
         // Each entry is a 4-byte offset before the 20-byte id.
-        let oid_table_start = FANOUT_BUCKETS * FANOUT_ENTRY_LEN + OFFSET_ENTRY_LEN;
+        let fanout_bytes = FANOUT_BUCKETS * FANOUT_ENTRY_LEN;
+        let oid_table_start = fanout_bytes + OFFSET_ENTRY_LEN;
         let entry_len = OFFSET_ENTRY_LEN + OID_LEN;
-        let end = FANOUT_BUCKETS * FANOUT_ENTRY_LEN + object_count * entry_len;
-        if end + TRAILING_CHECKSUM_LEN > bytes.len() {
+        let end = object_count
+            .checked_mul(entry_len)
+            .and_then(|span| fanout_bytes.checked_add(span))
+            .ok_or_else(overflow_err)?;
+        let min_len = end
+            .checked_add(TRAILING_CHECKSUM_LEN)
+            .ok_or_else(overflow_err)?;
+        if min_len > bytes.len() {
             return Err(FractalError::CorruptStore(format!(
                 "version 1 pack index '{}' declares {object_count} objects but is only {} bytes",
                 path.display(),
@@ -146,7 +179,7 @@ impl PackIndex {
             version: 1,
             object_count,
             oid_table_start,
-            offset_table_start: FANOUT_BUCKETS * FANOUT_ENTRY_LEN,
+            offset_table_start: fanout_bytes,
             large_offset_table_start: end,
         })
     }
@@ -254,26 +287,44 @@ impl PackIndex {
     /// Returns the pack offset stored at `index`.
     pub fn offset_at(&self, index: usize) -> u64 {
         if self.version == 1 {
-            let base = self.offset_table_start + index * (OFFSET_ENTRY_LEN + OID_LEN);
+            let Some(base) = index
+                .checked_mul(OFFSET_ENTRY_LEN + OID_LEN)
+                .and_then(|span| self.offset_table_start.checked_add(span))
+            else {
+                return 0;
+            };
             return u64::from(read_be_u32(&self.bytes, base));
         }
-        let base = self.offset_table_start + index * OFFSET_ENTRY_LEN;
+        let Some(base) = index
+            .checked_mul(OFFSET_ENTRY_LEN)
+            .and_then(|span| self.offset_table_start.checked_add(span))
+        else {
+            return 0;
+        };
         let word = read_be_u32(&self.bytes, base);
         if word & LARGE_OFFSET_FLAG == 0 {
             return u64::from(word);
         }
         let slot = (word & !LARGE_OFFSET_FLAG) as usize;
-        let large_base = self.large_offset_table_start + slot * LARGE_OFFSET_ENTRY_LEN;
+        let Some(large_base) = slot
+            .checked_mul(LARGE_OFFSET_ENTRY_LEN)
+            .and_then(|span| self.large_offset_table_start.checked_add(span))
+        else {
+            return 0;
+        };
         read_be_u64(&self.bytes, large_base)
     }
 
     /// Byte offset of the object id stored at `index`, honouring the version 1 interleave.
     fn oid_start(&self, index: usize) -> Option<usize> {
         match self.version {
-            1 => Some(
-                self.offset_table_start + index * (OFFSET_ENTRY_LEN + OID_LEN) + OFFSET_ENTRY_LEN,
-            ),
-            _ => Some(self.oid_table_start + index * OID_LEN),
+            1 => index
+                .checked_mul(OFFSET_ENTRY_LEN + OID_LEN)
+                .and_then(|span| self.offset_table_start.checked_add(span))
+                .and_then(|base| base.checked_add(OFFSET_ENTRY_LEN)),
+            _ => index
+                .checked_mul(OID_LEN)
+                .and_then(|span| self.oid_table_start.checked_add(span)),
         }
     }
 

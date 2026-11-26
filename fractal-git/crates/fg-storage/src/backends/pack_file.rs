@@ -238,6 +238,13 @@ pub trait DeltaBaseSource {
     }
 }
 
+/// Borrowed cache and resolver context passed to `PackFile::decode_indexed_entry`.
+struct PackIndexCtx<'a> {
+    resolver: &'a dyn DeltaBaseSource,
+    by_offset: &'a ShardedSieveCache<u64, (ObjectKind, Arc<[u8]>)>,
+    oid_to_offset: &'a FastOidMap<u64>,
+}
+
 /// One resolved object: its kind and its payload, without the `"<type> <len>\0"` header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackedObject {
@@ -400,6 +407,7 @@ impl PackFile {
     ) -> FractalResult<PackedObject> {
         let mut budget = remaining_depth;
         self.read_at_depth(offset, resolver, &mut budget, false)
+            .map(|(obj, _)| obj)
     }
 
     /// Scans and indexes every object in the packfile, returning the pack SHA-1 trailer and entry metadata.
@@ -429,7 +437,6 @@ impl PackFile {
         let capacity = (self.object_count as usize).min(pack_cap);
         let mut entries = Vec::with_capacity(capacity);
         let by_offset = ShardedSieveCache::new(cache_budget_bytes);
-        let by_oid = ShardedSieveCache::new(cache_budget_bytes);
         let mut oid_to_offset: FastOidMap<u64> =
             HashMap::with_capacity_and_hasher(capacity, Default::default());
         let mut scratch = InflateScratch::new();
@@ -438,14 +445,13 @@ impl PackFile {
 
         for _ in 0..self.object_count {
             let start_offset = cursor as u64;
-            let (kind, payload, end_offset) = self.decode_indexed_entry(
-                cursor,
+            let index_ctx = PackIndexCtx {
                 resolver,
-                &by_offset,
-                &by_oid,
-                &oid_to_offset,
-                &mut scratch,
-            )?;
+                by_offset: &by_offset,
+                oid_to_offset: &oid_to_offset,
+            };
+            let (kind, payload, end_offset) =
+                self.decode_indexed_entry(cursor, index_ctx, &mut scratch)?;
             let oid = compute_object_oid(kind, payload.as_ref());
             let crc = self
                 .buffer
@@ -453,8 +459,7 @@ impl PackFile {
 
             oid_to_offset.insert(oid, start_offset);
             let footprint = payload.len().max(1);
-            by_offset.insert(start_offset, (kind, Arc::clone(&payload)), footprint);
-            by_oid.insert(oid, (kind, payload), footprint);
+            by_offset.insert(start_offset, (kind, payload), footprint);
             entries.push(PackEntryMeta {
                 oid,
                 offset: start_offset,
@@ -470,12 +475,14 @@ impl PackFile {
     fn decode_indexed_entry(
         &self,
         cursor: usize,
-        resolver: &dyn DeltaBaseSource,
-        by_offset: &ShardedSieveCache<u64, (ObjectKind, Arc<[u8]>)>,
-        by_oid: &ShardedSieveCache<Oid, (ObjectKind, Arc<[u8]>)>,
-        oid_to_offset: &FastOidMap<u64>,
+        index_ctx: PackIndexCtx<'_>,
         scratch: &mut InflateScratch,
     ) -> FractalResult<(ObjectKind, Arc<[u8]>, usize)> {
+        let PackIndexCtx {
+            resolver,
+            by_offset,
+            oid_to_offset,
+        } = index_ctx;
         let start_offset = cursor as u64;
         self.check_offset(start_offset)?;
         let (type_code, declared_size, post_header) = self.decode_header(cursor)?;
@@ -488,11 +495,13 @@ impl PackFile {
                     let index_resolver = IndexDeltaSource {
                         pack: self,
                         resolver,
-                        by_oid,
+                        by_offset,
                         oid_to_offset,
                     };
                     let mut budget = MAX_CHAIN_DEPTH.saturating_sub(1);
-                    Some(self.read_at_depth(base_offset, &index_resolver, &mut budget, true)?)
+                    let (obj, _) =
+                        self.read_at_depth(base_offset, &index_resolver, &mut budget, true)?;
+                    Some(obj)
                 } else {
                     None
                 };
@@ -500,17 +509,20 @@ impl PackFile {
             }
             TYPE_REF_DELTA => {
                 let base_oid = self.read_base_oid(post_header, start_offset)?;
-                let hit = by_oid.get(&base_oid);
+                let base_offset_opt = oid_to_offset.get(&base_oid).copied();
+                let hit = base_offset_opt.and_then(|base_offset| by_offset.get(&base_offset));
                 let fb = if hit.is_none() {
-                    if let Some(&base_offset) = oid_to_offset.get(&base_oid) {
+                    if let Some(base_offset) = base_offset_opt {
                         let index_resolver = IndexDeltaSource {
                             pack: self,
                             resolver,
-                            by_oid,
+                            by_offset,
                             oid_to_offset,
                         };
                         let mut budget = MAX_CHAIN_DEPTH.saturating_sub(1);
-                        Some(self.read_at_depth(base_offset, &index_resolver, &mut budget, true)?)
+                        let (obj, _) =
+                            self.read_at_depth(base_offset, &index_resolver, &mut budget, true)?;
+                        Some(obj)
                     } else {
                         let (kind, payload) = resolver
                             .read_base_with_depth(&base_oid, MAX_CHAIN_DEPTH.saturating_sub(1))?;
@@ -604,35 +616,42 @@ impl PackFile {
     }
 
     /// Reads one object, decrementing the shared chain budget for every delta followed.
+    ///
+    /// Returns `(object, used_ref_delta)` so entries resolved directly or transitively through
+    /// `TYPE_REF_DELTA` are never cached with an under-charged `depth_used`.
     pub(crate) fn read_at_depth(
         &self,
         offset: u64,
         resolver: &dyn DeltaBaseSource,
         budget: &mut usize,
         cache_result: bool,
-    ) -> FractalResult<PackedObject> {
+    ) -> FractalResult<(PackedObject, bool)> {
         if let Some(cached) = self.delta_cache.get(&offset) {
             if cached.depth_used > *budget {
                 return Err(corrupt_pack(&self.path, offset, "exceeds chain depth"));
             }
             *budget -= cached.depth_used;
-            return Ok(PackedObject {
-                kind: cached.kind,
-                payload: cached.payload.as_ref().to_vec(),
-            });
+            return Ok((
+                PackedObject {
+                    kind: cached.kind,
+                    payload: cached.payload.as_ref().to_vec(),
+                },
+                false,
+            ));
         }
 
         let budget_before = *budget;
         let start = self.check_offset(offset)?;
         let (type_code, declared_size, mut cursor) = self.decode_header(start)?;
-        let resolved = match type_code {
+        let (resolved, used_ref_delta) = match type_code {
             TYPE_OFS_DELTA => {
                 self.consume_budget(budget, offset)?;
                 let (base_offset, after_offset) = self.decode_ofs_offset(cursor, offset)?;
                 cursor = after_offset;
                 let delta = self.inflate(cursor, declared_size, offset)?;
-                let base = self.read_at_depth(base_offset, resolver, budget, true)?;
-                reconstruct(base, &delta, offset)?
+                let (base, base_used_ref) =
+                    self.read_at_depth(base_offset, resolver, budget, true)?;
+                (reconstruct(base, &delta, offset)?, base_used_ref)
             }
             TYPE_REF_DELTA => {
                 self.consume_budget(budget, offset)?;
@@ -640,18 +659,22 @@ impl PackFile {
                 cursor += base_oid.as_bytes().len();
                 let delta = self.inflate(cursor, declared_size, offset)?;
                 let (kind, payload) = resolver.read_base_with_depth(&base_oid, *budget)?;
-                reconstruct(PackedObject { kind, payload }, &delta, offset)?
+                (
+                    reconstruct(PackedObject { kind, payload }, &delta, offset)?,
+                    true,
+                )
             }
             other => {
                 let kind = type_from_code(other).ok_or_else(|| {
                     corrupt_pack(&self.path, offset, format!("unknown type {other}"))
                 })?;
                 let payload = self.inflate(cursor, declared_size, offset)?;
-                PackedObject { kind, payload }
+                (PackedObject { kind, payload }, false)
             }
         };
 
-        if cache_result && resolved.payload.len() <= MAX_CACHED_DELTA_BASE_BYTES {
+        if cache_result && !used_ref_delta && resolved.payload.len() <= MAX_CACHED_DELTA_BASE_BYTES
+        {
             let depth_used = budget_before - *budget;
             let footprint = resolved.payload.len().max(1);
             self.delta_cache.insert(
@@ -664,7 +687,7 @@ impl PackFile {
                 footprint,
             );
         }
-        Ok(resolved)
+        Ok((resolved, used_ref_delta))
     }
 
     /// Decodes the backward offset of an `OFS_DELTA` from either memory or window reader.

@@ -10,24 +10,33 @@ const CRC_TRAILER_LEN: usize = 4;
 
 #[inline]
 pub(crate) fn read_u16(bytes: &[u8], offset: usize) -> Result<u16, String> {
+    let end = offset
+        .checked_add(2)
+        .ok_or_else(|| "u16 offset overflow".to_owned())?;
     let slice = bytes
-        .get(offset..offset + 2)
+        .get(offset..end)
         .ok_or_else(|| "truncated u16 field".to_owned())?;
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
 #[inline]
 pub(crate) fn read_u32(bytes: &[u8], offset: usize) -> Result<u32, String> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| "u32 offset overflow".to_owned())?;
     let slice = bytes
-        .get(offset..offset + 4)
+        .get(offset..end)
         .ok_or_else(|| "truncated u32 field".to_owned())?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 #[inline]
 pub(crate) fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
+    let end = offset
+        .checked_add(8)
+        .ok_or_else(|| "u64 offset overflow".to_owned())?;
     let slice = bytes
-        .get(offset..offset + 8)
+        .get(offset..end)
         .ok_or_else(|| "truncated u64 field".to_owned())?;
     let fixed: [u8; 8] = slice
         .try_into()
@@ -37,10 +46,14 @@ pub(crate) fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, String> {
 
 #[inline]
 pub(crate) fn push_len_str(buf: &mut Vec<u8>, text: &str) {
-    let text_bytes = text.as_bytes();
-    let encoded_len = u16::try_from(text_bytes.len()).unwrap_or(u16::MAX);
+    let truncated_len = if text.len() <= u16::MAX as usize {
+        text.len()
+    } else {
+        text.floor_char_boundary(u16::MAX as usize)
+    };
+    let encoded_len = truncated_len as u16;
     buf.extend_from_slice(&encoded_len.to_le_bytes());
-    buf.extend_from_slice(&text_bytes[..encoded_len as usize]);
+    buf.extend_from_slice(&text.as_bytes()[..truncated_len]);
 }
 
 #[inline]
@@ -50,12 +63,17 @@ pub(crate) fn read_len_str<'a>(
     label: &str,
 ) -> Result<&'a str, String> {
     let text_len = read_u16(bytes, *cursor)? as usize;
-    *cursor += 2;
+    let body_start = cursor
+        .checked_add(2)
+        .ok_or_else(|| format!("offset overflow in {label}"))?;
+    let body_end = body_start
+        .checked_add(text_len)
+        .ok_or_else(|| format!("length overflow in {label}"))?;
     let slice = bytes
-        .get(*cursor..*cursor + text_len)
+        .get(body_start..body_end)
         .ok_or_else(|| format!("truncated {label}"))?;
     let decoded = std::str::from_utf8(slice).map_err(|_| format!("non-utf8 {label}"))?;
-    *cursor += text_len;
+    *cursor = body_end;
     Ok(decoded)
 }
 
@@ -67,7 +85,10 @@ pub(crate) fn verify_crc32c_frame(
     header_len: usize,
     label: &str,
 ) -> Result<usize, String> {
-    if bytes.len() < header_len + CRC_TRAILER_LEN {
+    let min_len = header_len
+        .checked_add(CRC_TRAILER_LEN)
+        .ok_or_else(|| format!("{label} header length overflow"))?;
+    if bytes.len() < min_len {
         return Err(format!("{label} truncated"));
     }
     if bytes[0..4] != expected_magic {

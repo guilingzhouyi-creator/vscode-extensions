@@ -2,15 +2,12 @@
 //! File Path: crates/fg-storage/src/delta_git.rs
 //! Architecture Role: Decodes the delta stream Git writes inside a packfile
 //!   (`OBJ_OFS_DELTA` / `OBJ_REF_DELTA` payloads) and reconstructs the target bytes from a base.
-//! Dependencies & Triggers: Consumed by the pack reader and the ODB router; never used by the
-//!   Taxis-native `delta_codec` path.
+//! Dependencies & Triggers: Consumed by the pack reader and the ODB router.
 //! Responsibilities: Parse copy/insert opcodes, enforce bounds, and emit the reconstructed payload.
 //! Exit Semantics & Design Rationale:
-//!   - This is deliberately a *separate* codec from [`crate::delta_codec`]. That module encodes
-//!     Taxis' own block deltas with `0x01`/`0x02` tags and big-endian `u32` lengths. Git's format
-//!     uses a bitfield opcode where `0x80` marks a copy and every other non-zero value is an insert
-//!     length. Sharing one parser would silently misread whichever format it was not written for,
-//!     and the misread only surfaces as a hash mismatch far from the cause.
+//!   - Git's pack delta stream uses a bitfield opcode where `0x80` marks a copy and every other
+//!     non-zero value is an insert length. Keeping this decoder dedicated to Git pack deltas
+//!     prevents framing drift and silent hash mismatches.
 //!   - Every instruction is located while decoding, so the render step never re-walks the stream.
 //!     A cursor threaded through two passes is the classic way an insert offset drifts by one and
 //!     only some objects come out wrong.

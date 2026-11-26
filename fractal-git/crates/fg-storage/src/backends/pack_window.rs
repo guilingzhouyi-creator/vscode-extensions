@@ -12,8 +12,6 @@
 //! Domain Governance Rules: FGT-STO-001 (pack reader safety), FGT-PRF-001 (bounded memory).
 
 use std::fs::File;
-#[cfg(any(windows, unix))]
-use std::io::Read;
 #[cfg(not(any(windows, unix)))]
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -257,13 +255,6 @@ impl PackWindowReader {
         Ok(copied)
     }
 
-    /// Reads up to 16 header bytes starting at `offset` onto the stack without heap allocation.
-    pub fn read_header_at(&self, offset: u64) -> FractalResult<([u8; 16], usize)> {
-        let mut buf = [0u8; 16];
-        let read = self.read_into_at(offset, &mut buf)?;
-        Ok((buf, read))
-    }
-
     /// Reads exactly `len` bytes starting at `offset` using the multi-slot sliding window cache.
     pub fn read_exact_at(&self, offset: u64, len: usize) -> FractalResult<Vec<u8>> {
         if len == 0 {
@@ -296,39 +287,6 @@ impl PackWindowReader {
             return Err(err_window("Unexpected EOF while reading pack window"));
         }
         Ok(byte[0])
-    }
-}
-
-/// Read-only streaming slice over a PackWindowReader for streaming decompression.
-pub struct PackWindowStream<'a> {
-    reader: &'a PackWindowReader,
-    cursor: u64,
-    end: u64,
-}
-
-impl<'a> PackWindowStream<'a> {
-    /// Creates a bounded streaming view spanning `[start, end)` over `reader`.
-    pub fn new(reader: &'a PackWindowReader, start: u64, end: u64) -> Self {
-        Self {
-            reader,
-            cursor: start,
-            end: end.min(reader.total_len()),
-        }
-    }
-}
-
-impl<'a> Read for PackWindowStream<'a> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.cursor >= self.end || buf.is_empty() {
-            return Ok(0);
-        }
-        let available = (self.end - self.cursor).min(buf.len() as u64) as usize;
-        let read = self
-            .reader
-            .read_into_at(self.cursor, &mut buf[..available])
-            .map_err(|err| std::io::Error::other(err.to_string()))?;
-        self.cursor += read as u64;
-        Ok(read)
     }
 }
 

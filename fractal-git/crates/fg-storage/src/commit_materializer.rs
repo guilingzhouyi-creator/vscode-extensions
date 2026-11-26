@@ -13,6 +13,7 @@
 //! - `FGT-OBJ-001`: Git object model serialization guard
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -303,11 +304,22 @@ impl<'a, O: OdbStore> IncrementalTreeBuilder<'a, O> {
             Some(oid) => read_tree_payload(self.odb, &oid).ok(),
             None => None,
         };
-        let (entry_base, name_base, mut idx) = (self.entries.len(), self.arena.len(), 0);
+        let (entry_base, name_base) = (self.entries.len(), self.arena.len());
+        let mut parent_iter = parent_payload
+            .as_deref()
+            .map(|payload| GitTreeRef::from_bytes(payload).iter());
+        let mut parent_cur = match parent_iter.as_mut() {
+            Some(stream) => stream.next().transpose()?,
+            None => None,
+        };
+
+        // Single O(P + U) lockstep two-pointer merge over canonical-sorted parent tree entries
+        // and incoming sorted paths.
+        let mut idx = 0usize;
         while idx < entries.len() {
             let (path, mode, oid) = entries[idx];
             let rest = &path[prefix_len..];
-            if let Some((dir, _)) = rest.split_once('/') {
+            let (in_name, is_dir, next_idx) = if let Some((dir, _)) = rest.split_once('/') {
                 let (mut end, db) = (idx + 1, dir.as_bytes());
                 while end < entries.len() {
                     let rb = &entries[end].0.as_bytes()[prefix_len..];
@@ -316,32 +328,70 @@ impl<'a, O: OdbStore> IncrementalTreeBuilder<'a, O> {
                     }
                     end += 1;
                 }
-                let parent_sub = parent_payload.as_deref().and_then(|p| {
-                    GitTreeRef::from_bytes(p)
-                        .iter()
-                        .flatten()
-                        .find(|e| e.mode.is_tree() && e.name == dir)
-                        .map(|e| e.oid)
-                });
-                let sub_oid =
-                    self.build(parent_sub, &entries[idx..end], prefix_len + dir.len() + 1)?;
-                self.push(FileMode::Directory, dir, sub_oid);
-                idx = end;
+                (dir, true, end)
             } else {
-                self.push(mode, rest, oid);
-                idx += 1;
+                (rest, false, idx + 1)
+            };
+
+            let mut matched_parent_sub = None;
+            while let Some(ex) = parent_cur {
+                let cmp = if ex.name == in_name {
+                    Ordering::Equal
+                } else {
+                    cmp_git_tree_key((ex.name, ex.mode.is_tree()), (in_name, is_dir))
+                };
+                match cmp {
+                    Ordering::Less => {
+                        if self.retain_untouched
+                            && !has_opposite_incoming(
+                                entries,
+                                prefix_len,
+                                (ex.name, !ex.mode.is_tree()),
+                            )
+                        {
+                            self.push(ex.mode, ex.name, ex.oid);
+                        }
+                        parent_cur = match parent_iter.as_mut() {
+                            Some(stream) => stream.next().transpose()?,
+                            None => None,
+                        };
+                    }
+                    Ordering::Equal => {
+                        if is_dir && ex.mode.is_tree() {
+                            matched_parent_sub = Some(ex.oid);
+                        }
+                        parent_cur = match parent_iter.as_mut() {
+                            Some(stream) => stream.next().transpose()?,
+                            None => None,
+                        };
+                        break;
+                    }
+                    Ordering::Greater => break,
+                }
             }
+
+            if is_dir {
+                let sub_oid = self.build(
+                    matched_parent_sub,
+                    &entries[idx..next_idx],
+                    prefix_len + in_name.len() + 1,
+                )?;
+                self.push(FileMode::Directory, in_name, sub_oid);
+            } else {
+                self.push(mode, in_name, oid);
+            }
+            idx = next_idx;
         }
-        let updated_end = self.entries.len();
-        if let Some(payload) = parent_payload.as_deref().filter(|_| self.retain_untouched) {
-            for entry_res in GitTreeRef::from_bytes(payload).iter() {
-                let ex = entry_res?;
-                if !(entry_base..updated_end).any(|i| {
-                    let s = self.entries[i];
-                    &self.arena[s.1..s.1 + s.2] == ex.name
-                }) {
+
+        if self.retain_untouched {
+            while let Some(ex) = parent_cur {
+                if !has_opposite_incoming(entries, prefix_len, (ex.name, !ex.mode.is_tree())) {
                     self.push(ex.mode, ex.name, ex.oid);
                 }
+                parent_cur = match parent_iter.as_mut() {
+                    Some(stream) => stream.next().transpose()?,
+                    None => None,
+                };
             }
         }
         self.finalize_dir(
@@ -359,16 +409,11 @@ impl<'a, O: OdbStore> IncrementalTreeBuilder<'a, O> {
     ) -> FractalResult<Oid> {
         let arena = &self.arena;
         self.entries[eb..].sort_by(|a, b| {
-            let (lb, rb) = (
-                &arena.as_bytes()[a.1..a.1 + a.2],
-                &arena.as_bytes()[b.1..b.1 + b.2],
-            );
-            let n = lb.len().min(rb.len());
-            lb[..n].cmp(&rb[..n]).then_with(|| {
-                let lc = lb.get(n).copied().or_else(|| a.0.is_tree().then_some(b'/'));
-                let rc = rb.get(n).copied().or_else(|| b.0.is_tree().then_some(b'/'));
-                lc.cmp(&rc).then_with(|| a.0.is_tree().cmp(&b.0.is_tree()))
-            })
+            cmp_git_tree_key(
+                (&arena[a.1..a.1 + a.2], a.0.is_tree()),
+                (&arena[b.1..b.1 + b.2], b.0.is_tree()),
+            )
+            .then_with(|| a.0.is_tree().cmp(&b.0.is_tree()))
         });
         let unchanged = parent.and_then(|(oid, payload)| {
             let mut it = GitTreeRef::from_bytes(payload).iter();
@@ -394,6 +439,54 @@ impl<'a, O: OdbStore> IncrementalTreeBuilder<'a, O> {
         self.arena.truncate(nb);
         out
     }
+}
+
+/// Canonical Git tree entry comparison (directories behave as if suffixed with `'/'`).
+#[inline]
+fn cmp_git_tree_key(left: (&str, bool), right: (&str, bool)) -> Ordering {
+    let (lb, l_tree) = (left.0.as_bytes(), left.1);
+    let (rb, r_tree) = (right.0.as_bytes(), right.1);
+    let shared = lb.len().min(rb.len());
+    lb[..shared].cmp(&rb[..shared]).then_with(|| {
+        let lc = lb.get(shared).copied().or_else(|| l_tree.then_some(b'/'));
+        let rc = rb.get(shared).copied().or_else(|| r_tree.then_some(b'/'));
+        lc.cmp(&rc)
+    })
+}
+
+/// Checks in `O(log U)` whether sorted incoming `entries` replaces `target_name` with the
+/// opposite entry kind (`want_dir`), guarding file-to-dir and dir-to-file transitions whose
+/// canonical Git sort keys jump across hyphenated siblings like `foo-bar`.
+fn has_opposite_incoming(
+    entries: &[(&str, FileMode, Oid)],
+    prefix_len: usize,
+    target: (&str, bool),
+) -> bool {
+    let (target_name, want_dir) = target;
+    if entries.is_empty() {
+        return false;
+    }
+    if !want_dir {
+        return entries
+            .binary_search_by(|(path, _, _)| path[prefix_len..].cmp(target_name))
+            .is_ok();
+    }
+    let target_bytes = target_name.as_bytes();
+    let pos = entries.partition_point(|(path, _, _)| {
+        let rest = &path.as_bytes()[prefix_len..];
+        let shared = rest.len().min(target_bytes.len());
+        match rest[..shared].cmp(&target_bytes[..shared]) {
+            Ordering::Equal => rest.get(shared).copied().unwrap_or(0) < b'/',
+            Ordering::Less => true,
+            Ordering::Greater => false,
+        }
+    });
+    entries.get(pos).is_some_and(|(path, _, _)| {
+        let rest = &path.as_bytes()[prefix_len..];
+        rest.len() > target_bytes.len()
+            && rest[target_bytes.len()] == b'/'
+            && rest.starts_with(target_bytes)
+    })
 }
 
 fn sort_dedup_last_wins(entries: &mut Vec<(&str, FileMode, Oid)>) {

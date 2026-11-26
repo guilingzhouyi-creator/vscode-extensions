@@ -312,3 +312,99 @@ fn resolves_intra_pack_ref_delta_after_by_oid_eviction() {
     assert_eq!(indexed[2].oid, delta_1_oid);
     assert_eq!(indexed[4].oid, delta_2_oid);
 }
+
+#[test]
+fn cached_ref_delta_chain_cannot_bypass_max_chain_depth() {
+    use crate::backends::pack_inflate_cache::{with_pack_scratch, MAX_RETAINED_PACK_SCRATCH};
+
+    struct DeepExternalBase {
+        expected_oid: Oid,
+        external_depth: usize,
+    }
+    impl DeltaBaseSource for DeepExternalBase {
+        fn read_base(&self, _oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
+            Ok((ObjectKind::Blob, b"hello world\n".to_vec()))
+        }
+
+        fn read_base_with_depth(
+            &self,
+            oid: &Oid,
+            remaining_depth: usize,
+        ) -> FractalResult<(ObjectKind, Vec<u8>)> {
+            assert_eq!(oid, &self.expected_oid);
+            if remaining_depth < self.external_depth {
+                return Err(fg_core::error::FractalError::CorruptStore(
+                    "external delta chain exceeds depth budget".to_owned(),
+                ));
+            }
+            Ok((ObjectKind::Blob, b"hello world\n".to_vec()))
+        }
+    }
+
+    const PACK_HEADER: usize = 12;
+    let ext_oid = Oid::from_bytes([0x42; 20]);
+    let identity_delta: [u8; 5] = [12, 12, 0x91, 0x00, 12];
+
+    let mut body = Vec::new();
+    // Object 0 (ref_offset): REF_DELTA referencing ext_oid (external_depth = MAX_CHAIN_DEPTH - 2).
+    let ref_offset = PACK_HEADER + body.len();
+    header_into(&mut body, 7, identity_delta.len());
+    body.extend_from_slice(ext_oid.as_bytes());
+    deflate_into(&mut body, &identity_delta);
+
+    // Object 1 (ofs1_offset): OFS_DELTA -> ref_offset (total depth = 1 + 1 + 62 = 64 == MAX_CHAIN_DEPTH).
+    let ofs1_offset = PACK_HEADER + body.len();
+    let dist1 = ofs1_offset - ref_offset;
+    header_into(&mut body, 6, identity_delta.len());
+    body.push(dist1 as u8);
+    deflate_into(&mut body, &identity_delta);
+
+    // Object 2 (ofs2_offset): OFS_DELTA -> ofs1_offset (total depth = 1 + 1 + 1 + 62 = 65 > MAX_CHAIN_DEPTH).
+    let ofs2_offset = PACK_HEADER + body.len();
+    let dist2 = ofs2_offset - ofs1_offset;
+    header_into(&mut body, 6, identity_delta.len());
+    body.push(dist2 as u8);
+    deflate_into(&mut body, &identity_delta);
+
+    let mut pack_bytes = Vec::new();
+    pack_bytes.extend_from_slice(b"PACK");
+    pack_bytes.extend_from_slice(&2u32.to_be_bytes());
+    pack_bytes.extend_from_slice(&3u32.to_be_bytes());
+    pack_bytes.extend_from_slice(&body);
+    pack_bytes.extend_from_slice(&[0u8; 20]);
+
+    let pack = PackFile::parse(PathBuf::from("deep_ref_delta.pack"), pack_bytes).expect("parse");
+    let resolver = DeepExternalBase {
+        expected_oid: ext_oid,
+        external_depth: MAX_CHAIN_DEPTH - 2,
+    };
+
+    // First read ofs1_offset (depth 64 <= MAX_CHAIN_DEPTH) — would previously poison delta_cache.
+    let ok_obj = pack
+        .read_at(ofs1_offset as u64, &resolver)
+        .expect("depth 64 must succeed");
+    assert_eq!(ok_obj.payload, b"hello world\n");
+
+    // Second read ofs2_offset (depth 65 > MAX_CHAIN_DEPTH) must STILL be rejected!
+    assert!(
+        pack.read_at(ofs2_offset as u64, &resolver).is_err(),
+        "OFS_DELTA -> REF_DELTA chain exceeding MAX_CHAIN_DEPTH must never bypass via delta_cache"
+    );
+
+    // Also verify with_pack_scratch shrinks oversized out_buf back within MAX_RETAINED_PACK_SCRATCH.
+    with_pack_scratch(|scratch| {
+        scratch.out_buf.resize(MAX_RETAINED_PACK_SCRATCH + 1024, 1);
+        Ok(())
+    })
+    .expect("grow scratch");
+    with_pack_scratch(|scratch| {
+        assert!(scratch.out_buf.is_empty());
+        assert!(
+            scratch.out_buf.capacity() <= MAX_RETAINED_PACK_SCRATCH,
+            "thread-local pack scratch out_buf capacity {} exceeded retention cap",
+            scratch.out_buf.capacity()
+        );
+        Ok(())
+    })
+    .expect("verify shrunk scratch");
+}

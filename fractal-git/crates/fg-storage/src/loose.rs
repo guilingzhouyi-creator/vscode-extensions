@@ -16,12 +16,11 @@
 //! - `FGT-PRF-001`: Zero transient heap allocation guard in hot paths
 //! - `FGT-POL-001`: Memory pool capacity retention guard
 
-use flate2::read::ZlibDecoder;
-use flate2::{Compress, Compression, FlushCompress, Status};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use sha1::{Digest, Sha1};
 use std::cell::RefCell;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -139,6 +138,42 @@ fn compress_with_reused_state(
 
 thread_local! {
     static LOOSE_WRITE_SCRATCH: RefCell<LooseWriteScratch> = RefCell::new(LooseWriteScratch::new());
+    static LOOSE_DECOMPRESS: RefCell<Decompress> = RefCell::new(Decompress::new(true));
+}
+
+/// Inflates a complete loose-object zlib stream into `out` reusing `decompressor`.
+fn inflate_loose_with_state(
+    decompressor: &mut Decompress,
+    compressed: &[u8],
+    out: &mut Vec<u8>,
+) -> FractalResult<()> {
+    decompressor.reset(true);
+    out.clear();
+    let initial_cap = compressed.len().saturating_mul(2).clamp(256, 64 * 1024);
+    if out.capacity() < initial_cap {
+        out.reserve(initial_cap - out.capacity());
+    }
+    let mut in_offset = 0usize;
+    loop {
+        if out.len() == out.capacity() {
+            out.reserve(4096);
+        }
+        let before_in = decompressor.total_in() as usize;
+        let before_out = out.len();
+        let status = decompressor
+            .decompress_vec(&compressed[in_offset..], out, FlushDecompress::None)
+            .map_err(|decomp_err| FractalError::Io(std::io::Error::other(decomp_err)))?;
+        let consumed = (decompressor.total_in() as usize).saturating_sub(before_in);
+        in_offset += consumed;
+        if status == Status::StreamEnd {
+            return Ok(());
+        }
+        if consumed == 0 && out.len() == before_out && out.len() < out.capacity() {
+            return Err(FractalError::CorruptStore(
+                "truncated loose object zlib stream".to_owned(),
+            ));
+        }
+    }
 }
 
 /// Encodes `oid` as lowercase hexadecimal into a stack-allocated 64-byte buffer without heap allocation.
@@ -405,21 +440,21 @@ impl OdbStore for LooseOdb {
             Err(io_err) => return Err(FractalError::Io(io_err)),
         };
 
-        let mut decoder = ZlibDecoder::new(&compressed_bytes[..]);
         let mut pooled_buffer = self.pool.acquire_guard_sized(BufferSizeClass::Page);
-        pooled_buffer.clear();
-        decoder.read_to_end(&mut pooled_buffer)?;
+        LOOSE_DECOMPRESS.with(|cell| {
+            let mut decompressor = cell.borrow_mut();
+            inflate_loose_with_state(&mut decompressor, &compressed_bytes, &mut pooled_buffer)
+        })?;
 
-        // Build the shared owner once, from the pooled buffer, and hand the same bytes to both the
-        // cache and the caller. The previous form copied inflate -> pooled -> Vec -> Arc and then
-        // copied again on every cache hit, which cost roughly three full memcpys per object and
-        // made the pool pointless: its buffer was written and immediately abandoned.
-        let shared: Arc<[u8]> = Arc::from(pooled_buffer.as_slice());
         if let Some(ref cache) = self.cache {
-            cache.insert(*oid, Arc::clone(&shared), shared.len());
+            let size = pooled_buffer.len();
+            if size <= cache.max_bytes() {
+                let shared: Arc<[u8]> = Arc::from(pooled_buffer.as_slice());
+                cache.insert(*oid, shared, size);
+            }
         }
 
-        Ok(shared.as_ref().to_vec())
+        Ok(pooled_buffer.as_slice().to_vec())
     }
 
     fn write_object(&self, object_type: &str, payload: &[u8]) -> FractalResult<Oid> {

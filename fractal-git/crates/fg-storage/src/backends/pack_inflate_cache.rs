@@ -24,6 +24,9 @@ use crate::backends::pack_file::{DeltaBaseSource, PackBuffer, PackFile, MAX_CHAI
 /// Ceiling on initial `Vec::with_capacity` preallocation from untrusted pack headers.
 pub(crate) const MAX_PREALLOC_BYTES: usize = 64 * 1024;
 
+/// Maximum retained `out_buf` capacity in thread-local [`InflateScratch`] across calls (2 MiB).
+pub(crate) const MAX_RETAINED_PACK_SCRATCH: usize = 2 * 1024 * 1024;
+
 /// Bounded per-pack cache budget (64 MiB) for `index_objects` base lookup.
 pub(crate) const INDEX_CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
@@ -81,7 +84,12 @@ pub(crate) fn with_pack_scratch<T>(
                 &mut fallback
             }
         };
-        op(scratch)
+        let outcome = op(scratch);
+        if scratch.out_buf.capacity() > MAX_RETAINED_PACK_SCRATCH {
+            scratch.out_buf.clear();
+            scratch.out_buf.shrink_to(MAX_PREALLOC_BYTES);
+        }
+        outcome
     })
 }
 
@@ -229,7 +237,7 @@ pub(crate) fn inflate_pack_prefix(
 pub(crate) struct IndexDeltaSource<'a> {
     pub(crate) pack: &'a PackFile,
     pub(crate) resolver: &'a dyn DeltaBaseSource,
-    pub(crate) by_oid: &'a ShardedSieveCache<Oid, (ObjectKind, Arc<[u8]>)>,
+    pub(crate) by_offset: &'a ShardedSieveCache<u64, (ObjectKind, Arc<[u8]>)>,
     pub(crate) oid_to_offset: &'a FastOidMap<u64>,
 }
 
@@ -243,12 +251,12 @@ impl DeltaBaseSource for IndexDeltaSource<'_> {
         oid: &Oid,
         remaining_depth: usize,
     ) -> FractalResult<(ObjectKind, Vec<u8>)> {
-        if let Some((kind, payload)) = self.by_oid.get(oid) {
-            return Ok((kind, payload.as_ref().to_vec()));
-        }
         if let Some(&base_offset) = self.oid_to_offset.get(oid) {
+            if let Some((kind, payload)) = self.by_offset.get(&base_offset) {
+                return Ok((kind, payload.as_ref().to_vec()));
+            }
             let mut budget = remaining_depth;
-            let base = self
+            let (base, _) = self
                 .pack
                 .read_at_depth(base_offset, self, &mut budget, true)?;
             return Ok((base.kind, base.payload));

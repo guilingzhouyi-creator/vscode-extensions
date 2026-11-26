@@ -227,7 +227,7 @@ impl OdbRouter {
             probe.push_str(stem);
             probe.push_str(PACK_SUFFIX);
             if pack_dir.join(&probe).is_file() {
-                push_stem_name(&mut names, stem);
+                names.push(stem.to_owned());
             }
         }
         names.sort();
@@ -774,10 +774,6 @@ fn run_loose_inflate(
             return Err(err_loose_inflate(path, "truncated zlib stream"));
         }
     }
-}
-
-fn push_stem_name(names: &mut Vec<String>, stem: &str) {
-    names.push(stem.to_owned());
 }
 
 fn load_single_pack(pack_dir: &Path, stem: &str) -> FractalResult<LoadedPack> {
