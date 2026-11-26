@@ -138,17 +138,46 @@ pub fn compute_shannon_entropy(text: &str) -> f64 {
 }
 
 fn compute_ascii_shannon_entropy(bytes: &[u8]) -> f64 {
-    let mut counts = [0u32; 128];
-    for &byte in bytes {
-        if let Some(slot) = counts.get_mut(usize::from(byte)) {
-            *slot += 1;
-        }
-    }
     let len = bytes.len() as f64;
     let mut entropy = 0.0_f64;
-    for count in counts {
+
+    if bytes.len() < 256 {
+        let mut hist = [0u32; 128];
+        for &byte in bytes {
+            hist[usize::from(byte & 0x7F)] += 1;
+        }
+        for count in hist {
+            if count > 0 {
+                let probability = f64::from(count) / len;
+                entropy -= probability * probability.log2();
+            }
+        }
+        return entropy;
+    }
+
+    let mut hist0 = [0u32; 128];
+    let mut hist1 = [0u32; 128];
+    let mut hist2 = [0u32; 128];
+    let mut hist3 = [0u32; 128];
+
+    let (quads, remainder) = bytes.as_chunks::<4>();
+    for quad in quads {
+        hist0[usize::from(quad[0] & 0x7F)] += 1;
+        hist1[usize::from(quad[1] & 0x7F)] += 1;
+        hist2[usize::from(quad[2] & 0x7F)] += 1;
+        hist3[usize::from(quad[3] & 0x7F)] += 1;
+    }
+    for &byte in remainder {
+        hist0[usize::from(byte & 0x7F)] += 1;
+    }
+
+    for byte_idx in 0..128 {
+        let count = u64::from(hist0[byte_idx])
+            + u64::from(hist1[byte_idx])
+            + u64::from(hist2[byte_idx])
+            + u64::from(hist3[byte_idx]);
         if count > 0 {
-            let probability = f64::from(count) / len;
+            let probability = (count as f64) / len;
             entropy -= probability * probability.log2();
         }
     }
@@ -156,8 +185,8 @@ fn compute_ascii_shannon_entropy(bytes: &[u8]) -> f64 {
 }
 
 fn compute_unicode_shannon_entropy(text: &str) -> f64 {
-    let mut counts = std::collections::BTreeMap::<char, u32>::new();
-    let mut total = 0u32;
+    let mut counts = std::collections::BTreeMap::<char, u64>::new();
+    let mut total = 0u64;
     for ch in text.chars() {
         *counts.entry(ch).or_insert(0) += 1;
         total += 1;
@@ -165,10 +194,10 @@ fn compute_unicode_shannon_entropy(text: &str) -> f64 {
     if total == 0 {
         return 0.0;
     }
-    let len = f64::from(total);
+    let len = total as f64;
     let mut entropy = 0.0_f64;
     for count in counts.into_values() {
-        let probability = f64::from(count) / len;
+        let probability = (count as f64) / len;
         entropy -= probability * probability.log2();
     }
     entropy
@@ -228,5 +257,38 @@ mod tests {
         assert!((compute_shannon_entropy("abababab") - 1.0).abs() < 1e-12);
         assert!((compute_shannon_entropy("你好世界") - 2.0).abs() < 1e-12);
         assert!(compute_shannon_entropy("aB3$kP9!qR7@wX2#zM5%") > 3.5);
+    }
+
+    #[test]
+    fn four_way_ascii_entropy_matches_scalar_across_all_remainders() {
+        let lengths = (0usize..=65).chain(254..=265).chain(std::iter::once(513));
+        for len in lengths {
+            let mut sample = String::with_capacity(len);
+            for idx in 0..len {
+                sample.push((b' ' + ((idx * 19 + 3) % 95) as u8) as char);
+            }
+            let mut counts = [0u64; 128];
+            for &byte in sample.as_bytes() {
+                counts[usize::from(byte)] += 1;
+            }
+            let total = sample.len() as f64;
+            let mut ref_entropy = 0.0_f64;
+            for count in counts {
+                if count > 0 {
+                    let p = (count as f64) / total;
+                    ref_entropy -= p * p.log2();
+                }
+            }
+            let expected = if sample.is_empty() {
+                0.0
+            } else {
+                (ref_entropy * 100.0).round() / 100.0
+            };
+            assert_eq!(
+                compute_shannon_entropy(&sample).to_bits(),
+                expected.to_bits(),
+                "entropy mismatch at len={len}"
+            );
+        }
     }
 }

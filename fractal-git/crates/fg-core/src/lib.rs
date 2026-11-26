@@ -19,6 +19,7 @@ pub mod fs_atomic;
 pub mod math;
 pub mod models;
 pub mod sanitizer;
+pub mod simd;
 pub mod traits;
 
 pub use constants::{
@@ -54,6 +55,11 @@ pub use models::{
 };
 pub use sanitizer::{
     format_violation_diagnostic, is_rule_id_candidate, sanitize_violation_for_user, split_rule_id,
+};
+pub use simd::{
+    common_prefix_len_simd, common_suffix_len_simd, contains_zero_byte_simd, cpu_caps, crc32c,
+    crc32c_extend, find_newlines_into, scan_text_stats_simd, CpuCaps, Crc32cHasher,
+    SimdTextChunkStats, TeddyPrefilter,
 };
 pub use traits::{
     ActionRefusal, ActionRefusalCode, AgentWorktreeHandle, CallContractSpec, CallSurfaceAdapter,

@@ -21,36 +21,15 @@ impl StreamTextStats {
         if chunk.is_empty() {
             return;
         }
-        let mut idx = 0usize;
-        if self.prev_ended_cr {
-            self.prev_ended_cr = false;
-            if chunk[0] == b'\n' {
-                self.crlf += 1;
-                idx = 1;
-            } else {
-                self.lone_cr += 1;
-            }
-        }
-        while idx < chunk.len() {
-            let byte = chunk[idx];
-            idx += 1;
-            match byte {
-                b'\r' if idx < chunk.len() && chunk[idx] == b'\n' => {
-                    self.crlf += 1;
-                    idx += 1;
-                }
-                b'\r' if idx < chunk.len() => self.lone_cr += 1,
-                b'\r' => self.prev_ended_cr = true,
-                b'\n' => {}
-                0x7f => self.nonprintable += 1,
-                b'\x08' | b'\t' | 0x1b | 0x0c => self.printable += 1,
-                _ if byte < 0x20 => {
-                    self.nul += u64::from(byte == 0);
-                    self.nonprintable += 1;
-                }
-                _ => self.printable += 1,
-            }
-        }
+        let chunk_stats = crate::simd::text::scan_text_stats_simd(chunk, self.prev_ended_cr);
+        let total_cr = u64::from(self.prev_ended_cr) + chunk_stats.cr;
+        let resolved_cr = total_cr.saturating_sub(u64::from(chunk_stats.ends_with_cr));
+        self.crlf += chunk_stats.crlf;
+        self.lone_cr += resolved_cr.saturating_sub(chunk_stats.crlf);
+        self.nul += chunk_stats.nul;
+        self.printable += chunk_stats.printable;
+        self.nonprintable += chunk_stats.nonprintable;
+        self.prev_ended_cr = chunk_stats.ends_with_cr;
         self.last_byte = chunk.last().copied();
     }
 
