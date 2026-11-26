@@ -241,6 +241,57 @@ pub fn prepare(old_records: &[&[u8]], new_records: &[&[u8]]) -> (PreparedSide, P
     (old, new)
 }
 
+/// Assigns equivalence classes directly from pre-split lines plus each side's trailing-newline flag,
+/// avoiding a redundant `split_inclusive('\n')` pass and intermediate `Vec<&[u8]>` buffers.
+pub(crate) fn prepare_lines(
+    old_side: (&[&str], bool),
+    new_side: (&[&str], bool),
+) -> (PreparedSide, PreparedSide) {
+    let (old_lines, old_ends_nl) = old_side;
+    let (new_lines, new_ends_nl) = new_side;
+    let cap = old_lines.len() + new_lines.len();
+    let mut classes: HashMap<(&[u8], bool), u32, BuildHasherDefault<FastByteHasher>> =
+        HashMap::with_capacity_and_hasher(cap, BuildHasherDefault::default());
+    let mut table: Vec<LineClass> = Vec::with_capacity(cap);
+
+    let mut old_classes = Vec::with_capacity(old_lines.len());
+    let mut new_classes = Vec::with_capacity(new_lines.len());
+    let old_last = old_lines.len().saturating_sub(1);
+    for (idx, line) in old_lines.iter().enumerate() {
+        let has_nl = idx < old_last || old_ends_nl;
+        let id = *classes.entry((line.as_bytes(), has_nl)).or_insert_with(|| {
+            table.push(LineClass {
+                old_occurrences: 0,
+                new_occurrences: 0,
+            });
+            (table.len() - 1) as u32
+        });
+        table[id as usize].old_occurrences += 1;
+        old_classes.push(id);
+    }
+    let new_last = new_lines.len().saturating_sub(1);
+    for (idx, line) in new_lines.iter().enumerate() {
+        let has_nl = idx < new_last || new_ends_nl;
+        let id = *classes.entry((line.as_bytes(), has_nl)).or_insert_with(|| {
+            table.push(LineClass {
+                old_occurrences: 0,
+                new_occurrences: 0,
+            });
+            (table.len() - 1) as u32
+        });
+        table[id as usize].new_occurrences += 1;
+        new_classes.push(id);
+    }
+
+    let (head, tail) = trim_ends(old_lines.len(), new_lines.len(), |old, new| {
+        old_classes[old] == new_classes[new]
+    });
+
+    let old = mark_side(&old_classes, &table, head, tail, true);
+    let new = mark_side(&new_classes, &table, head, tail, false);
+    (old, new)
+}
+
 /// Marks one side's records, discarding everything the search cannot usefully match.
 fn mark_side(
     classes: &[u32],

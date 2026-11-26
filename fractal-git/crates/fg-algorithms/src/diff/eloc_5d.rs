@@ -107,13 +107,6 @@ impl LineSemanticKind {
     }
 }
 
-/// Returns whether a trimmed line is a mechanical trampoline or empty stub.
-#[inline]
-#[allow(dead_code)]
-pub(super) fn is_mechanical_trampoline(trimmed_line: &str) -> bool {
-    is_mechanical_trampoline_for_syntax(trimmed_line, true)
-}
-
 /// Returns whether a trimmed line is a mechanical trampoline or empty stub for a syntax family.
 #[inline]
 pub(super) fn is_mechanical_trampoline_for_syntax(

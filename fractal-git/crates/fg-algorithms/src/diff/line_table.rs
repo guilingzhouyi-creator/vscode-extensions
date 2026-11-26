@@ -54,6 +54,37 @@ impl LineTable {
         }
     }
 
+    /// Builds a `LineTable` with line byte spans only, skipping per-line FxHash computation.
+    pub fn from_slice_spans_only(bytes: &[u8], base_offset: u32) -> Self {
+        if bytes.is_empty() {
+            return Self::default();
+        }
+        let estimated_lines = (bytes.len() / 32).max(4);
+        let mut starts = Vec::with_capacity(estimated_lines);
+        let mut ends = Vec::with_capacity(estimated_lines);
+        let mut nl_offsets = Vec::with_capacity(estimated_lines);
+        find_newlines_into(bytes, &mut nl_offsets);
+
+        let mut cursor = 0usize;
+        for &nl_pos in &nl_offsets {
+            let end = nl_pos as usize + 1;
+            starts.push(base_offset.saturating_add(cursor as u32));
+            ends.push(base_offset.saturating_add(end as u32));
+            cursor = end;
+        }
+
+        if cursor < bytes.len() {
+            starts.push(base_offset.saturating_add(cursor as u32));
+            ends.push(base_offset.saturating_add(bytes.len() as u32));
+        }
+
+        Self {
+            starts,
+            ends,
+            hashes: Vec::new(),
+        }
+    }
+
     /// Number of lines indexed in this table.
     pub fn len(&self) -> usize {
         self.starts.len()

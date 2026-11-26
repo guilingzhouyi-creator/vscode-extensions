@@ -47,8 +47,8 @@ pub(super) fn apply_move_conservation(
         return;
     }
 
-    let old_table = LineTable::from_slice(old_text.as_bytes(), 0);
-    let new_table = LineTable::from_slice(new_text.as_bytes(), 0);
+    let old_table = LineTable::from_slice_spans_only(old_text.as_bytes(), 0);
+    let new_table = LineTable::from_slice_spans_only(new_text.as_bytes(), 0);
     let byte_sides = (old_text.as_bytes(), new_text.as_bytes());
     let mut pure_moved_del_eloc = 0usize;
     let mut pure_moved_add_eloc = 0usize;

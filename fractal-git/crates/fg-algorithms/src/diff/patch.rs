@@ -118,7 +118,7 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-    let line_count = text.as_bytes().iter().filter(|&&b| b == b'\n').count()
+    let line_count = fg_core::simd::scan_text_stats_simd(text.as_bytes(), false).lf as usize
         + usize::from(!text.ends_with('\n'));
     let mut lines = Vec::with_capacity(line_count);
     lines.extend(
@@ -128,40 +128,31 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// Trims identical 1024-byte blocks from the end of both buffers, ending on a newline boundary.
+/// Trims identical trailing lines from both buffers using SIMD suffix matching, ending on a
+/// newline boundary.
 ///
 /// Mirrors Git's `trim_common_tail` in `xdiff-interface.c`. Git invokes this optimization only
 /// when context length is 0 (`-U0`), so that unchanged trailing blocks on large files do not
 /// skew the line classification counts or waste Myers graph search steps.
 pub(crate) fn trim_common_tail<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
-    const BLK: usize = 1024;
     let a_bytes = a.as_bytes();
     let b_bytes = b.as_bytes();
-    let smaller = a_bytes.len().min(b_bytes.len());
-    let mut trimmed = 0usize;
-
-    while BLK + trimmed <= smaller
-        && a_bytes[a_bytes.len() - trimmed - BLK..a_bytes.len() - trimmed]
-            == b_bytes[b_bytes.len() - trimmed - BLK..b_bytes.len() - trimmed]
-    {
-        trimmed += BLK;
-    }
-
-    if trimmed == 0 {
+    let lcs = fg_core::simd::common_suffix_len_simd(a_bytes, b_bytes);
+    if lcs == 0 {
         return (a, b);
     }
 
-    let ap = a_bytes.len() - trimmed;
-    let mut recovered = 0usize;
-    while recovered < trimmed {
-        let ch = a_bytes[ap + recovered];
-        recovered += 1;
-        if ch == b'\n' {
-            break;
+    let a_boundary_ok = lcs == a_bytes.len() || a_bytes[a_bytes.len() - lcs - 1] == b'\n';
+    let b_boundary_ok = lcs == b_bytes.len() || b_bytes[b_bytes.len() - lcs - 1] == b'\n';
+    let cut = if a_boundary_ok && b_boundary_ok {
+        lcs
+    } else {
+        let common_tail = &a_bytes[a_bytes.len() - lcs..];
+        match common_tail.iter().position(|&byte_val| byte_val == b'\n') {
+            Some(nl_pos) => lcs - (nl_pos + 1),
+            None => 0,
         }
-    }
-
-    let cut = trimmed - recovered;
+    };
     (&a[..a.len() - cut], &b[..b.len() - cut])
 }
 

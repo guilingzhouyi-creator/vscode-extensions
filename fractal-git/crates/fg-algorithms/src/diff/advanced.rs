@@ -42,13 +42,11 @@ impl AdvancedDiffEngine {
         let (old_end, new_end) = (old_text.len() - suff, new_text.len() - suff);
         let old_core = old_text.get(pref..old_end).unwrap_or(old_text);
         let new_core = new_text.get(pref..new_end).unwrap_or(new_text);
-        let pref_lines = old_text.as_bytes()[..pref]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count() as u32;
+        let pref_lines =
+            fg_core::simd::scan_text_stats_simd(&old_text.as_bytes()[..pref], false).lf as u32;
 
-        let old_t = LineTable::from_slice(old_core.as_bytes(), pref as u32);
-        let new_t = LineTable::from_slice(new_core.as_bytes(), pref as u32);
+        let old_t = LineTable::from_slice_spans_only(old_core.as_bytes(), pref as u32);
+        let new_t = LineTable::from_slice_spans_only(new_core.as_bytes(), pref as u32);
         let (old_chg, new_chg) =
             align_core((old_text, new_text), (old_core, &old_t), (new_core, &new_t));
 
