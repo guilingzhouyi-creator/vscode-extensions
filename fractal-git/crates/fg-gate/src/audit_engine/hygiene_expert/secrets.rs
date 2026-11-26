@@ -10,6 +10,7 @@
 use std::sync::OnceLock;
 
 use fg_core::math::compute_shannon_entropy;
+use fg_core::simd::TeddyPrefilter;
 
 use super::patterns::is_pure_comment_line;
 use super::secrets_rules::{PrefixRule, AC_MARKERS, PREFIX_RULES};
@@ -19,50 +20,112 @@ const ENTROPY_THRESHOLD: f64 = 4.2;
 const MIN_ENTROPY_LITERAL_LEN: usize = 20;
 
 static SECRET_AC: OnceLock<AcMatcher> = OnceLock::new();
+static SECRET_TEDDY: OnceLock<Option<TeddyPrefilter>> = OnceLock::new();
+
+/// Deduplicated 2-byte prefixes of all 16 `AC_MARKERS`, ordered by `idx & 7` bucket assignment
+/// so buckets 0 (`AK`/`AI`: shared `b0='A'` and `b1` high nibble `0x4`) and 1 (`gh`/`gi`: shared
+/// `b0='g'` and `b1` high nibble `0x6`) have zero nibble cross-products, while buckets 2..7 are
+/// singletons.
+const TEDDY_PREFIXES: [&[u8]; 10] = [
+    b"AK", b"gh", b"sk", b"rk", b"xo", b"ey", b"--", b"AS", b"AI", b"gi",
+];
 
 fn secret_matcher() -> &'static AcMatcher {
     SECRET_AC.get_or_init(|| AcMatcher::compile(AC_MARKERS.iter().copied().enumerate(), 128))
 }
 
+pub(super) fn secret_teddy() -> Option<&'static TeddyPrefilter> {
+    SECRET_TEDDY
+        .get_or_init(|| TeddyPrefilter::build(&TEDDY_PREFIXES))
+        .as_ref()
+}
+
 /// Scans `content` lines once and returns `(1-based_line, static_reason)` secret findings.
 #[must_use]
 pub fn scan_content_secrets(content: &str) -> Vec<(usize, &'static str)> {
+    let bytes = content.as_bytes();
+    let teddy = secret_teddy();
+    let mut next_cand = teddy
+        .and_then(|prefilter| prefilter.find_candidate(bytes, 0))
+        .map(|(offset, _)| offset);
+    let mut hits = Vec::new();
+    let mut line_start = 0usize;
+    for (idx, raw_line) in content.split('\n').enumerate() {
+        let line_end = line_start + raw_line.len();
+        let may_have_ac = match (teddy, next_cand) {
+            (None, _) => true,
+            (Some(prefilter), Some(cand_pos)) if cand_pos < line_end => {
+                let scan_from = (line_end + 1).min(bytes.len());
+                next_cand = prefilter
+                    .find_candidate(bytes, scan_from)
+                    .map(|(next_pos, _)| next_pos);
+                true
+            }
+            (Some(_), _) => false,
+        };
+        let trimmed = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+        if let Some(reason) = detect_line_secret_with_ac(trimmed, may_have_ac) {
+            hits.push((idx + 1, reason));
+        }
+        line_start = (line_end + 1).min(bytes.len());
+    }
+    hits
+}
+
+/// Evaluates one trimmed line with Teddy SIMD prefilter, Aho-Corasick, and context entropy.
+#[must_use]
+pub(crate) fn detect_line_secret(trimmed: &str) -> Option<&'static str> {
+    let may_have_ac = secret_teddy()
+        .is_none_or(|prefilter| prefilter.find_candidate(trimmed.as_bytes(), 0).is_some());
+    detect_line_secret_with_ac(trimmed, may_have_ac)
+}
+
+#[cfg(test)]
+pub(crate) fn scan_content_secrets_unfiltered(content: &str) -> Vec<(usize, &'static str)> {
     let mut hits = Vec::new();
     for (idx, raw_line) in content.split('\n').enumerate() {
         let trimmed = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
-        if let Some(reason) = detect_line_secret(trimmed) {
+        if let Some(reason) = detect_line_secret_with_ac(trimmed, true) {
             hits.push((idx + 1, reason));
         }
     }
     hits
 }
 
-/// Evaluates one trimmed line with Aho-Corasick prefilter, context entropy, and FP suppression.
-#[must_use]
-pub(crate) fn detect_line_secret(trimmed: &str) -> Option<&'static str> {
-    if trimmed.is_empty()
-        || is_pure_comment_line(trimmed)
-        || trimmed.contains("taxis:allow-secret")
-        || trimmed.contains("gitleaks:allow")
-    {
+fn has_allow_directive(trimmed: &str) -> bool {
+    trimmed.contains("taxis:allow-secret") || trimmed.contains("gitleaks:allow")
+}
+
+fn detect_ac_secret(trimmed: &str, may_have_ac: bool) -> Option<&'static str> {
+    if !may_have_ac || !secret_matcher().has_any_substring(trimmed.as_bytes()) {
         return None;
     }
-    if secret_matcher().has_any_substring(trimmed.as_bytes()) {
-        if trimmed.contains(concat!("-----BEG", "IN "))
-            && trimmed.contains(concat!("PRIVATE KE", "Y-----"))
-        {
-            return Some("Hardcoded PEM private key header detected");
-        }
-        if has_jwt_token(trimmed) {
-            return Some("Hardcoded signed JWT bearer token literal detected");
-        }
-        for rule in &PREFIX_RULES {
-            if matches_prefixed_token(trimmed, rule) {
-                return Some(rule.reason);
-            }
+    if trimmed.contains(concat!("-----BEG", "IN "))
+        && trimmed.contains(concat!("PRIVATE KE", "Y-----"))
+    {
+        return Some("Hardcoded PEM private key header detected");
+    }
+    if has_jwt_token(trimmed) {
+        return Some("Hardcoded signed JWT bearer token literal detected");
+    }
+    for rule in &PREFIX_RULES {
+        if matches_prefixed_token(trimmed, rule) {
+            return Some(rule.reason);
         }
     }
-    detect_high_entropy_assignment(trimmed)
+    None
+}
+
+fn detect_line_secret_with_ac(trimmed: &str, may_have_ac: bool) -> Option<&'static str> {
+    if trimmed.is_empty() || is_pure_comment_line(trimmed) {
+        return None;
+    }
+    let candidate = detect_ac_secret(trimmed, may_have_ac)
+        .or_else(|| detect_high_entropy_assignment(trimmed))?;
+    if has_allow_directive(trimmed) {
+        return None;
+    }
+    Some(candidate)
 }
 
 fn matches_prefixed_token(trimmed: &str, rule: &PrefixRule) -> bool {
@@ -103,18 +166,21 @@ fn detect_high_entropy_assignment(trimmed: &str) -> Option<&'static str> {
         return None;
     }
     let sep_idx = trimmed.find('=').or_else(|| trimmed.find(':'))?;
+    let rhs = trimmed[sep_idx + 1..].trim();
+    if rhs.len() < MIN_ENTROPY_LITERAL_LEN + 2 {
+        return None;
+    }
+    let literal = extract_quoted_literal(rhs)?;
+    if literal.len() < MIN_ENTROPY_LITERAL_LEN {
+        return None;
+    }
     let raw_lhs = trimmed[..sep_idx].trim();
     let mut lhs_start = raw_lhs.len().saturating_sub(MAX_LHS_SUFFIX_BYTES);
     while lhs_start < raw_lhs.len() && !raw_lhs.is_char_boundary(lhs_start) {
         lhs_start += 1;
     }
     let lhs = &raw_lhs[lhs_start..];
-    if !has_credential_key(lhs) {
-        return None;
-    }
-    let rhs = trimmed[sep_idx + 1..].trim();
-    let literal = extract_quoted_literal(rhs)?;
-    if literal.len() < MIN_ENTROPY_LITERAL_LEN
+    if !has_credential_key(lhs)
         || is_fp_safe_literal(literal)
         || compute_shannon_entropy(literal) < ENTROPY_THRESHOLD
     {
