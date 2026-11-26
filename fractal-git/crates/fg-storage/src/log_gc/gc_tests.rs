@@ -144,3 +144,132 @@ fn utf8_op_id_stage_mismatch_merge_dry_run_lzc_pin_hot_cap_and_timeline_dedup() 
     assert!(ops2.join(format!("{old_hot_day}.lzc")).is_file());
     assert!(!ops2.join(format!("{old_hot_day}.ndjson")).exists());
 }
+
+#[test]
+fn coexisting_lzc_pins_and_queries_dedup_without_unsafe_filename_breaks() {
+    let dir = TempDir::new().expect("temp dir");
+    let git_dir = dir.path();
+    let policy = LogRetentionPolicy::default();
+    let now_secs = 1_795_608_000i64;
+    let day = SECONDS_PER_DAY;
+    let ops_dir = git_dir.join(NORMAL_OPS_LOG_SUBDIR);
+    let anom_dir = git_dir.join(ANOMALY_TRACE_SUBDIR);
+    std::fs::create_dir_all(&ops_dir).expect("ops");
+    std::fs::create_dir_all(&anom_dir).expect("anom");
+
+    // 1. Coexisting ops/<day>.ndjson AND ops/<day>.lzc inside an anomaly window must BOTH be pinned.
+    let coexist_day = unix_secs_to_day_key(now_secs - 5 * day);
+    let coexist_rec = sample_op(
+        now_secs - 5 * day,
+        "op-coexist",
+        "commit",
+        LogOutcome::Ok,
+        true,
+    );
+    let coexist_arch = LossyDayArchive::from_records(
+        coexist_day.clone(),
+        LossyStage::Stage1Folded,
+        &[sample_op(
+            now_secs - 5 * day - 10,
+            "op-coexist-lzc",
+            "status",
+            LogOutcome::Ok,
+            false,
+        )],
+        80,
+    );
+    std::fs::write(
+        ops_dir.join(format!("{coexist_day}.ndjson")),
+        format!("{}\n", serde_json::to_string(&coexist_rec).expect("json")),
+    )
+    .expect("write coexist ndjson");
+    std::fs::write(
+        ops_dir.join(format!("{coexist_day}.lzc")),
+        encode_lossy_archive(&coexist_arch).expect("enc coexist lzc"),
+    )
+    .expect("write coexist lzc");
+    let win = AnomalyWindow {
+        anomaly_ts_secs: now_secs - 5 * day,
+        start_ts_secs: now_secs - 6 * day,
+        end_ts_secs: now_secs - 4 * day,
+        anomaly_op_id: "anom-coexist".to_owned(),
+        rule_id: None,
+    };
+    std::fs::write(
+        anom_dir.join(ANOMALY_WINDOWS_FILE),
+        format!("{}\n", serde_json::to_string(&win).expect("win")),
+    )
+    .expect("write win");
+
+    let report = run_tiered_disk_gc(git_dir, &policy, now_secs, false, false).expect("gc");
+    assert!(report.anomaly_context_pinned >= 2);
+    assert!(
+        anom_dir
+            .join(format!("anom-{coexist_day}.ndjson"))
+            .is_file(),
+        "coexisting ndjson must be pinned"
+    );
+    assert!(
+        anom_dir.join(format!("anom-{coexist_day}.lzc")).is_file(),
+        "coexisting lzc must also be pinned"
+    );
+
+    // 2. Duplicate records in newer anom file + newer timestamp inside an older-named file must
+    //    both be deduplicated and returned accurately by list_anomaly_traces and timeline query.
+    let older_day = unix_secs_to_day_key(now_secs - 10 * day);
+    let newer_day = unix_secs_to_day_key(now_secs - day);
+    let dup_rec = sample_op(
+        now_secs - day,
+        "op-dup",
+        "pre-commit",
+        LogOutcome::Anomaly,
+        true,
+    );
+    let newest_in_older_file = sample_op(
+        now_secs - 5,
+        "op-late-ts",
+        "merge",
+        LogOutcome::Anomaly,
+        true,
+    );
+    let dup_line = serde_json::to_string(&dup_rec).expect("dup json");
+    std::fs::write(
+        anom_dir.join(format!("anom-{newer_day}.ndjson")),
+        format!("{dup_line}\n{dup_line}\n"),
+    )
+    .expect("write dup newer");
+    std::fs::write(
+        anom_dir.join(format!("anom-{older_day}.ndjson")),
+        format!(
+            "{}\n",
+            serde_json::to_string(&newest_in_older_file).expect("late json")
+        ),
+    )
+    .expect("write late older");
+
+    let traces = list_anomaly_traces(git_dir, 2);
+    assert_eq!(traces.len(), 2);
+    assert_eq!(traces[0].op_id, "op-late-ts");
+    assert_eq!(traces[1].op_id, "op-dup");
+
+    let ops_newest_in_older =
+        sample_op(now_secs - 2, "op-ops-late", "commit", LogOutcome::Ok, true);
+    std::fs::write(
+        ops_dir.join(format!("{older_day}.ndjson")),
+        format!(
+            "{}\n",
+            serde_json::to_string(&ops_newest_in_older).expect("ops late json")
+        ),
+    )
+    .expect("write ops older");
+    let timeline = query_agent_log_timeline(git_dir, 2, false);
+    assert_eq!(timeline.len(), 2);
+    assert!(matches!(
+        &timeline[0],
+        LogTimelineItem::Record(rec) if rec.op_id == "op-ops-late"
+    ));
+    assert!(matches!(
+        &timeline[1],
+        LogTimelineItem::Record(rec) if rec.op_id == "op-late-ts"
+    ));
+}

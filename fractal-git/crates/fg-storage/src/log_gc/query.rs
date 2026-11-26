@@ -18,7 +18,7 @@ use super::{
 };
 
 pub(super) use super::query_pin::{
-    append_anomaly_record_dedup, load_anomaly_windows, pin_adjacent_normal_records,
+    append_anomaly_record_live, load_anomaly_windows, pin_adjacent_normal_records,
 };
 
 /// Unified timeline entry returned to CLI/Agent inspection tools.
@@ -44,13 +44,19 @@ pub(super) struct PinDirs<'a> {
 /// Lists all GC-immune anomaly records and their ±3-day context traces (most recent first).
 #[must_use]
 pub fn list_anomaly_traces(git_dir: &Path, limit: usize) -> Vec<StructuredOpLogRecord> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let anom_dir = git_dir.join(ANOMALY_TRACE_SUBDIR);
     let mut records = Vec::new();
+    let mut seen_keys: HashSet<(i64, String, String)> = HashSet::new();
     if let Ok(paths) = collect_sorted_dir_entries(&anom_dir) {
-        for path in paths {
+        for path in paths.into_iter().rev() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name.starts_with("anom-") && name.ends_with(".ndjson") {
-                records.extend(read_ndjson_records(&path));
+                for rec in read_ndjson_records(&path) {
+                    push_unique_trace(&mut seen_keys, &mut records, rec);
+                }
             }
         }
     }
@@ -66,11 +72,14 @@ pub fn query_agent_log_timeline(
     limit: usize,
     anomalies_only: bool,
 ) -> Vec<LogTimelineItem> {
+    if limit == 0 {
+        return Vec::new();
+    }
     let mut entries: Vec<(i64, LogTimelineItem)> = Vec::new();
     let mut seen_keys: HashSet<(i64, String, String)> = HashSet::new();
     let mut seen_lossy_days: HashSet<String> = HashSet::new();
 
-    for rec in list_anomaly_traces(git_dir, limit.saturating_mul(2)) {
+    for rec in list_anomaly_traces(git_dir, limit) {
         push_unique_record(&mut seen_keys, &mut entries, rec);
     }
     let anom_dir = git_dir.join(ANOMALY_TRACE_SUBDIR);
@@ -111,6 +120,16 @@ pub(super) fn day_overlaps_windows(date: NaiveDate, windows: &[AnomalyWindow]) -
     windows
         .iter()
         .any(|win| win.start_ts_secs <= day_end_incl && win.end_ts_secs >= day_start)
+}
+
+fn push_unique_trace(
+    seen_keys: &mut HashSet<(i64, String, String)>,
+    records: &mut Vec<StructuredOpLogRecord>,
+    rec: StructuredOpLogRecord,
+) {
+    if seen_keys.insert((rec.ts_secs, rec.op_id.clone(), rec.cmd.clone())) {
+        records.push(rec);
+    }
 }
 
 fn push_unique_record(

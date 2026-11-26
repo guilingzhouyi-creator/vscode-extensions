@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine_gc::compact_ops_directory;
 use super::query::{
-    append_anomaly_record_dedup, count_anomaly_trace_files, load_anomaly_windows,
+    append_anomaly_record_live, count_anomaly_trace_files, load_anomaly_windows,
     pin_adjacent_normal_records, PinDirs,
 };
 use super::{
@@ -93,7 +93,7 @@ pub fn record_structured_op(
             rule_id: record.rule_id.clone(),
         };
         append_json_line(&anom_dir.join(ANOMALY_WINDOWS_FILE), &window)?;
-        append_anomaly_record_dedup(&anom_dir, &day_key, &record)?;
+        append_anomaly_record_live(&anom_dir, &day_key, &record)?;
         let dirs = PinDirs {
             ops_dir: &ops_dir,
             anom_dir: &anom_dir,
@@ -111,7 +111,7 @@ pub fn record_structured_op(
         fs::create_dir_all(&anom_dir)?;
         let mut pinned = record;
         pinned.class = LogRecordClass::AnomalyContext;
-        append_anomaly_record_dedup(&anom_dir, &day_key, &pinned)?;
+        append_anomaly_record_live(&anom_dir, &day_key, &pinned)?;
     }
     Ok(())
 }

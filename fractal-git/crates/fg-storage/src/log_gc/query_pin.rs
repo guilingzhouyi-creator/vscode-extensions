@@ -46,10 +46,7 @@ pub(in crate::log_gc) fn pin_adjacent_normal_records(
             let Some(seg_date) = parse_day_key(day_stem) else {
                 continue;
             };
-            if seg_date < min_day
-                || seg_date > max_day
-                || !day_overlaps_windows(seg_date, windows)
-                || path.with_extension("ndjson").is_file()
+            if seg_date < min_day || seg_date > max_day || !day_overlaps_windows(seg_date, windows)
             {
                 continue;
             }
@@ -117,21 +114,13 @@ fn buffer_if_unseen(
     Ok(true)
 }
 
-pub(in crate::log_gc) fn append_anomaly_record_dedup(
+pub(in crate::log_gc) fn append_anomaly_record_live(
     anom_dir: &Path,
     day_key: &str,
     record: &StructuredOpLogRecord,
-) -> std::io::Result<bool> {
+) -> std::io::Result<()> {
     let target = anom_dir.join(format!("anom-{day_key}.ndjson"));
-    if target.is_file()
-        && read_ndjson_records(&target)
-            .iter()
-            .any(|e| e.ts_secs == record.ts_secs && e.op_id == record.op_id && e.cmd == record.cmd)
-    {
-        return Ok(false);
-    }
-    append_json_line(&target, record)?;
-    Ok(true)
+    append_json_line(&target, record)
 }
 
 fn window_day_span(windows: &[AnomalyWindow]) -> Option<(NaiveDate, NaiveDate)> {
@@ -144,11 +133,18 @@ fn window_day_span(windows: &[AnomalyWindow]) -> Option<(NaiveDate, NaiveDate)> 
 }
 
 pub(in crate::log_gc) fn load_anomaly_windows(anom_dir: &Path) -> Vec<AnomalyWindow> {
-    fs::read_to_string(anom_dir.join(ANOMALY_WINDOWS_FILE)).map_or_else(
+    let windows_path = anom_dir.join(ANOMALY_WINDOWS_FILE);
+    let Ok(meta) = fs::metadata(&windows_path) else {
+        return Vec::new();
+    };
+    if meta.len() == 0 {
+        return Vec::new();
+    }
+    fs::read_to_string(&windows_path).map_or_else(
         |_| Vec::new(),
         |raw| {
             raw.lines()
-                .filter_map(|l| serde_json::from_str::<AnomalyWindow>(l).ok())
+                .filter_map(|line| serde_json::from_str::<AnomalyWindow>(line).ok())
                 .collect()
         },
     )
