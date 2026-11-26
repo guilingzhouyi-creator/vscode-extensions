@@ -18,10 +18,10 @@
 
 ## 二、 受限工作树隔离与路径安全守卫 (`FGT-POL-001`)
 
-> **事实澄清**：历史架构草案中的 `WorktreePool`、`SandboxPool` 与 `DirectBypassPool` 均已从 `fg-pools` 移除（`fg-pools` 当前仅包含线程局部字节缓冲池 `PageBufferPool` 与字节预算缓存 `ByteLruCache`）。
+> **事实澄清**：历史架构草案中的 `WorktreePool`、`SandboxPool` 与 `DirectBypassPool` 均已从 `fg-pools` 移除（`fg-pools` 当前包含线程局部字节缓冲池 `PageBufferPool`、字节预算 LRU 缓存 `ByteLruCache`、单环 SIEVE 缓存 `SieveRingCache` 与 16 分片抗扫描缓存 `ShardedSieveCache`，详见 [`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md)）。
 
 当前工作树分配与生命周期管理由 [`worktree.rs`](../src/bin/taxis_cmd/worktree.rs)、[`worktree_lifecycle.rs`](../src/bin/taxis_cmd/worktree_lifecycle.rs) 与 `fg-native` `WKTR` 节实现：
-- **分配、隔离与登记**：通过 `taxis worktree add <rel-path> --mode <virtual|cow|sparse> --scope <prefix>` 创建并登记至 `.taxis/repo.txc` 的 `WKTR` 节，同时在 `<common_dir>/projections/<wt_id>/` 下为其分配独立的 `HEAD`、`index.txi` 与 `workflow.txw`（隔离 `merge`/`cherry-pick`/`revert`/`rebase`/`stash` 状态），并受 `QuotaGovernor` 并发配额与 `DiskBlackboardStore` 黑板路径租约冲突检查约束；
+- **分配、隔离与登记**：通过 `taxis worktree add <rel-path> --mode <virtual|cow|sparse> --scope <prefix>` 创建并登记至 `.taxis/repo.txc` 的 `WKTR` 节，同时在 `<common_dir>/projections/<wt_id>/` 下为其分配独立的 `HEAD`、`index.txi`、`workflow.txw` 与按需 `cache/worktree.txw`（隔离 `merge`/`cherry-pick`/`revert`/`rebase`/`stash` 与热侧车状态），并受 `QuotaGovernor` 并发配额与 `DiskBlackboardStore` 黑板路径租约冲突检查约束；
 - **锁定与只读安全回收**：`taxis worktree lock [--reason ...]` / `unlock` 在 `WKTR` v2 扩展负载持久化锁标记，阻止误删或被 `prune` 清理；`taxis worktree remove [-f]` 借助 `remove_tree_clearing_readonly` 在不跟随符号链接或 NTFS Junction 的前提下清除只读属性并清理工作树目录及 `projections/<wt_id>/`，失效目录可通过 `taxis worktree prune` 回收 `WKTR` 记录（实际耗时取决于文件系统与目录文件规模，不承诺固定 `<20ms` 硬上限）；
 - **路径越界阻断**：目标路径与范围前缀均经 `fg_core::validate_repo_relative_path` 与 `fg_core::safe_join` 校验，拒绝 `..`、绝对路径及 Windows 盘符。
 
@@ -110,5 +110,5 @@ taxis quarantine discard <quarantine_id>
 ---
 
 ## 六、 当前验证基线
-- **内核子系统单向无环拓扑与零分配安全契约**：纯 Rust 原生命令 `taxis audit kernel --topology --boundary` 校验 `10` 个 crate 拓扑与 `559` 个 `.rs` 文件全部通过（零 Node.js 依赖）；
+- **内核子系统单向无环拓扑与零分配安全契约**：纯 Rust 原生命令 `taxis audit kernel --topology --boundary` 校验 `10` 个 crate 拓扑与 `689` 个 `.rs` 文件全部通过（零 Node.js 依赖；历史早期基线为 `559` 个文件）；
 - **回归测试套件与静态检查**：全工作区 `cargo test --workspace`（`1,572` 项）、`npm test`（`83` 项）、双特性 `cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo fmt --all -- --check` 均纳入实测验证。

@@ -3,6 +3,7 @@
 > **模块定位**：`fractal-git` 全域内核子系统与上层编排物理目录职责总规与单向依赖指针
 > **设计参考**：参考 `gitoxide` 的分层模块划分思路，但在本仓以**独立纯 Rust 10-crate 实现**（无 `gix-*` 依赖、`crate-type = ["rlib"]`）
 > **设计原则**：高内聚、单向无环依赖（DAG）、算法/缓冲池/索引正交解耦、原生 `.taxis/` 布局与 Git 二进制数据协议边界清晰隔离
+> **关联总览**：[`docs/README.md`](README.md) · [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) · [`15-generalized-taxonomy-hooks-and-loose-object-model.md`](15-generalized-taxonomy-hooks-and-loose-object-model.md) · [`16-large-tree-worktree-engine-and-fsmonitor.md`](16-large-tree-worktree-engine-and-fsmonitor.md) · [`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md) · [`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)
 
 ---
 
@@ -10,22 +11,22 @@
 
 | 目录路径 | 角色定位 | 核心职责与真实实现边界 | 允许依赖 | 严禁反向依赖 |
 | :--- | :---: | :--- | :--- | :--- |
-| **`crates/fg-core/`** | 领域核心基石 (L0) | 多哈希 `Oid`（SHA-1 / SHA-256 / SM3）、SM3 / HMAC-SM3 密码原语（`crypto/`）、领域错误与类型模型（`GitSignature`, `ElevationAttestation`, `AuditRecord`, `quality_evidence` v1 零外部依赖校验器 `quality_validator`）以及核心抽象 Trait（`OdbStore`, `RefStore`, `GateVerifier`, `WorktreeReclaimer`）。 | 基础错误与序列化库 | 严禁依赖任何具体存储、算法或上层 Crate |
+| **`crates/fg-core/`** | 领域核心基石 (L0) | 多哈希 `Oid`（SHA-1 / SHA-256 / SM3）、SM3 / HMAC-SM3 密码原语（`crypto/`）、64 KiB 3 模式流式 SHA-1（`models/streaming_hash.rs`）、严格 `TXPF v4` 策略模型（`hygiene_profile.rs`、`file_taxonomy/`、`custom_hook/`、`log_retention.rs`、`repo_mode.rs`）、领域错误与类型模型（`GitSignature`, `ElevationAttestation`, `AuditRecord`, `quality_evidence` v1 零外部依赖校验器 `quality_validator`）以及核心抽象 Trait（`OdbStore`, `RefStore`, `GateVerifier`, `WorktreeReclaimer`）。 | 基础错误与序列化库 | 严禁依赖任何具体存储、算法或上层 Crate |
 | **`crates/fg-object/`** | Git 数据协议对象编解码 (L1) | Git 对象二进制编解码（`GitBlob`, `GitTree`, `GitCommit`, `GitTag`, `FileMode`）、零拷贝借用视图（`GitTreeRef`, `GitTreeIter::remaining_len`, `GitCommitRef`）与目录尾斜杠规范排序（经 57 项系统 `git` 向量对拍验证）。 | `fg-core`, `sha1`, `flate2` | 严禁依赖拓扑、网络、存储引擎或进程调用 |
-| **`crates/fg-index/`** | 内存索引树与配置解析 (L1) | 内存虚拟树组装（`InMemoryIndexTree`, `lockless_tree.rs`）、纯数据结构 `IndexEntry`（`entry.rs`）、四阶段冲突槽（`ConflictStageSlot`）、配置解析与格式化（`RepoConfig::load_global_only`）、空规则 `O(1)` 快速短路忽略匹配（`IgnoreMatcher`）、属性（`Attributes`）、脏区守卫与子模块清单解析。**不含旧 DIRC 二进制索引编解码器与 `virtual_inode`**。 | `fg-core`, `fg-object` | 严禁依赖底层网络传输或业务调度 |
-| **`crates/fg-algorithms/`** | 纯算法与数学算子库 (L1) | FastCDC 变长分块与 `apply_edits` 局部重分块、三方合并（`ThreeWayMerge`）、流式树差分（`TreeDiff`）、SWAR/Myers/Histogram/Bit-Parallel 文本差分与补丁生成、DAG 遍历与 CCD v2 偏序剪枝（`DagWalker`）、Elias-Fano 压缩、SpacePlan 离散磁盘水位仿真、5D 有效代码统计（`eloc_5d`）与 Fossil Delta 匹配。 | `fg-core`, `sha1` | 严禁包含物理文件读写或业务状态 |
-| **`crates/fg-pools/`** | 缓冲复用与缓存管控 (L2) | 线程局部 3 档缓冲复用池（`PageBufferPool`, `PooledBuffer`）与带字节预算上限的 LRU 缓存（`ByteLruCache`）。**已退役历史 `object_pool`/`sandbox_pool`/`worktree_pool`**，不含虚拟工作区槽位管理。 | `fg-core`, `fg-object`, `parking_lot` | 严禁侵入策略守卫、业务调度或传输协议 |
-| **`crates/fg-native/`** | Taxis 原生容器与仓库布局 (L2) | TAXC v2 分节二进制容器（Header / Section Table / CRC32C / 8 字节对齐、`ContainerFileLock` 持锁单锁 `SectionTxn` 事务、`IndxSection::into_entries`）、`8` 类必选原生节（`META`/`HEAD`/`REFS`/`INDX`/`CONF`/`OPLG`/`PROM`/`WKTR` 含 `worktree_record_ext.rs` v1/v2 锁元数据）与 `2` 类可选节（`IDMP`/`WKFL`）、加密策略保险箱（`policy_vault/`：`.taxis-policy.{txp,seal}`）、原生仓库布局（`RepoLayout`，**零 `.taxis/.git` 哨兵文件**）、Windows junction 与仓库标识。**不持有任何 Git 线协议或目录布局知识**。 | `fg-core`, `sha1`, `getrandom` | 严禁依赖对象编解码、传输协议或 CLI 交互 |
-| **`crates/fg-storage/`** | 内容寻址存储与原位引擎 (L2) | 松散对象库（`LooseOdb` 原子写入 `.taxis/objects/`）、窗口化 Packfile 读取器（`PackWindowReader`）、IDX/MIDX 索引读写与路由（`OdbRouter`）、CommitGraph（`CGPH`）、崩溃恢复预写日志（`WalJournal`）、提交物化器（`CommitMaterializer`）、低磁盘分片重打包（`RepackEngine`）与 TIPSE 原位解压/Bundle 消费（`in_place/`）。**已移除 `cas_backend`/`cas_bridge`/`delta_codec`/`projection/**`**。 | `fg-core`, `fg-object`, `fg-index`, `fg-algorithms`, `fg-pools`, `fg-native` | 严禁依赖传输层协议或 CLI 交互 |
+| **`crates/fg-index/`** | 内存索引树与配置解析 (L1) | 内存虚拟树组装（`InMemoryIndexTree`, `lockless_tree.rs`）、64 位 `IndexEntry` / `EntryStat`（`entry.rs`）、四阶段冲突槽（`ConflictStageSlot`）、配置解析与格式化（`RepoConfig::load_global_only`）、空规则 `O(1)` 快速短路与 4 桶编译忽略索引（`IgnoreMatcher`, `ignore_compiled.rs`）、零依赖 Win32 快速目录枚举（`fs_enum.rs`, `fs_enum_win.rs`）、目录树缓存（`cache_tree.rs`）、未跟踪目录缓存（`untracked_cache.rs`）、`worktree.txw`（`TXWC` v2 热侧车，`worktree_cache.rs`）、属性（`Attributes`）、脏区守卫与子模块清单解析。**不含旧 DIRC 二进制索引编解码器与 `virtual_inode`**。 | `fg-core`, `fg-object` | 严禁依赖底层网络传输或业务调度 |
+| **`crates/fg-algorithms/`** | 纯算法与数学算子库 (L1) | FastCDC 变长分块与 `apply_edits` 局部重分块、三方合并（`ThreeWayMerge`）、流式树差分（`TreeDiff`）、SWAR/Myers/Histogram/Bit-Parallel 文本差分与补丁生成、统一 `CcdIndex` 单调校正日期与 DAG 遍历（`traverse/corrected_date_index.rs`, `DagWalker`）、扁平 CSR + `RoaringBitmap` Revset 查询引擎（`query/revset_csr.rs`, `revset.rs`）、Elias-Fano 压缩、SpacePlan 离散磁盘水位仿真、5D 有效代码统计（`eloc_5d`）与 Fossil Delta 匹配。 | `fg-core`, `sha1` | 严禁包含物理文件读写或业务状态 |
+| **`crates/fg-pools/`** | 缓冲复用与缓存管控 (L2) | 线程局部 3 档缓冲复用池（`PageBufferPool`, `PooledBuffer`）、16 分片抗扫描 SIEVE 缓存（`ShardedSieveCache`, `SieveRingCache`, `sieve_ring.rs`）与带字节预算上限的 LRU 缓存（`ByteLruCache`）。**已退役历史 `object_pool`/`sandbox_pool`/`worktree_pool`**，不含虚拟工作区槽位管理。 | `fg-core`, `fg-object`, `parking_lot` | 严禁侵入策略守卫、业务调度或传输协议 |
+| **`crates/fg-native/`** | Taxis 原生容器与仓库布局 (L2) | TAXC v2 分节二进制容器（Header / Section Table / CRC32C / 8 字节对齐、`ContainerFileLock::acquire` 与非阻塞 `try_acquire`、持锁单锁 `SectionTxn` 原子事务 `mutate_sections_atomic` / `try_mutate_sections_atomic`、`IndxSection::into_entries`）、`8` 类必选原生节（`META`/`HEAD`/`REFS`/`INDX`/`CONF`/`OPLG`/`PROM`/`WKTR` 含 `worktree_record_ext.rs` v1/v2 锁元数据）与 `2` 类可选节（`IDMP`/`WKFL`）、严格 `TXPF v4` 加密策略保险箱（`policy_vault/`：`.taxis-policy.{txp,seal}`，v2/v3 已退役，`RepoMode::Normal` 为 opt-in vault）、原生仓库布局（`RepoLayout`，**零 `.taxis/.git` 哨兵文件**）、Windows junction 与仓库标识。**不持有任何 Git 线协议或目录布局知识**。 | `fg-core`, `sha1`, `getrandom` | 严禁依赖对象编解码、传输协议或 CLI 交互 |
+| **`crates/fg-storage/`** | 内容寻址存储与原位引擎 (L2) | 由 `ShardedSieveCache` 统一驱动的松散对象库（`LooseOdb` 原子写入 `.taxis/objects/`）、Packfile（`PackFile`, `PackWindowReader`）、IDX/MIDX 索引读写与路由（`OdbRouter`）、CommitGraph（`CGPH`）、崩溃恢复预写日志（`WalJournal`）、JJ 风格结构化操作日志与 7d/14d 分层磁盘 GC（`log_gc/`，含 ±3d 异常固定）、提交物化器（`CommitMaterializer`）、低磁盘分片重打包（`RepackEngine`）与 TIPSE 原位解压/Bundle 消费（`in_place/`）。**已移除 `cas_backend`/`cas_bridge`/`delta_codec`/`projection/**`**。 | `fg-core`, `fg-object`, `fg-index`, `fg-algorithms`, `fg-pools`, `fg-native` | 严禁依赖传输层协议或 CLI 交互 |
 | **`crates/fg-topology/`** | 五层分形拓扑与审计账本 (L3) | 严格五层 D/F 安全分支文法（`main` / `integration` / `cell/<c>/main` / `cell/<c>/card/<k>/main` / `.../sub/<a>`，拒绝四段旧卡片）、基于 `repo.txc` 的统一引用读写（`DiskRefStore` + `native_refs.rs`）、无工作树分形审计树物化（`audit_tree/`）、合并合法性断言（`TopologyVerifier`）、黑板租约（`DiskBlackboardStore`）、操作日志、晋级账本、HMAC-SM3 提权鉴权（`authorizer.rs`）、检疫隔离、线性里程碑归约（`HierarchicalHistoryRollup`）、欧氏 5D 流形度量（`manifold.rs`）与紧凑遥测链（`refs_protection.rs` 提供尽力而为的只读/`chattr +a` 保护）。 | `fg-core`, `fg-native`, `serde`, `chrono` | 严禁直接依赖对象编码或 CLI 交互 |
-| **`crates/fg-transport/`** | 数据传输与本地 IPC 协议栈 (L3) | 4 字节长度前缀本地守护进程 IPC 编解码（`IpcCodec`）与标准 Git Smart Protocol v2（`PacketLine` 编解码、`ls-refs`/`fetch`/`push` 协商）；不含 `MockTransport` 生产测试桩。 | `fg-core`, `fg-object`, `fg-topology` | 严禁侵入存储物理层与代码审查逻辑 |
-| **`crates/fg-gate/`** | 静态预审门禁与策略守卫 (L3) | 协议层准入拦截（`PreReceiveGuard`）、四档三态分形投影配额与 `--exclude` 子集校验（`QuotaGovernor`）、不可被 `--no-verify` 跳过的 `WorktreeScopeHook`、零 TOCTOU `HookContext::staged_blobs` 钩子审计、分档差异包络（`DiffBoundsGovernor::evaluate_for_tier`）、分支守卫与加密策略下限（`branch_guard/`, `policy_floor.rs`）、TKCV 词法引擎（`verifier/lexical.rs`）、`audit_engine/`（Oxc JS/TS `oxc_ts_experts/`、Rust `syn` AST `rust_visitor.rs`/`rust_visit_impl.rs`、Aho-Corasick+香农熵密钥扫描 `secrets.rs`/`secrets_rules.rs`、有界 Shell 污点 `shell_taint.rs`/`shell_taint_operands.rs`）、IKCE 与贝叶斯信用控制器。**已移除 `.git/hooks/*` 外部壳钩子桥接**。 | `fg-core`, `fg-object`, `fg-topology` | 严禁依赖传输层实现细节或物理存储底层 |
+| **`crates/fg-transport/`** | 数据传输与本地 IPC 协议栈 (L3) | 4 字节长度前缀本地守护进程 14 消息 IPC 编解码（`IpcCodec`, `IpcMessage`，含 `QueryFsMonitorDirty` / `FsMonitorDirtyReply`）与标准 Git Smart Protocol v2（`PacketLine` 编解码、`ls-refs`/`fetch`/`push` 协商）；不含 `MockTransport` 生产测试桩。 | `fg-core`, `fg-object`, `fg-topology` | 严禁侵入存储物理层与代码审查逻辑 |
+| **`crates/fg-gate/`** | 静态预审门禁与策略守卫 (L3) | 协议层准入拦截（`PreReceiveGuard`）、三层 16 阶段 `HookPipeline`（`hook.rs`, `hook_dispatch*.rs`）、四档三态分形投影配额与 `--exclude` 子集校验（`QuotaGovernor`）、不可被 `--no-verify` 跳过的 `WorktreeScopeHook`、零 TOCTOU `HookContext::staged_blobs` 钩子审计、分档差异包络（`DiffBoundsGovernor::evaluate_for_tier`）、分支守卫与加密策略下限（`branch_guard/`, `policy_floor.rs`）、TKCV 词法引擎（`verifier/lexical.rs`）、`audit_engine/`（Oxc JS/TS `oxc_ts_experts/`、Rust `syn` AST `rust_visitor.rs`/`rust_visit_impl.rs`、Aho-Corasick+香农熵密钥扫描 `secrets.rs`/`secrets_rules.rs`、有界 Shell 污点 `shell_taint.rs`/`shell_taint_operands.rs`）、IKCE 与贝叶斯信用控制器。**已移除 `.git/hooks/*` 外部壳钩子桥接**。 | `fg-core`, `fg-object`, `fg-topology` | 严禁依赖传输层实现细节或物理存储底层 |
 | **`src/lib.rs` (根)** | 统一 Rust 门面 (`rlib`) | 工作区根 Rust 库入口，重导出核心子系统供 `taxis` 二进制与 Rust 集成测试使用（不导出 C ABI 或 N-API `cdylib`）。 | 全量 `crates/fg-*` | — |
 | **`src/bench.rs` & `src/bench/`** | 基准性能评测套件 | `19` 项 `TB-REGRESSION` 微基准套件（`src/bench.rs`）与单串行 E2E 夹具评测流水线（`src/bench/e2e/`，受 `bench` 特性控制）。 | `fg-core`, `fg-storage`, `fg-algorithms`, `fg-index`, `fg-topology` | 严禁在基准热路径引入非受控 I/O 干扰 |
-| **`src/bin/taxis.rs`** | 原生 CLI 二进制 | 通过 `taxis_cmd/registry_{early,middle,late}.rs` 与 `dispatch.rs` 注册分发 `100` 个原生子命令，主工作区读写 `.taxis/repo.txc`，链接工作树隔离于 `projections/<wt_id>/{HEAD,index.txi,workflow.txw}`（`workflow_state.rs`/`worktree_lifecycle*.rs`/`repo_view*.rs`），状态走单遍并行扫描（`status_walk*.rs`），`verify --exec` 绑定进程树隔离（`verify_exec_job.rs`），`audit ingest`（`audit_cmd/{ingest_cmd,ingest_seal}.rs`）摄入 Ring 1 证据，已退役命令闭环失败。 | 全量 `crates/fg-*`, `serde_json` | 严禁反向被底层内核子系统依赖 |
+| **`src/bin/taxis.rs`** | 原生 CLI 二进制 | 通过 `taxis_cmd/registry_{early,middle,late}.rs` 与 `dispatch.rs` 注册分发 `104` 个原生子命令，主工作区读写 `.taxis/repo.txc`，链接工作树隔离于 `projections/<wt_id>/{HEAD,index.txi,workflow.txw,cache/worktree.txw}`（`workflow_state.rs`/`worktree_lifecycle*.rs`/`repo_view*.rs`），状态与大目录扫描依托 `status_sidecar*.rs`、`status_walk*.rs`、`status_walk_pool.rs`、`daemon_fsmonitor*.rs` 与 `DaemonHotCaches`（`daemon_hot_cache.rs`），Layer 2 自定义钩子由 `custom_hook_{runner,exec,proc}.rs` 执行，结构化日志与 GC 由 `operation_structured.rs` / `diagnostics_log_gc.rs` 管理，策略管理收敛于 `policy/{hygiene_actions,hook_actions,hook_parse,ext_actions,limit_actions,taxonomy_actions}.rs`，`verify --exec` 绑定进程树隔离（`verify_exec_job.rs`），`audit ingest`（`audit_cmd/{ingest_cmd,ingest_seal}.rs`）摄入 Ring 1 证据，已退役命令闭环失败。 | 全量 `crates/fg-*`, `serde_json` | 严禁反向被底层内核子系统依赖 |
 | **`ts/`** | TypeScript 编排与契约桥 | 五层分工：`client/`、`vfs/`、`tui/`、`orchestration/`（`evaluateBranchVariants`）、`cli/`（五层分支解析）与 `quality/`（v1 证据校验与签名字节），并与上层 `auto-refactor/src/core/praxis/` 的 `TaxisWorktreeBackend` 与 `taxis-audit-bridge.ts` 协同对接。 | 顶层契约与已生成 schema | 严禁假定存在未发布的 N-API 原生扩展 |
-| **`scripts/`** | 工程构建与门禁脚本 | 跨平台构建（`ps1/build.ps1` CRLF / `sh/build.sh` LF）、五级审查（`audit-taxis.{ps1,sh}`）与 Node 静态/对等校验脚本（`scripts/common/`）。 | 外部编译器工具链 | 严禁硬编码绝对路径或 Windows 盘符 |
-| **`tests/`** | Rust 与 TS 回归测试套件 | Rust 集成与对抗测试（`tests/rust/`，1,572 项测试，临时沙箱统一收口至 `target/test_tmp/`）与 TypeScript 回归测试（`tests/ts/`，83 项测试）。 | 被测项目各模块 | 严禁生产代码反向依赖测试夹具 |
+| **`scripts/`** | 工程构建与门禁脚本 | 跨平台构建（`ps1/build.ps1`、`ps1/build-dist.ps1 -Variant all` CRLF / `sh/build.sh` LF）、五级审查（`audit-taxis.{ps1,sh}`）与 Node 静态/对等校验脚本（`scripts/common/`）。 | 外部编译器工具链 | 严禁硬编码绝对路径或 Windows 盘符 |
+| **`tests/`** | Rust 与 TS 回归测试套件 | Rust 集成与对抗测试（`tests/rust/`，125 个 `.rs` 测试文件，临时沙箱统一收口至 `target/test_tmp/`）与 TypeScript 回归测试（`tests/ts/`）。 | 被测项目各模块 | 严禁生产代码反向依赖测试夹具 |
 
 ---
 
@@ -54,22 +55,22 @@ flowchart TD
   end
 
   subgraph LAYER_TOP["L3: 协议、门禁与拓扑层"]
-    TRANSPORT["fg-transport (Smart Protocol v2 / 本地 IPC)"]
-    GATE["fg-gate (TKCV / audit_engine / IKCE / Credit / PolicyFloor)"]
+    TRANSPORT["fg-transport (Smart Protocol v2 / 14 消息本地 IPC)"]
+    GATE["fg-gate (3 层 HookPipeline / TKCV / audit_engine / IKCE / PolicyFloor)"]
     TOPOLOGY["fg-topology (5 层文法 / native_refs / 租约 / 检疫 / 审计归约)"]
   end
 
   subgraph LAYER_STORAGE["L2: 存储、原生容器与缓冲池层"]
-    STORAGE["fg-storage (LooseOdb / PackWindow / IDX-MIDX / WAL / TIPSE)"]
-    NATIVE["fg-native (TAXC v2 容器 / ContainerFileLock / PolicyVault)"]
-    POOLS["fg-pools (PageBufferPool / ByteLruCache)"]
+    STORAGE["fg-storage (ShardedSieve ODB / IDX-MIDX / WAL / log_gc / TIPSE)"]
+    NATIVE["fg-native (TAXC v2 容器 / ContainerFileLock / TXPF v4 PolicyVault)"]
+    POOLS["fg-pools (PageBufferPool / ShardedSieveCache / ByteLruCache)"]
   end
 
   subgraph LAYER_LEAF["L1/L0: 内存索引、纯算法、对象编解码与领域核心"]
-    INDEX["fg-index (InMemoryIndexTree / IndexEntry / Config / Ignore)"]
-    ALGO["fg-algorithms (FastCDC / Merge / Diff / CCD v2 / SpacePlan / eloc_5d)"]
+    INDEX["fg-index (InMemoryIndexTree / 64-bit EntryStat / 4-Bucket Ignore / fs_enum / TXWC v2)"]
+    ALGO["fg-algorithms (FastCDC / Merge / Diff / CcdIndex / revset_csr / SpacePlan)"]
     OBJECT["fg-object (Blob / Tree / Commit / Tag / Borrowed Views)"]
-    CORE["fg-core (Multi-Hash Oid / SM3 / Quality v1 Validator / Traits)"]
+    CORE["fg-core (Multi-Hash Oid / SM3 / streaming_hash / TXPF v4 Models / Traits)"]
   end
 
   ROOT_LIB ==> TRANSPORT

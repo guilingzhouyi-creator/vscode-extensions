@@ -1,8 +1,8 @@
 # 13. 策略保险箱、内置钩子管道与晋级鉴权安全模型
 
 > **所属模块**：`fractal-git/docs/`
-> **权威源码**：[`crates/fg-native/src/policy_vault/`](../crates/fg-native/src/policy_vault/mod.rs)、[`crates/fg-core/src/models/quarantine.rs`](../crates/fg-core/src/models/quarantine.rs)、[`crates/fg-gate/src/policy_floor.rs`](../crates/fg-gate/src/policy_floor.rs)、[`crates/fg-gate/src/diff_bounds/mod.rs`](../crates/fg-gate/src/diff_bounds/mod.rs)、[`crates/fg-gate/src/commit_guard/lexicon.rs`](../crates/fg-gate/src/commit_guard/lexicon.rs)、[`crates/fg-gate/src/commit_guard/lexicon_terms.rs`](../crates/fg-gate/src/commit_guard/lexicon_terms.rs)、[`crates/fg-gate/src/authority.rs`](../crates/fg-gate/src/authority.rs)、[`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs)、[`crates/fg-topology/src/authorizer.rs`](../crates/fg-topology/src/authorizer.rs)、[`crates/fg-topology/src/audit_tree/mod.rs`](../crates/fg-topology/src/audit_tree/mod.rs)、[`ts/gate-bridge.ts`](../ts/gate-bridge.ts)
-> **关联契约**：[`quality-evidence.md`](quality-evidence.md)
+> **权威源码**：[`crates/fg-native/src/policy_vault/`](../crates/fg-native/src/policy_vault/mod.rs)、[`crates/fg-core/src/models/branch_policy/payload.rs`](../crates/fg-core/src/models/branch_policy/payload.rs)、[`crates/fg-core/src/models/hygiene_profile.rs`](../crates/fg-core/src/models/hygiene_profile.rs)、[`crates/fg-core/src/models/quarantine.rs`](../crates/fg-core/src/models/quarantine.rs)、[`crates/fg-gate/src/policy_floor.rs`](../crates/fg-gate/src/policy_floor.rs)、[`crates/fg-gate/src/hook_dispatch.rs`](../crates/fg-gate/src/hook_dispatch.rs)、[`crates/fg-gate/src/diff_bounds/mod.rs`](../crates/fg-gate/src/diff_bounds/mod.rs)、[`crates/fg-gate/src/commit_guard/lexicon.rs`](../crates/fg-gate/src/commit_guard/lexicon.rs)、[`crates/fg-gate/src/commit_guard/lexicon_terms.rs`](../crates/fg-gate/src/commit_guard/lexicon_terms.rs)、[`crates/fg-gate/src/authority.rs`](../crates/fg-gate/src/authority.rs)、[`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs)、[`src/bin/taxis_cmd/custom_hook_runner.rs`](../src/bin/taxis_cmd/custom_hook_runner.rs)、[`crates/fg-topology/src/authorizer.rs`](../crates/fg-topology/src/authorizer.rs)、[`crates/fg-topology/src/audit_tree/mod.rs`](../crates/fg-topology/src/audit_tree/mod.rs)、[`ts/gate-bridge.ts`](../ts/gate-bridge.ts)
+> **关联契约**：[`quality-evidence.md`](quality-evidence.md)、[`15-generalized-taxonomy-hooks-and-loose-object-model.md`](15-generalized-taxonomy-hooks-and-loose-object-model.md)、[`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)
 
 ---
 
@@ -16,25 +16,35 @@
 - **跨工作树定位**：`PolicyVaultStore::resolve_common_repo_dir` 沿 `<git_dir>/commondir` 追溯公共元数据目录，保证多工作树共享同一策略下限；
 - **防移植与防篡改**：`load_state` 使用恒定时间比较 `fg_core::models::ct_eq_bytes` 核对 `repo.txc` `META.repo_id` 与 `.taxis-policy.seal` 的 `repo_id`，将另一个仓库的策略文件复制到当前仓库会触发 `TamperedOrCorrupt` 闭环拒收。
 
-### 1.2 四态闭环状态机（`PolicyVaultState`）
+### 1.2 四态闭环状态机（`PolicyVaultState`）与 `RepoMode::Normal` 可选接入
+
+策略保险箱载荷严格采用 **`TXPF v4`**（[`POLICY_PAYLOAD_SCHEMA_VERSION = 4`](../crates/fg-core/src/models/branch_policy/payload.rs)）；历史 `v2`/`v3` 编码已永久退役，解码器遇到任何 `schema_version != 4`、截断帧或尾部多余字节一律返回 `FractalError::PolicyViolation` 闭环拒收。
 
 | 状态 | 触发条件 | 系统行为 |
 | :--- | :--- | :--- |
-| **`Sealed`** | `.taxis-policy.txp`（`TXPF` v3，向后兼容读取 v2）与 `.taxis-policy.seal` 均存在、`repo_id` 一致且 `HMAC-SM3` 验签通过 | 正常加载策略下限、`FileTaxonomyPolicy` 原生后缀分类策略与 `FractalLimitOverrides` 四档工作树/批提交上下界 |
-| **`MissingAfterInit`** | 仓库已含 `repo.txc` 或 `.taxis-policy.seal`，但 `.taxis-policy.txp` 被删除 | **闭环拒绝**（严禁静默降级为宽松策略），提示经授权执行 `taxis policy init` 重建 |
-| **`TamperedOrCorrupt`** | 魔数、长度、`HMAC-SM3` 失败或 `repo_id` 失配 | **闭环拒绝**，返回结构化路径与损坏原因 |
-| **`UninitializedExternal`** | 外部裸目录，既无 `repo.txc` 也无 `.taxis-policy.{seal,txp}` | 按未初始化外部目录处理，不隐式伪造 Taxis 保险箱 |
+| **`Sealed`** | `.taxis-policy.txp`（严格 **`TXPF v4`**）与 `.taxis-policy.seal` 均存在、`repo_id` 一致且 `HMAC-SM3` 验签通过 | 正常加载策略下限、`HygienePolicy`（`HygieneProfile` + 16 位能力掩码）、双轨 `FileTaxonomyPolicy`、`FractalLimitOverrides`、`CustomHookRegistry` 与 `LogRetentionPolicy` |
+| **`MissingAfterInit`** | 仓库已含 `.taxis-policy.seal`，或在 `Strict` 模式下已含 `repo.txc`，但 `.taxis-policy.txp` 被删除 | **闭环拒绝**（严禁静默降级为宽松策略），提示经授权执行 `taxis policy init` 重建 |
+| **`TamperedOrCorrupt`** | 魔数、版本（非 `TXPF v4`）、长度、`HMAC-SM3` 失败或 `repo_id` 失配 | **闭环拒绝**，返回结构化路径与损坏原因 |
+| **`UninitializedExternal`** | 外部裸目录，或未开启策略保险箱的 `RepoMode::Normal`（Git 等价）仓库 | `Normal` 仓库默认不强制创建 `.taxis-policy.txp`，常规命令零负担放行；若显式执行 `taxis policy init`（opt-in）即可按需启用双轨分类、自定义钩子与日志 GC |
 
 ### 1.3 检疫区并发锁与原子隔离（`QuarantineFileLock`）
 [`crates/fg-core/src/models/quarantine.rs`](../crates/fg-core/src/models/quarantine.rs) 中的 `QuarantineFileLock` 通过独占 `.quarantine.lock` 锁文件串行化 `.taxis/quarantine/quarantine_registry.json` 的读写修改周期：针对 Windows NTFS `DELETE_PENDING` / 共享竞争引发的瞬态 `PermissionDenied`（`raw_os_error` `5 | 32 | 33`）与 Unix `EINTR` 提供有界退避重试（`MAX_TRANSIENT_RETRIES = 25`，2–50 ms，5 s 超时），配合 `write_file_atomic` 与 PID + 原子序号 + 熵标签生成防碰撞隔离 ID。
 
 ---
 
-## 2. 纯 Rust 内置钩子管道、`fg-gate` 硬化包络与 TS 门禁对齐
+## 2. 纯 Rust 16 阶段三层钩子管道、`HygieneProfile`、`ConstrainedCustomHookRunner` 与 TS 门禁对齐
 
-早期桥接 `.git/hooks/*` 外部 shell 子进程的模块（`crates/fg-gate/src/git_hook/*`、`src/bin/taxis_cmd/git_hooks.rs`）已全部删除。当前提交与原位解压链路统一经 [`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs) 在进程内调用 `HookPipeline::with_full_options`（并始终强制挂载 `WorktreeScopeHook`，即使传入 `--no-verify` 也不可跳过工作树越界/Strict 禁用后缀校验）：
-- **消除外部依赖、零 TOCTOU 索引审查与硬化 AST/密钥/污点检测**：不再派生 `.git/hooks/*` 子进程；`commit.rs` 通过 `collect_staged_hook_blobs` 构建 `HookContext::staged_blobs` 内存快照，使 `HygieneConflictHook` 与 `AutoAuditHook` 直接读取已写入对象库的索引快照内容并运行密钥/污点扫描（`merge.rs` 亦在严格策略下经 `verify_human_authority` 与干净合入增量扫描 `check_single_merge_blob` 对齐同等防守）；内核 AST 与规则审查（`fg-gate::audit_engine`）涵盖 `oxc_parser`（同时支持 `.ts/.tsx/.mts/.cts` 与 `.js/.jsx/.mjs/.cjs` `SourceType::unambiguous()`、成员 `*.execSync` 规则 `SEC-VUL-002` 与 `ExportNamed`/`ExportAll` 循环检测）、Rust `syn` AST（遍历 `visit_impl_item_fn`/`visit_trait_item_fn`、逐块 `// SAFETY:` 校验及非测试文件解析失败 `FGT-VRF-001` 闭环拒收）、两阶段 `AcMatcher` + 香农熵密钥扫描（`HC-SECRET`）以及有界（`TAINT_VISIT_LIMIT = 64`）Shell 污点传播（`GUARD-DESTR-001` / `GUARD-VAR-001`）。
-- **二进制后缀分类与配额配置（零 JSON）**：[`crates/fg-core/src/models/file_taxonomy/mod.rs`](../crates/fg-core/src/models/file_taxonomy/mod.rs) 与 [`crates/fg-core/src/models/fractal_limits/mod.rs`](../crates/fg-core/src/models/fractal_limits/mod.rs) 经 `taxis policy ext|limits` 写入加密 `.taxis-policy.txp`（`TXPF` v3，零 JSON 落盘），自动区分 `SourceCode`、`Documentation` 与 `InvalidOther`；
+早期桥接 `.git/hooks/*` 外部 shell 子进程的模块（`crates/fg-gate/src/git_hook/*`、`src/bin/taxis_cmd/git_hooks.rs`）已全部删除，且**永不读取工作区内未认证 `.taxis/hooks/` 目录**。当前提交、暂存、工作树投影、检出、合并、变基、引用更新与跨级晋级等全部 **16 个细粒度 `HookPhase` 生命周期阶段**统一经 [`src/bin/taxis_cmd/pipeline_hooks.rs`](../src/bin/taxis_cmd/pipeline_hooks.rs) 在进程内调用 [`HookPipeline::evaluate_phase_layered`](../crates/fg-gate/src/hook_dispatch.rs)，强制执行不可逆的三层串联优先级（`Layer 0 -> Layer 1 -> Layer 2`）：
+
+1. **Layer 0（无条件内核不变量）**：`fgt-kernel-path-jail`（`fg_core::validate_repo_relative_path`）与 `WorktreeScopeHook`（`is_layer0_invariant() == true`）。即使传入 `--no-verify` 也不可跳过工作树越界或危险路径拦截，且 Layer 2 自定义钩子的 `Pass` 绝不能覆盖 Layer 0 阻断；
+2. **Layer 1（受 `HygieneProfile` 与双轨 `FileTaxonomyPolicy` 调制的内置治理引擎）**：
+   - **分级卫生配置与 16 位能力掩码**：[`HygieneProfile`](../crates/fg-core/src/models/hygiene_profile.rs)（`Minimal` / `Relaxed` / `Standard` / `Strict`）与 `HygieneCapabilities(u16)` 将代码卫生检查从分支/提交档位中解耦；
+   - **零 TOCTOU 索引快照与 AST/密钥/污点审查**：`commit.rs` 通过 `collect_staged_hook_blobs` 构建 `HookContext::staged_blobs` 内存快照，使 `HygieneConflictHook` 与 `AutoAuditHook` 直接审查对象库快照（`merge.rs` 亦在严格策略下经 `verify_human_authority` 与干净合入增量扫描 `check_single_merge_blob` 对齐同等防守）；内核静态审查涵盖 `oxc_parser`（`.ts/.tsx/.mts/.cts` 与 `.js/.jsx/.mjs/.cjs` `SourceType::unambiguous()`、成员 `*.execSync` 规则 `SEC-VUL-002` 与循环导出检测）、Rust `syn` AST（逐块 `// SAFETY:` 校验及非测试文件解析失败 `FGT-VRF-001` 闭环拒收）、两阶段 `AcMatcher` + 香农熵密钥扫描（`HC-SECRET`）以及有界（`TAINT_VISIT_LIMIT = 64`）Shell 污点传播；
+   - **纯二进制双轨后缀分类与配额（零 JSON）**：[`crates/fg-core/src/models/file_taxonomy/`](../crates/fg-core/src/models/file_taxonomy/mod.rs) 与 [`crates/fg-core/src/models/fractal_limits/`](../crates/fg-core/src/models/fractal_limits/mod.rs) 经 `taxis policy ext|limits` 写入严格 `TXPF v4` 保险箱，将**审查通道**（`AuditTreatment`：`Exempt`/`BinaryBounded`/`SecretAndConflict`/`TextEloc`/`AstDeep`）、**工作树投影通道**（`ProjectionTreatment`：`Excluded`/`VirtualOnly`/`SharedReadOnly`/`Writable`）与**分析方言**（`AnalyzerDialect`）正交分离；
+3. **Layer 2（TXPF v4 保险箱认证自定义钩子与 `ConstrainedCustomHookRunner` 6 重沙箱）**：
+   - 自定义钩子按 `(priority, id)` 确定性升序调度，支持 `InProcessDeclarative`（零子进程规则匹配）与 `ConstrainedCommand`（`WasmReserved` 闭环拒绝）；
+   - [`ConstrainedCustomHookRunner`](../src/bin/taxis_cmd/custom_hook_runner.rs) 强制施加 **6 重硬安全约束**：① 零 shell 展开与 `.taxis/` 路径隔离（未钉扎禁止裸调 `sh`/`bash`/`cmd`/`pwsh`，触发 `FGT-SEC-HOOK-SHELL`）；② `--pin-file` 恒定时间 `SM3` 前后双检钉扎（任何 1 字节篡改立即以 **`FGT-SEC-HOOK-TAMPER`** 阻断）；③ `env_clear()` 剥离 `TAXIS_AUTHORITY_SECRET`/`SSH_`/`GPG_`/`AWS_` 等全部敏感凭据；④ 只读 `stdin` JSON（`taxis-hook-input/v1`）；⑤ Win32 Job Object / POSIX `pgid` 进程树隔离、`50..=30_000 ms` 硬超时强杀（`FGT-HOOK-TIMEOUT`）与 64 KiB 输出上限；⑥ 阻断阶段前后对 `.taxis/repo.txc`、`.taxis-policy.{txp,seal}`、`HEAD` 与异常窗执行加密 SM3 防篡改封印（越权篡改立即以 **`FGT-SEC-HOOK-MUTATION`** 阻断）；
+   - **与 `LogRetentionPolicy` 联动**：所有 `FGT-SEC-HOOK-*` 安全阻断与异常均同步写入 `.taxis/diagnostics/anomalies/`，由 TXPF v4 `LogRetentionPolicy`（默认 `±3` 天双向异常上下文免疫钉扎、`7` 天有损折叠压缩、`14` 天自然过期、`4 MiB` 热区预算）永久豁免于自动 GC 回收，完整规范与操作配方详见 [`15-generalized-taxonomy-hooks-and-loose-object-model.md`](15-generalized-taxonomy-hooks-and-loose-object-model.md) 与 [`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)。
 - **受保护主干默认沙箱重定向**：在 `Edition::Engineering` 默认策略下，当 `HEAD` 指向受保护主干（如 `refs/heads/main`）且调用方未提供合法人类提权凭证时，`taxis commit` 默认重定向写入沙箱分支 `refs/fractal/cell/cell-default/main` 并发出明确提示，不直接推进 `refs/heads/main`；
 - **提交信息结构与词库拆分**：[`CommitMessageGuard`](../crates/fg-gate/src/commit_guard.rs) 校验标题规范、`[Project]`、`[Why]`、`[Added]`/`[Changed]`/`[Fixed]`（`fix` 类型提交必须使用 `[Fixed]`）与 `[Verification]` 证据；[`lexicon.rs`](../crates/fg-gate/src/commit_guard/lexicon.rs)（`< 700` ELOC）通过 `#[path = "lexicon_terms.rs"] mod lexicon_terms;` 将违禁词汇表拆入 [`lexicon_terms.rs`](../crates/fg-gate/src/commit_guard/lexicon_terms.rs)（`<= 240` ELOC），保持 100% `lexicon::scan` 与多词 DFA 对齐；
 - **四档分形包络与 +50% 新增上限（`fg-gate::diff_bounds`）**：[`micro_envelope.rs`](../crates/fg-gate/src/diff_bounds/micro_envelope.rs)、[`batch_envelope.rs`](../crates/fg-gate/src/diff_bounds/batch_envelope.rs) 与 [`tier_envelope/mod.rs`](../crates/fg-gate/src/diff_bounds/tier_envelope/mod.rs) 强制 `SubAgent`/`AgentCard`/`IntegrationCell` 三级提交上限（默认批新增上限 +50%：`270/390`、`540/750`、`810/1080` 加权 ELOC）、最小文件数 `>= 1` 硬下界与按档位收紧的 Jeffreys 有效换手率下界（`<= 8.0 / 15.0 / 25.0`，连续低换手非 `fix` 微提交 `<= 3` 次熔断），并与全量零写入工作树预检（`QuotaGovernor::assert_projection_admitted`）协同工作；

@@ -89,3 +89,26 @@ $$\mathbb{E}[\theta] = \frac{k + 0.5}{n + 1.0}, \quad \text{Var}(\theta) = \frac
 - **5D 相空间偏离度（[`../crates/fg-topology/src/manifold.rs`](../crates/fg-topology/src/manifold.rs)）**：`Riemann5DPhaseVector::distance_from_origin` 计算的是以 `(0, 0, 1, 0, 0)` 为原点的标准 **5 维欧氏距离**：
   $$d = \sqrt{d_{\text{line}}^2 + d_{\text{col}}^2 + (d_{\text{reuse}} - 1)^2 + d_{\text{shared}}^2 + d_{\text{payload}}^2}$$
   同时 `TrinityManifoldEvaluator` 在缺少权威试验样本与校准模型时，明确将 `avg_mutant_kill_rate`、`bayesian_credit`、`net_debt_delta` 置为 `None`，绝不以静态默认值回填。
+
+---
+
+## 八、 统一 `CommitGraph` 与 `CcdIndex<S>` 祖先判定及合并基求解
+
+- **`CcdIndex::from_table<S: BuildHasher>`**（[`../crates/fg-algorithms/src/traverse/corrected_date_index.rs`](../crates/fg-algorithms/src/traverse/corrected_date_index.rs)）：支持直接借用基于 `FastOidHasher` 的 `FastOidMap<(Vec<Oid>, u64)>` 零拷贝构建 `CcdIndex`，消除向默认 `SipHash` 哈希表转换的冗余内存开销；
+- **`CommitGraphReader::get_generation_and_parents`**（[`../crates/fg-storage/src/commit_graph.rs`](../crates/fg-storage/src/commit_graph.rs)）：从 `CDAT`（及章鱼合并 `EDGE` 块）零堆分配读取 30 位世代号与 `SmallParentList`，并在 `MAX_COMMIT_GRAPH_GENERATION = 0x3fff_ffff`（饱和哨兵 $2^{30}-1$）与 `0` 处禁用世代剪枝以确保正确性；
+- **全链路统一入口**（[`../src/bin/taxis_cmd/commit_walk_ancestry.rs`](../src/bin/taxis_cmd/commit_walk_ancestry.rs)）：`open_commit_graph` 优先读取 `common_dir` 并拒绝 `base_graph_count != 0` 的链式图；`is_ancestor_commit` 与 `find_best_common_ancestors` 分别执行世代剪枝祖先判定与 `CcdIndex::merge_bases`（含浅克隆/部分存储降级），统一服务于 `refs`、`remote_sync_push`、`branch` 与 `repo_view`。
+
+---
+
+## 九、 密集 CSR + `RoaringBitmap` 组合式 Revset 查询引擎
+
+- **扁平 CSR 与不可达符号隔离**（[`../crates/fg-algorithms/src/query/revset_csr.rs`](../crates/fg-algorithms/src/query/revset_csr.rs)、[`../crates/fg-algorithms/src/query/revset_graph.rs`](../crates/fg-algorithms/src/query/revset_graph.rs)）：`collect_csr_data` 以线性两遍计数 + 原地压实编译双向平铺 CSR 数组（`parent_ids` / `child_ids`），将 `all_heads()` + `HEAD` 可达集约束在 `0..reachable_len`，而显式孤立 `Symbol` 置于 `reachable_len..N`，防止污染 `all()`、`heads()`、`roots()`、`merges()` 与 `~x`；
+- **`RoaringBitmap` 代数与对称谓词下推**（[`../crates/fg-algorithms/src/query/revset.rs`](../crates/fg-algorithms/src/query/revset.rs)）：基于密集 `u32` 索引执行位图集合代数与迭代 CSR 扩展，并对 `And` / `Diff` 中的 `Files` 与 `Not(Files)` 实施对称谓词下推，将高开销的树差分过滤限定在缩窄后的候选子集上；CLI 侧通过 `RepoRevsetGraph`（[`../src/bin/taxis_cmd/view_cmd/revset_graph.rs`](../src/bin/taxis_cmd/view_cmd/revset_graph.rs)）复用共享 `commit-graph`、单次解码元数据缓存与 `object_shared` 零拷贝树载荷。
+
+---
+
+## 十、 16 分片抗扫描 `ShardedSieveCache`
+
+[`../crates/fg-pools/src/sieve_sharded.rs`](../crates/fg-pools/src/sieve_sharded.rs) 实现 16 分片（`max_bytes >= 16 KiB`）抗扫描字节预算缓存：采用分片 `RwLock` + 槽位 `AtomicBool` 读锁标记实现稳态零写锁竞争命中，通过 `hash_sieve_key(key) >> 32` 中位比特路由分片以正交隔离分片内哈希桶碰撞，并在全局超限时按字节比例跨**非源分片**执行全局预算淘汰（最小记账权重 `1 B`，全程溢出安全算术）。该缓存已统一覆盖 `OdbRouter`、`LooseOdb`（含 `without_cache`）、`PackFile` 与守护进程 `DaemonHotCaches`。
+
+> 上述三大子系统及双轨发行版打包详情请参阅 [`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md)。
