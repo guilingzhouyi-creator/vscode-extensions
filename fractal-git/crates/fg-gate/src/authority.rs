@@ -107,13 +107,16 @@ pub fn verify_human_authority(
     git_dir: &Path,
     token_arg: Option<&str>,
 ) -> FractalResult<AuthoritySecret> {
-    if is_locked_vault(git_dir) && read_core_authority_secret(git_dir).is_none() {
+    let config_value = read_core_authority_secret(git_dir);
+    if is_locked_vault(git_dir) && config_value.is_none() {
         return Err(FractalError::AuthProofInvalid(format!(
             "[AUTHORITY_BREACH] locked policy vault requires repository-pinned core.authoritysecret (unpinned {AUTHORITY_SECRET_ENV} self-authorization is forbidden); {AUTHORITY_REMEDIATION}"
         )));
     }
 
-    let secret = resolve_authority_secret(git_dir)?;
+    let env_value = std::env::var(AUTHORITY_SECRET_ENV).ok();
+    let secret =
+        AuthoritySecret::from_env_or_config(env_value.as_deref(), config_value.as_deref())?;
 
     let presented_token = match token_arg {
         Some(raw) => {
@@ -136,12 +139,12 @@ pub fn verify_human_authority(
         return Ok(secret);
     }
 
-    if let Some(env_raw) = std::env::var(AUTHORITY_SECRET_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
+    if let Some(env_raw) = env_value
+        .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let env_secret = AuthoritySecret::from_env_or_config(Some(&env_raw), None)?;
+        let env_secret = AuthoritySecret::from_env_or_config(Some(env_raw), None)?;
         if env_secret == secret {
             return Ok(secret);
         }

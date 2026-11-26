@@ -167,6 +167,7 @@ impl HygieneConflictHook {
         let caps = ctx.effective_hygiene();
         let default_tax = FileTaxonomyPolicy::default();
         let taxonomy = ctx.taxonomy.unwrap_or(&default_tax);
+        let canon_root = work_root.canonicalize().ok();
         for path in ctx.staged_files {
             let resolved = taxonomy.classify_for_hygiene(path, false, caps);
             let enforce_content = caps.conflict_markers()
@@ -174,7 +175,11 @@ impl HygieneConflictHook {
                     resolved.audit_treatment,
                     AuditTreatment::Exempt | AuditTreatment::BinaryBounded
                 );
-            if let Some(reason) = inspect_staged_file_hygiene(work_root, path, enforce_content)? {
+            if let Some(reason) = inspect_staged_file_hygiene(
+                (work_root, canon_root.as_deref()),
+                path,
+                enforce_content,
+            )? {
                 return Ok(HookVerdict::Block { reason });
             }
         }
@@ -184,10 +189,11 @@ impl HygieneConflictHook {
 
 /// Inspects a single staged file path and its on-disk content for hygiene or conflict violations.
 fn inspect_staged_file_hygiene(
-    work_root: &Path,
+    roots: (&Path, Option<&Path>),
     path: &str,
     enforce_content: bool,
 ) -> FractalResult<Option<String>> {
+    let (work_root, canon_root) = roots;
     if path.is_empty() {
         return Ok(Some(
             "FGT-GAT-001: Attempted to stage empty path entry".into(),
@@ -207,8 +213,8 @@ fn inspect_staged_file_hygiene(
     if !joined.is_file() {
         return Ok(None);
     }
-    if let (Ok(canon_root), Ok(canon_file)) = (work_root.canonicalize(), joined.canonicalize()) {
-        if !canon_file.starts_with(&canon_root) {
+    if let (Some(canon_root), Ok(canon_file)) = (canon_root, joined.canonicalize()) {
+        if !canon_file.starts_with(canon_root) {
             return Ok(Some(format!(
                 "FGT-GAT-001: Path '{path}' resolves outside worktree root"
             )));
@@ -264,9 +270,9 @@ impl FractalHook for HygieneConflictHook {
             let default_tax = FileTaxonomyPolicy::default();
             let taxonomy = ctx.taxonomy.unwrap_or(&default_tax);
             for path in ctx.staged_files {
-                let is_bin = blobs
-                    .get(path)
-                    .is_some_and(|raw| raw.iter().take(8000).any(|&b| b == 0));
+                let is_bin = blobs.get(path).is_some_and(|raw| {
+                    fg_core::simd::contains_zero_byte_simd(&raw[..raw.len().min(8000)])
+                });
                 let resolved = taxonomy.classify_for_hygiene(path, is_bin, caps);
                 let enforce_content = caps.conflict_markers()
                     && !matches!(
@@ -510,18 +516,20 @@ impl FractalHook for DiffBoundsGovernanceHook {
         if bounds_input.staged_files.is_empty() && ctx.staged_files.is_empty() {
             return Ok(HookVerdict::Pass);
         }
-        let mut borrowed = Vec::with_capacity(bounds_input.staged_files.len());
-        for (path, bounds, has_witness) in &bounds_input.staged_files {
+        for (path, _, _) in &bounds_input.staged_files {
             if let Err(jail_err) = fg_core::validate_repo_relative_path(path) {
                 return Ok(format_path_jail_block(path, &jail_err));
             }
-            borrowed.push((path.as_str(), *bounds, *has_witness));
         }
         if let Some(ref precomputed) = bounds_input.precomputed_verdict {
             let include_admission = tier == EnforcementTier::Strict
                 && caps.admission_floor()
                 && bounds_input.enforce_admission_floor;
             return Ok(verdict_to_hook_verdict(precomputed, include_admission));
+        }
+        let mut borrowed = Vec::with_capacity(bounds_input.staged_files.len());
+        for (path, bounds, has_witness) in &bounds_input.staged_files {
+            borrowed.push((path.as_str(), *bounds, *has_witness));
         }
         Ok(self.evaluate_bounds_for_tier(
             &borrowed,

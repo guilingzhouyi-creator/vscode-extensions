@@ -19,6 +19,35 @@ pub const PKT_DELIM: &[u8] = b"0001";
 /// Maximum pkt-line payload length (`LARGE_PACKET_DATA_MAX` = 65520 - 4 header bytes).
 pub const MAX_PKT_DATA_LEN: usize = 65_516;
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+#[inline]
+fn encode_pkt_header(total_len: usize) -> [u8; 4] {
+    [
+        HEX_LOWER[(total_len >> 12) & 0x0f],
+        HEX_LOWER[(total_len >> 8) & 0x0f],
+        HEX_LOWER[(total_len >> 4) & 0x0f],
+        HEX_LOWER[total_len & 0x0f],
+    ]
+}
+
+fn encode_frame_bytes(payload: &[u8]) -> Vec<u8> {
+    let total_len = payload.len() + 4;
+    let mut frame = Vec::with_capacity(total_len);
+    frame.extend_from_slice(&encode_pkt_header(total_len));
+    frame.extend_from_slice(payload);
+    frame
+}
+
+fn encode_sideband_bytes(channel: u8, payload: &[u8]) -> Vec<u8> {
+    let total_len = payload.len() + 5;
+    let mut frame = Vec::with_capacity(total_len);
+    frame.extend_from_slice(&encode_pkt_header(total_len));
+    frame.push(channel);
+    frame.extend_from_slice(payload);
+    frame
+}
+
 /// Packet-line encoder and decoder for standard Git wire protocol.
 pub struct PacketLine;
 
@@ -35,8 +64,7 @@ impl PacketLine {
                 payload.len()
             )));
         }
-        let total_len = payload.len() + 4;
-        Ok(format!("{:04x}{}", total_len, payload).into_bytes())
+        Ok(encode_frame_bytes(payload.as_bytes()))
     }
 
     /// Encodes a text line into a 4-hex-prefixed pkt-line byte buffer.
@@ -50,8 +78,7 @@ impl PacketLine {
         } else {
             payload
         };
-        let total_len = bounded.len() + 4;
-        format!("{:04x}{}", total_len, bounded).into_bytes()
+        encode_frame_bytes(bounded.as_bytes())
     }
 
     /// Encodes a binary flush packet (`0000`).
@@ -76,19 +103,13 @@ impl PacketLine {
                 payload.len()
             )));
         }
-        let total_len = payload.len() + 4;
-        let mut out = format!("{:04x}", total_len).into_bytes();
-        out.extend_from_slice(payload);
-        Ok(out)
+        Ok(encode_frame_bytes(payload))
     }
 
     /// Encodes a raw binary payload into a pkt-line frame.
     pub fn encode_binary(payload: &[u8]) -> Vec<u8> {
         let bounded = &payload[..payload.len().min(MAX_PKT_DATA_LEN)];
-        let total_len = bounded.len() + 4;
-        let mut out = format!("{:04x}", total_len).into_bytes();
-        out.extend_from_slice(bounded);
-        out
+        encode_frame_bytes(bounded)
     }
 
     /// Encodes a sideband binary payload, rejecting payloads whose frame exceeds 65520 bytes.
@@ -104,21 +125,13 @@ impl PacketLine {
                 MAX_PKT_DATA_LEN - 1
             )));
         }
-        let total_len = payload.len() + 5;
-        let mut out = format!("{:04x}", total_len).into_bytes();
-        out.push(channel);
-        out.extend_from_slice(payload);
-        Ok(out)
+        Ok(encode_sideband_bytes(channel, payload))
     }
 
     /// Encodes a sideband binary payload (channel 1=data, 2=progress, 3=error).
     pub fn encode_sideband(channel: u8, payload: &[u8]) -> Vec<u8> {
         let bounded = &payload[..payload.len().min(MAX_PKT_DATA_LEN - 1)];
-        let total_len = bounded.len() + 5;
-        let mut out = format!("{:04x}", total_len).into_bytes();
-        out.push(channel);
-        out.extend_from_slice(bounded);
-        out
+        encode_sideband_bytes(channel, bounded)
     }
 
     fn parse_frame_length(bytes: &[u8]) -> FractalResult<usize> {

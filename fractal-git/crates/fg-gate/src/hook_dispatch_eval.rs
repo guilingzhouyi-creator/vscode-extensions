@@ -44,7 +44,8 @@ pub(crate) fn preclassify_staged_files<'a>(
             .staged_blobs
             .and_then(|blobs| blobs.get(path))
             .map(Vec::as_slice);
-        let is_binary = blob.is_some_and(|raw| raw.iter().take(8000).any(|&byte| byte == 0));
+        let is_binary = blob
+            .is_some_and(|raw| fg_core::simd::contains_zero_byte_simd(&raw[..raw.len().min(8000)]));
         let bytes = match blob {
             Some(raw) => raw.len() as u64,
             None => ctx

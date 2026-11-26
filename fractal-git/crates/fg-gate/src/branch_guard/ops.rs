@@ -71,13 +71,7 @@ impl BranchGuard {
         let Some(target_ref) = FractalRef::parse(target_raw) else {
             return Ok(());
         };
-        if matches!(
-            target_ref,
-            FractalRef::SystemTrunk { .. } | FractalRef::Trunk | FractalRef::CellMain { .. }
-        ) {
-            return TopologyVerifier::assert_legal_delete(&target_ref, force, human_authorized);
-        }
-        Ok(())
+        TopologyVerifier::assert_legal_delete(&target_ref, force, human_authorized)
     }
 
     /// Validates `taxis merge` and `taxis rebase` according to active branch governance tier.
@@ -121,9 +115,7 @@ impl BranchGuard {
         }
 
         let mut warnings = Vec::new();
-        let src_opt = FractalRef::parse(source_raw);
-        let dst_opt = FractalRef::parse(target_raw);
-        if let (Some(src_ref), Some(dst_ref)) = (src_opt, dst_opt) {
+        if let (Some(src_ref), Some(dst_ref)) = (pre_src, pre_dst) {
             if is_rebase {
                 TopologyVerifier::assert_legal_rebase(&src_ref, &dst_ref)?;
             } else if src_ref != dst_ref {

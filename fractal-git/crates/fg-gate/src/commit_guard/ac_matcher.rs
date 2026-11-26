@@ -78,13 +78,29 @@ impl AcMatcher {
 
     /// Returns `true` if any compiled pattern occurs as a raw substring inside `bytes`.
     pub(crate) fn has_any_substring(&self, bytes: &[u8]) -> bool {
+        self.find_any_substring_with(bytes, |_, _| true)
+    }
+
+    /// Invokes `on_match(pattern_index, end_offset)` for every raw substring match in `bytes`,
+    /// stopping early and returning `true` as soon as `on_match` returns `true`.
+    pub(crate) fn find_any_substring_with<F: FnMut(usize, usize) -> bool>(
+        &self,
+        bytes: &[u8],
+        mut on_match: F,
+    ) -> bool {
         if self.dfa.patterns.is_empty() {
             return false;
         }
         let mut state = ROOT_STATE;
-        for &byte in bytes {
+        for (idx, &byte) in bytes.iter().enumerate() {
             state = self.dfa.next_state[state][byte as usize] as usize;
-            if self.dfa.out_head[state] != OUT_NONE || self.dfa.dict_link[state] != OUT_NONE {
+            if self.dfa.out_head[state] == OUT_NONE && self.dfa.dict_link[state] == OUT_NONE {
+                continue;
+            }
+            let end = idx + 1;
+            if self.visit_state_outputs(state, end, &mut |meta, match_end| {
+                on_match(meta.index, match_end)
+            }) {
                 return true;
             }
         }

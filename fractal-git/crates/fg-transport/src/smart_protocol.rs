@@ -13,24 +13,27 @@ use fg_core::error::FractalResult;
 use crate::packetline::PacketLine;
 pub use crate::protocol_request::{SmartV2Command, SmartV2Request};
 
+/// Pre-encoded Git Smart Protocol v2 initial capability advertisement wire payload.
+pub const PROTOCOL_V2_ADVERTISEMENT: &[u8] =
+    b"000eversion 2\n001cagent=fractal-git/0.1.0\n000cls-refs\n0012fetch=shallow\n0000";
+
 /// Git Smart Protocol v2 capability advertisement and request parser.
 pub struct ProtocolV2Handler;
 
 impl ProtocolV2Handler {
+    /// Returns the static Git wire protocol v2 initial capability advertisement slice.
+    pub const fn advertisement_bytes() -> &'static [u8] {
+        PROTOCOL_V2_ADVERTISEMENT
+    }
+
     /// Builds standard Git wire protocol v2 initial capability advertisement.
     ///
     /// # Errors
     ///
-    /// Returns [`fg_core::error::FractalError::ObjectCodec`] if any capability line exceeds the
-    /// packet-line maximum payload size.
+    /// Preserves the fallible contract for callers; the built-in static advertisement is
+    /// pre-validated at compile time.
     pub fn build_advertisement() -> FractalResult<Vec<u8>> {
-        let mut response = Vec::new();
-        response.extend_from_slice(&PacketLine::try_encode_line("version 2\n")?);
-        response.extend_from_slice(&PacketLine::try_encode_line("agent=fractal-git/0.1.0\n")?);
-        response.extend_from_slice(&PacketLine::try_encode_line("ls-refs\n")?);
-        response.extend_from_slice(&PacketLine::try_encode_line("fetch=shallow\n")?);
-        response.extend_from_slice(&PacketLine::flush());
-        Ok(response)
+        Ok(PROTOCOL_V2_ADVERTISEMENT.to_vec())
     }
 
     /// Formats an `ls-refs` response line: `<40-hex-oid> <ref_name>\n`.

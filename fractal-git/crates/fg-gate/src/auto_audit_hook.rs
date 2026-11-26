@@ -22,7 +22,6 @@
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::quality_contracts::TrialMeasurement;
@@ -30,7 +29,6 @@ use fg_core::models::{
     ct_eq_bytes, current_unix_seconds, AuditIkceVerdict, AuditRecord, AuditScore, AuditTkcvVerdict,
     AuthoritySecret, UnsignedAuditRecordParams,
 };
-use fg_topology::refs::DiskRefStore;
 use serde::{Deserialize, Serialize};
 
 use crate::canary::{CanaryConfig, CanaryReport, KernelCanaryEngine};
@@ -75,7 +73,6 @@ pub struct AutoAuditHook {
     canary: KernelCanaryEngine,
     credit_controller: AgentCreditController,
     quarantine_dir: Option<PathBuf>,
-    telemetry_store: Option<Arc<DiskRefStore>>,
     authority_secret: Option<AuthoritySecret>,
     require_external_runner: bool,
     enforce_credit_threshold: bool,
@@ -90,7 +87,6 @@ impl AutoAuditHook {
             canary: KernelCanaryEngine::new(CanaryConfig::default()),
             credit_controller: AgentCreditController::default(),
             quarantine_dir: None,
-            telemetry_store: None,
             authority_secret: None,
             require_external_runner: false,
             enforce_credit_threshold: false,
@@ -138,13 +134,6 @@ impl AutoAuditHook {
     #[must_use]
     pub fn with_authority_secret(mut self, secret: AuthoritySecret) -> Self {
         self.authority_secret = Some(secret);
-        self
-    }
-
-    /// Attaches a ref store for persisting telemetry records.
-    #[must_use]
-    pub fn with_telemetry_store(mut self, store: Arc<DiskRefStore>) -> Self {
-        self.telemetry_store = Some(store);
         self
     }
 
@@ -336,7 +325,7 @@ impl AutoAuditHook {
         let is_binary_hint = ctx
             .staged_blobs
             .and_then(|blobs| blobs.get(path))
-            .is_some_and(|raw| raw.iter().take(8000).any(|&b| b == 0));
+            .is_some_and(|raw| fg_core::simd::contains_zero_byte_simd(&raw[..raw.len().min(8000)]));
         let resolved = taxonomy.classify_for_hygiene(path, is_binary_hint, caps);
         if resolved.audit_treatment == fg_core::models::AuditTreatment::Exempt {
             return None;
@@ -539,7 +528,7 @@ fn append_trampoline_eval_error(path: &str, err: &FractalError, summary: &mut St
 }
 
 fn audit_config_text_secrets(path: &str, raw_bytes: &[u8]) -> Option<String> {
-    if raw_bytes.iter().take(8000).any(|&b| b == 0) {
+    if fg_core::simd::contains_zero_byte_simd(&raw_bytes[..raw_bytes.len().min(8000)]) {
         return Some(format!(
             "[FGT-GAT-001] Staged text/config '{path}' contains unexpected NUL byte (use BinaryBounded treatment for binaries)"
         ));
@@ -660,6 +649,7 @@ fn compute_payload_sm3_hex(payload: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn test_auto_audit_hook_evaluates_clean_code() {

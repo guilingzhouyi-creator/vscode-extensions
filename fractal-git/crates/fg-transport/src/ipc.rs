@@ -182,15 +182,15 @@ impl IpcCodec {
     /// Propagates JSON serialization errors and rejects frames exceeding
     /// [`crate::MAX_IPC_FRAME_PAYLOAD_BYTES`].
     pub fn encode(msg: &IpcMessage) -> FractalResult<Vec<u8>> {
-        let json_bytes = serde_json::to_vec(msg)?;
-        let validated_len = validate_ipc_frame_bounds(json_bytes.len())?;
+        let mut frame = Vec::with_capacity(256);
+        frame.extend_from_slice(&[0u8; IPC_FRAME_HEADER_LEN]);
+        serde_json::to_writer(&mut frame, msg)?;
+        let payload_len = frame.len() - IPC_FRAME_HEADER_LEN;
+        let validated_len = validate_ipc_frame_bounds(payload_len)?;
         let len_u32 = u32::try_from(validated_len).map_err(|_| {
             FractalError::ObjectCodec("IPC frame length overflowed u32 header".to_owned())
         })?;
-        let len_header = len_u32.to_be_bytes();
-        let mut frame = Vec::with_capacity(IPC_FRAME_HEADER_LEN + validated_len);
-        frame.extend_from_slice(&len_header);
-        frame.extend_from_slice(&json_bytes);
+        frame[..IPC_FRAME_HEADER_LEN].copy_from_slice(&len_u32.to_be_bytes());
         Ok(frame)
     }
 
@@ -255,11 +255,23 @@ impl IpcCodec {
     ) -> FractalResult<Option<IpcMessage>> {
         let mut chunk = [0u8; 4096];
         loop {
-            if let Some((msg, consumed)) = Self::decode_validated_prefix(buffer)? {
+            if let Some((msg, consumed)) = Self::decode(buffer)? {
                 buffer.drain(..consumed);
                 return Ok(Some(msg));
             }
-            match stream.read(&mut chunk) {
+            let to_read = if buffer.len() >= IPC_FRAME_HEADER_LEN {
+                let mut len_bytes = [0u8; IPC_FRAME_HEADER_LEN];
+                len_bytes.copy_from_slice(&buffer[..IPC_FRAME_HEADER_LEN]);
+                let declared_total = IPC_FRAME_HEADER_LEN + u32::from_be_bytes(len_bytes) as usize;
+                let missing = declared_total.saturating_sub(buffer.len());
+                if missing > 0 && buffer.capacity() < declared_total {
+                    buffer.reserve(missing);
+                }
+                missing.clamp(1, chunk.len())
+            } else {
+                chunk.len()
+            };
+            match stream.read(&mut chunk[..to_read]) {
                 Ok(0) => {
                     return if buffer.is_empty() {
                         Ok(None)
@@ -273,6 +285,7 @@ impl IpcCodec {
                     }
                     buffer.extend_from_slice(&chunk[..count]);
                 }
+                Err(io_err) if io_err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(io_err)
                     if matches!(
                         io_err.kind(),
@@ -288,16 +301,6 @@ impl IpcCodec {
                 Err(io_err) => return Err(FractalError::Io(io_err)),
             }
         }
-    }
-
-    fn decode_validated_prefix(bytes: &[u8]) -> FractalResult<Option<(IpcMessage, usize)>> {
-        if bytes.len() >= IPC_FRAME_HEADER_LEN {
-            let mut len_bytes = [0u8; IPC_FRAME_HEADER_LEN];
-            len_bytes.copy_from_slice(&bytes[..IPC_FRAME_HEADER_LEN]);
-            let payload_len = u32::from_be_bytes(len_bytes) as usize;
-            let _ = validate_ipc_frame_bounds(payload_len)?;
-        }
-        Self::decode(bytes)
     }
 }
 
@@ -395,6 +398,39 @@ mod tests {
         );
         assert_eq!(
             IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("eof"),
+            None
+        );
+    }
+
+    #[test]
+    fn read_bounded_frame_handles_pipelined_frame_near_ceiling() {
+        let large_msg = IpcMessage::HelloAuth {
+            token: "a".repeat(MAX_IPC_FRAME_PAYLOAD_BYTES - 128),
+        };
+        let encoded_large = IpcCodec::encode(&large_msg).expect("encode large frame");
+        assert!(
+            encoded_large.len() > MAX_IPC_FRAME_WIRE_BYTES - 1024
+                && encoded_large.len() <= MAX_IPC_FRAME_WIRE_BYTES
+        );
+        let follow_msg = IpcMessage::Ping { timestamp_ms: 42 };
+        let encoded_follow = IpcCodec::encode(&follow_msg).expect("encode follow frame");
+
+        let mut wire = Vec::with_capacity(encoded_large.len() + encoded_follow.len());
+        wire.extend_from_slice(&encoded_large);
+        wire.extend_from_slice(&encoded_follow);
+
+        let mut cursor = std::io::Cursor::new(wire);
+        let mut buf = Vec::new();
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor, &mut buf).expect("decode large frame"),
+            Some(large_msg)
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor, &mut buf).expect("decode pipelined frame"),
+            Some(follow_msg)
+        );
+        assert_eq!(
+            IpcCodec::read_bounded_frame(&mut cursor, &mut buf).expect("eof"),
             None
         );
     }
