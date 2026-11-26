@@ -53,13 +53,11 @@ pub struct SnapshotAuditBundle {
 pub fn audit_snapshot_slices(
     slices: &[SnapshotFileSlice<'_>],
 ) -> FractalResult<SnapshotAuditBundle> {
-    let mut file_outcomes = Vec::with_capacity(slices.len());
-    let mut idx = 0;
-    while idx < slices.len() {
-        let outcome = audit_single_slice(&slices[idx])?;
-        file_outcomes.push(outcome);
-        idx += 1;
-    }
+    let file_outcomes = if slices.len() >= 4 {
+        audit_slices_parallel(slices)?
+    } else {
+        audit_slices_serial(slices)?
+    };
 
     let import_map = group_ts_imports(&file_outcomes);
     let import_pairs: Vec<(&str, &[String])> = import_map.into_iter().collect();
@@ -71,10 +69,74 @@ pub fn audit_snapshot_slices(
     })
 }
 
+fn audit_slices_serial(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<FileAuditOutcome>> {
+    let mut file_outcomes = Vec::with_capacity(slices.len());
+    for slice in slices {
+        file_outcomes.push(audit_single_slice(slice)?);
+    }
+    Ok(file_outcomes)
+}
+
+fn audit_slices_parallel(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<FileAuditOutcome>> {
+    let max_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(slices.len())
+        .min(16);
+    if max_threads <= 1 {
+        return audit_slices_serial(slices);
+    }
+
+    let chunk_size = slices.len().div_ceil(max_threads);
+    let mut chunk_results: Vec<FractalResult<Vec<FileAuditOutcome>>> =
+        Vec::with_capacity(max_threads);
+    let mut worker_panicked = false;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(max_threads);
+        for chunk in slices.chunks(chunk_size) {
+            handles.push(scope.spawn(move || audit_slices_serial(chunk)));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(chunk_outcome) => chunk_results.push(chunk_outcome),
+                Err(_) => worker_panicked = true,
+            }
+        }
+    });
+    if worker_panicked {
+        return Err(fg_core::error::FractalError::PolicyViolation(String::from(
+            "snapshot audit worker thread panicked",
+        )));
+    }
+
+    let mut file_outcomes = Vec::with_capacity(slices.len());
+    for chunk_res in chunk_results {
+        file_outcomes.extend(chunk_res?);
+    }
+    Ok(file_outcomes)
+}
+
 fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAuditOutcome> {
     let language = SourceLanguage::detect(slice.rel_path);
     let mut findings = Vec::with_capacity(8);
-    let hygiene = inspect_file_hygiene(slice, language, &mut findings)?;
+    let source_text = std::str::from_utf8(slice.content).ok();
+    let pre_masked = source_text.and_then(|text| {
+        let needs_mask = !is_test_or_fixture_path(slice.rel_path)
+            || matches!(
+                language,
+                SourceLanguage::Go
+                    | SourceLanguage::Python
+                    | SourceLanguage::Shell
+                    | SourceLanguage::GdScript
+            );
+        (needs_mask && !text.is_empty()).then(|| mask_source(text, language))
+    });
+    let hygiene = hygiene_expert::inspect_file_hygiene_with_masked(
+        slice,
+        language,
+        pre_masked.as_ref(),
+        &mut findings,
+    )?;
 
     if !hygiene.valid_utf8 {
         return Ok(FileAuditOutcome {
@@ -98,8 +160,9 @@ fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAuditO
 
     match language {
         SourceLanguage::TypeScript => {
-            let source = std::str::from_utf8(slice.content).unwrap_or("");
-            let ts = analyze_typescript_ast(slice)?;
+            let source = source_text.unwrap_or("");
+            let ts =
+                oxc_ts_experts::analyze_typescript_ast_with_masked(slice, pre_masked.as_ref())?;
             findings.extend(ts.findings);
             scan_ts_tautological_calls(slice.rel_path, source, &mut findings)?;
             Ok(FileAuditOutcome {
@@ -125,7 +188,11 @@ fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAuditO
         | SourceLanguage::Python
         | SourceLanguage::Shell
         | SourceLanguage::GdScript => {
-            let poly = analyze_polyglot_slice(slice, language)?;
+            let poly = polyglot_experts::analyze_polyglot_slice_with_masked(
+                slice,
+                language,
+                pre_masked.as_ref(),
+            )?;
             findings.extend(poly.findings);
             Ok(FileAuditOutcome {
                 file: slice.rel_path.to_owned(),

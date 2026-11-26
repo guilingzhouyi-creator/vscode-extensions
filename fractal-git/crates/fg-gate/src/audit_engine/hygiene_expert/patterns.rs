@@ -20,6 +20,7 @@ pub(crate) struct LineScanContext<'a> {
     pub(crate) line_num: usize,
     pub(crate) language: SourceLanguage,
     pub(crate) skip_path_checks: bool,
+    pub(crate) may_have_ac_secret: bool,
 }
 
 pub(crate) fn is_pure_comment_line(trimmed: &str) -> bool {
@@ -66,7 +67,9 @@ pub(crate) fn inspect_single_line_patterns(
             String::from("Hardcoded drive letter or absolute local filesystem path detected"),
         )?;
     }
-    if !ctx.skip_path_checks && contains_credential_leak(ctx.trimmed) {
+    if !ctx.skip_path_checks
+        && super::secrets::detect_line_secret_with_ac(ctx.trimmed, ctx.may_have_ac_secret).is_some()
+    {
         record_finding(
             findings,
             "HC-SECRET",
@@ -108,10 +111,6 @@ fn contains_forbidden_absolute_path(trimmed: &str) -> bool {
     bytes.windows(3).any(|win| {
         win[0].is_ascii_alphabetic() && win[1] == b':' && (win[2] == b'\\' || win[2] == b'/')
     })
-}
-
-fn contains_credential_leak(trimmed: &str) -> bool {
-    super::secrets::detect_line_secret(trimmed).is_some()
 }
 
 fn contains_banned_marker(trimmed: &str) -> bool {

@@ -16,7 +16,7 @@ use fg_core::error::FractalResult;
 use crate::audit_engine::rule_registry::{
     is_test_or_fixture_path, record_finding, AuditFinding, AuditSeverity, SourceLanguage,
 };
-use crate::audit_engine::source_mask::mask_source;
+use crate::audit_engine::source_mask::{mask_source, MaskedSource};
 
 /// Minimum consecutive meaningful lines required to report a duplicate block clone.
 pub const MIN_CLONE_LINES: usize = 6;
@@ -24,6 +24,33 @@ pub const MIN_CLONE_LINES: usize = 6;
 const FNV_OFFSET_32: u32 = 0x811c_9dc5;
 const FNV_PRIME_32: u32 = 0x0100_0193;
 const MIN_WINDOW_CHARS: usize = 96;
+
+enum WindowHits {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl WindowHits {
+    fn find_match<F: Fn(usize) -> bool>(&self, pred: F) -> Option<usize> {
+        match self {
+            Self::One(pos) => pred(*pos).then_some(*pos),
+            Self::Many(positions) => positions.iter().copied().find(|&pos| pred(pos)),
+        }
+    }
+
+    fn push(&mut self, pos: usize) {
+        match self {
+            Self::One(first) => {
+                let existing = *first;
+                let mut bucket = Vec::with_capacity(4);
+                bucket.push(existing);
+                bucket.push(pos);
+                *self = Self::Many(bucket);
+            }
+            Self::Many(positions) => positions.push(pos),
+        }
+    }
+}
 
 struct MeaningfulLine<'a> {
     one_based_line: usize,
@@ -48,6 +75,23 @@ pub fn detect_duplicate_blocks(
         return Ok(());
     }
     let masked = mask_source(text, language);
+    detect_duplicate_blocks_with_masked(rel_path, &masked, language, findings)
+}
+
+/// Scans a precomputed [`MaskedSource`] for intra-file duplicate blocks without remasking.
+///
+/// # Errors
+///
+/// Propagates [`fg_core::error::FractalError::PolicyViolation`] if `HYG-CLN-001` registration fails.
+pub(crate) fn detect_duplicate_blocks_with_masked(
+    rel_path: &str,
+    masked: &MaskedSource<'_>,
+    language: SourceLanguage,
+    findings: &mut Vec<AuditFinding>,
+) -> FractalResult<()> {
+    if is_test_or_fixture_path(rel_path) {
+        return Ok(());
+    }
     let mut lines_buf: Vec<MeaningfulLine<'_>> = Vec::with_capacity(masked.lines);
     for idx in 0..masked.lines {
         if masked.is_blank_or_comment(idx) {
@@ -83,7 +127,7 @@ fn scan_rolling_windows(
     findings: &mut Vec<AuditFinding>,
 ) -> FractalResult<()> {
     let window_count = entries.len() + 1 - MIN_CLONE_LINES;
-    let mut seen: HashMap<u32, Vec<usize>> = HashMap::with_capacity(window_count);
+    let mut seen: HashMap<u32, WindowHits> = HashMap::with_capacity(window_count);
     let mut last_reported_end = 0usize;
     let mut start = 0usize;
 
@@ -94,8 +138,8 @@ fn scan_rolling_windows(
             continue;
         }
         let win_hash = mix_window_hash(win);
-        let match_start = seen.get(&win_hash).and_then(|prev_starts| {
-            prev_starts.iter().copied().find(|&prev| {
+        let match_start = seen.get(&win_hash).and_then(|prev_hits| {
+            prev_hits.find_match(|prev| {
                 start >= prev + MIN_CLONE_LINES
                     && windows_equal(&entries[prev..prev + MIN_CLONE_LINES], win)
             })
@@ -109,7 +153,9 @@ fn scan_rolling_windows(
                 last_reported_end = start + MIN_CLONE_LINES;
             }
         } else {
-            seen.entry(win_hash).or_default().push(start);
+            seen.entry(win_hash)
+                .and_modify(|hits| hits.push(start))
+                .or_insert(WindowHits::One(start));
         }
         start += 1;
     }

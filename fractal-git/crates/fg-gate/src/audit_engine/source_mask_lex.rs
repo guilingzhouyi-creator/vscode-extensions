@@ -3,16 +3,22 @@
 //! Architecture Role: Pure-Rust byte/UTF-8 span scanner blanking comments, quotes, templates,
 //!   regex literals, and Rust raw strings into ASCII spaces while preserving exact byte offsets.
 
+use std::borrow::Cow;
+
 use super::source_mask_literals::{
     is_regex_prefix, scan_raw_string_body, scan_regex_span, try_scan_char_literal,
     try_scan_rust_raw_string,
 };
 use super::source_mask_syntax::{LexState, MaskSyntax};
 
-pub(super) fn mask_single_line(line: &str, syntax: &MaskSyntax, state: &mut LexState) -> String {
+pub(super) fn mask_single_line<'a>(
+    line: &'a str,
+    syntax: &MaskSyntax,
+    state: &mut LexState,
+) -> Cow<'a, str> {
     let bytes = line.as_bytes();
     let len = bytes.len();
-    let mut out = String::with_capacity(len);
+    let mut out: Option<String> = None;
     let mut last_copied = 0usize;
     let mut cursor = 0usize;
 
@@ -21,20 +27,24 @@ pub(super) fn mask_single_line(line: &str, syntax: &MaskSyntax, state: &mut LexS
             cursor += 1;
             continue;
         };
+        let buf = out.get_or_insert_with(|| String::with_capacity(len));
         if cursor > last_copied {
-            out.push_str(&line[last_copied..cursor]);
+            buf.push_str(&line[last_copied..cursor]);
         }
-        push_spaces(&mut out, end_pos.saturating_sub(cursor));
+        push_spaces(buf, end_pos.saturating_sub(cursor));
         last_copied = end_pos;
         cursor = end_pos;
     }
 
-    if last_copied == 0 {
-        out.push_str(line);
-    } else if last_copied < len {
-        out.push_str(&line[last_copied..]);
+    match out {
+        None => Cow::Borrowed(line),
+        Some(mut buf) => {
+            if last_copied < len {
+                buf.push_str(&line[last_copied..]);
+            }
+            Cow::Owned(buf)
+        }
     }
-    out
 }
 
 fn push_spaces(out: &mut String, count: usize) {

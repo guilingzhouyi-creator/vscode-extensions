@@ -13,7 +13,7 @@ use fg_core::math::compute_shannon_entropy;
 use fg_core::simd::TeddyPrefilter;
 
 use super::patterns::is_pure_comment_line;
-use super::secrets_rules::{PrefixRule, AC_MARKERS, PREFIX_RULES};
+use super::secrets_rules::{PrefixRule, AC_IDX_JWT, AC_IDX_PEM, AC_MARKERS, PREFIX_RULES};
 use crate::commit_guard::ac_matcher::AcMatcher;
 
 const ENTROPY_THRESHOLD: f64 = 4.2;
@@ -73,6 +73,7 @@ pub fn scan_content_secrets(content: &str) -> Vec<(usize, &'static str)> {
 }
 
 /// Evaluates one trimmed line with Teddy SIMD prefilter, Aho-Corasick, and context entropy.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn detect_line_secret(trimmed: &str) -> Option<&'static str> {
     let may_have_ac = secret_teddy()
@@ -97,26 +98,31 @@ fn has_allow_directive(trimmed: &str) -> bool {
 }
 
 fn detect_ac_secret(trimmed: &str, may_have_ac: bool) -> Option<&'static str> {
-    if !may_have_ac || !secret_matcher().has_any_substring(trimmed.as_bytes()) {
+    if !may_have_ac {
         return None;
     }
-    if trimmed.contains(concat!("-----BEG", "IN "))
-        && trimmed.contains(concat!("PRIVATE KE", "Y-----"))
-    {
-        return Some("Hardcoded PEM private key header detected");
-    }
-    if has_jwt_token(trimmed) {
-        return Some("Hardcoded signed JWT bearer token literal detected");
-    }
-    for rule in &PREFIX_RULES {
-        if matches_prefixed_token(trimmed, rule) {
-            return Some(rule.reason);
+    let mut matched_reason: Option<&'static str> = None;
+    secret_matcher().find_any_substring_with(trimmed.as_bytes(), |pat_idx, match_end| {
+        let reason = match pat_idx {
+            AC_IDX_PEM => trimmed[match_end..]
+                .contains(concat!("PRIVATE KE", "Y-----"))
+                .then_some("Hardcoded PEM private key header detected"),
+            AC_IDX_JWT => has_jwt_token_at(trimmed, match_end)
+                .then_some("Hardcoded signed JWT bearer token literal detected"),
+            idx => PREFIX_RULES.get(idx).and_then(|rule| {
+                matches_prefixed_token_tail(&trimmed[match_end..], rule).then_some(rule.reason)
+            }),
+        };
+        if let Some(hit) = reason {
+            matched_reason = Some(hit);
+            return true;
         }
-    }
-    None
+        false
+    });
+    matched_reason
 }
 
-fn detect_line_secret_with_ac(trimmed: &str, may_have_ac: bool) -> Option<&'static str> {
+pub(super) fn detect_line_secret_with_ac(trimmed: &str, may_have_ac: bool) -> Option<&'static str> {
     if trimmed.is_empty() || is_pure_comment_line(trimmed) {
         return None;
     }
@@ -128,11 +134,7 @@ fn detect_line_secret_with_ac(trimmed: &str, may_have_ac: bool) -> Option<&'stat
     Some(candidate)
 }
 
-fn matches_prefixed_token(trimmed: &str, rule: &PrefixRule) -> bool {
-    let Some(pos) = trimmed.find(rule.marker) else {
-        return false;
-    };
-    let tail = &trimmed[pos + rule.marker.len()..];
+fn matches_prefixed_token_tail(tail: &str, rule: &PrefixRule) -> bool {
     let len = tail
         .bytes()
         .take_while(|&b| {
@@ -146,11 +148,9 @@ fn matches_prefixed_token(trimmed: &str, rule: &PrefixRule) -> bool {
     len >= rule.min_tail && !contains_placeholder_ascii(&tail[..len])
 }
 
-fn has_jwt_token(trimmed: &str) -> bool {
-    let prefix = concat!("eyJhb", "GciOi");
-    let Some(pos) = trimmed.find(prefix) else {
-        return false;
-    };
+fn has_jwt_token_at(trimmed: &str, match_end: usize) -> bool {
+    let prefix_len = concat!("eyJhb", "GciOi").len();
+    let pos = match_end.saturating_sub(prefix_len);
     let token_end = trimmed[pos..]
         .bytes()
         .take_while(|&b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')

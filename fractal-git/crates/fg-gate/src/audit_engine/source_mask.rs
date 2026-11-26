@@ -8,6 +8,8 @@
 //!   `taxis audit kernel` boundary scanners.
 //! Exit Semantics & Design Rationale: Total and allocation-lean; never reorders or drops bytes.
 
+use std::borrow::Cow;
+
 use crate::audit_engine::rule_registry::SourceLanguage;
 
 use super::source_mask_lex::mask_single_line;
@@ -45,11 +47,12 @@ pub struct LineFeatureTape {
 
 /// Raw and comment/literal-masked line views plus single-pass feature tape.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MaskedSource {
-    /// Raw source lines with any trailing `\r` stripped.
-    pub raw: Vec<String>,
-    /// Masked lines with comments, strings, raw strings, and templates replaced by ASCII spaces.
-    pub masked: Vec<String>,
+pub struct MaskedSource<'a> {
+    /// Raw source lines borrowed directly from the input slice with any trailing `\r` stripped.
+    pub raw: Vec<&'a str>,
+    /// Masked lines with comments, strings, raw strings, and templates replaced by ASCII spaces;
+    /// lines without comments or literals borrow directly from the source slice.
+    pub masked: Vec<Cow<'a, str>>,
     /// Per-line lexical feature flags and indentation widths.
     pub tape: LineFeatureTape,
     /// Total physical line count.
@@ -58,7 +61,7 @@ pub struct MaskedSource {
     pub non_blank_lines: usize,
 }
 
-impl MaskedSource {
+impl<'a> MaskedSource<'a> {
     /// Returns `true` when 0-based line `line_idx` is blank or comment-only after masking.
     #[must_use]
     pub fn is_blank_or_comment(&self, line_idx: usize) -> bool {
@@ -80,19 +83,29 @@ impl MaskedSource {
     /// Returns the masked line slice for 0-based `line_idx`, or `""` if out of bounds.
     #[must_use]
     pub fn masked_line(&self, line_idx: usize) -> &str {
-        self.masked.get(line_idx).map_or("", String::as_str)
+        self.masked.get(line_idx).map_or("", Cow::as_ref)
     }
 
     /// Returns the raw line slice for 0-based `line_idx`, or `""` if out of bounds.
     #[must_use]
-    pub fn raw_line(&self, line_idx: usize) -> &str {
-        self.raw.get(line_idx).map_or("", String::as_str)
+    pub fn raw_line(&self, line_idx: usize) -> &'a str {
+        self.raw.get(line_idx).copied().unwrap_or("")
+    }
+
+    /// Counts non-blank, non-comment code lines using the precomputed feature tape.
+    #[must_use]
+    pub fn code_line_count(&self) -> usize {
+        self.tape
+            .line_flags
+            .iter()
+            .filter(|&&flags| (flags & (LINE_BLANK | LINE_COMMENT_ONLY)) == 0)
+            .count()
     }
 }
 
 /// Masks comments, string literals, templates, and Rust raw strings into ASCII spaces.
 #[must_use]
-pub fn mask_source(source: &str, lang: SourceLanguage) -> MaskedSource {
+pub fn mask_source(source: &str, lang: SourceLanguage) -> MaskedSource<'_> {
     let syntax = MaskSyntax::for_language(lang);
     let line_cap = source.bytes().filter(|&byte| byte == b'\n').count() + 1;
     let mut raw = Vec::with_capacity(line_cap);
@@ -109,9 +122,7 @@ pub fn mask_source(source: &str, lang: SourceLanguage) -> MaskedSource {
         if (flags & LINE_BLANK) == 0 {
             non_blank_lines += 1;
         }
-        let mut owned_raw = String::with_capacity(clean_line.len());
-        owned_raw.push_str(clean_line);
-        raw.push(owned_raw);
+        raw.push(clean_line);
         masked.push(masked_line);
         line_flags.push(flags);
         line_indents.push(indent);
@@ -132,12 +143,15 @@ pub fn mask_source(source: &str, lang: SourceLanguage) -> MaskedSource {
 
 /// Computes a [`LineFeatureTape`] from parallel slices of raw and masked source lines.
 #[must_use]
-pub fn compute_line_feature_tape(raw: &[String], masked: &[String]) -> LineFeatureTape {
+pub fn compute_line_feature_tape<R: AsRef<str>, M: AsRef<str>>(
+    raw: &[R],
+    masked: &[M],
+) -> LineFeatureTape {
     let mut line_flags = Vec::with_capacity(raw.len());
     let mut line_indents = Vec::with_capacity(raw.len());
     for (idx, raw_line) in raw.iter().enumerate() {
-        let masked_line = masked.get(idx).map_or("", String::as_str);
-        let (flags, indent) = scan_line_features(raw_line, masked_line);
+        let masked_line = masked.get(idx).map_or("", AsRef::as_ref);
+        let (flags, indent) = scan_line_features(raw_line.as_ref(), masked_line);
         line_flags.push(flags);
         line_indents.push(indent);
     }
