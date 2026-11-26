@@ -262,6 +262,14 @@ path = "tests/rust/test_adversarial_durability.rs"
 name = "test_multihash_and_transport"
 path = "tests/rust/test_multihash_and_transport.rs"
 
+[[test]]
+name = "test_status_large_tree_parity"
+path = "tests/rust/test_status_large_tree_parity.rs"
+
+[[test]]
+name = "test_large_file_streaming_and_cache"
+path = "tests/rust/test_large_file_streaming_and_cache.rs"
+
 [[example]]
 name = "window_probe"
 path = "examples/window_probe.rs"
