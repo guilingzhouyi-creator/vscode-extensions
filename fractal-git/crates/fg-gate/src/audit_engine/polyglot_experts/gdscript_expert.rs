@@ -7,7 +7,7 @@
 use fg_core::error::FractalResult;
 
 use crate::audit_engine::rule_registry::{record_finding, AuditSeverity, SourceLanguage};
-use crate::audit_engine::source_mask::mask_source;
+use crate::audit_engine::source_mask::{mask_source, MaskedSource};
 use crate::audit_engine::trampoline::{
     analyze_trampolines, parse_simple_return_call, TrampolineCandidate,
 };
@@ -45,9 +45,17 @@ impl Default for GdFuncTracker {
 pub(super) fn analyze_gdscript_slice(
     rel_path: &str,
     source: &str,
+    pre_masked: Option<&MaskedSource<'_>>,
 ) -> FractalResult<PolyglotAstAnalysis> {
+    let owned_masked;
+    let masked = match pre_masked {
+        Some(existing) => existing,
+        None => {
+            owned_masked = mask_source(source, SourceLanguage::GdScript);
+            &owned_masked
+        }
+    };
     let mut analysis = empty_polyglot_analysis();
-    let masked = mask_source(source, SourceLanguage::GdScript);
     let mut tracker = GdFuncTracker::default();
     let mut candidates = Vec::with_capacity(8);
     let mut code_lines = 0usize;

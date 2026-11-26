@@ -34,6 +34,7 @@ use fg_core::error::FractalError;
 use fg_core::error::FractalResult;
 
 use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice, SourceLanguage};
+use crate::audit_engine::source_mask::MaskedSource;
 
 /// Structural metrics and findings emitted by polyglot experts.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,26 +69,46 @@ pub fn analyze_polyglot_slice(
     slice: &SnapshotFileSlice<'_>,
     language: SourceLanguage,
 ) -> FractalResult<PolyglotAstAnalysis> {
+    analyze_polyglot_slice_with_masked(slice, language, None)
+}
+
+pub(crate) fn analyze_polyglot_slice_with_masked(
+    slice: &SnapshotFileSlice<'_>,
+    language: SourceLanguage,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
     let source = std::str::from_utf8(slice.content).unwrap_or("");
     match language {
-        SourceLanguage::Rust => analyze_rust_slice(slice.rel_path, source),
-        SourceLanguage::Go => go_expert::analyze_go_slice(slice.rel_path, source),
-        SourceLanguage::Python => python_expert::analyze_python_slice(slice.rel_path, source),
-        SourceLanguage::Shell => {
-            shell_gdscript_experts::analyze_shell_slice(slice.rel_path, source)
+        SourceLanguage::Rust => analyze_rust_slice(slice.rel_path, source, pre_masked),
+        SourceLanguage::Go => go_expert::analyze_go_slice(slice.rel_path, source, pre_masked),
+        SourceLanguage::Python => {
+            python_expert::analyze_python_slice(slice.rel_path, source, pre_masked)
         }
-        SourceLanguage::GdScript => gdscript_expert::analyze_gdscript_slice(slice.rel_path, source),
+        SourceLanguage::Shell => {
+            shell_gdscript_experts::analyze_shell_slice(slice.rel_path, source, pre_masked)
+        }
+        SourceLanguage::GdScript => {
+            gdscript_expert::analyze_gdscript_slice(slice.rel_path, source, pre_masked)
+        }
         _ => Ok(empty_polyglot_analysis()),
     }
 }
 
 #[cfg(feature = "ast-gate")]
-fn analyze_rust_slice(rel_path: &str, source: &str) -> FractalResult<PolyglotAstAnalysis> {
-    rust_expert::analyze_rust_syn_ast(rel_path, source)
+fn analyze_rust_slice(
+    rel_path: &str,
+    source: &str,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
+    rust_expert::analyze_rust_syn_ast(rel_path, source, pre_masked)
 }
 
 #[cfg(not(feature = "ast-gate"))]
-fn analyze_rust_slice(rel_path: &str, _source: &str) -> FractalResult<PolyglotAstAnalysis> {
+fn analyze_rust_slice(
+    rel_path: &str,
+    _source: &str,
+    _pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
     Err(FractalError::PolicyViolation(format!(
         "Rust AST audit for '{rel_path}' requires the 'ast-gate' Cargo feature"
     )))

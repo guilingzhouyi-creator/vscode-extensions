@@ -55,9 +55,20 @@ impl Default for GoScanState {
     }
 }
 
-pub(super) fn analyze_go_slice(rel_path: &str, source: &str) -> FractalResult<PolyglotAstAnalysis> {
+pub(super) fn analyze_go_slice(
+    rel_path: &str,
+    source: &str,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
+    let owned_masked;
+    let masked = match pre_masked {
+        Some(existing) => existing,
+        None => {
+            owned_masked = mask_source(source, SourceLanguage::Go);
+            &owned_masked
+        }
+    };
     let mut analysis = empty_polyglot_analysis();
-    let masked = mask_source(source, SourceLanguage::Go);
     let is_test = is_test_code_path(rel_path) || rel_path.ends_with("_test.go");
     let mut state = GoScanState::default();
     let mut candidates = Vec::with_capacity(8);
@@ -67,7 +78,7 @@ pub(super) fn analyze_go_slice(rel_path: &str, source: &str) -> FractalResult<Po
         process_go_line(
             rel_path,
             idx,
-            &masked,
+            masked,
             is_test,
             &mut state,
             &mut candidates,
@@ -91,7 +102,7 @@ pub(super) fn analyze_go_slice(rel_path: &str, source: &str) -> FractalResult<Po
 fn process_go_line(
     rel_path: &str,
     idx: usize,
-    masked: &MaskedSource,
+    masked: &MaskedSource<'_>,
     is_test: bool,
     state: &mut GoScanState,
     candidates: &mut Vec<TrampolineCandidate>,

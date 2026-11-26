@@ -38,9 +38,9 @@ use crate::audit_engine::rule_registry::{
 };
 use crate::audit_engine::rule_registry::{AuditFinding, SnapshotFileSlice};
 #[cfg(feature = "ast-gate")]
-use crate::audit_engine::source_mask::mask_source;
+use crate::audit_engine::source_mask::{mask_source, MaskedSource};
 #[cfg(feature = "ast-gate")]
-use crate::audit_engine::trampoline::analyze_trampolines;
+use crate::audit_engine::trampoline::{analyze_trampolines, TrampolineAnalysis};
 #[cfg(feature = "ast-gate")]
 use visitor::OxcTsVisitor;
 
@@ -75,6 +75,14 @@ pub struct TsAstAnalysis {
 /// closure failure, or builds missing the `ast-gate` feature.
 #[cfg(feature = "ast-gate")]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
+    analyze_typescript_ast_with_masked(slice, None)
+}
+
+#[cfg(feature = "ast-gate")]
+pub(crate) fn analyze_typescript_ast_with_masked(
+    slice: &SnapshotFileSlice<'_>,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<TsAstAnalysis> {
     let ext = slice
         .rel_path
         .rsplit_once('.')
@@ -166,21 +174,20 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
         return Err(gate_err);
     }
 
-    let masked = mask_source(source, SourceLanguage::TypeScript);
-    let mut code_lines = 0usize;
-    let mut idx = 0usize;
-    while idx < masked.lines {
-        if !masked.is_blank_or_comment(idx) {
-            code_lines += 1;
-        }
-        idx += 1;
-    }
-    let tramp = analyze_trampolines(
-        slice.rel_path,
-        &visitor.trampoline_candidates,
-        code_lines,
-        &mut visitor.findings,
-    )?;
+    let tramp = if visitor.trampoline_candidates.is_empty() {
+        TrampolineAnalysis::default()
+    } else {
+        let code_lines = match pre_masked {
+            Some(masked) => masked.code_line_count(),
+            None => mask_source(source, SourceLanguage::TypeScript).code_line_count(),
+        };
+        analyze_trampolines(
+            slice.rel_path,
+            &visitor.trampoline_candidates,
+            code_lines,
+            &mut visitor.findings,
+        )?
+    };
 
     Ok(TsAstAnalysis {
         max_nesting_depth: visitor.max_nesting_depth,
@@ -203,6 +210,14 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
 /// silently reports zero defects in slim builds.
 #[cfg(not(feature = "ast-gate"))]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
+    analyze_typescript_ast_with_masked(slice, None)
+}
+
+#[cfg(not(feature = "ast-gate"))]
+pub(crate) fn analyze_typescript_ast_with_masked(
+    slice: &SnapshotFileSlice<'_>,
+    _pre_masked: Option<&crate::audit_engine::source_mask::MaskedSource<'_>>,
+) -> FractalResult<TsAstAnalysis> {
     Err(FractalError::PolicyViolation(format!(
         "TypeScript AST audit for '{}' requires the 'ast-gate' Cargo feature",
         slice.rel_path
@@ -211,12 +226,11 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
 
 #[cfg(feature = "ast-gate")]
 fn collect_line_starts(bytes: &[u8], starts: &mut Vec<usize>) {
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'\n' {
-            starts.push(idx + 1);
-        }
-        idx += 1;
+    let mut newline_offsets = Vec::with_capacity(bytes.len() / 32 + 16);
+    fg_core::simd::find_newlines_into(bytes, &mut newline_offsets);
+    starts.reserve(newline_offsets.len());
+    for offset in newline_offsets {
+        starts.push(offset as usize + 1);
     }
 }
 

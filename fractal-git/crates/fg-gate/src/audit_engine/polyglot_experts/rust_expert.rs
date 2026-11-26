@@ -15,8 +15,8 @@ use syn::{Item, UseTree, Visibility};
 use crate::audit_engine::rule_registry::{
     is_test_code_path, record_finding, AuditSeverity, SourceLanguage,
 };
-use crate::audit_engine::source_mask::mask_source;
-use crate::audit_engine::trampoline::analyze_trampolines;
+use crate::audit_engine::source_mask::{mask_source, MaskedSource};
+use crate::audit_engine::trampoline::{analyze_trampolines, TrampolineAnalysis};
 
 use super::rust_visitor::RustSynVisitor;
 use super::{empty_polyglot_analysis, PolyglotAstAnalysis};
@@ -24,6 +24,7 @@ use super::{empty_polyglot_analysis, PolyglotAstAnalysis};
 pub(super) fn analyze_rust_syn_ast(
     rel_path: &str,
     source: &str,
+    pre_masked: Option<&MaskedSource<'_>>,
 ) -> FractalResult<PolyglotAstAnalysis> {
     let is_test_path = is_test_code_path(rel_path);
     let syntax_file = match syn::parse_file(source) {
@@ -44,28 +45,34 @@ pub(super) fn analyze_rust_syn_ast(
             return Ok(analysis);
         }
     };
-    let lines: Vec<&str> = source.split('\n').collect();
-    let mut visitor = RustSynVisitor::new(rel_path, &lines, is_test_path);
+    let owned_lines: Vec<&str>;
+    let lines: &[&str] = match pre_masked {
+        Some(masked) => &masked.raw,
+        None => {
+            owned_lines = source.split('\n').collect();
+            &owned_lines
+        }
+    };
+    let mut visitor = RustSynVisitor::new(rel_path, lines, is_test_path);
     visitor.visit_file(&syntax_file);
     if let Some(gate_err) = visitor.deferred_error {
         return Err(gate_err);
     }
 
-    let masked = mask_source(source, SourceLanguage::Rust);
-    let mut code_lines = 0usize;
-    let mut idx = 0usize;
-    while idx < masked.lines {
-        if !masked.is_blank_or_comment(idx) {
-            code_lines += 1;
-        }
-        idx += 1;
-    }
-    let tramp = analyze_trampolines(
-        rel_path,
-        &visitor.trampoline_candidates,
-        code_lines,
-        &mut visitor.findings,
-    )?;
+    let tramp = if visitor.trampoline_candidates.is_empty() {
+        TrampolineAnalysis::default()
+    } else {
+        let code_lines = match pre_masked {
+            Some(masked) => masked.code_line_count(),
+            None => mask_source(source, SourceLanguage::Rust).code_line_count(),
+        };
+        analyze_trampolines(
+            rel_path,
+            &visitor.trampoline_candidates,
+            code_lines,
+            &mut visitor.findings,
+        )?
+    };
 
     let mut internal_imports = Vec::with_capacity(8);
     let mut external_packages = Vec::with_capacity(8);
@@ -212,7 +219,7 @@ use fg_core::error::FractalResult;
 use serde::{Deserialize, Serialize};
 pub use super::rust_visitor;
 "#;
-        let analysis = analyze_rust_syn_ast("crates/fg-gate/src/sample.rs", src)
+        let analysis = analyze_rust_syn_ast("crates/fg-gate/src/sample.rs", src, None)
             .expect("valid rust AST must analyze");
         assert_eq!(
             analysis.internal_imports,

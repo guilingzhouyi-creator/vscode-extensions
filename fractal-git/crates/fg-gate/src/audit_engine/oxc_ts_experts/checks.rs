@@ -8,8 +8,8 @@
 //! Exit Semantics & Design Rationale: Separates rule predicates cleanly from AST walker boilerplate.
 
 use oxc_ast::ast::{
-    ArrowFunctionBody, ArrowFunctionExpression, BinaryExpression, BinaryOperator, CallExpression,
-    Declaration, ExportDeclaration, Expression, Function, Statement,
+    ArrowFunctionBody, ArrowFunctionExpression, CallExpression, Declaration, ExportDeclaration,
+    Expression, Function, Statement,
 };
 
 use super::visitor::OxcTsVisitor;
@@ -336,22 +336,4 @@ fn is_security_rel_path(rel_path: &str) -> bool {
         || rel_path.contains("token")
         || rel_path.contains("crypto")
         || rel_path.contains("secret")
-}
-
-pub(crate) fn check_tautology_binary(visitor: &mut OxcTsVisitor<'_>, expr: &BinaryExpression<'_>) {
-    if expr.operator == BinaryOperator::Equality && expr.span.start > 0 {
-        let line = visitor.line_of(expr.span.start);
-        let slice_text = visitor.line_slice(line);
-        if slice_text.contains("expect(1).toBe(1)")
-            || slice_text.contains("expect(true).toBe(true)")
-        {
-            visitor.emit(
-                "GOV-GAM-001",
-                "governance",
-                AuditSeverity::Warning,
-                expr.span.start,
-                "Tautological self-affirming assertion detected",
-            );
-        }
-    }
 }

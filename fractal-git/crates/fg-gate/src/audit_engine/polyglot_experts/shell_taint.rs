@@ -8,10 +8,25 @@
 //! Responsibilities: Zero-loop-allocation provenance resolution bounded at `TAINT_VISIT_LIMIT = 64`.
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use fg_core::simd::TeddyPrefilter;
 
 use super::shell_taint_operands::extract_destructive_operand;
 
 const TAINT_VISIT_LIMIT: usize = 64;
+
+static SINK_TEDDY: OnceLock<Option<TeddyPrefilter>> = OnceLock::new();
+
+const SINK_TEDDY_PREFIXES: [&[u8]; 9] = [
+    b"rm", b"re", b"fs", b"ri", b"de", b"rd", b"Re", b"RE", b"rE",
+];
+
+fn sink_teddy() -> Option<&'static TeddyPrefilter> {
+    SINK_TEDDY
+        .get_or_init(|| TeddyPrefilter::build(&SINK_TEDDY_PREFIXES))
+        .as_ref()
+}
 
 const PS_READONLY_VARS: [&str; 11] = [
     "$home",
@@ -80,21 +95,38 @@ pub fn scan_destructive_taint<'a>(
 }
 
 fn has_destructive_sink_marker(source: &str) -> bool {
-    source.contains("rm ")
-        || source.contains("rm\t")
-        || source.contains("remove_dir_all(")
-        || source.contains("rmtree(")
-        || source.contains("rmSync(")
-        || source.contains("fs.rm(")
-        || source.contains("rimraf(")
-        || source.contains("removeSync(")
-        || source.contains("ri ")
-        || source.contains("del ")
-        || source.contains("rd ")
-        || source
-            .as_bytes()
-            .windows(11)
-            .any(|w| w.eq_ignore_ascii_case(b"remove-item"))
+    let bytes = source.as_bytes();
+    let Some(prefilter) = sink_teddy() else {
+        return false;
+    };
+    let mut cursor = 0usize;
+    while let Some((pos, _mask)) = prefilter.find_candidate(bytes, cursor) {
+        if matches_sink_marker_at(&bytes[pos..]) {
+            return true;
+        }
+        cursor = pos + 1;
+    }
+    false
+}
+
+fn matches_sink_marker_at(tail: &[u8]) -> bool {
+    const LITERAL_SINKS: [&[u8]; 11] = [
+        b"rm ",
+        b"rm\t",
+        b"remove_dir_all(",
+        b"rmtree(",
+        b"rmSync(",
+        b"fs.rm(",
+        b"rimraf(",
+        b"removeSync(",
+        b"ri ",
+        b"del ",
+        b"rd ",
+    ];
+    if LITERAL_SINKS.iter().any(|marker| tail.starts_with(marker)) {
+        return true;
+    }
+    tail.len() >= 11 && tail[..11].eq_ignore_ascii_case(b"remove-item")
 }
 
 fn is_non_statement(trimmed: &str) -> bool {
@@ -216,7 +248,7 @@ fn contains_taint_source(expr: &str) -> bool {
         "process.env.HOME",
         concat!("\"", "/\""),
     ];
-    SOURCES.iter().any(|s| expr.contains(s)) || expr.contains("\"/\"") || expr.contains("'/'")
+    SOURCES.iter().any(|s| expr.contains(s)) || expr.contains("'/'")
 }
 
 fn extract_ident_candidate(raw: &str) -> Option<&str> {

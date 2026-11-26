@@ -8,16 +8,24 @@
 use fg_core::error::FractalResult;
 
 use crate::audit_engine::rule_registry::{record_finding, AuditSeverity, SourceLanguage};
-use crate::audit_engine::source_mask::mask_source;
+use crate::audit_engine::source_mask::{mask_source, MaskedSource};
 
 use super::{empty_polyglot_analysis, PolyglotAstAnalysis};
 
 pub(super) fn analyze_shell_slice(
     rel_path: &str,
     source: &str,
+    pre_masked: Option<&MaskedSource<'_>>,
 ) -> FractalResult<PolyglotAstAnalysis> {
+    let owned_masked;
+    let masked = match pre_masked {
+        Some(existing) => existing,
+        None => {
+            owned_masked = mask_source(source, SourceLanguage::Shell);
+            &owned_masked
+        }
+    };
     let mut analysis = empty_polyglot_analysis();
-    let masked = mask_source(source, SourceLanguage::Shell);
     let is_ps1 = rel_path.ends_with(".ps1") || rel_path.ends_with(".psm1");
     let mut has_error_action = false;
     let mut has_strict_bash = false;

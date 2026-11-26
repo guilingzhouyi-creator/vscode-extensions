@@ -6,7 +6,7 @@
 //! Responsibilities: Group internal imports cleanly and detect circular dependency SCCs.
 //! Exit Semantics & Design Rationale: Operates strictly over immutable snapshot maps in memory.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fg_core::error::FractalResult;
 
@@ -17,6 +17,7 @@ use crate::audit_engine::rule_registry::{
 
 struct GraphIndex<'a> {
     nodes: Vec<&'a str>,
+    node_ids: HashMap<&'a str, usize>,
     known: HashSet<&'a str>,
 }
 
@@ -27,8 +28,18 @@ impl<'a> GraphIndex<'a> {
             node_set.insert(path);
         }
         let nodes: Vec<&'a str> = node_set.into_iter().collect();
+        let node_ids: HashMap<&'a str, usize> = nodes
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(id, path)| (path, id))
+            .collect();
         let known: HashSet<&'a str> = nodes.iter().copied().collect();
-        Self { nodes, known }
+        Self {
+            nodes,
+            node_ids,
+            known,
+        }
     }
 
     fn collect_edges_for_source(
@@ -37,16 +48,17 @@ impl<'a> GraphIndex<'a> {
         imports: &[String],
         adjacency: &mut [Vec<usize>],
     ) {
-        let Ok(src_id) = self.nodes.binary_search(&source_file) else {
+        let Some(&src_id) = self.node_ids.get(source_file) else {
             return;
         };
+        let mut scratch = String::with_capacity(128);
         for specifier in imports {
             let Some(target_file) =
-                resolve_cross_language_import(source_file, specifier, &self.known)
+                resolve_cross_language_import(source_file, specifier, &self.known, &mut scratch)
             else {
                 continue;
             };
-            if let Ok(dst_id) = self.nodes.binary_search(&target_file) {
+            if let Some(&dst_id) = self.node_ids.get(target_file) {
                 if !adjacency[src_id].contains(&dst_id) {
                     adjacency[src_id].push(dst_id);
                 }
@@ -186,9 +198,12 @@ fn resolve_cross_language_import<'a>(
     from_file: &str,
     specifier: &str,
     known_files: &HashSet<&'a str>,
+    scratch: &mut String,
 ) -> Option<&'a str> {
     match SourceLanguage::detect(from_file) {
-        SourceLanguage::TypeScript => resolve_relative_ts_import(from_file, specifier, known_files),
+        SourceLanguage::TypeScript => {
+            resolve_relative_ts_import(from_file, specifier, known_files, scratch)
+        }
         SourceLanguage::Rust => resolve_rust_import(from_file, specifier, known_files),
         SourceLanguage::Python => resolve_python_import(from_file, specifier, known_files),
         SourceLanguage::Go => resolve_go_import(from_file, specifier, known_files),
@@ -200,16 +215,16 @@ fn resolve_relative_ts_import<'a>(
     from_file: &str,
     specifier: &str,
     known_files: &HashSet<&'a str>,
+    scratch: &mut String,
 ) -> Option<&'a str> {
     if !specifier.starts_with('.') {
         return None;
     }
     let parent_dir = from_file.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let mut parts: Vec<&str> = if parent_dir.is_empty() {
-        Vec::new()
-    } else {
-        parent_dir.split('/').collect()
-    };
+    let mut parts: Vec<&str> = Vec::with_capacity(8);
+    if !parent_dir.is_empty() {
+        parts.extend(parent_dir.split('/'));
+    }
     for segment in specifier.split('/') {
         if segment == ".." {
             parts.pop();
@@ -217,40 +232,53 @@ fn resolve_relative_ts_import<'a>(
             parts.push(segment);
         }
     }
-    let base = parts.join("/");
-    let ts_esm_stem = base
-        .strip_suffix(".js")
-        .or_else(|| base.strip_suffix(".mjs"))
-        .or_else(|| base.strip_suffix(".cjs"));
-    let candidates = [
-        base.clone(),
-        format!("{base}.ts"),
-        format!("{base}.tsx"),
-        format!("{base}.mts"),
-        format!("{base}.cts"),
-        format!("{base}.js"),
-        format!("{base}.jsx"),
-        format!("{base}.mjs"),
-        format!("{base}.cjs"),
-        format!("{base}/index.ts"),
-        format!("{base}/index.tsx"),
-        format!("{base}/index.js"),
-        format!("{base}/index.jsx"),
+    scratch.clear();
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            scratch.push('/');
+        }
+        scratch.push_str(part);
+    }
+    let base_len = scratch.len();
+    if let Some(&hit) = known_files.get(scratch.as_str()) {
+        return Some(hit);
+    }
+    const SUFFIXES: [&str; 12] = [
+        ".ts",
+        ".tsx",
+        ".mts",
+        ".cts",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        "/index.ts",
+        "/index.tsx",
+        "/index.js",
+        "/index.jsx",
     ];
-    candidates
-        .iter()
-        .find_map(|candidate| known_files.get(candidate.as_str()).copied())
-        .or_else(|| {
-            let stem = ts_esm_stem?;
-            [
-                format!("{stem}.ts"),
-                format!("{stem}.tsx"),
-                format!("{stem}.mts"),
-                format!("{stem}.cts"),
-            ]
-            .iter()
-            .find_map(|candidate| known_files.get(candidate.as_str()).copied())
-        })
+    for suffix in SUFFIXES {
+        scratch.truncate(base_len);
+        scratch.push_str(suffix);
+        if let Some(&hit) = known_files.get(scratch.as_str()) {
+            return Some(hit);
+        }
+    }
+    scratch.truncate(base_len);
+    let stem_len = scratch
+        .strip_suffix(".js")
+        .or_else(|| scratch.strip_suffix(".mjs"))
+        .or_else(|| scratch.strip_suffix(".cjs"))
+        .map(str::len)?;
+    const ESM_SUFFIXES: [&str; 4] = [".ts", ".tsx", ".mts", ".cts"];
+    for suffix in ESM_SUFFIXES {
+        scratch.truncate(stem_len);
+        scratch.push_str(suffix);
+        if let Some(&hit) = known_files.get(scratch.as_str()) {
+            return Some(hit);
+        }
+    }
+    None
 }
 
 /// Builds a deterministic per-file import map entry slice for cross-language cycle checking.

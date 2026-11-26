@@ -18,9 +18,8 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_syntax::scope::ScopeFlags;
 
 use super::checks::{
-    check_tautology_binary, check_trampoline_arrow, check_trampoline_function,
-    classify_import_specifier, inspect_call_expression, inspect_export_declaration,
-    record_named_function_trampoline,
+    check_trampoline_arrow, check_trampoline_function, classify_import_specifier,
+    inspect_call_expression, inspect_export_declaration, record_named_function_trampoline,
 };
 use crate::audit_engine::rule_registry::{build_registered_finding, AuditFinding, AuditSeverity};
 use crate::audit_engine::trampoline::TrampolineCandidate;
@@ -76,30 +75,6 @@ impl<'s> OxcTsVisitor<'s> {
             Ok(finding) => self.findings.push(finding),
             Err(gate_err) => self.deferred_error = Some(gate_err),
         }
-    }
-
-    pub(crate) fn line_slice(&self, one_based_line: usize) -> &str {
-        let idx = one_based_line.saturating_sub(1);
-        let start = self
-            .line_starts
-            .get(idx)
-            .copied()
-            .unwrap_or(self.source.len());
-        let end = self
-            .line_starts
-            .get(idx + 1)
-            .copied()
-            .unwrap_or(self.source.len());
-        let trimmed_end = if end > start && self.source.as_bytes().get(end - 1) == Some(&b'\n') {
-            end - 1
-        } else {
-            end
-        };
-        let safe_start = start.min(trimmed_end);
-        self.source
-            .get(safe_start..trimmed_end)
-            .map(|s| s.strip_suffix('\r').unwrap_or(s))
-            .unwrap_or("")
     }
 
     pub(crate) fn has_leading_jsdoc(&self, decl_start: u32) -> bool {
@@ -359,9 +334,5 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
     fn visit_conditional_expression(&mut self, e: &oxc_ast::ast::ConditionalExpression<'a>) {
         self.bump_cc(1);
         walk::walk_conditional_expression(self, e);
-    }
-    fn visit_binary_expression(&mut self, e: &oxc_ast::ast::BinaryExpression<'a>) {
-        check_tautology_binary(self, e);
-        walk::walk_binary_expression(self, e);
     }
 }
