@@ -95,7 +95,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["multi-pack-index", "midx"],
         pack_plumbing::handle_multi_pack_index,
     ),
-    strict_cmd(
+    cmd(
         "diagnostics",
         &["diagnostics", "diag"],
         diagnostics_tool::handle_diagnostics,

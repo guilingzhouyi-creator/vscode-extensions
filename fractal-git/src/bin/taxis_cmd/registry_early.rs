@@ -18,12 +18,12 @@ use super::{
     policy, read, refs, relocate, stage, status, uninstall, view_cmd,
 };
 
-use super::registry::{cmd, strict_cmd, CommandSpec};
+use super::registry::{cmd, CommandSpec};
 
 /// Commands in this range of the authoritative table.
 pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("init", &[], init::handle_init),
-    strict_cmd("policy", &[], policy::handle_policy),
+    cmd("policy", &[], policy::handle_policy),
     cmd("install", &[], install::handle_install),
     cmd("uninstall", &[], uninstall::handle_uninstall),
     cmd("doctor", &[], doctor::handle_doctor),

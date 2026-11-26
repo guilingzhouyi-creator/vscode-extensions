@@ -123,8 +123,9 @@ Native Fractal Commands (with Git Alias Mappings):
   stash              Shelve and restore uncommitted changes (push, pop, apply, list, drop)
   rebase,   rb       Replay branch commits linearly onto an upstream tip
   undo               Revert repository state to predecessor operation (Jujutsu-style)
-  operation, op      Inspect immutable Operation Log DAG history
+  operation, op      Inspect JJ-style Operation Log & agent timeline (log, --limit, --anomalies, --compact)
   verify,   check    Run pre-receive guard, conflict marker scanner & quota checks
+  policy             Manage sealed .taxis-policy.txp vault (hygiene, ext, hook, log-gc, limits)
   authority, auth    Issue or verify HMAC authority credentials (--subject / --token)
   archive            Package tree-ish object states into streaming Tar, Tar.gz, or Zip archives
   unarchive, extract Extract Zip, Tar, Tar.gz, or Bundle in-place with SpacePlan preflight (--dry-run, --to-odb)
@@ -158,7 +159,7 @@ Native Fractal Commands (with Git Alias Mappings):
   unpack-objects     Unpack objects from a packed archive on stdin into loose store
   index-pack         Build pack index file for an existing packed archive (-o)
   multi-pack-index   Write or verify Multi-Pack Index (MIDX) files for object packs (write, verify)
-  diagnostics, diag  Passive commercial JSONL logging inspector and stats report
+  diagnostics, diag  Inspect JSONL logs, JJ agent timelines, anomalies, and log GC (status, path, tail, timeline, anomalies, gc, config)
   version,  -v       Display version and domain rules SSOT
 
 Transparent Git Command Aliases:
