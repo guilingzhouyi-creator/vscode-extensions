@@ -19,8 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use fg_core::constants::git::OBJ_BLOB;
-use fg_core::models::{FileMode, GitSignature};
-use fg_core::traits::OdbStore;
+use fg_core::models::{FileMode, GitSignature, IndexStage, Oid};
 use fg_index::InMemoryIndexTree;
 use fg_native::MutationOutcome;
 use fg_object::GitCommit;
@@ -43,8 +42,8 @@ use super::stash_stack::{
     handle_stash_clear, handle_stash_drop, handle_stash_list, mutate_stash_in_txn,
     parse_stash_slot_arg, read_stash_stack, remove_stash_slot,
 };
-use super::status::collect_status;
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff};
+use super::status::{collect_status, CODE_DELETED};
+use super::tree_view::{flatten_commit_tree, flatten_tree};
 use super::workflow_state::has_native_container;
 
 /// Dispatches the `stash` command.
@@ -156,30 +155,76 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
         .map(|(b, _)| b)
         .unwrap_or_else(|| "detached".to_string());
 
-    let odb = LooseOdb::new(view.git_dir());
+    let odb = LooseOdb::new(view.common_dir());
     let mut in_mem_index = InMemoryIndexTree::new();
     let current_head_files = flatten_commit_tree(view, &head_oid).unwrap_or_default();
-
-    for (path, tree_entry) in &current_head_files {
-        let full_path = view.work_root().join(path);
-        if full_path.is_file() {
-            if let Ok(bytes) = fs::read(&full_path) {
-                if let Ok(blob_oid) = odb.write_object(OBJ_BLOB, &bytes) {
-                    let _ = in_mem_index.stage_oid(path, tree_entry.mode, blob_oid);
-                }
-            }
+    let live_index = view.index_cow().ok().flatten();
+    let staged_entries: BTreeMap<&str, (FileMode, Oid)> = match live_index.as_deref() {
+        Some(idx) => idx
+            .entries_at_stage(IndexStage::Normal)
+            .map(|rec| (rec.path.as_str(), (rec.mode, rec.oid)))
+            .collect(),
+        None => BTreeMap::new(),
+    };
+    let seeded_from_index = !staged_entries.is_empty();
+    if seeded_from_index {
+        for (&path, &(mode, oid)) in &staged_entries {
+            let _ = in_mem_index.stage_oid(path, mode, oid);
+        }
+    } else {
+        for (path, tree_entry) in &current_head_files {
+            let _ = in_mem_index.stage_oid(path, tree_entry.mode, tree_entry.oid);
         }
     }
 
+    let attributes = view.attributes().unwrap_or_default();
+    let trust_exec = view.config().trust_executable_bit();
+    let mut wrote_loose = false;
     for entry in &dirty {
+        if seeded_from_index && !entry.is_unstaged() && !entry.is_untracked() {
+            continue;
+        }
+        if !seeded_from_index
+            && entry.index_code == CODE_DELETED
+            && !entry.is_unstaged()
+            && !entry.is_untracked()
+        {
+            in_mem_index.remove_file(&entry.path);
+            continue;
+        }
+        let base_entry = staged_entries
+            .get(entry.path.as_str())
+            .copied()
+            .or_else(|| {
+                current_head_files
+                    .get(&entry.path)
+                    .map(|te| (te.mode, te.oid))
+            });
         let full_path = view.work_root().join(&entry.path);
-        if full_path.is_file() {
-            if let Ok(bytes) = fs::read(&full_path) {
-                if let Ok(blob_oid) = odb.write_object(OBJ_BLOB, &bytes) {
-                    let _ = in_mem_index.stage_oid(&entry.path, FileMode::RegularFile, blob_oid);
-                }
+        let Ok(meta) = fs::symlink_metadata(&full_path) else {
+            in_mem_index.remove_file(&entry.path);
+            continue;
+        };
+        if meta.is_dir() {
+            if !base_entry.is_some_and(|(mode, _)| mode == FileMode::Gitlink) {
+                in_mem_index.remove_file(&entry.path);
+            }
+            continue;
+        }
+        let base_mode = base_entry.map_or(FileMode::RegularFile, |(mode, _)| mode);
+        let mode = super::tree_view::worktree_mode(&meta, base_mode, trust_exec);
+        let staged_oid = base_entry.map(|(_, oid)| oid);
+        if let Ok(bytes) =
+            view.worktree_payload(&entry.path, mode, staged_oid.as_ref(), &attributes)
+        {
+            if let Ok(blob_oid) = odb.write_object_nosync(OBJ_BLOB, &bytes) {
+                wrote_loose = true;
+                let _ = in_mem_index.stage_oid(&entry.path, mode, blob_oid);
             }
         }
+    }
+    if wrote_loose {
+        LooseOdb::sync_objects_dir(view.common_dir());
     }
 
     let stash_tree_oid = persist_index_tree(&in_mem_index, &odb)
@@ -234,9 +279,9 @@ fn handle_stash_push(view: &RepoView, ctx: &CliContext, args: &[String]) {
 
     // Hard reset worktree to HEAD, deleting any newly staged/added files included in the stash.
     let mut target_files = BTreeMap::new();
-    let _ = flatten_tree_for_diff(view, &head_rec.tree, "", &mut target_files);
+    let _ = flatten_tree(view, &head_rec.tree, "", &mut target_files);
     let mut stashed_worktree = BTreeMap::new();
-    let _ = flatten_tree_for_diff(view, &stash_tree_oid, "", &mut stashed_worktree);
+    let _ = flatten_tree(view, &stash_tree_oid, "", &mut stashed_worktree);
 
     remove_stale_files(view.work_root(), &stashed_worktree, &target_files);
     let index_entries = materialize_files(view, &target_files);
@@ -325,7 +370,7 @@ fn handle_stash_pop(ctx: &CliContext, view_mode: (&RepoView, bool), args: &[Stri
     let base_files = flatten_commit_tree(view, &base_oid).unwrap_or_default();
     let head_files = flatten_commit_tree(view, &head_oid).unwrap_or_default();
     let mut theirs_files = BTreeMap::new();
-    let _ = flatten_tree_for_diff(view, &stash_tree, "", &mut theirs_files);
+    let _ = flatten_tree(view, &stash_tree, "", &mut theirs_files);
 
     reject_if_local_changes_collide(view, &base_files, &theirs_files);
     let touched_paths: Vec<&str> = theirs_files

@@ -167,7 +167,7 @@ pub fn handle_add(ctx: &CliContext) {
         .map(|(path, entry)| (path.clone(), (entry.oid, entry.mode)))
         .collect();
     let tracked_before: BTreeSet<String> = index_map.keys().cloned().collect();
-    let odb = LooseOdb::new(view.git_dir());
+    let odb = LooseOdb::new(view.common_dir());
     let index_timestamp = view.index_file_timestamp_nanos();
 
     if options.update && !options.all {
@@ -246,7 +246,7 @@ pub(crate) fn stage_tracked_for_commit(ctx: &CliContext) {
             no_verify,
         );
     }
-    let odb = LooseOdb::new(view.git_dir());
+    let odb = LooseOdb::new(view.common_dir());
     let options = AddOptions {
         update: true,
         ..AddOptions::default()
@@ -304,7 +304,7 @@ fn is_tracked_entry_dirty(
     entry: &IndexEntry,
     index_timestamp: Option<(u64, u32)>,
 ) -> bool {
-    if entry.skip_worktree {
+    if entry.skip_worktree || entry.mode == FileMode::Gitlink {
         return false;
     }
     let full_path = view.work_root().join(rel_path);
@@ -377,8 +377,28 @@ fn stage_files_with_targeted_attrs(
         attributes: &attributes,
         index_timestamp,
     };
-    for rel_path in files {
-        stage_single_file(&s_ctx, rel_path, index_map);
+    if files.len() < 16 {
+        for rel_path in files {
+            stage_single_file(&s_ctx, rel_path, index_map);
+        }
+        return;
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let prepared = fg_pools::map_morsel_parallel(files, 8, workers, |&rel_path| {
+        prepare_staged_entry(&s_ctx, rel_path, index_map.get(rel_path))
+    })
+    .unwrap_or_else(|msg| fail_fatal(msg));
+    for outcome in prepared {
+        match outcome {
+            Ok(Some(entry)) => {
+                index_map.insert(entry.path.clone(), entry);
+            }
+            Ok(None) => {}
+            Err(err) => fail_fatal(err),
+        }
     }
 }
 
@@ -393,7 +413,9 @@ fn stage_tracked_updates(
     let matched_paths: Vec<String> = index_map
         .iter()
         .filter(|(rel_path, entry)| {
-            !entry.skip_worktree && matches_any_pathspec(rel_path, &options.pathspecs)
+            !entry.skip_worktree
+                && entry.mode != FileMode::Gitlink
+                && matches_any_pathspec(rel_path, &options.pathspecs)
         })
         .map(|(rel_path, _)| rel_path.clone())
         .collect();
@@ -647,15 +669,26 @@ fn stage_single_file(
     rel_path: &str,
     index_map: &mut BTreeMap<String, IndexEntry>,
 ) {
-    let full_path = match plan_worktree_path(s_ctx.view.work_root(), rel_path) {
-        Ok(planned) => planned,
-        Err(detail) => fail_fatal(detail),
-    };
-    let metadata = match fs::symlink_metadata(&full_path) {
-        Ok(meta) => meta,
-        Err(err) => fail_fatal(format!("unable to stat '{rel_path}': {err}")),
-    };
-    let previous = index_map.get(rel_path);
+    match prepare_staged_entry(s_ctx, rel_path, index_map.get(rel_path)) {
+        Ok(Some(entry)) => {
+            index_map.insert(entry.path.clone(), entry);
+        }
+        Ok(None) => {}
+        Err(err) => fail_fatal(err),
+    }
+}
+
+/// Pure parallelizable staging step: stats, filters, hashes, and writes one blob without
+/// mutating `index_map`, returning `Ok(None)` when the stat cache proves the file unchanged.
+fn prepare_staged_entry(
+    s_ctx: &StageContext<'_>,
+    rel_path: &str,
+    previous: Option<&IndexEntry>,
+) -> Result<Option<IndexEntry>, String> {
+    let full_path = plan_worktree_path(s_ctx.view.work_root(), rel_path)
+        .map_err(|detail| detail.to_string())?;
+    let metadata = fs::symlink_metadata(&full_path)
+        .map_err(|err| format!("unable to stat '{rel_path}': {err}"))?;
     let previous_mode = previous.map_or(FileMode::RegularFile, |entry| entry.mode);
     let mode = worktree_mode(
         &metadata,
@@ -673,41 +706,35 @@ fn stage_single_file(
             && stat_cache_matches_nanos(prev, metadata.len(), fs_mtime, s_ctx.index_timestamp)
             && (s_ctx.odb.has_object(&prev.oid) || s_ctx.view.odb_router().contains(&prev.oid))
         {
-            return;
+            return Ok(None);
         }
     }
     let previous_oid = previous.map(|entry| &entry.oid);
-    let payload = match s_ctx
+    let payload = s_ctx
         .view
         .worktree_payload(rel_path, mode, previous_oid, s_ctx.attributes)
-    {
-        Ok(bytes) => bytes,
-        Err(err) => fail_fatal(format!("unable to read '{rel_path}': {err}")),
-    };
-    let blob_oid = match s_ctx.odb.write_object_nosync(OBJ_BLOB, &payload) {
-        Ok(oid) => oid,
-        Err(err) => fail_fatal(format!("unable to write blob for '{rel_path}': {err}")),
-    };
+        .map_err(|err| format!("unable to read '{rel_path}': {err}"))?;
+    let blob_oid = s_ctx
+        .odb
+        .write_object_nosync(OBJ_BLOB, &payload)
+        .map_err(|err| format!("unable to write blob for '{rel_path}': {err}"))?;
     let stat = worktree_stat(&full_path, payload.len() as u64);
-    index_map.insert(
-        rel_path.to_string(),
-        IndexEntry {
-            path: rel_path.to_string(),
-            mode,
-            oid: blob_oid,
-            stage: IndexStage::Normal,
-            size: stat.size,
-            mtime_seconds: stat.mtime_seconds,
-            mtime_nanos: stat.mtime_nanos,
-            ctime_seconds: stat.ctime_seconds,
-            ctime_nanos: stat.ctime_nanos,
-            dev: stat.dev,
-            ino: stat.ino,
-            assume_valid: false,
-            skip_worktree: false,
-            intent_to_add: false,
-        },
-    );
+    Ok(Some(IndexEntry {
+        path: rel_path.to_string(),
+        mode,
+        oid: blob_oid,
+        stage: IndexStage::Normal,
+        size: stat.size,
+        mtime_seconds: stat.mtime_seconds,
+        mtime_nanos: stat.mtime_nanos,
+        ctime_seconds: stat.ctime_seconds,
+        ctime_nanos: stat.ctime_nanos,
+        dev: stat.dev,
+        ino: stat.ino,
+        assume_valid: false,
+        skip_worktree: false,
+        intent_to_add: false,
+    }))
 }
 
 /// Parsed options for `taxis rm`.

@@ -283,7 +283,7 @@ fn fail_invalid_mktree_entry(line: &str) -> ! {
 /// Collects (ref_name, commit_oid) pairs for name resolution.
 fn collect_all_ref_pointers(view: &RepoView, tags_only: bool) -> Vec<(String, Oid)> {
     let mut out = Vec::new();
-    let Ok(all_refs) = fractal_git::DiskRefStore::new(view.git_dir()).list_all() else {
+    let Ok(all_refs) = view.list_all_refs() else {
         return out;
     };
     for (full_ref, oid) in all_refs {

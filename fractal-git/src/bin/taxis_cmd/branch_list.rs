@@ -16,7 +16,7 @@
 
 use fg_index::config::ConfigEntry;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{DiskRefStore, Oid};
+use fractal_git::Oid;
 
 use super::commit_walk::parse_commit_record;
 use super::common::{print_json, reject, CliContext};
@@ -115,7 +115,7 @@ pub(crate) fn list_branches_with_options(view: &RepoView, opts: &ListingOptions,
 
     let max_width = rows.iter().map(|r| r.label.len()).max().unwrap_or(0);
     let config_entries = if opts.verbosity >= 2 {
-        super::config::read_repo_config(&view.git_dir().join("config")).unwrap_or_default()
+        view.conf_entries()
     } else {
         Vec::new()
     };
@@ -129,9 +129,7 @@ fn collect_remote_branch_rows(
     view: &RepoView,
     include_remotes_prefix: bool,
 ) -> Vec<ListedBranchRow> {
-    let all_refs = DiskRefStore::new(view.git_dir())
-        .list_all()
-        .unwrap_or_default();
+    let all_refs = view.list_all_refs().unwrap_or_default();
     let mut rows: Vec<ListedBranchRow> = all_refs
         .into_iter()
         .filter_map(|(ref_name, oid)| {

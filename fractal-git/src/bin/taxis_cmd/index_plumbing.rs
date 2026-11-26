@@ -170,12 +170,12 @@ pub(crate) fn resolve_git_signature(
     let name = std::env::var(name_env)
         .ok()
         .filter(|val| !val.trim().is_empty())
-        .or_else(|| read_repo_config_value(view.git_dir(), "user.name"))
+        .or_else(|| read_repo_config_value(view, "user.name"))
         .unwrap_or_else(|| "Taxis User".to_string());
     let email = std::env::var(email_env)
         .ok()
         .filter(|val| !val.trim().is_empty())
-        .or_else(|| read_repo_config_value(view.git_dir(), "user.email"))
+        .or_else(|| read_repo_config_value(view, "user.email"))
         .unwrap_or_else(|| "taxis@local".to_string());
     let (timestamp_sec, tz_offset) = std::env::var(date_env)
         .ok()
@@ -190,12 +190,10 @@ pub(crate) fn resolve_git_signature(
     }
 }
 
-/// Reads a single key from `repo.txc` `CONF` or `<git_dir>/config`.
-fn read_repo_config_value(git_dir: &Path, spec: &str) -> Option<String> {
+/// Reads a single key from cached `repo.txc` `CONF` or `<common_dir>/config`.
+fn read_repo_config_value(view: &RepoView, spec: &str) -> Option<String> {
     let key = fg_index::config::ConfigKey::parse(spec).ok()?;
-    super::config::read_repo_value(&git_dir.join("config"), &key)
-        .ok()
-        .flatten()
+    view.conf_value(key.section(), key.subsection(), key.name())
         .filter(|val| !val.trim().is_empty())
 }
 
@@ -458,7 +456,7 @@ fn print_rev_parse_repo_query(view: &RepoView, flag: &str) {
         "--is-inside-work-tree" => println!("true"),
         "--is-inside-git-dir" => println!("false"),
         "--is-bare-repository" => {
-            let bare = read_repo_config_value(view.git_dir(), "core.bare").is_some_and(|val| {
+            let bare = read_repo_config_value(view, "core.bare").is_some_and(|val| {
                 matches!(val.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
             });
             println!("{bare}");

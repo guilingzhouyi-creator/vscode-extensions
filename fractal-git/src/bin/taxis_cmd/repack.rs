@@ -146,8 +146,11 @@ fn parse_repack_pack_size(args: &[String], cursor: usize) -> u64 {
     }
 }
 
-/// Resolves the Git directory where objects reside.
+/// Resolves the shared common Git/Taxis directory where `objects/` resides.
 fn resolve_git_dir(ctx: &CliContext) -> PathBuf {
+    if let Ok(located) = super::repo_view::locate_git_dir(&ctx.git_dir) {
+        return super::repo_view::resolve_common_dir(&located);
+    }
     if ctx.git_dir.join("objects").is_dir() {
         ctx.git_dir.clone()
     } else if ctx.git_dir.join(".git").join("objects").is_dir() {

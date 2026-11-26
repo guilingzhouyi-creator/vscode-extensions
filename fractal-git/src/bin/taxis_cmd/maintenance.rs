@@ -24,7 +24,6 @@ use fg_index::IgnoreMatcher;
 use fg_native::RepoDocument;
 use fg_object::borrowed::{GitCommitRef, GitTreeRef};
 use fg_storage::{scan_loose_objects, OdbRouter, RepackEngine, RepackOptions};
-use fractal_git::DiskRefStore;
 
 use super::checkout::{load_index_entries, plan_worktree_path};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext, EXIT_REJECTED};
@@ -281,10 +280,10 @@ pub fn handle_fsck(ctx: &CliContext) {
 
     let known_oids = verify_odb_objects(&view, &mut verified_objects, &mut errors);
 
-    let decoded_loose = scan_loose_objects(view.git_dir()).map_or(0, |list| list.len());
-    check_corrupt_loose_files(view.git_dir(), decoded_loose, &mut errors);
+    let decoded_loose = scan_loose_objects(view.common_dir()).map_or(0, |list| list.len());
+    check_corrupt_loose_files(view.common_dir(), decoded_loose, &mut errors);
     verify_references(&view, &known_oids, (&mut errors, &mut verified_objects));
-    verify_native_container(view.git_dir(), &mut errors);
+    verify_native_container(view.common_dir(), &mut errors);
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -311,7 +310,7 @@ fn verify_odb_objects(
     verified_objects: &mut usize,
     errors: &mut Vec<String>,
 ) -> HashSet<Oid> {
-    let objects_dir = view.git_dir().join("objects");
+    let objects_dir = view.common_dir().join("objects");
     let router = match OdbRouter::open(&objects_dir) {
         Ok(opened) => opened,
         Err(err) => {
@@ -339,28 +338,18 @@ fn verify_odb_objects(
         return known_oids;
     }
 
-    let chunk_size = oids.len().div_ceil(workers);
-    let mut chunk_results = Vec::with_capacity(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = oids
-            .chunks(chunk_size)
-            .map(|chunk| {
-                let objects_ref = &objects_dir;
-                let known_ref = &known_oids;
-                scope.spawn(move || verify_odb_chunk(objects_ref, known_ref, chunk))
-            })
-            .collect();
-        for handle in handles {
-            if let Ok(result) = handle.join() {
-                chunk_results.push(result);
-            } else {
-                push_fsck_msg(
-                    errors,
-                    "fsck worker panicked while verifying objects".to_owned(),
-                );
-            }
+    let chunk_results = match fg_pools::try_run_morsel_parallel(&oids, 64, workers, |_, chunk| {
+        vec![verify_odb_chunk(&objects_dir, &known_oids, chunk)]
+    }) {
+        Ok(results) => results,
+        Err(_) => {
+            push_fsck_msg(
+                errors,
+                "fsck worker panicked while verifying objects".to_owned(),
+            );
+            Vec::new()
         }
-    });
+    };
 
     for (count, mut chunk_errors) in chunk_results {
         *verified_objects += count;
@@ -572,8 +561,7 @@ fn verify_references(
     state: (&mut Vec<String>, &mut usize),
 ) {
     let (errors, verified) = state;
-    let ref_store = DiskRefStore::new(view.git_dir());
-    let Ok(all_refs) = ref_store.list_all() else {
+    let Ok(all_refs) = view.list_all_refs() else {
         return;
     };
     for (ref_name, oid) in all_refs {
@@ -646,7 +634,8 @@ pub fn handle_gc(ctx: &CliContext) {
 
     let view = RepoView::open_or_exit(ctx);
     let options = RepackOptions::default();
-    if auto_only && !RepackEngine::should_auto_repack(view.git_dir(), options.auto_repack_threshold)
+    if auto_only
+        && !RepackEngine::should_auto_repack(view.common_dir(), options.auto_repack_threshold)
     {
         if ctx.json_mode {
             print_json(&serde_json::json!({
@@ -658,13 +647,13 @@ pub fn handle_gc(ctx: &CliContext) {
         return;
     }
 
-    let repack_report = match RepackEngine::repack_repository(view.git_dir(), &options) {
+    let repack_report = match RepackEngine::repack_repository(view.common_dir(), &options) {
         Ok(report) => report,
         Err(err) => fail_io("gc repack repository", err),
     };
 
-    if fg_native::container_path(view.git_dir()).is_file() {
-        let log_gc = run_best_effort_log_gc(view.git_dir());
+    if fg_native::container_path(view.common_dir()).is_file() {
+        let log_gc = run_best_effort_log_gc(view.common_dir());
         super::reclaim::handle_reclaim(ctx);
         if !ctx.json_mode && !quiet {
             if let Some(ref report) = log_gc {
@@ -848,8 +837,7 @@ pub fn handle_prune(ctx: &CliContext) {
     let mut reachable = BTreeSet::new();
 
     // 1. Collect from references
-    let ref_store = DiskRefStore::new(view.git_dir());
-    let all_refs = ref_store.list_all().unwrap_or_default();
+    let all_refs = view.list_all_refs().unwrap_or_default();
     let mut root_oids: Vec<Oid> = all_refs.into_iter().map(|(_, oid)| oid).collect();
 
     // 2. Collect from HEAD if present
@@ -867,7 +855,7 @@ pub fn handle_prune(ctx: &CliContext) {
     }
 
     // 4. Scan loose objects
-    let loose = scan_loose_objects(view.git_dir()).unwrap_or_default();
+    let loose = scan_loose_objects(view.common_dir()).unwrap_or_default();
     let mut pruned_count = 0usize;
 
     for (oid, _kind, _payload) in loose {
@@ -878,7 +866,7 @@ pub fn handle_prune(ctx: &CliContext) {
             }
             if !dry_run {
                 let hex = oid.to_hex();
-                let parent_dir = view.git_dir().join("objects").join(&hex[..2]);
+                let parent_dir = view.common_dir().join("objects").join(&hex[..2]);
                 let obj_path = parent_dir.join(&hex[2..]);
                 let _ = fs::remove_file(&obj_path);
                 if let Ok(mut entries) = fs::read_dir(&parent_dir) {

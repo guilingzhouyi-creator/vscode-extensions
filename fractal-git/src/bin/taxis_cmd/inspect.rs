@@ -172,9 +172,7 @@ pub fn handle_describe(ctx: &CliContext) {
 
 /// Finds the nearest annotated or lightweight tag reachable from `target`.
 fn nearest_tag(view: &RepoView, target: Oid) -> Option<(String, usize)> {
-    let references = fractal_git::DiskRefStore::new(view.git_dir())
-        .list_all()
-        .ok()?;
+    let references = view.list_all_refs().ok()?;
     let mut tags: Vec<(String, Oid)> = Vec::new();
     for (mut name, oid) in references {
         if name.starts_with("refs/tags/") {
@@ -223,7 +221,10 @@ pub fn handle_count_objects(ctx: &CliContext) {
         return;
     }
 
-    let objects_dir = ctx.git_dir.join("objects");
+    let objects_dir = match super::repo_view::locate_git_dir(&ctx.git_dir) {
+        Ok(git_dir) => super::repo_view::resolve_common_dir(&git_dir).join("objects"),
+        Err(_) => super::repo_view::resolve_common_dir(&ctx.git_dir).join("objects"),
+    };
     let mut loose_count = 0usize;
     let mut loose_bytes = 0u64;
     if let Ok(entries) = std::fs::read_dir(&objects_dir) {

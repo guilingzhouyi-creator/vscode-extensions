@@ -58,25 +58,48 @@ impl OidAuditCache {
         &self,
         slices: &[SnapshotFileSlice<'_>],
     ) -> FractalResult<SnapshotAuditBundle> {
-        let mut file_outcomes = Vec::with_capacity(slices.len());
-        for slice in slices {
+        let mut slots: Vec<Option<FileAuditOutcome>> = vec![None; slices.len()];
+        let mut misses: Vec<(usize, (Oid, u64))> = Vec::new();
+        for (idx, slice) in slices.iter().enumerate() {
             let blob_oid = compute_object_oid(ObjectKind::Blob, slice.content);
             let cache_key = (blob_oid, ENGINE_FINGERPRINT);
             if let Some(cached) = self.ring.get_cloned(&cache_key) {
                 if cached.file == slice.rel_path {
-                    file_outcomes.push((*cached).clone());
+                    slots[idx] = Some((*cached).clone());
                     continue;
                 }
             }
-            let mut single = audit_snapshot_slices(std::slice::from_ref(slice))?;
-            if let Some(outcome) = single.file_outcomes.pop() {
-                let approx_bytes = estimate_outcome_bytes(&outcome);
-                let arc_outcome = Arc::new(outcome);
-                self.ring
-                    .insert(cache_key, Arc::clone(&arc_outcome), approx_bytes);
-                file_outcomes.push((*arc_outcome).clone());
+            misses.push((idx, cache_key));
+        }
+
+        if !misses.is_empty() {
+            let workers = if misses.len() >= 4 {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(1)
+                    .clamp(1, 8)
+            } else {
+                1
+            };
+            let computed = fg_pools::map_morsel_parallel(&misses, 2, workers, |&(idx, key)| {
+                let mut single = audit_snapshot_slices(std::slice::from_ref(&slices[idx]))?;
+                FractalResult::Ok((idx, key, single.file_outcomes.pop()))
+            })
+            .map_err(|msg| fg_core::error::FractalError::CorruptStore(msg.to_owned()))?;
+
+            for entry in computed {
+                let (idx, cache_key, maybe_outcome) = entry?;
+                if let Some(outcome) = maybe_outcome {
+                    let approx_bytes = estimate_outcome_bytes(&outcome);
+                    let arc_outcome = Arc::new(outcome);
+                    self.ring
+                        .insert(cache_key, Arc::clone(&arc_outcome), approx_bytes);
+                    slots[idx] = Some((*arc_outcome).clone());
+                }
             }
         }
+
+        let file_outcomes: Vec<FileAuditOutcome> = slots.into_iter().flatten().collect();
 
         let import_map = group_cross_language_imports(&file_outcomes);
         let import_pairs: Vec<(&str, &[String])> = import_map.into_iter().collect();

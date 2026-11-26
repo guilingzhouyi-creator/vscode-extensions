@@ -12,7 +12,6 @@ use std::fs;
 use std::path::Path;
 
 use fg_core::models::Oid;
-use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::commit_walk::walk_commits;
@@ -25,8 +24,7 @@ pub(crate) fn write_commit_graph_for_repo(view: &RepoView, graph_path: &Path) ->
     if let Ok(Some((_, head_commit))) = view.effective_head_commit() {
         tips.push(head_commit);
     }
-    let ref_store = DiskRefStore::new(view.git_dir());
-    if let Ok(all_refs) = ref_store.list_all() {
+    if let Ok(all_refs) = view.list_all_refs() {
         for (_, oid) in all_refs {
             if let Ok(peeled) = view.peel(&oid) {
                 if view
@@ -83,7 +81,7 @@ pub fn handle_commit_graph(ctx: &CliContext) {
         Err(err) => fail_fatal(err),
     };
     let action = ctx.args.first().map(String::as_str).unwrap_or("write");
-    let info_dir = view.git_dir().join("objects/info");
+    let info_dir = view.common_dir().join("objects/info");
     let graph_path = info_dir.join("commit-graph");
 
     match action {
@@ -138,15 +136,15 @@ pub fn handle_maintenance(ctx: &CliContext) {
     let action = ctx.args.first().map(String::as_str).unwrap_or("run");
     match action {
         "run" => {
-            let info_dir = view.git_dir().join("objects/info");
+            let info_dir = view.common_dir().join("objects/info");
             let graph_path = info_dir.join("commit-graph");
             let indexed = write_commit_graph_for_repo(&view, &graph_path);
             let repack_opts = fg_storage::RepackOptions {
                 keep_loose: true,
                 ..Default::default()
             };
-            let _ = fg_storage::RepackEngine::repack_repository(view.git_dir(), &repack_opts);
-            let pack_dir = view.git_dir().join("objects/pack");
+            let _ = fg_storage::RepackEngine::repack_repository(view.common_dir(), &repack_opts);
+            let pack_dir = view.common_dir().join("objects/pack");
             let _ = fg_storage::MultiPackIndex::write_midx(&pack_dir);
             if ctx.json_mode {
                 print_json(&serde_json::json!({

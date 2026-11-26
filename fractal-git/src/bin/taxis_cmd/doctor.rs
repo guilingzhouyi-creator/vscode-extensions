@@ -14,9 +14,9 @@
 //!   - Every finding is collected before reporting. Stopping at the first mismatch would make the
 //!     operator re-run the command once per defect.
 //!   - The hidden attribute is repaired because it is derivable from the repository directory alone;
-//!     any `.git` sentinel inside `.taxis/` is flagged as a native isolation violation.
-//!     format and neither carries user data. Anything that would rewrite a section is reported only:
-//!     silently repairing a section could discard the very records the operator is trying to recover.
+//!     any `.git` sentinel inside `.taxis/` is flagged as a native isolation violation. Anything that
+//!     would rewrite a section is reported only: silently repairing a section could discard the very
+//!     records the operator is trying to recover.
 //!   - The command is idempotent. A second run over a healthy repository reports no repairs.
 
 use std::path::Path;
@@ -162,8 +162,12 @@ fn inspect(workspace_root: &Path) -> Vec<Finding> {
 
     check_no_git_sentinel(&repo_dir, &mut findings);
     if !is_normal_mode {
-        check_policy_vault(&repo_dir, &mut findings);
-        check_legacy_branches(&repo_dir, &mut findings);
+        let vault_spec = check_policy_vault(&repo_dir, &mut findings);
+        check_legacy_branches(
+            &repo_dir,
+            (document.as_ref(), vault_spec.as_ref()),
+            &mut findings,
+        );
         check_materialized_cache(&repo_dir, &mut findings);
         check_warm_slot_ring(&repo_dir, &mut findings);
         check_ephemeral_overlays(&repo_dir, &mut findings);
@@ -278,20 +282,24 @@ fn check_no_git_sentinel(repo_dir: &Path, findings: &mut Vec<Finding>) {
 }
 
 /// Verifies presence and HMAC-SM3 integrity of hidden `.taxis-policy.txp` without auto-recreating.
-fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
+fn check_policy_vault(
+    repo_dir: &Path,
+    findings: &mut Vec<Finding>,
+) -> Option<fg_core::models::BranchPolicySpec> {
     match fg_topology::PolicyVaultStore::load_state(repo_dir) {
         fg_topology::PolicyVaultState::Sealed(loaded) => {
             findings.push(Finding {
                 check: "policy vault",
                 status: "PASS",
                 detail: format!(
-                    "verified TXPF v1 (rev={}, branch_tier={}, commit_tier={:?}, locked={})",
+                    "verified TXPF v1 (schema=4, rev={}, branch_tier={}, commit_tier={:?}, locked={})",
                     loaded.payload.revision,
                     loaded.payload.branch_floor,
                     loaded.payload.commit_floor,
                     loaded.payload.locked_by_authority
                 ),
             });
+            Some(loaded.payload.branch_spec)
         }
         fg_topology::PolicyVaultState::MissingAfterInit { expected_path, .. } => {
             findings.push(Finding {
@@ -302,6 +310,7 @@ fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
                     expected_path.display()
                 ),
             });
+            None
         }
         fg_topology::PolicyVaultState::TamperedOrCorrupt { path, reason } => {
             findings.push(Finding {
@@ -312,6 +321,7 @@ fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
                     path.display()
                 ),
             });
+            None
         }
         fg_topology::PolicyVaultState::UninitializedExternal => {
             findings.push(Finding {
@@ -320,23 +330,39 @@ fn check_policy_vault(repo_dir: &Path, findings: &mut Vec<Finding>) {
                 detail: "policy vault not sealed for initialized store; run 'taxis policy init'"
                     .to_owned(),
             });
+            None
         }
     }
 }
 
 /// Audits local branch refs against the repository's 5-tier taxonomy and D/F `/main` rule.
-fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
-    let floor = fg_gate::BranchGovernanceFloor::resolve(repo_dir);
-    let Ok(all_refs) = fg_topology::DiskRefStore::new(repo_dir).list_all() else {
-        return;
+fn check_legacy_branches(
+    repo_dir: &Path,
+    loaded_state: (
+        Option<&RepoDocument>,
+        Option<&fg_core::models::BranchPolicySpec>,
+    ),
+    findings: &mut Vec<Finding>,
+) {
+    let (document, vault_spec) = loaded_state;
+    let fallback_floor;
+    let spec = if let Some(existing) = vault_spec {
+        existing
+    } else {
+        fallback_floor = fg_gate::BranchGovernanceFloor::resolve(repo_dir);
+        &fallback_floor.spec
     };
     let mut non_canonical = Vec::new();
-    for (full_ref, _) in all_refs {
-        let Some(short) = full_ref.strip_prefix("refs/heads/") else {
-            continue;
+    if let Some(doc) = document {
+        for rec in doc.refs.records() {
+            collect_non_canonical_branch(&rec.name, spec, &mut non_canonical);
+        }
+    } else {
+        let Ok(all_refs) = fg_topology::DiskRefStore::new(repo_dir).list_all() else {
+            return;
         };
-        if fg_topology::FractalRef::from_git_ref_checked(&full_ref, &floor.spec).is_err() {
-            non_canonical.push(short.to_owned());
+        for (full_ref, _) in all_refs {
+            collect_non_canonical_branch(&full_ref, spec, &mut non_canonical);
         }
     }
     if non_canonical.is_empty() {
@@ -355,6 +381,19 @@ fn check_legacy_branches(repo_dir: &Path, findings: &mut Vec<Finding>) {
                 non_canonical.join(", ")
             ),
         });
+    }
+}
+
+fn collect_non_canonical_branch(
+    full_ref: &str,
+    spec: &fg_core::models::BranchPolicySpec,
+    non_canonical: &mut Vec<String>,
+) {
+    let Some(short) = full_ref.strip_prefix("refs/heads/") else {
+        return;
+    };
+    if fg_topology::FractalRef::from_git_ref_checked(full_ref, spec).is_err() {
+        non_canonical.push(short.to_owned());
     }
 }
 

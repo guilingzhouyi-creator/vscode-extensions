@@ -500,8 +500,7 @@ fn run_show_ref(ctx: &CliContext, is_for_each_ref: bool) {
 /// `show-ref main` finds `refs/heads/main`. Several patterns are a union, not an intersection; a
 /// caller that passes both `main` and a tag name expects both rows.
 fn view_references(view: &RepoView, patterns: &[String]) -> FractalResult<Vec<(String, Oid)>> {
-    let store = fg_topology::DiskRefStore::new(view.git_dir());
-    let mut listed = store.list_all()?;
+    let mut listed = view.list_all_refs()?;
     if !patterns.is_empty() {
         listed.retain(|(name, _)| {
             patterns
@@ -514,7 +513,11 @@ fn view_references(view: &RepoView, patterns: &[String]) -> FractalResult<Vec<(S
 
 /// Reports whether `name` matches one `show-ref` pattern.
 fn reference_matches(name: &str, pattern: &str) -> bool {
-    pattern.is_empty() || name == pattern || name.ends_with(&format!("/{pattern}"))
+    pattern.is_empty()
+        || name == pattern
+        || name
+            .strip_suffix(pattern)
+            .is_some_and(|prefix| prefix.ends_with('/'))
 }
 
 /// Restricts a listing to the references named exactly.

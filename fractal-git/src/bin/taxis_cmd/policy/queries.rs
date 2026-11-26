@@ -109,7 +109,7 @@ pub(super) fn handle_policy_show(ctx: &CliContext) {
         }));
         return;
     }
-    println!("=== Decrypted Taxis Policy Vault (TXPF v4) ===");
+    println!("=== Decrypted Taxis Policy Vault (TXPF v1 / schema v4) ===");
     println!("  Revision        : {}", p.revision);
     println!("  Locked          : {}", p.locked_by_authority);
     println!("  Branch Floor    : {}", p.branch_floor);

@@ -18,8 +18,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use fg_core::constants::git::OBJ_BLOB;
-use fg_core::traits::OdbStore;
-use fg_index::IgnoreMatcher;
+use fg_core::models::{FileMode, IndexStage, Oid};
+use fg_index::{AttributeSet, IgnoreMatcher};
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 use fractal_git::{FractalRef, LooseOdb};
 
@@ -65,53 +65,66 @@ pub(crate) fn try_forward_add(
     {
         return None;
     }
-    let odb = LooseOdb::new(view.git_dir());
-    let work_root = view.work_root();
-    let entries = pathspecs
-        .iter()
-        .map(|rel| build_regular_stage_entry(work_root, &odb, matcher, rel))
-        .collect::<Option<Vec<IpcStageEntry>>>()?;
+    let attributes = AttributeSet::load_for_paths(
+        view.git_dir(),
+        view.work_root(),
+        pathspecs.iter().map(String::as_str),
+    )
+    .ok()?;
+    let odb = LooseOdb::new(view.common_dir());
+    let entries = view
+        .with_flat_indx(|flat| {
+            let built = pathspecs
+                .iter()
+                .map(|rel| {
+                    let existing = flat
+                        .find_by_path(rel, IndexStage::Normal)
+                        .map(|rec| (rec.mode, Oid::from_bytes(*rec.oid)));
+                    build_regular_stage_entry((view, &odb, &attributes), matcher, (rel, existing))
+                })
+                .collect::<Option<Vec<IpcStageEntry>>>();
+            Ok(built)
+        })
+        .ok()
+        .flatten()
+        .flatten()?;
+    LooseOdb::sync_objects_dir(view.common_dir());
     forward_daemon_ipc(view.git_dir(), &IpcMessage::Stage { entries })
 }
 
 fn build_regular_stage_entry(
-    work_root: &Path,
-    odb: &LooseOdb,
+    ctx: (&RepoView, &LooseOdb, &AttributeSet),
     matcher: &IgnoreMatcher,
-    rel_path: &str,
+    target: (&str, Option<(FileMode, Oid)>),
 ) -> Option<IpcStageEntry> {
+    let (view, odb, attributes) = ctx;
+    let (rel_path, existing) = target;
     if matcher.is_ignored(rel_path, false) {
         return None;
     }
-    let full_path = work_root.join(rel_path);
+    let full_path = super::checkout::plan_worktree_path(view.work_root(), rel_path).ok()?;
     let meta = fs::symlink_metadata(&full_path).ok()?;
     if !meta.file_type().is_file() {
         return None;
     }
-    let bytes = fs::read(&full_path).ok()?;
-    let oid = odb.write_object(OBJ_BLOB, &bytes).ok()?;
-    let mode = if is_executable_meta(&meta) {
-        "100755"
-    } else {
-        "100644"
+    let prev_mode = existing.map_or(FileMode::RegularFile, |(mode, _)| mode);
+    let file_mode =
+        super::tree_view::worktree_mode(&meta, prev_mode, view.config().trust_executable_bit());
+    let staged_oid = existing.map(|(_, oid)| oid);
+    let bytes = view
+        .worktree_payload(rel_path, file_mode, staged_oid.as_ref(), attributes)
+        .ok()?;
+    let oid = odb.write_object_nosync(OBJ_BLOB, &bytes).ok()?;
+    let mode_str = match file_mode {
+        FileMode::ExecutableFile => "100755",
+        _ => "100644",
     };
     Some(IpcStageEntry {
         path: rel_path.to_owned(),
-        mode: mode.to_owned(),
+        mode: mode_str.to_owned(),
         content: None,
         oid: Some(oid.to_hex()),
     })
-}
-
-#[cfg(unix)]
-fn is_executable_meta(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    (meta.permissions().mode() & 0o111) != 0
-}
-
-#[cfg(not(unix))]
-fn is_executable_meta(_meta: &fs::Metadata) -> bool {
-    false
 }
 
 /// Attempts to materialize a commit through the active daemon hot session.
