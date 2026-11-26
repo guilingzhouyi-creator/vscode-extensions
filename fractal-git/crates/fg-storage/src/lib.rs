@@ -19,6 +19,7 @@ pub mod delta_git;
 pub mod env_seed;
 pub mod ephemeral_overlay;
 pub mod in_place;
+pub mod log_gc;
 pub mod loose;
 pub mod materialized_cache;
 pub mod reflink;
@@ -67,6 +68,12 @@ pub use in_place::{
     InPlaceResumeState, TarMember, ZipMember,
 };
 pub use in_place::{BundleConsumeReport, InPlaceBundleConsumer, TailTruncator};
+pub use log_gc::{
+    decode_lossy_archive, encode_lossy_archive, list_anomaly_traces, query_agent_log_timeline,
+    record_structured_op, run_tiered_disk_gc, AnomalyWindow, LogGcReport, LogOutcome,
+    LogRecordClass, LogTimelineItem, LossyDayArchive, LossyOpBucket, LossyStage,
+    StructuredOpLogRecord, ANOMALY_TRACE_SUBDIR, NORMAL_OPS_LOG_SUBDIR,
+};
 pub use loose::{write_loose_object, LooseOdb};
 pub use materialized_cache::{
     CacheHealthSummary, CachePruneReport, MaterializeOutcome, MaterializeTargetKind,
