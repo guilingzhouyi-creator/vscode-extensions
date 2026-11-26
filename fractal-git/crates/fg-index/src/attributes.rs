@@ -319,35 +319,22 @@ struct TextStats {
 }
 
 impl TextStats {
-    /// Counts the byte classes Git counts.
+    /// Counts the byte classes Git counts using SIMD-accelerated scanning.
     fn gather(bytes: &[u8]) -> Self {
-        let mut stats = Self::default();
-        let mut index = 0usize;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            index += 1;
-            match byte {
-                b'\r' if bytes.get(index) == Some(&b'\n') => {
-                    stats.crlf += 1;
-                    index += 1;
-                }
-                b'\r' => stats.lone_cr += 1,
-                b'\n' => {}
-                0x7f => stats.nonprintable += 1,
-                b'\x08' | b'\t' | 0x1b | 0x0c => stats.printable += 1,
-                _ if byte < 0x20 => {
-                    stats.nul += usize::from(byte == 0);
-                    stats.nonprintable += 1;
-                }
-                _ => stats.printable += 1,
-            }
-        }
+        let simd_stats = fg_core::simd::scan_text_stats_simd(bytes, false);
         // A trailing DOS EOF marker is not counted against the file, which is the one correction
         // `gather_stats` makes after its loop.
-        if bytes.last() == Some(&0x1a) && stats.nonprintable > 0 {
-            stats.nonprintable -= 1;
+        let mut nonprintable = simd_stats.nonprintable as usize;
+        if bytes.last() == Some(&0x1a) && nonprintable > 0 {
+            nonprintable -= 1;
         }
-        stats
+        Self {
+            nul: simd_stats.nul as usize,
+            lone_cr: simd_stats.cr.saturating_sub(simd_stats.crlf) as usize,
+            crlf: simd_stats.crlf as usize,
+            printable: simd_stats.printable as usize,
+            nonprintable,
+        }
     }
 
     /// Applies `convert_is_binary`: a bare CR, a NUL, or a mostly non-printable body.

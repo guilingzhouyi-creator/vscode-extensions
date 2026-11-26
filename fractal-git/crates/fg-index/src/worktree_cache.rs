@@ -28,36 +28,11 @@ const FLAG_UNTR_PRESENT: u16 = 0x0002;
 const KNOWN_FLAGS_MASK: u16 = FLAG_TREE_PRESENT | FLAG_UNTR_PRESENT;
 const HEADER_BYTES: usize = 4 + 2 + 2 + 32 + 8 + 8;
 const TRAILER_BYTES: usize = 4;
-const CASTAGNOLI_REFLECTED: u32 = 0x82F6_3B78;
 
-const CRC32C_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut slot = 0usize;
-    while slot < 256 {
-        let mut reg = slot as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            reg = if reg & 1 != 0 {
-                (reg >> 1) ^ CASTAGNOLI_REFLECTED
-            } else {
-                reg >> 1
-            };
-            bit += 1;
-        }
-        table[slot] = reg;
-        slot += 1;
-    }
-    table
-};
-
-/// Computes the pure-Rust Castagnoli CRC32C checksum of `payload`.
+/// Computes the Castagnoli CRC32C checksum of `payload` via `fg_core::simd::crc32c`.
+#[inline]
 pub fn crc32c_castagnoli(payload: &[u8]) -> u32 {
-    let mut reg = 0xFFFF_FFFFu32;
-    for &byte_val in payload {
-        let idx = ((reg ^ u32::from(byte_val)) & 0xFF) as usize;
-        reg = (reg >> 8) ^ CRC32C_TABLE[idx];
-    }
-    !reg
+    fg_core::simd::crc32c(payload)
 }
 
 /// Complete staging-entry metadata bound into the `TXWC` index fingerprint digest.

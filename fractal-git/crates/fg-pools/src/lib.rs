@@ -15,10 +15,15 @@ use fg_core::error::{FractalError, FractalResult};
 
 pub mod buffer_pool;
 pub mod lru_cache;
+pub mod morsel_pool;
 pub mod sieve_ring;
 
 pub use buffer_pool::{BufferSizeClass, PageBufferPool, PooledBuffer};
 pub use lru_cache::ByteLruCache;
+pub use morsel_pool::{
+    map_morsel_parallel, run_morsel_parallel, try_run_morsel_parallel, DEFAULT_MAX_WORKERS,
+    DEFAULT_MORSEL_SIZE,
+};
 pub use sieve_ring::{ShardedSieveCache, SieveCacheStats, SieveRingCache};
 
 /// Canonical contract version for the `fg-pools` resource management facade.
