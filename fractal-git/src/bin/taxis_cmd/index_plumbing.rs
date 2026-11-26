@@ -301,6 +301,10 @@ fn apply_cacheinfo_arg(
             size: 0,
             mtime_seconds: 0,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
@@ -365,7 +369,7 @@ fn update_index_path(
         Ok(oid) => oid,
         Err(err) => fail_fatal(err),
     };
-    let (size, mtime_seconds, mtime_nanos) = worktree_stat(&full_path, payload.len() as u32);
+    let stat = worktree_stat(&full_path, payload.len() as u64);
     index_map.insert(
         rel_path.clone(),
         IndexEntry {
@@ -373,9 +377,13 @@ fn update_index_path(
             mode,
             oid: blob_oid,
             stage: IndexStage::Normal,
-            size,
-            mtime_seconds,
-            mtime_nanos,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,

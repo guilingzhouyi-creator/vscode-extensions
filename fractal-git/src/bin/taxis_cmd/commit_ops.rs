@@ -222,7 +222,7 @@ pub(crate) fn upsert_staged_entries_after_commit(
     for (i, path) in staged_files.iter().enumerate() {
         let blob_oid = blob_oids.get(i).copied().unwrap_or(Oid::ZERO);
         let full_path = work_root.join(path);
-        let (size, mtime_sec, mtime_nano) = worktree_stat(&full_path, 0);
+        let stat = worktree_stat(&full_path, 0);
         let mode = modes.get(i).copied().unwrap_or(FileMode::RegularFile);
 
         if wal.is_some() {
@@ -236,9 +236,13 @@ pub(crate) fn upsert_staged_entries_after_commit(
                 mode,
                 oid: blob_oid,
                 stage: IndexStage::Normal,
-                size,
-                mtime_seconds: mtime_sec,
-                mtime_nanos: mtime_nano,
+                size: stat.size,
+                mtime_seconds: stat.mtime_seconds,
+                mtime_nanos: stat.mtime_nanos,
+                ctime_seconds: stat.ctime_seconds,
+                ctime_nanos: stat.ctime_nanos,
+                dev: stat.dev,
+                ino: stat.ino,
                 assume_valid: false,
                 skip_worktree: false,
                 intent_to_add: false,
@@ -250,13 +254,13 @@ pub(crate) fn upsert_staged_entries_after_commit(
             oid: blob_oid,
             stage: IndexStage::Normal,
             stat: StatCache {
-                size: u64::from(size),
-                mtime_secs: i64::from(mtime_sec),
-                mtime_nanos: mtime_nano,
-                ctime_secs: i64::from(mtime_sec),
-                ctime_nanos: mtime_nano,
-                dev: 0,
-                ino: 0,
+                size: stat.size,
+                mtime_secs: stat.mtime_seconds,
+                mtime_nanos: stat.mtime_nanos,
+                ctime_secs: stat.ctime_seconds,
+                ctime_nanos: stat.ctime_nanos,
+                dev: stat.dev,
+                ino: stat.ino,
                 uid: 0,
                 gid: 0,
             },

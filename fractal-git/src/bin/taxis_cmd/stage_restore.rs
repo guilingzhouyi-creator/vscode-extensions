@@ -215,6 +215,10 @@ fn restore_index_from_tree(
                     size: 0,
                     mtime_seconds: 0,
                     mtime_nanos: 0,
+                    ctime_seconds: 0,
+                    ctime_nanos: 0,
+                    dev: 0,
+                    ino: 0,
                     assume_valid: false,
                     skip_worktree: false,
                     intent_to_add: false,
@@ -248,7 +252,7 @@ fn restore_worktree_from_tree(
         write_blob_to_worktree(view, path, (tree_entry.mode, &tree_entry.oid));
         if also_staged {
             let full_path = view.work_root().join(path);
-            let (size, mtime_seconds, mtime_nanos) = worktree_stat(&full_path, 0);
+            let stat = worktree_stat(&full_path, 0);
             index_map.insert(
                 path.clone(),
                 IndexEntry {
@@ -256,9 +260,13 @@ fn restore_worktree_from_tree(
                     mode: tree_entry.mode,
                     oid: tree_entry.oid,
                     stage: IndexStage::Normal,
-                    size,
-                    mtime_seconds,
-                    mtime_nanos,
+                    size: stat.size,
+                    mtime_seconds: stat.mtime_seconds,
+                    mtime_nanos: stat.mtime_nanos,
+                    ctime_seconds: stat.ctime_seconds,
+                    ctime_nanos: stat.ctime_nanos,
+                    dev: stat.dev,
+                    ino: stat.ino,
                     assume_valid: false,
                     skip_worktree: false,
                     intent_to_add: false,

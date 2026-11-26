@@ -138,7 +138,7 @@ fn join_tree_path(prefix: &str, name: &str) -> String {
 
 /// Reports whether the cached size and modification time match filesystem metadata.
 pub fn stat_cache_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool {
-    if metadata.len() != u64::from(staged.size) {
+    if metadata.len() != staged.size {
         return false;
     }
     mtime_matches(staged, metadata)
@@ -153,7 +153,7 @@ pub fn stat_cache_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool 
 /// clean is how a same-second rewrite goes unreported.
 pub fn entry_is_racy(staged: &IndexEntry, index_timestamp: Option<u64>) -> bool {
     match index_timestamp {
-        Some(timestamp) => u64::from(staged.mtime_seconds) >= timestamp,
+        Some(timestamp) => u64::try_from(staged.mtime_seconds).is_ok_and(|sec| sec >= timestamp),
         None => false,
     }
 }
@@ -175,7 +175,11 @@ pub fn mtime_matches(staged: &IndexEntry, metadata: &fs::Metadata) -> bool {
     let mtime = metadata.modified().ok().and_then(|time| {
         time.duration_since(std::time::UNIX_EPOCH)
             .ok()
-            .map(|elapsed| (elapsed.as_secs() as u32, elapsed.subsec_nanos()))
+            .and_then(|elapsed| {
+                i64::try_from(elapsed.as_secs())
+                    .ok()
+                    .map(|secs| (secs, elapsed.subsec_nanos()))
+            })
     });
     match mtime {
         Some((seconds, nanos)) => {
@@ -231,7 +235,7 @@ mod tests {
     use fg_core::models::{FileMode, Oid};
     use fg_index::{IndexEntry, IndexStage};
 
-    fn staged_with_mtime(mtime_seconds: u32) -> IndexEntry {
+    fn staged_with_mtime(mtime_seconds: i64) -> IndexEntry {
         IndexEntry {
             path: "a.txt".to_string(),
             mode: FileMode::RegularFile,
@@ -240,6 +244,10 @@ mod tests {
             size: 4,
             mtime_seconds,
             mtime_nanos: 0,
+            ctime_seconds: 0,
+            ctime_nanos: 0,
+            dev: 0,
+            ino: 0,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,

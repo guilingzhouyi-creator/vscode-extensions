@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use fg_core::models::{compute_object_oid, ObjectKind, Oid};
+use fg_index::entry::EntryStat;
 use fg_index::IndexEntry;
 use fg_storage::{reslice_slot_incremental, ResliceTargetEntry, SlotManifestEntry};
 
@@ -20,7 +21,7 @@ use super::worktree_projection::open_materialized_pool_for_repo;
 fn observed_disk_oid(
     wt_root: &Path,
     rel_path: &str,
-    cached_stat: Option<(u32, u32, u32)>,
+    cached_stat: Option<EntryStat>,
     expected_oid: Oid,
 ) -> Option<Oid> {
     let full = fg_core::safe_join(wt_root, rel_path).ok()?;
@@ -28,7 +29,7 @@ fn observed_disk_oid(
         return None;
     }
     if let Some(expected_stat) = cached_stat {
-        if expected_stat.0 > 0 && worktree_stat(&full, 0) == expected_stat {
+        if expected_stat.size > 0 && worktree_stat(&full, 0) == expected_stat {
             return Some(expected_oid);
         }
     }
@@ -67,17 +68,13 @@ pub(super) fn apply_tree_to_worktree(
                     .entries()
                     .iter()
                     .filter_map(|entry| {
-                        let oid = observed_disk_oid(
-                            wt_root,
-                            &entry.path,
-                            Some((entry.size, entry.mtime_seconds, entry.mtime_nanos)),
-                            entry.oid,
-                        )?;
+                        let oid =
+                            observed_disk_oid(wt_root, &entry.path, Some(entry.stat()), entry.oid)?;
                         Some(SlotManifestEntry {
                             rel_path: entry.path.clone(),
                             oid,
                             mode: entry.mode,
-                            size: u64::from(entry.size),
+                            size: entry.size,
                             in_scope: !entry.skip_worktree,
                         })
                     })
@@ -114,18 +111,22 @@ pub(super) fn apply_tree_to_worktree(
     if wt_root == view.work_root() {
         let mut idx_entries = Vec::with_capacity(targets.len());
         for target in &targets {
-            let (size, mtime_seconds, mtime_nanos) = fg_core::safe_join(wt_root, &target.rel_path)
+            let stat = fg_core::safe_join(wt_root, &target.rel_path)
                 .ok()
                 .filter(|full| full.is_file())
-                .map_or((0, 0, 0), |full| worktree_stat(&full, 0));
+                .map_or_else(EntryStat::default, |full| worktree_stat(&full, 0));
             idx_entries.push(IndexEntry {
                 path: target.rel_path.clone(),
                 mode: target.mode,
                 oid: target.oid,
                 stage: fg_core::models::IndexStage::Normal,
-                size,
-                mtime_seconds,
-                mtime_nanos,
+                size: stat.size,
+                mtime_seconds: stat.mtime_seconds,
+                mtime_nanos: stat.mtime_nanos,
+                ctime_seconds: stat.ctime_seconds,
+                ctime_nanos: stat.ctime_nanos,
+                dev: stat.dev,
+                ino: stat.ino,
                 assume_valid: false,
                 skip_worktree: false,
                 intent_to_add: false,

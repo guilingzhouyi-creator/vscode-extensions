@@ -340,7 +340,7 @@ fn is_file_modified(work_root: &Path, entry: &IndexEntry) -> bool {
         return false;
     }
     // Fast path: file size mismatch implies modification
-    if meta.len() != entry.size as u64 {
+    if meta.len() != entry.size {
         return true;
     }
     // Content hash comparison

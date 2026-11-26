@@ -123,9 +123,13 @@ impl StagingIndex {
                 mode: entry.mode,
                 oid: entry.oid,
                 stage: entry.stage,
-                size: u32::try_from(entry.stat.size).unwrap_or(u32::MAX),
-                mtime_seconds: u32::try_from(entry.stat.mtime_secs.max(0)).unwrap_or(u32::MAX),
+                size: entry.stat.size,
+                mtime_seconds: entry.stat.mtime_secs,
                 mtime_nanos: entry.stat.mtime_nanos,
+                ctime_seconds: entry.stat.ctime_secs,
+                ctime_nanos: entry.stat.ctime_nanos,
+                dev: entry.stat.dev,
+                ino: entry.stat.ino,
                 assume_valid: (entry.flags & FLAG_ASSUME_VALID) != 0,
                 skip_worktree: (entry.flags & FLAG_SKIP_WORKTREE) != 0,
                 intent_to_add: (entry.flags & FLAG_INTENT_TO_ADD) != 0,
@@ -145,9 +149,13 @@ impl StagingIndex {
                 mode: entry.mode,
                 oid: entry.oid,
                 stage: entry.stage,
-                size: u32::try_from(entry.stat.size).unwrap_or(u32::MAX),
-                mtime_seconds: u32::try_from(entry.stat.mtime_secs.max(0)).unwrap_or(u32::MAX),
+                size: entry.stat.size,
+                mtime_seconds: entry.stat.mtime_secs,
                 mtime_nanos: entry.stat.mtime_nanos,
+                ctime_seconds: entry.stat.ctime_secs,
+                ctime_nanos: entry.stat.ctime_nanos,
+                dev: entry.stat.dev,
+                ino: entry.stat.ino,
                 assume_valid: (entry.flags & FLAG_ASSUME_VALID) != 0,
                 skip_worktree: (entry.flags & FLAG_SKIP_WORKTREE) != 0,
                 intent_to_add: (entry.flags & FLAG_INTENT_TO_ADD) != 0,
@@ -181,13 +189,13 @@ impl StagingIndex {
                 stage: entry.stage,
                 flags,
                 stat: StatCache {
-                    size: u64::from(entry.size),
-                    mtime_secs: i64::from(entry.mtime_seconds),
+                    size: entry.size,
+                    mtime_secs: entry.mtime_seconds,
                     mtime_nanos: entry.mtime_nanos,
-                    ctime_secs: i64::from(entry.mtime_seconds),
-                    ctime_nanos: entry.mtime_nanos,
-                    dev: 0,
-                    ino: 0,
+                    ctime_secs: entry.ctime_seconds,
+                    ctime_nanos: entry.ctime_nanos,
+                    dev: entry.dev,
+                    ino: entry.ino,
                     uid: 0,
                     gid: 0,
                 },
@@ -201,5 +209,101 @@ fn map_native_err(err: fg_native::NativeError) -> FractalError {
     match err {
         fg_native::NativeError::Io(io_err) => FractalError::Io(io_err),
         other => FractalError::CorruptStore(other.to_string()),
+    }
+}
+
+/// Validated clean worktree stat update eligible for opportunistic `INDX` cache refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatRefreshUpdate {
+    /// Repository-relative path of the stage-0 index entry.
+    pub path: String,
+    /// Verified object identifier that must still match the live `INDX` entry.
+    pub expected_oid: fg_core::models::Oid,
+    /// Verified file mode that must still match the live `INDX` entry.
+    pub expected_mode: fg_core::models::FileMode,
+    /// Fresh 64-bit worktree stat snapshot to persist.
+    pub stat: fg_index::entry::EntryStat,
+}
+
+fn apply_stat_updates(indx: &mut IndxSection, updates: &[StatRefreshUpdate]) -> bool {
+    let mut changed = false;
+    for update in updates {
+        let Some(existing) = indx.get_clean(&update.path) else {
+            continue;
+        };
+        if existing.oid != update.expected_oid || existing.mode != update.expected_mode {
+            continue;
+        }
+        let next_stat = StatCache {
+            mtime_secs: update.stat.mtime_seconds,
+            mtime_nanos: update.stat.mtime_nanos,
+            ctime_secs: update.stat.ctime_seconds,
+            ctime_nanos: update.stat.ctime_nanos,
+            size: update.stat.size,
+            dev: update.stat.dev,
+            ino: update.stat.ino,
+            uid: existing.stat.uid,
+            gid: existing.stat.gid,
+        };
+        if existing.stat == next_stat {
+            continue;
+        }
+        let mut updated = existing.clone();
+        updated.stat = next_stat;
+        if indx.upsert(updated).is_ok() {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Opportunistically refreshes cached stat metadata in `INDX` without blocking on container locks.
+///
+/// Returns `Ok(true)` when refreshed stats were committed, or `Ok(false)` when the container lock
+/// is contended, no native container exists, the volume is read-only, or no entry changed.
+pub fn try_refresh_index_stats(
+    view: &super::repo_view::RepoView,
+    updates: &[StatRefreshUpdate],
+) -> FractalResult<bool> {
+    if updates.is_empty() {
+        return Ok(false);
+    }
+    let git_dir = view.git_dir();
+    if super::repo_view_locate::is_linked_worktree(git_dir) {
+        let Ok(Some(_lock)) =
+            fg_native::ContainerFileLock::try_acquire(&git_dir.join("worktree.lock"))
+        else {
+            return Ok(false);
+        };
+        let index_path = git_dir.join(LINKED_INDEX_FILENAME);
+        let Ok(raw_bytes) = std::fs::read(&index_path) else {
+            return Ok(false);
+        };
+        let Ok(mut section) = IndxSection::decode(&raw_bytes) else {
+            return Ok(false);
+        };
+        if !apply_stat_updates(&mut section, updates) {
+            return Ok(false);
+        }
+        let Ok(encoded) = section.encode() else {
+            return Ok(false);
+        };
+        return Ok(fg_core::write_file_atomic(&index_path, &encoded, false).is_ok());
+    }
+
+    let container_path = fg_native::container_path(git_dir);
+    if !container_path.is_file() {
+        return Ok(false);
+    }
+    match RepoDocument::try_mutate_sections_atomic(&container_path, |txn| {
+        let mut cloned = txn.indx()?.clone();
+        if !apply_stat_updates(&mut cloned, updates) {
+            return Ok(fg_native::MutationOutcome::Unchanged(false));
+        }
+        txn.replace_indx(cloned);
+        Ok(fg_native::MutationOutcome::Commit(true))
+    }) {
+        Ok(Some(committed)) => Ok(committed),
+        Ok(None) | Err(_) => Ok(false),
     }
 }

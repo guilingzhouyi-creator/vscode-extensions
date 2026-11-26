@@ -861,16 +861,52 @@ impl RepoView {
         let needs_index_crlf_check =
             action == fg_index::CrlfAction::Auto && raw.windows(2).any(|pair| pair == b"\r\n");
         let index_has_crlf = match staged_oid {
-            Some(oid) if needs_index_crlf_check => match self.blob_payload(oid) {
-                Ok(stored) => fg_index::blob_has_crlf(&stored),
-                // A missing blob cannot argue for deferring, and Git converts when the object is
-                // absent too. Reporting the read failure here would turn a stale index entry into a
-                // failed command instead of a correct answer.
-                Err(_) => false,
-            },
+            Some(oid) if needs_index_crlf_check => self.staged_blob_has_crlf(oid),
             _ => false,
         };
         Ok(fg_index::to_git_bytes(&raw, action, index_has_crlf).into_owned())
+    }
+
+    /// Computes the Git blob OID for a worktree path in O(1) RAM via streaming SHA-1.
+    ///
+    /// Preserves `.gitattributes` / `core.autocrlf` / staged-blob CRLF semantics while avoiding
+    /// full-file buffering and skipping ODB reads unless Pass 1 confirms non-binary CRLF text.
+    ///
+    /// # Errors
+    ///
+    /// Propagates worktree I/O or streaming length-mismatch errors.
+    pub(crate) fn worktree_blob_oid_streaming(
+        &self,
+        rel_path: &str,
+        mode: FileMode,
+        staged_oid: Option<&Oid>,
+        attributes: &AttributeSet,
+    ) -> FractalResult<Oid> {
+        let absolute = self.work_root.join(rel_path);
+        if mode == FileMode::Symlink {
+            let target = fs::read_link(&absolute).map_err(FractalError::Io)?;
+            let target_str = target.to_string_lossy();
+            return Ok(fg_core::models::compute_object_oid(
+                ObjectKind::Blob,
+                target_str.as_bytes(),
+            ));
+        }
+        let stream_mode = match attributes.crlf_action(rel_path, self.config.auto_crlf()) {
+            fg_index::CrlfAction::Binary => fg_core::models::StreamCrlfMode::Raw,
+            fg_index::CrlfAction::Text => fg_core::models::StreamCrlfMode::ForceCrlfToLf,
+            fg_index::CrlfAction::Auto => fg_core::models::StreamCrlfMode::AutoCrlfToLf,
+        };
+        fg_core::models::hash_worktree_file_streaming_with_mode(&absolute, stream_mode, || {
+            Ok(staged_oid.is_some_and(|oid| self.staged_blob_has_crlf(oid)))
+        })
+    }
+
+    fn staged_blob_has_crlf(&self, oid: &Oid) -> bool {
+        // A missing blob cannot argue for deferring, and Git converts when the object is absent.
+        match self.object_shared(oid) {
+            Ok(Some((ObjectKind::Blob, stored))) => fg_index::blob_has_crlf(&stored),
+            _ => false,
+        }
     }
 }
 

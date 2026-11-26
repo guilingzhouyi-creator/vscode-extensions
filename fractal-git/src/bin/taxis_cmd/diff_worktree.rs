@@ -5,6 +5,8 @@
 //! Dependencies & Triggers: Called by `taxis_cmd::diff::collect_comparisons`.
 //! Responsibilities: Eliminate duplicate `stat` syscalls and unnecessary snapshot map clones.
 
+use std::path::Path;
+
 use fg_algorithms::diff::{TreeDiff, TreeDiffState};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{compute_object_oid, FileMode, IndexStage, ObjectKind, Oid};
@@ -14,7 +16,37 @@ use fg_object::GitTreeRef;
 use super::checkout::plan_worktree_path;
 use super::diff::{DiffRequest, FileComparison};
 use super::repo_view::RepoView;
-use super::status_collect::{collect_stat_candidates, StatProbeOutcome};
+use super::status_collect::{
+    collect_stat_candidates, entry_is_racy_nanos, has_symlink_ancestor, is_missing_or_not_dir,
+    StatProbeOutcome,
+};
+
+const SMALL_DIFF_DIRECT_READ_BYTES: u64 = 1024 * 1024;
+
+fn is_missing_worktree_io(work_root: &Path, rel_path: &str, err: &std::io::Error) -> bool {
+    is_missing_or_not_dir(err)
+        || err.kind() == std::io::ErrorKind::IsADirectory
+        || work_root.join(rel_path).is_dir()
+}
+
+fn push_deleted_worktree_cmp(
+    view: &RepoView,
+    staged: &fg_index::IndexEntry,
+    quiet_probe: bool,
+    comparisons: &mut Vec<FileComparison>,
+) -> FractalResult<()> {
+    let old_text = (!quiet_probe)
+        .then(|| view.payload_for(staged.mode, &staged.oid))
+        .transpose()?;
+    comparisons.push(make_worktree_cmp(
+        &staged.path,
+        old_text,
+        None,
+        Some(staged.mode),
+        None,
+    ));
+    Ok(())
+}
 
 /// Fast worktree-vs-index diff using single-stat `lstat` probing and lazy ancestor-only
 /// `.gitattributes` loading without duplicate `stat` syscalls or temporary `Snapshot` maps.
@@ -37,7 +69,7 @@ pub(super) fn collect_worktree_comparisons(
         return Ok(Vec::new());
     }
 
-    let candidates = collect_stat_candidates(view, &stage_zero);
+    let candidates = collect_stat_candidates(view, &stage_zero)?;
     if candidates.is_empty() {
         return Ok(Vec::new());
     }
@@ -47,7 +79,7 @@ pub(super) fn collect_worktree_comparisons(
         .filter(|(_, outcome)| {
             matches!(
                 outcome,
-                StatProbeOutcome::Modified(_) | StatProbeOutcome::NeedsHash(_)
+                StatProbeOutcome::Modified(_) | StatProbeOutcome::NeedsHash(_, _)
             )
         })
         .map(|(idx, _)| stage_zero[*idx].path.as_str())
@@ -60,6 +92,7 @@ pub(super) fn collect_worktree_comparisons(
 
     let mut comparisons = Vec::with_capacity(candidates.len());
     let quiet_probe = request.quiet && !request.ast_summary;
+    let index_timestamp = view.index_file_timestamp_nanos();
     for (idx, outcome) in candidates {
         let staged = stage_zero[idx];
         if request
@@ -73,43 +106,71 @@ pub(super) fn collect_worktree_comparisons(
             StatProbeOutcome::Clean => {}
             StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
             StatProbeOutcome::Missing => {
-                let old_text = (!quiet_probe)
-                    .then(|| view.payload_for(staged.mode, &staged.oid))
-                    .transpose()?;
-                comparisons.push(make_worktree_cmp(
-                    &staged.path,
-                    old_text,
-                    None,
-                    Some(staged.mode),
-                    None,
-                ));
+                push_deleted_worktree_cmp(view, staged, quiet_probe, &mut comparisons)?;
                 if quiet_probe {
                     return Ok(comparisons);
                 }
             }
-            StatProbeOutcome::Modified(mode) | StatProbeOutcome::NeedsHash(mode) => {
+            StatProbeOutcome::Modified(mode) | StatProbeOutcome::NeedsHash(mode, _) => {
                 plan_worktree_path(view.work_root(), &staged.path)
                     .map_err(FractalError::PolicyViolation)?;
+                if has_symlink_ancestor(view.work_root(), &staged.path) {
+                    push_deleted_worktree_cmp(view, staged, quiet_probe, &mut comparisons)?;
+                    if quiet_probe {
+                        return Ok(comparisons);
+                    }
+                    continue;
+                }
+                let direct_small_read = !quiet_probe
+                    && !request.stat_only
+                    && !request.name_only
+                    && matches!(
+                        outcome,
+                        StatProbeOutcome::NeedsHash(_, live_stat)
+                            if live_stat.size <= SMALL_DIFF_DIRECT_READ_BYTES
+                                && !entry_is_racy_nanos(staged, index_timestamp)
+                    );
+                if !direct_small_read {
+                    let streamed_oid = match view.worktree_blob_oid_streaming(
+                        &staged.path,
+                        mode,
+                        Some(&staged.oid),
+                        &attributes,
+                    ) {
+                        Ok(oid) => oid,
+                        Err(FractalError::Io(err))
+                            if is_missing_worktree_io(view.work_root(), &staged.path, &err) =>
+                        {
+                            push_deleted_worktree_cmp(view, staged, quiet_probe, &mut comparisons)?;
+                            if quiet_probe {
+                                return Ok(comparisons);
+                            }
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    if mode == staged.mode && streamed_oid == staged.oid {
+                        continue;
+                    }
+                    if quiet_probe {
+                        comparisons.push(make_worktree_cmp(
+                            &staged.path,
+                            None,
+                            None,
+                            Some(staged.mode),
+                            Some(mode),
+                        ));
+                        return Ok(comparisons);
+                    }
+                }
                 let payload =
                     match view.worktree_payload(&staged.path, mode, Some(&staged.oid), &attributes)
                     {
                         Ok(bytes) => bytes,
                         Err(FractalError::Io(err))
-                            if err.kind() == std::io::ErrorKind::NotFound =>
+                            if is_missing_worktree_io(view.work_root(), &staged.path, &err) =>
                         {
-                            let old_text = (!quiet_probe)
-                                .then(|| view.payload_for(staged.mode, &staged.oid))
-                                .transpose()?;
-                            comparisons.push(make_worktree_cmp(
-                                &staged.path,
-                                old_text,
-                                None,
-                                Some(staged.mode),
-                                None,
-                            ));
-                            if quiet_probe {
-                                return Ok(comparisons);
-                            }
+                            push_deleted_worktree_cmp(view, staged, false, &mut comparisons)?;
                             continue;
                         }
                         Err(err) => return Err(err),
@@ -118,9 +179,7 @@ pub(super) fn collect_worktree_comparisons(
                 if mode == staged.mode && computed == staged.oid {
                     continue;
                 }
-                let old_text = if quiet_probe {
-                    None
-                } else if computed == staged.oid {
+                let old_text = if computed == staged.oid {
                     Some(payload.clone())
                 } else {
                     Some(view.payload_for(staged.mode, &staged.oid)?)
@@ -128,13 +187,10 @@ pub(super) fn collect_worktree_comparisons(
                 comparisons.push(make_worktree_cmp(
                     &staged.path,
                     old_text,
-                    (!quiet_probe).then_some(payload),
+                    Some(payload),
                     Some(staged.mode),
                     Some(mode),
                 ));
-                if quiet_probe {
-                    return Ok(comparisons);
-                }
             }
         }
     }
