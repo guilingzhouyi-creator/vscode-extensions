@@ -69,9 +69,14 @@ fn normal_mode_refuses_strict_only_commands_and_runtime_mode_switch() {
 
     run_taxis_ok(repo, &["init", "--mode", "normal"]);
 
-    // Every strict-only command fails closed on a normal repository.
+    // Opt-in policy inspection works in normal mode without requiring a sealed vault.
+    let policy_status_raw = run_taxis_ok(repo, &["--json", "policy", "status"]);
+    let policy_status: serde_json::Value =
+        serde_json::from_str(&policy_status_raw).expect("parse normal policy status json");
+    assert_eq!(policy_status["health"], "uninitialized_external");
+
+    // Every strict-only fractal governance command still fails closed on a normal repository.
     for cmd_args in [
-        &["policy", "status"][..],
         &["audit", "status"][..],
         &["vfs", "sessions"][..],
         &["blackboard", "list"][..],

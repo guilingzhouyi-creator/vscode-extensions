@@ -61,3 +61,12 @@ mod test_submodules;
 
 #[path = "rust/test_kernel_audit_antigaming.rs"]
 mod test_kernel_audit_antigaming;
+
+#[path = "rust/test_custom_hooks_and_taxonomy.rs"]
+mod test_custom_hooks_and_taxonomy;
+
+#[path = "rust/test_custom_hooks_security.rs"]
+mod test_custom_hooks_security;
+
+#[path = "rust/test_log_gc_and_hygiene.rs"]
+mod test_log_gc_and_hygiene;

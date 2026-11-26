@@ -303,11 +303,15 @@ pub(super) fn run_tiered_bounds_and_scope_hook_stress() {
             true,
         );
         let hctx = HookContext {
+            phase: fg_core::models::HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "fractal/cell/c/card/k/sub/w",
             target_ref: "fractal/cell/c/card/k/sub/w",
             actor: &actor,
             policy: &policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &staged,
             commit_message: Some("feat(fg-core): noop"),
             work_root: None,

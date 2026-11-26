@@ -256,11 +256,15 @@ Test hook execution with structured verification.
 Assert all hook pipeline assertions succeed."#;
 
     let ctx_sub = HookContext {
+        phase: fg_core::models::HookPhase::PreCommit,
         tier: HookTier::SubToCard,
         source_ref: "refs/fractal/cell/cell-01/card/card-02/sub/sub-03",
         target_ref: "refs/fractal/cell/cell-01/card/card-02",
         actor: &actor,
         policy: &policy,
+        hygiene: None,
+        taxonomy: None,
+        custom_hooks: None,
         staged_files: &staged_clean,
         commit_message: Some(valid_msg),
         work_root: None,
@@ -279,11 +283,15 @@ Assert all hook pipeline assertions succeed."#;
     // Empty path in staged set triggers hygiene hook block
     let staged_dirty = vec!["".to_string()];
     let ctx_dirty = HookContext {
+        phase: fg_core::models::HookPhase::PreCommit,
         tier: HookTier::SubToCard,
         source_ref: "refs/fractal/cell/cell-01/card/card-02/sub/sub-03",
         target_ref: "refs/fractal/cell/cell-01/card/card-02",
         actor: &actor,
         policy: &policy,
+        hygiene: None,
+        taxonomy: None,
+        custom_hooks: None,
         staged_files: &staged_dirty,
         commit_message: Some(valid_msg),
         work_root: None,

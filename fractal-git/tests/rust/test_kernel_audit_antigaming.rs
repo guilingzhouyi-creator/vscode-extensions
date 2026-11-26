@@ -213,11 +213,15 @@ fn valid_rust_trait_impl_and_single_hop_facade_are_not_blocked() {
     let mut blobs = std::collections::BTreeMap::new();
     blobs.insert(staged[0].clone(), rust_facade.as_bytes().to_vec());
     let ctx = HookContext {
+        phase: fg_core::models::HookPhase::PreCommit,
         tier: HookTier::SubToCard,
         source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
         target_ref: "refs/fractal/cell/c1/card/k1/main",
         actor: &actor,
         policy: &policy,
+        hygiene: None,
+        taxonomy: None,
+        custom_hooks: None,
         staged_files: &staged,
         commit_message: None,
         work_root: None,
