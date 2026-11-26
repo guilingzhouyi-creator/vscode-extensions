@@ -51,39 +51,56 @@ pub(crate) fn load_vault_hook_bundle(git_dir: &Path) -> ResolvedVaultHookBundle 
     }
 }
 
+/// Parameter bundle for [`assert_pipeline_approved`] during archive-to-ODB ingestion.
+#[cfg(feature = "archive")]
+pub struct UnarchiveHookInput<'a> {
+    pub git_dir: &'a Path,
+    pub source_ref: &'a str,
+    pub target_ref: &'a str,
+    pub actor: &'a ActorIdentity,
+    pub policy: &'a TaxisPolicy,
+    pub staged_files: &'a [String],
+    pub message: &'a str,
+    pub staged_blobs: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
+}
+
 /// Evaluates both `PreCommit` (Layer 0 + Layer 1 built-ins) and `PreExchange` (vault custom hooks)
 /// before materializing an unarchived tree/commit.
 #[cfg(feature = "archive")]
-pub fn assert_pipeline_approved(
-    git_dir: &Path,
-    source_ref: &str,
-    target_ref: &str,
-    actor: &ActorIdentity,
-    policy: &TaxisPolicy,
-    staged_files: &[String],
-    message: &str,
-) {
+pub fn assert_pipeline_approved(input: &UnarchiveHookInput<'_>) {
     let pre_commit_ctx = HookContext {
         phase: HookPhase::PreCommit,
         tier: HookTier::SubToCard,
-        source_ref,
-        target_ref,
-        actor,
-        policy,
+        source_ref: input.source_ref,
+        target_ref: input.target_ref,
+        actor: input.actor,
+        policy: input.policy,
         hygiene: None,
         taxonomy: None,
         custom_hooks: None,
-        staged_files,
-        commit_message: Some(message),
+        staged_files: input.staged_files,
+        commit_message: Some(input.message),
         work_root: None,
-        staged_blobs: None,
+        staged_blobs: input.staged_blobs,
     };
-    assert_pipeline_context_approved_with_repo(Some(git_dir), &pre_commit_ctx, None, None, false);
+    assert_pipeline_context_approved_with_repo(
+        Some(input.git_dir),
+        &pre_commit_ctx,
+        None,
+        None,
+        false,
+    );
     let pre_exchange_ctx = HookContext {
         phase: HookPhase::PreExchange,
         ..pre_commit_ctx
     };
-    assert_pipeline_context_approved_with_repo(Some(git_dir), &pre_exchange_ctx, None, None, false);
+    assert_pipeline_context_approved_with_repo(
+        Some(input.git_dir),
+        &pre_exchange_ctx,
+        None,
+        None,
+        false,
+    );
 }
 
 /// Repository-aware 3-layer hook dispatcher wiring vault `HygieneProfile`, `FileTaxonomyPolicy`,

@@ -397,6 +397,7 @@ fn handle_bundle_ingestion(ctx: &CliContext, opts: &UnarchiveOptions) {
 struct OdbIngestState {
     loose_odb: LooseOdb,
     index_tree: InMemoryIndexTree,
+    ingested_members: Vec<(String, Oid)>,
     total_blobs: usize,
     total_blob_bytes: u64,
     accumulated_reclaim: u64,
@@ -409,6 +410,7 @@ impl OdbIngestState {
         Self {
             loose_odb: LooseOdb::new(git_dir),
             index_tree: InMemoryIndexTree::new(),
+            ingested_members: Vec::new(),
             total_blobs: 0,
             total_blob_bytes: 0,
             accumulated_reclaim: 0,
@@ -436,6 +438,7 @@ impl OdbIngestState {
         if let Err(err) = self.index_tree.stage_oid(&rel_path_str, mode, blob_oid) {
             reject(CliTag::ERROR, format!("stage path in index tree: {err}"));
         }
+        self.ingested_members.push((rel_path_str, blob_oid));
 
         self.total_blobs += 1;
         self.total_blob_bytes = self.total_blob_bytes.saturating_add(payload.len() as u64);
@@ -621,6 +624,7 @@ fn handle_unarchive_to_odb(ctx: &CliContext, opts: &UnarchiveOptions, profile: A
             root_tree_oid,
             state.total_blobs,
             state.total_blob_bytes,
+            &state.ingested_members,
         ),
     );
 }
@@ -699,9 +703,9 @@ fn resolve_odb_actor_and_policy(
 fn commit_ingested_odb_tree(
     ctx: &CliContext,
     opts: &UnarchiveOptions,
-    ingest: (&RepoView, &LooseOdb, Oid, usize, u64),
+    ingest: (&RepoView, &LooseOdb, Oid, usize, u64, &[(String, Oid)]),
 ) {
-    let (view, loose_odb, root_tree_oid, total_blobs, total_blob_bytes) = ingest;
+    let (view, loose_odb, root_tree_oid, total_blobs, total_blob_bytes, ingested_members) = ingest;
     let git_dir = view.git_dir();
     let ref_store = DiskRefStore::new(git_dir);
     let target_ref = resolve_odb_target_ref(opts);
@@ -763,15 +767,24 @@ fn commit_ingested_odb_tree(
         }
         _ => target_ref.to_git_ref(),
     };
-    super::pipeline_hooks::assert_pipeline_approved(
+    let mut hook_paths = Vec::with_capacity(ingested_members.len());
+    let mut staged_blobs = std::collections::BTreeMap::new();
+    for (member_path, blob_oid) in ingested_members {
+        hook_paths.push(member_path.clone());
+        if let Ok(raw) = loose_odb.read_object(blob_oid) {
+            staged_blobs.insert(member_path.clone(), raw);
+        }
+    }
+    super::pipeline_hooks::assert_pipeline_approved(&super::pipeline_hooks::UnarchiveHookInput {
         git_dir,
-        &target_ref_name,
-        &target_ref_name,
-        &actor,
-        &policy,
-        &touched_files,
-        &initial_msg,
-    );
+        source_ref: &target_ref_name,
+        target_ref: &target_ref_name,
+        actor: &actor,
+        policy: &policy,
+        staged_files: &hook_paths,
+        message: &initial_msg,
+        staged_blobs: Some(&staged_blobs),
+    });
 
     let parent_oid = ref_store.get_ref(&target_ref_name).ok().flatten();
     let parent_oids = parent_oid.map(|p| vec![p]).unwrap_or_default();

@@ -270,6 +270,10 @@ path = "tests/rust/test_status_large_tree_parity.rs"
 name = "test_large_file_streaming_and_cache"
 path = "tests/rust/test_large_file_streaming_and_cache.rs"
 
+[[test]]
+name = "test_simd_and_advanced_diff"
+path = "tests/rust/test_simd_and_advanced_diff.rs"
+
 [[example]]
 name = "window_probe"
 path = "examples/window_probe.rs"

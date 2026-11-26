@@ -25,8 +25,16 @@ use super::common::{fail_io, find_arg_value, print_json, CliContext};
 /// Directory holding the frozen baselines, relative to the crate root.
 const BASELINE_DIR: &str = "baselines";
 
+#[path = "bench_simd.rs"]
+mod bench_simd;
+
 /// Dispatches benchmark suite execution, baseline persistence, and regression verification.
 pub fn handle_bench(ctx: &CliContext) {
+    if ctx.args.iter().any(|arg| arg == "--simd") {
+        bench_simd::handle_simd_bench(ctx);
+        return;
+    }
+
     let level = parse_bench_level(&ctx.args);
     let is_e2e = level == BenchmarkLevel::Level4E2E
         || ctx.args.iter().any(|arg| {
