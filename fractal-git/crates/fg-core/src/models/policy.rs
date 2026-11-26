@@ -180,7 +180,7 @@ pub struct TaxisPolicy {
     /// Dual-Trunk mode active: official commit count only counts system/integration merges.
     pub dual_trunk_enabled: bool,
     /// Whether promotions to System Trunk strictly require human elevation authorization.
-    #[serde(default, alias = "uac_required_for_system_trunk")]
+    #[serde(default)]
     pub elevation_required_for_system_trunk: bool,
     /// Staged promotion lease time-to-live in seconds (default: 3600 = 1 hour).
     pub staged_promotion_ttl_seconds: u64,
@@ -214,11 +214,11 @@ impl TaxisPolicy {
         self.enforcement_tier().rank() >= floor.enforcement_tier().rank()
     }
 
-    /// Generalized Strict Policy: structured sections, bilingual forbidden terms, qualitative
-    /// verification, declaration anchors, and Human authority gate without project-specific hardcoding.
-    pub fn strict_default() -> Self {
+    /// Builds a strict-tier policy sharing all invariant thresholds with preset-specific
+    /// name and forbidden-term list.
+    fn build_strict_preset(name: &str, forbidden_terms: &[&str]) -> Self {
         Self {
-            name: crate::constants::policy::POLICY_WORKSPACE_STRICT.into(),
+            name: name.into(),
             allowed_types: vec![
                 "feat".into(),
                 "fix".into(),
@@ -248,51 +248,7 @@ impl TaxisPolicy {
             disallow_duplicate_sections: true,
             require_project_tag: false,
             allowed_projects: Vec::new(),
-            forbidden_terms: vec![
-                "wip".into(),
-                "temp".into(),
-                "tmp".into(),
-                "quick fix".into(),
-                "hack".into(),
-                "placeholder".into(),
-                "casual commit".into(),
-                "update code".into(),
-                "fix bug".into(),
-                "100% safe".into(),
-                "flawless".into(),
-                "perfect".into(),
-                "never fails".into(),
-                "zero bug".into(),
-                "exit code 0".into(),
-                "all tests passed".into(),
-                "all tests green".into(),
-                "临时".into(),
-                "暂存".into(),
-                "暂时".into(),
-                "凑合".into(),
-                "随便".into(),
-                "粗略".into(),
-                "先这样".into(),
-                "待处理".into(),
-                "后续再看".into(),
-                "占位".into(),
-                "打补丁".into(),
-                "草率".into(),
-                "绝对".into(),
-                "彻底".into(),
-                "完美".into(),
-                "极致".into(),
-                "终极".into(),
-                "史无前例".into(),
-                "彻底解决".into(),
-                "完全消除".into(),
-                "永不".into(),
-                "绝不".into(),
-                "绝无".into(),
-                "oracle".into(),
-                "神喻".into(),
-                "神谕".into(),
-            ],
+            forbidden_terms: forbidden_terms.iter().map(|term| (*term).into()).collect(),
             diff_coherence: DiffCoherenceMode::Strict,
             qualitative_verification_only: true,
             require_falsifiable_verification: true,
@@ -308,74 +264,82 @@ impl TaxisPolicy {
         }
     }
 
+    /// Generalized Strict Policy: structured sections, bilingual forbidden terms, qualitative
+    /// verification, declaration anchors, and Human authority gate without project-specific hardcoding.
+    pub fn strict_default() -> Self {
+        const TERMS: &[&str] = &[
+            "wip",
+            "temp",
+            "tmp",
+            "quick fix",
+            "hack",
+            "placeholder",
+            "casual commit",
+            "update code",
+            "fix bug",
+            "100% safe",
+            "flawless",
+            "perfect",
+            "never fails",
+            "zero bug",
+            "exit code 0",
+            "all tests passed",
+            "all tests green",
+            "临时",
+            "暂存",
+            "暂时",
+            "凑合",
+            "随便",
+            "粗略",
+            "先这样",
+            "待处理",
+            "后续再看",
+            "占位",
+            "打补丁",
+            "草率",
+            "绝对",
+            "彻底",
+            "完美",
+            "极致",
+            "终极",
+            "史无前例",
+            "彻底解决",
+            "完全消除",
+            "永不",
+            "绝不",
+            "绝无",
+            "oracle",
+            "神喻",
+            "神谕",
+        ];
+        Self::build_strict_preset(crate::constants::policy::POLICY_WORKSPACE_STRICT, TERMS)
+    }
+
     /// Rust-Grade Strict Policy: Complete compile-time type verification,
     /// qualitative verification only, diff-to-scope coherence checking, and human-only dual trunks.
     pub fn rust_strict() -> Self {
-        Self {
-            name: crate::constants::policy::POLICY_RUST_STRICT.into(),
-            allowed_types: vec![
-                "feat".into(),
-                "fix".into(),
-                "refactor".into(),
-                "perf".into(),
-                "docs".into(),
-                "test".into(),
-                "chore".into(),
-                "style".into(),
-            ],
-            min_header_chars: 15,
-            max_header_chars: 80,
-            disallow_header_period: true,
-            require_blank_line: true,
-            require_scope: true,
-            min_body_chars: 30,
-            min_non_critical_body_chars: 15,
-            production_types: vec![
-                "feat".into(),
-                "fix".into(),
-                "refactor".into(),
-                "perf".into(),
-            ],
-            required_sections: vec!["Why".into(), "Changed".into(), "Verification".into()],
-            non_critical_required_sections: vec!["Why".into(), "Verification".into()],
-            enforce_section_ordering: true,
-            disallow_duplicate_sections: true,
-            require_project_tag: false,
-            allowed_projects: Vec::new(),
-            forbidden_terms: vec![
-                "wip".into(),
-                "temp".into(),
-                "tmp".into(),
-                "quick fix".into(),
-                "hack".into(),
-                "placeholder".into(),
-                "update code".into(),
-                "fix bug".into(),
-                "100% safe".into(),
-                "flawless".into(),
-                "perfect".into(),
-                "never fails".into(),
-                "zero bug".into(),
-                "exit code 0".into(),
-                "all tests passed".into(),
-                "all tests green".into(),
-                "oracle".into(),
-                "神喻".into(),
-                "神谕".into(),
-            ],
-            diff_coherence: DiffCoherenceMode::Strict,
-            qualitative_verification_only: true,
-            require_falsifiable_verification: true,
-            require_declaration_anchor: true,
-            human_controlled_trunks: true,
-            dual_trunk_enabled: true,
-            elevation_required_for_system_trunk: true,
-            staged_promotion_ttl_seconds: 3600,
-            replacement_score_baseline_delta: 5.0,
-            minimum_promotion_score: 80.0,
-            conflict_mode: ConflictPresentationMode::AgentAlgebraic,
-            authority_secret: None,
-        }
+        const TERMS: &[&str] = &[
+            "wip",
+            "temp",
+            "tmp",
+            "quick fix",
+            "hack",
+            "placeholder",
+            "update code",
+            "fix bug",
+            "100% safe",
+            "flawless",
+            "perfect",
+            "never fails",
+            "zero bug",
+            "exit code 0",
+            "all tests passed",
+            "all tests green",
+            "oracle",
+            "神喻",
+            "神谕",
+        ];
+        Self::build_strict_preset(crate::constants::policy::POLICY_RUST_STRICT, TERMS)
     }
 
     /// Conventional Semantic Policy: Standard Conventional Commits 2.0 without

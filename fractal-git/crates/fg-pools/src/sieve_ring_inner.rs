@@ -3,39 +3,15 @@
 //! Architecture Role: Holds the intrusive doubly-linked arena and fast FNV/Fx hasher for
 //!   [`super::SieveRingCache`], isolated so eviction loops perform zero heap allocations.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hash, Hasher};
+use fg_core::models::FastFxMap;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::AtomicBool;
+
+/// Fast non-cryptographic hasher shared with `fg-core` without SipHash overhead.
+pub use fg_core::models::FastFxHasher as SieveHasher;
 
 pub(super) const DEFAULT_SHARD_COUNT: usize = 16;
 pub(super) const MIN_SHARDED_BUDGET_BYTES: usize = 16 * 1024;
-
-/// Fast non-cryptographic hasher matching `ByteLruCache` without SipHash overhead.
-#[derive(Default)]
-pub struct SieveHasher {
-    state: u64,
-}
-
-impl Hasher for SieveHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.state
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        const PRIME: u64 = 0x517c_c1b7_2722_0a95;
-        let mut hash = self.state ^ PRIME;
-        let (chunks, remainder) = bytes.as_chunks::<8>();
-        for chunk in chunks {
-            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(*chunk)).wrapping_mul(PRIME);
-        }
-        for &byte in remainder {
-            hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(PRIME);
-        }
-        self.state = hash;
-    }
-}
 
 #[inline]
 pub(super) fn hash_sieve_key<K: Hash>(key: &K) -> u64 {
@@ -55,7 +31,7 @@ pub(super) struct SieveSlot<K, V> {
 
 pub(super) struct SieveInner<K, V> {
     pub(super) current_bytes: usize,
-    pub(super) entries: HashMap<K, usize, BuildHasherDefault<SieveHasher>>,
+    pub(super) entries: FastFxMap<K, usize>,
     pub(super) slots: Vec<Option<SieveSlot<K, V>>>,
     pub(super) free_slots: Vec<usize>,
     pub(super) head: Option<usize>,
@@ -67,7 +43,7 @@ impl<K: Hash + Eq + Clone, V> SieveInner<K, V> {
     pub(super) fn new() -> Self {
         Self {
             current_bytes: 0,
-            entries: HashMap::with_hasher(BuildHasherDefault::default()),
+            entries: FastFxMap::default(),
             slots: Vec::new(),
             free_slots: Vec::new(),
             head: None,

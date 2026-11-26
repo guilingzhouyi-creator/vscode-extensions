@@ -4,9 +4,10 @@
 //!   extensions, and single extensions from [`FileTaxonomyPolicy`] so high-cardinality scans
 //!   (50,000+ worktree projection files) classify every path in O(1) with zero per-file allocations.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
 
 use crate::models::hygiene_profile::HygieneCapabilities;
+use crate::models::oid::{FastFxBuildHasher, FastFxMap};
 
 use super::catalog::{
     COMPOUND_EXT_RULES, DEFAULT_EXT_RULES, PREFIX_FILENAME_RULES, SPECIAL_FILENAME_RULES,
@@ -20,13 +21,15 @@ use super::normalize::{
 };
 use super::{ExtensionRule, FileTaxonomyPolicy, ResolvedFilePolicy, MAX_EXTENSION_KEY_LEN};
 
+type TaxonomyMap = FastFxMap<Cow<'static, str>, ResolvedFilePolicy>;
+
 /// Pre-compiled O(1) lookup index built once per projection preflight or commit batch.
 #[derive(Debug, Clone)]
 pub struct CompiledTaxonomyIndex {
-    exact_map: HashMap<String, ResolvedFilePolicy>,
+    exact_map: TaxonomyMap,
     override_prefixes: Vec<(String, ResolvedFilePolicy)>,
-    builtin_prefixes: Vec<(String, ResolvedFilePolicy)>,
-    ext_map: HashMap<String, ResolvedFilePolicy>,
+    builtin_prefixes: Vec<(&'static str, ResolvedFilePolicy)>,
+    ext_map: TaxonomyMap,
     strict_reject_unknown_extensions: bool,
 }
 
@@ -34,34 +37,42 @@ impl CompiledTaxonomyIndex {
     /// Compiles built-in defaults overlaid by `policy.overrides` into O(1) lookup tables.
     #[must_use]
     pub fn compile(policy: &FileTaxonomyPolicy) -> Self {
-        let mut exact_map = HashMap::with_capacity(SPECIAL_FILENAME_RULES.len() + 8);
+        let mut exact_map = TaxonomyMap::with_capacity_and_hasher(
+            SPECIAL_FILENAME_RULES.len() + 8,
+            FastFxBuildHasher::default(),
+        );
         let mut override_prefixes: Vec<(String, ResolvedFilePolicy)> = Vec::new();
-        let mut builtin_prefixes: Vec<(String, ResolvedFilePolicy)> =
+        let mut builtin_prefixes: Vec<(&'static str, ResolvedFilePolicy)> =
             Vec::with_capacity(PREFIX_FILENAME_RULES.len());
-        let mut ext_map = HashMap::with_capacity(
+        let mut ext_map = TaxonomyMap::with_capacity_and_hasher(
             DEFAULT_EXT_RULES.len() + COMPOUND_EXT_RULES.len() + policy.overrides.len(),
+            FastFxBuildHasher::default(),
         );
 
         for rule in SPECIAL_FILENAME_RULES {
-            insert_static_entry(&mut exact_map, rule.key, rule.policy);
+            exact_map.insert(Cow::Borrowed(rule.key), rule.policy);
         }
         for rule in PREFIX_FILENAME_RULES {
             if let Some(stem) = rule.key.strip_prefix("prefix:") {
-                push_prefix_entry(&mut builtin_prefixes, stem, rule.policy);
+                push_static_prefix_entry(&mut builtin_prefixes, stem, rule.policy);
             }
         }
         for rule in COMPOUND_EXT_RULES.iter().chain(DEFAULT_EXT_RULES.iter()) {
-            insert_static_entry(&mut ext_map, rule.key, rule.policy);
+            ext_map.insert(Cow::Borrowed(rule.key), rule.policy);
         }
 
         // Pass 1: non-`exact:` overrides (prefix, dotfile/ext, bare special filename).
         for custom in &policy.overrides {
-            apply_non_exact_override(custom, &mut exact_map, &mut override_prefixes, &mut ext_map);
+            apply_non_exact_override(
+                custom,
+                (&mut exact_map, &mut ext_map),
+                &mut override_prefixes,
+            );
         }
         // Pass 2: explicit `exact:` overrides always win over bare or dot-prefixed keys in `exact_map`.
         for custom in &policy.overrides {
             if let Some(exact) = custom.extension.strip_prefix("exact:") {
-                insert_static_entry(&mut exact_map, exact, custom.to_resolved(true, true));
+                insert_owned_entry(&mut exact_map, exact, custom.to_resolved(true, true));
             }
         }
 
@@ -128,21 +139,29 @@ impl CompiledTaxonomyIndex {
                 return Some(*policy);
             }
         }
-        for (stem, policy) in &self.builtin_prefixes {
-            if starts_with_ignore_ascii_case(file_name, stem.as_str()) {
-                return Some(*policy);
+        for &(stem, policy) in &self.builtin_prefixes {
+            if starts_with_ignore_ascii_case(file_name, stem) {
+                return Some(policy);
             }
         }
         None
     }
 }
 
-fn insert_static_entry(
-    map: &mut HashMap<String, ResolvedFilePolicy>,
-    key: &str,
+fn insert_owned_entry(map: &mut TaxonomyMap, key: &str, policy: ResolvedFilePolicy) {
+    map.insert(Cow::Owned(key.to_owned()), policy);
+}
+
+fn push_static_prefix_entry(
+    list: &mut Vec<(&'static str, ResolvedFilePolicy)>,
+    stem: &'static str,
     policy: ResolvedFilePolicy,
 ) {
-    map.insert(key.to_owned(), policy);
+    if let Some(slot) = list.iter_mut().find(|(existing, _)| *existing == stem) {
+        slot.1 = policy;
+    } else {
+        list.push((stem, policy));
+    }
 }
 
 fn push_prefix_entry(
@@ -159,30 +178,31 @@ fn push_prefix_entry(
 
 fn apply_non_exact_override(
     custom: &ExtensionRule,
-    exact_map: &mut HashMap<String, ResolvedFilePolicy>,
+    maps: (&mut TaxonomyMap, &mut TaxonomyMap),
     override_prefixes: &mut Vec<(String, ResolvedFilePolicy)>,
-    ext_map: &mut HashMap<String, ResolvedFilePolicy>,
 ) {
     if custom.extension.starts_with("exact:") {
         return;
     }
+    let (exact_map, ext_map) = maps;
     let resolved = custom.to_resolved(true, true);
     if let Some(stem) = custom.extension.strip_prefix("prefix:") {
         push_prefix_entry(override_prefixes, stem, resolved);
     } else if custom.extension.starts_with('.') {
-        ext_map.insert(custom.extension.clone(), resolved);
-        exact_map.insert(custom.extension.clone(), resolved);
+        ext_map.insert(Cow::Owned(custom.extension.clone()), resolved);
+        exact_map.insert(Cow::Owned(custom.extension.clone()), resolved);
     } else {
-        exact_map.insert(custom.extension.clone(), resolved);
+        exact_map.insert(Cow::Owned(custom.extension.clone()), resolved);
     }
 }
 
-fn sort_prefixes_longest_first(list: &mut [(String, ResolvedFilePolicy)]) {
+fn sort_prefixes_longest_first<S: AsRef<str>>(list: &mut [(S, ResolvedFilePolicy)]) {
     list.sort_by(|left, right| {
         right
             .0
+            .as_ref()
             .len()
-            .cmp(&left.0.len())
-            .then_with(|| left.0.cmp(&right.0))
+            .cmp(&left.0.as_ref().len())
+            .then_with(|| left.0.as_ref().cmp(right.0.as_ref()))
     });
 }

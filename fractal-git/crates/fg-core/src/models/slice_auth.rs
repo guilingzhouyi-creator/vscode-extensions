@@ -136,27 +136,9 @@ impl SliceAuthorization {
 
     /// Verifies whether a new file path is within the allowed prefix whitelist.
     pub fn is_path_permitted_for_new_file(&self, rel_path: &str) -> bool {
-        if self.permitted_new_file_prefixes.is_empty() {
-            return false;
-        }
-
-        let normalized_path = rel_path.replace('\\', "/");
-        for prefix in &self.permitted_new_file_prefixes {
-            if prefix == "*" {
-                return true;
-            }
-            let normalized_prefix = prefix.replace('\\', "/");
-            let clean_prefix = normalized_prefix.trim_end_matches('/');
-            if normalized_path.starts_with(clean_prefix) {
-                // Ensure boundary matches either exact prefix or a path segment delimiter
-                if normalized_path.len() == clean_prefix.len()
-                    || normalized_path.as_bytes().get(clean_prefix.len()) == Some(&b'/')
-                {
-                    return true;
-                }
-            }
-        }
-        false
+        self.permitted_new_file_prefixes
+            .iter()
+            .any(|prefix| super::repo_path::path_matches_scope(rel_path, prefix))
     }
 
     /// Checks if adding one more file exceeds the configured budget limit.

@@ -35,6 +35,9 @@ pub use crate::models::streaming_hash::{
 /// space and one NUL: 28 bytes. The buffer is 32 to keep the bound obvious rather than exact.
 const HEADER_BUFFER_LEN: usize = 32;
 
+/// Maximum valid byte length of a canonical Git loose object header (`<type> <decimal length>\0`).
+pub const MAX_OBJECT_HEADER_LEN: usize = 64;
+
 /// The four object types a Git repository can contain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ObjectKind {
@@ -144,9 +147,13 @@ pub fn raw_object(kind: ObjectKind, payload: &[u8]) -> Vec<u8> {
 /// Returns [`FractalError::ObjectCodec`] if the NUL delimiter is absent, the header is malformed,
 /// the type name is unknown, or the declared byte count disagrees with the trailing payload slice.
 pub fn parse_loose_header(raw: &[u8]) -> FractalResult<(ObjectKind, &[u8])> {
-    let nul_pos = raw.iter().position(|&byte| byte == 0).ok_or_else(|| {
-        FractalError::ObjectCodec("missing NUL delimiter in loose object header".into())
-    })?;
+    let scan_limit = raw.len().min(MAX_OBJECT_HEADER_LEN);
+    let nul_pos = raw[..scan_limit]
+        .iter()
+        .position(|&byte| byte == 0)
+        .ok_or_else(|| {
+            FractalError::ObjectCodec("missing NUL delimiter in loose object header".into())
+        })?;
     let header = std::str::from_utf8(&raw[..nul_pos])
         .map_err(|_| FractalError::ObjectCodec("invalid UTF-8 in loose object header".into()))?;
     let (type_str, len_str) = header.split_once(' ').ok_or_else(|| {
@@ -217,6 +224,11 @@ mod tests {
         assert_eq!(kind, ObjectKind::Blob);
         assert_eq!(payload, b"abc");
         assert!(parse_loose_header(b"blob 9\0abc").is_err());
+
+        // NUL beyond MAX_OBJECT_HEADER_LEN must be rejected without scanning unbounded payloads.
+        let mut oversized = vec![b'a'; super::MAX_OBJECT_HEADER_LEN + 8];
+        oversized[super::MAX_OBJECT_HEADER_LEN + 2] = 0;
+        assert!(parse_loose_header(&oversized).is_err());
     }
 
     #[test]

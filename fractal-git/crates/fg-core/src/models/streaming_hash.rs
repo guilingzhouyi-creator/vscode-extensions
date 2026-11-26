@@ -74,7 +74,7 @@ fn read_chunk_resilient<R: Read>(reader: &mut R, buf: &mut [u8]) -> FractalResul
 /// Returns `true` if `prefix` contains a NUL (`0u8`) byte within the first [`BINARY_SNIFF_BYTES`].
 pub fn buffer_looks_binary(prefix: &[u8]) -> bool {
     let sniff_len = prefix.len().min(BINARY_SNIFF_BYTES);
-    prefix[..sniff_len].contains(&0)
+    crate::simd::contains_zero_byte_simd(&prefix[..sniff_len])
 }
 
 /// Initializes a `Sha1` hasher seeded with the canonical `<kind> <payload_len>\0` Git header.

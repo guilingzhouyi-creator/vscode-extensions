@@ -46,29 +46,17 @@ impl ValidatedCommitWitness {
 
     /// Access a structured section by name (case-insensitive lookup), returning a string slice.
     pub fn section(&self, name: &str) -> Option<&str> {
-        let lower = name.to_lowercase();
-        self.sections
-            .iter()
-            .find_map(|(section_key, section_value)| {
-                if section_key.to_lowercase() == lower {
-                    Some(section_value.as_str())
-                } else {
-                    None
-                }
-            })
+        self.get_section(name).map(String::as_str)
     }
 
     /// Access a structured section by name (case-insensitive lookup, backwards compatible alias).
     pub fn get_section(&self, name: &str) -> Option<&String> {
-        let lower = name.to_lowercase();
         self.sections
             .iter()
             .find_map(|(section_key, section_value)| {
-                if section_key.to_lowercase() == lower {
-                    Some(section_value)
-                } else {
-                    None
-                }
+                section_key
+                    .eq_ignore_ascii_case(name)
+                    .then_some(section_value)
             })
     }
 }

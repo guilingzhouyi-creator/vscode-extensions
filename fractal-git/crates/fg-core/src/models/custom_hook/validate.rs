@@ -106,6 +106,8 @@ fn validate_constrained_command(
 fn validate_pinned_path(hook_id: &str, pin_rel: &str) -> FractalResult<()> {
     let trimmed = pin_rel.trim();
     if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
         || pin_rel.contains(['\0', '\n', '\r', ':'])
         || pin_rel.contains("..")
         || has_taxis_component(trimmed)
@@ -217,4 +219,17 @@ pub fn is_forbidden_env_key(key: &str) -> bool {
         || upper.starts_with("SSH_")
         || upper.starts_with("GPG_")
         || upper.starts_with("AWS_")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_pinned_path;
+
+    #[test]
+    fn validate_pinned_path_rejects_leading_separators() {
+        assert!(validate_pinned_path("hook1", "scripts/check.sh").is_ok());
+        assert!(validate_pinned_path("hook1", "/etc/passwd").is_err());
+        assert!(validate_pinned_path("hook1", "\\Windows\\System32\\cmd.exe").is_err());
+        assert!(validate_pinned_path("hook1", "  /leading/space").is_err());
+    }
 }

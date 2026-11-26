@@ -11,6 +11,8 @@ mod types;
 pub(crate) mod wire_decode;
 pub(crate) mod wire_encode;
 
+use std::sync::OnceLock;
+
 use crate::constants::branch::POLICY_SEAL_MAGIC;
 use crate::crypto::{hmac_sm3, sm3_hash, Sm3Hasher, SM3_DIGEST_SIZE_BYTES};
 use crate::error::{FractalError, FractalResult};
@@ -72,19 +74,22 @@ pub fn verify_seal_record(record: &[u8]) -> FractalResult<[u8; POLICY_REPO_ID_LE
 }
 
 fn kernel_root_material() -> [u8; 32] {
-    const PART_A: [u8; 16] = [
-        0x4B, 0x91, 0xE2, 0x07, 0x3A, 0xC4, 0x6F, 0x18, 0x8D, 0x52, 0xB0, 0xE7, 0x11, 0x76, 0x29,
-        0xAF,
-    ];
-    const PART_B: [u8; 16] = [
-        0xD4, 0x38, 0x61, 0xBE, 0x95, 0x0C, 0x7A, 0xE3, 0x22, 0xF1, 0x4E, 0x89, 0x57, 0xA6, 0xC0,
-        0x1D,
-    ];
-    let mut hasher = Sm3Hasher::new();
-    hasher.update(b"taxis-txpf-kernel-seal-v1:");
-    hasher.update(&PART_A);
-    hasher.update(&PART_B);
-    hasher.finalize()
+    static ROOT_MATERIAL: OnceLock<[u8; 32]> = OnceLock::new();
+    *ROOT_MATERIAL.get_or_init(|| {
+        const PART_A: [u8; 16] = [
+            0x4B, 0x91, 0xE2, 0x07, 0x3A, 0xC4, 0x6F, 0x18, 0x8D, 0x52, 0xB0, 0xE7, 0x11, 0x76,
+            0x29, 0xAF,
+        ];
+        const PART_B: [u8; 16] = [
+            0xD4, 0x38, 0x61, 0xBE, 0x95, 0x0C, 0x7A, 0xE3, 0x22, 0xF1, 0x4E, 0x89, 0x57, 0xA6,
+            0xC0, 0x1D,
+        ];
+        let mut hasher = Sm3Hasher::new();
+        hasher.update(b"taxis-txpf-kernel-seal-v1:");
+        hasher.update(&PART_A);
+        hasher.update(&PART_B);
+        hasher.finalize()
+    })
 }
 
 pub(super) fn derive_vault_keys(
@@ -104,7 +109,8 @@ pub(super) fn derive_vault_keys(
 }
 
 fn derive_seal_key() -> [u8; 32] {
-    sm3_hash(&hmac_sm3(&kernel_root_material(), b"txsl-v1-seal-mac-key"))
+    static SEAL_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    *SEAL_KEY.get_or_init(|| sm3_hash(&hmac_sm3(&kernel_root_material(), b"txsl-v1-seal-mac-key")))
 }
 
 pub(super) fn sm3_ctr_transform(

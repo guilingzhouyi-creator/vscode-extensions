@@ -15,44 +15,17 @@
 //!
 //! Domain Governance Rules: FGT-PRF-001 (bounded memory caching), FGT-COR-001, FGT-POL-001.
 
+use fg_core::models::{FastFxHasher, FastFxMap};
 use parking_lot::Mutex;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DEFAULT_SHARD_COUNT: usize = 16;
 const MIN_SHARDED_BUDGET_BYTES: usize = 16 * 1024;
 
-#[derive(Default)]
-struct FastHasher {
-    state: u64,
-}
-
-impl Hasher for FastHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.state
-    }
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) {
-        const PRIME: u64 = 0x517c_c1b7_2722_0a95;
-        let mut hash = self.state ^ PRIME;
-        let (chunks, remainder) = bytes.as_chunks::<8>();
-        for chunk in chunks {
-            let word = u64::from_le_bytes(*chunk);
-            hash = (hash.rotate_left(5) ^ word).wrapping_mul(PRIME);
-        }
-        for &byte in remainder {
-            hash = (hash.rotate_left(5) ^ u64::from(byte)).wrapping_mul(PRIME);
-        }
-        self.state = hash;
-    }
-}
-
 #[inline]
 fn hash_key<K: Hash>(key: &K) -> u64 {
-    let mut hasher = FastHasher::default();
+    let mut hasher = FastFxHasher::default();
     key.hash(&mut hasher);
     hasher.finish()
 }
@@ -67,7 +40,7 @@ struct LruNode<K, V> {
 
 struct LruInner<K, V> {
     current_bytes: usize,
-    entries: HashMap<K, usize, BuildHasherDefault<FastHasher>>,
+    entries: FastFxMap<K, usize>,
     nodes: Vec<Option<LruNode<K, V>>>,
     free_slots: Vec<usize>,
     head_index: Option<usize>,
@@ -78,7 +51,7 @@ impl<K: Hash + Eq + Clone, V> LruInner<K, V> {
     fn new() -> Self {
         Self {
             current_bytes: 0,
-            entries: HashMap::with_hasher(BuildHasherDefault::default()),
+            entries: FastFxMap::default(),
             nodes: Vec::new(),
             free_slots: Vec::new(),
             head_index: None,
