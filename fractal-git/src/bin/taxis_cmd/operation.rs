@@ -25,6 +25,15 @@ use super::common::{print_json, CliContext};
 use super::container_transaction::{record_op_in_txn, run_container_txn};
 use super::workflow_state::has_native_container;
 
+#[path = "operation_structured.rs"]
+mod structured;
+
+use fg_storage::query_agent_log_timeline;
+use structured::{
+    parse_operation_options, print_timeline_entry, record_structured_and_daily_gc,
+    render_combined_history, StructuredOpMeta,
+};
+
 /// Parameters for recording a HEAD-advancing repository operation.
 pub(crate) struct HeadOperationSpec<'a> {
     pub git_dir: &'a Path,
@@ -35,24 +44,43 @@ pub(crate) struct HeadOperationSpec<'a> {
     pub description: String,
 }
 
-/// Records a repository state snapshot into the `OperationGraph` (best-effort).
+/// Records a repository state snapshot into the `OperationGraph` and structured log (best-effort).
 pub(crate) fn record_head_operation(spec: HeadOperationSpec<'_>) {
-    if has_native_container(spec.git_dir) {
+    let now_secs = current_unix_seconds();
+    let current_time_ms = now_secs.saturating_mul(1000);
+    let git_dir = spec.git_dir;
+    let command = spec.command;
+    let branch_or_ref = spec.branch_or_ref;
+    let summary = spec.description.clone();
+    let persisted_op_id = if has_native_container(git_dir) {
         let description = spec.description;
-        let _ = run_container_txn(spec.git_dir, |txn| {
-            let outcome =
-                record_op_in_txn(txn, spec.head_oid, spec.actor, spec.command, description);
+        run_container_txn(git_dir, |txn| {
+            let outcome = record_op_in_txn(txn, spec.head_oid, spec.actor, command, description);
             Ok(match outcome {
-                Ok(_) => MutationOutcome::Commit(Ok(())),
+                Ok(op_id) => MutationOutcome::Commit(Ok(op_id)),
                 Err(err) => MutationOutcome::Unchanged(Err(err)),
             })
-        });
-        return;
-    }
-    let Ok(mut op_graph) = OperationGraph::load_or_init(spec.git_dir) else {
-        return;
+        })
+        .ok()
+    } else {
+        persist_disk_op_graph(spec, current_time_ms)
     };
-    let current_time_ms = current_unix_seconds().saturating_mul(1000);
+
+    if let Some(op_id) = persisted_op_id {
+        let meta = StructuredOpMeta {
+            git_dir,
+            op_id,
+            command,
+            branch_or_ref,
+            summary: &summary,
+            now_secs,
+        };
+        record_structured_and_daily_gc(&meta);
+    }
+}
+
+fn persist_disk_op_graph(spec: HeadOperationSpec<'_>, current_time_ms: i64) -> Option<Oid> {
+    let mut op_graph = OperationGraph::load_or_init(spec.git_dir).ok()?;
     let ref_store = DiskRefStore::new(spec.git_dir);
     let mut branches = BTreeMap::new();
     if let Ok(all_refs) = ref_store.list_all() {
@@ -76,17 +104,38 @@ pub(crate) fn record_head_operation(spec: HeadOperationSpec<'_>) {
         timestamp_ms: current_time_ms,
     };
 
-    let _ = op_graph.record_operation(
-        view_snapshot,
-        spec.actor.to_string(),
-        spec.command,
-        spec.description,
-        current_time_ms,
-    );
+    op_graph
+        .record_operation(
+            view_snapshot,
+            spec.actor.to_string(),
+            spec.command,
+            spec.description,
+            current_time_ms,
+        )
+        .ok()
 }
 
 /// Displays recorded operation log or outputs JSON array of historical operations.
 pub fn handle_operation(ctx: &CliContext) {
+    let options = parse_operation_options(&ctx.args);
+    if options.anomalies_only {
+        let timeline = query_agent_log_timeline(&ctx.git_dir, options.limit, true);
+        if ctx.json_mode {
+            print_json(&timeline);
+        } else {
+            if !options.compact {
+                println!("=== Taxis Pinned Anomaly & ±3d Context Traces ===");
+            }
+            if timeline.is_empty() && !options.compact {
+                println!("  (No pinned anomaly traces recorded)");
+            }
+            for (idx, entry) in timeline.iter().enumerate() {
+                print_timeline_entry(entry, idx == 0);
+            }
+        }
+        return;
+    }
+
     let op_graph = match OperationGraph::load_or_init(&ctx.git_dir) {
         Ok(graph) => graph,
         Err(load_err) => {
@@ -99,41 +148,26 @@ pub fn handle_operation(ctx: &CliContext) {
         }
     };
 
-    let history_list = op_graph.history(20);
+    let history_list = op_graph.history(options.limit);
     if ctx.json_mode {
-        let json_ops: Vec<serde_json::Value> = history_list
-            .iter()
-            .map(|op_node| {
-                serde_json::json!({
-                    "operation_id": op_node.op_id.to_hex(),
-                    "actor": op_node.metadata.actor,
-                    "command": op_node.metadata.command,
-                    "description": op_node.metadata.description,
-                    "timestamp_ms": op_node.metadata.timestamp_ms,
-                })
-            })
-            .collect();
-        print_json(&json_ops);
+        print_json(&history_to_json(&history_list));
     } else {
-        println!("=== Taxis Operation History (Most Recent First) ===");
-        if history_list.is_empty() {
-            println!("  (No recorded operations)");
-        } else {
-            for op_node in history_list {
-                let hex_str = op_node.op_id.to_hex();
-                let short_id = if hex_str.len() >= 10 {
-                    &hex_str[..10]
-                } else {
-                    &hex_str
-                };
-                println!(
-                    "  * [{}] {} (actor: {}) - {}",
-                    short_id,
-                    op_node.metadata.command,
-                    op_node.metadata.actor,
-                    op_node.metadata.description
-                );
-            }
-        }
+        let timeline = query_agent_log_timeline(&ctx.git_dir, options.limit, false);
+        render_combined_history(&history_list, timeline, &options);
     }
+}
+
+fn history_to_json(history_list: &[&fractal_git::Operation]) -> Vec<serde_json::Value> {
+    history_list
+        .iter()
+        .map(|op_node| {
+            serde_json::json!({
+                "operation_id": op_node.op_id.to_hex(),
+                "actor": op_node.metadata.actor,
+                "command": op_node.metadata.command,
+                "description": op_node.metadata.description,
+                "timestamp_ms": op_node.metadata.timestamp_ms,
+            })
+        })
+        .collect()
 }

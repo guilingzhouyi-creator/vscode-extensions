@@ -52,7 +52,7 @@ pub(super) fn handle_limits_show(ctx: &CliContext) {
         return;
     }
 
-    println!("=== Taxis Four-Tier Projection & Batch Limits (TXPF v3, rev={revision}) ===");
+    println!("=== Taxis Four-Tier Projection & Batch Limits (TXPF v4, rev={revision}) ===");
     println!(
         "  Global Quotas: max_worktrees={}, max_total_materialized={}, max_cow_shared={}, max_micro_streak={}, max_disk_bytes={}",
         global.max_concurrent_worktrees,

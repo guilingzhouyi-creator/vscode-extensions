@@ -15,17 +15,18 @@ use fractal_git::constants::cli::CliTag;
 
 use super::super::common::{fail_usage, reject, CliContext};
 
-/// Dispatches `taxis policy ext <list|set|remove|reset|strict-unknown>`.
+/// Dispatches `taxis policy ext <list|set|remove|reset|strict-unknown|inspect>`.
 pub(super) fn handle_policy_ext(ctx: &CliContext) {
     let sub = ctx.args.get(1).map_or("list", String::as_str);
     match sub {
         "list" => ext_actions::handle_ext_list(ctx),
         "set" => ext_actions::handle_ext_set(ctx),
+        "inspect" => ext_actions::handle_ext_inspect(ctx),
         "remove" | "rm" => ext_actions::handle_ext_remove(ctx),
         "reset" => ext_actions::handle_ext_reset(ctx),
         "strict-unknown" => ext_actions::handle_ext_strict_unknown(ctx),
         other => fail_usage(format!(
-            "unknown 'policy ext' subcommand '{other}'; use list, set, remove, reset, or strict-unknown"
+            "unknown 'policy ext' subcommand '{other}'; use list, set, inspect, remove, reset, or strict-unknown"
         )),
     }
 }

@@ -30,6 +30,28 @@ pub(super) fn handle_policy_status(ctx: &CliContext) {
         PolicyVaultState::Sealed(loaded) => loaded.payload.locked_by_authority,
         _ => false,
     };
+    let (hygiene_profile, custom_hooks_count, log_auto_gc_enabled) = match &state {
+        PolicyVaultState::Sealed(loaded) => (
+            loaded.payload.hygiene_policy.profile.as_str(),
+            loaded.payload.custom_hooks.hooks.len(),
+            loaded.payload.log_retention.auto_gc_enabled,
+        ),
+        _ => (
+            match commit_floor.tier {
+                fg_core::models::EnforcementTier::Native => {
+                    fg_core::models::HygieneProfile::Minimal.as_str()
+                }
+                fg_core::models::EnforcementTier::Conventional => {
+                    fg_core::models::HygieneProfile::Standard.as_str()
+                }
+                fg_core::models::EnforcementTier::Strict => {
+                    fg_core::models::HygieneProfile::Strict.as_str()
+                }
+            },
+            0usize,
+            fg_core::models::LogRetentionPolicy::default().auto_gc_enabled,
+        ),
+    };
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -40,6 +62,9 @@ pub(super) fn handle_policy_status(ctx: &CliContext) {
             "locked": locked,
             "branch_tier": branch_floor.tier.as_str(),
             "commit_tier": commit_floor.preset,
+            "hygiene_profile": hygiene_profile,
+            "custom_hooks_count": custom_hooks_count,
+            "log_auto_gc_enabled": log_auto_gc_enabled,
         }));
     } else {
         println!("=== Taxis Binary Policy Vault Status ===");
@@ -48,6 +73,9 @@ pub(super) fn handle_policy_status(ctx: &CliContext) {
         println!("  Locked      : {locked}");
         println!("  Branch Tier : {}", branch_floor.tier);
         println!("  Commit Tier : {}", commit_floor.preset);
+        println!("  Hygiene     : {hygiene_profile}");
+        println!("  Custom Hooks: {custom_hooks_count}");
+        println!("  Log Auto-GC : {log_auto_gc_enabled}");
     }
 
     if matches!(
@@ -75,14 +103,20 @@ pub(super) fn handle_policy_show(ctx: &CliContext) {
             "facade_types": p.branch_spec.facade_types,
             "forbidden_prefixes": p.branch_spec.forbidden_prefixes,
             "max_segment_len": p.branch_spec.max_segment_len,
+            "hygiene_profile": p.hygiene_policy.profile.as_str(),
+            "custom_hooks_count": p.custom_hooks.hooks.len(),
+            "log_auto_gc_enabled": p.log_retention.auto_gc_enabled,
         }));
         return;
     }
-    println!("=== Decrypted Taxis Policy Vault (TXPF v1) ===");
+    println!("=== Decrypted Taxis Policy Vault (TXPF v4) ===");
     println!("  Revision        : {}", p.revision);
     println!("  Locked          : {}", p.locked_by_authority);
     println!("  Branch Floor    : {}", p.branch_floor);
     println!("  Commit Floor    : {:?}", p.commit_floor);
+    println!("  Hygiene Profile : {}", p.hygiene_policy.profile.as_str());
+    println!("  Custom Hooks    : {}", p.custom_hooks.hooks.len());
+    println!("  Log Auto-GC     : {}", p.log_retention.auto_gc_enabled);
     println!("  Card Leaf       : {}", p.branch_spec.card_canonical_leaf);
     println!(
         "  Recognized Cells: {}",
