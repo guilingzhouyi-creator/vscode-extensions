@@ -188,7 +188,7 @@ pub(crate) fn render_text_with_mode<W: std::io::Write>(
         write_path_lines(sink, comparison, request.no_prefix);
         render_patch(sink, &patch, &old_text, &new_text, false);
     }
-    if request.stat_only && !comparisons.is_empty() {
+    if request.stat_only && !request.name_only && !request.name_status && !comparisons.is_empty() {
         write_stat_summary(sink, comparisons, false);
     }
 }

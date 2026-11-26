@@ -54,35 +54,29 @@ enum HashJobVerdict {
     Missing(usize),
 }
 
-fn evaluate_hash_batch(
+fn evaluate_single_hash_job(
     view: &RepoView,
     stage_zero: &[&IndexEntry],
-    jobs: &[(usize, FileMode, EntryStat)],
+    job: &(usize, FileMode, EntryStat),
     attributes: &AttributeSet,
-) -> FractalResult<Vec<HashJobVerdict>> {
-    let mut verdicts = Vec::with_capacity(jobs.len());
-    for &(idx, mode, live_stat) in jobs {
-        let staged = stage_zero[idx];
-        if has_symlink_ancestor(view.work_root(), &staged.path) {
-            verdicts.push(HashJobVerdict::Missing(idx));
-            continue;
-        }
-        match view.worktree_blob_oid_streaming(&staged.path, mode, Some(&staged.oid), attributes) {
-            Ok(streamed_oid) if streamed_oid == staged.oid => {
-                verdicts.push(HashJobVerdict::Clean(idx, live_stat));
-            }
-            Ok(_) => verdicts.push(HashJobVerdict::Modified(idx)),
-            Err(FractalError::Io(io_err))
-                if is_missing_or_not_dir(&io_err)
-                    || io_err.kind() == std::io::ErrorKind::IsADirectory
-                    || view.work_root().join(&staged.path).is_dir() =>
-            {
-                verdicts.push(HashJobVerdict::Missing(idx));
-            }
-            Err(err) => return Err(err),
-        }
+) -> FractalResult<HashJobVerdict> {
+    let &(idx, mode, live_stat) = job;
+    let staged = stage_zero[idx];
+    if has_symlink_ancestor(view.work_root(), &staged.path) {
+        return Ok(HashJobVerdict::Missing(idx));
     }
-    Ok(verdicts)
+    match view.worktree_blob_oid_streaming(&staged.path, mode, Some(&staged.oid), attributes) {
+        Ok(streamed_oid) if streamed_oid == staged.oid => Ok(HashJobVerdict::Clean(idx, live_stat)),
+        Ok(_) => Ok(HashJobVerdict::Modified(idx)),
+        Err(FractalError::Io(io_err))
+            if is_missing_or_not_dir(&io_err)
+                || io_err.kind() == std::io::ErrorKind::IsADirectory
+                || view.work_root().join(&staged.path).is_dir() =>
+        {
+            Ok(HashJobVerdict::Missing(idx))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn run_hash_jobs(
@@ -107,28 +101,11 @@ fn run_hash_jobs(
         } else {
             1
         };
-    if workers <= 1 {
-        return evaluate_hash_batch(view, stage_zero, jobs, attributes);
-    }
-
-    let chunk_size = jobs.len().div_ceil(workers);
-    let mut merged = Vec::with_capacity(jobs.len());
-    std::thread::scope(|scope| -> FractalResult<()> {
-        let mut handles = Vec::with_capacity(workers);
-        for chunk in jobs.chunks(chunk_size) {
-            handles.push(
-                scope.spawn(move || evaluate_hash_batch(view, stage_zero, chunk, attributes)),
-            );
-        }
-        for handle in handles {
-            let batch = handle.join().map_err(|_| {
-                FractalError::CorruptStore("streaming hash worker panicked".into())
-            })??;
-            merged.extend(batch);
-        }
-        Ok(())
-    })?;
-    Ok(merged)
+    let results = fg_pools::map_morsel_parallel(jobs, 4, workers, |job| {
+        evaluate_single_hash_job(view, stage_zero, job, attributes)
+    })
+    .map_err(|msg| FractalError::CorruptStore(msg.to_owned()))?;
+    results.into_iter().collect()
 }
 
 pub(super) struct ResolvedStatCandidates {

@@ -36,7 +36,7 @@ use super::diff_worktree::{collect_worktree_comparisons, try_quiet_revision_diff
 use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
 use super::tree_view::{
-    flatten_commit_tree, flatten_tree_for_diff, stat_cache_trusted, SideBlob, TreeEntry,
+    flatten_commit_tree, flatten_tree, stat_cache_trusted, SideBlob, TreeEntry,
 };
 
 /// Default number of context lines around each hunk.
@@ -176,6 +176,8 @@ pub(crate) struct DiffRequest {
     pub(crate) exit_code: bool,
     /// Whether to suppress the report entirely; `--quiet` implies it.
     pub(crate) quiet: bool,
+    /// Whether JSON output is active; prevents text-only metadata shortcuts from omitting payload sizes.
+    pub(crate) json_mode: bool,
     /// Path slice this invocation may show.
     ///
     /// Separate from `pathspecs` because the two answer different questions. A pathspec names
@@ -200,6 +202,7 @@ impl Default for DiffRequest {
             no_prefix: false,
             exit_code: false,
             quiet: false,
+            json_mode: false,
             slice: None,
         }
     }
@@ -227,6 +230,7 @@ pub fn handle_diff(ctx: &CliContext) {
         Err(reason) => reject(CliTag::ERROR, reason),
     };
     request.slice = slice;
+    request.json_mode = ctx.json_mode;
     let view = match RepoView::open(ctx) {
         Ok(opened) => opened,
         Err(open_err) => fail_fatal(open_err),
@@ -432,7 +436,9 @@ pub(crate) fn collect_comparisons(
     if request.scope == DiffScope::Worktree {
         return collect_worktree_comparisons(view, request);
     }
-    let index = view.index()?.unwrap_or_else(StagingIndex::empty);
+    let index = view
+        .index_cow()?
+        .unwrap_or_else(|| std::borrow::Cow::Owned(StagingIndex::empty()));
     let attributes = match request.scope {
         DiffScope::CommitToWorktree => view.attributes()?,
         _ => AttributeSet::default(),
@@ -487,7 +493,7 @@ fn collect_revisions_comparisons(
         .unwrap_or("HEAD");
     let left_tree = resolve_optional_tree_oid(view, left_rev)?;
     let right_tree = resolve_optional_tree_oid(view, right_rev)?;
-    if request.quiet && !request.ast_summary {
+    if request.quiet && !request.ast_summary && !request.json_mode {
         return try_quiet_revision_diff(view, request, left_tree, right_tree);
     }
 
@@ -816,7 +822,7 @@ fn resolve_tree_map(view: &RepoView, revision: &str) -> FractalResult<BTreeMap<S
     let object = view.object(&peeled)?;
     if object.kind == fg_core::models::ObjectKind::Tree {
         let mut flat = BTreeMap::new();
-        flatten_tree_for_diff(view, &peeled, "", &mut flat)?;
+        flatten_tree(view, &peeled, "", &mut flat)?;
         return Ok(flat);
     }
     flatten_commit_tree(view, &peeled)

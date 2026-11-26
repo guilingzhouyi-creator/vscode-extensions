@@ -46,6 +46,15 @@ const SYMBOLIC_PREFIX: &str = "ref:";
 /// Maximum number of symbolic reference hops followed before rejecting a cycle.
 const MAX_SYMREF_DEPTH: usize = 32;
 
+/// Filters internal container metadata sections and secret keys from config reads.
+fn is_internal_or_secret_conf(section: &str, subsection: Option<&str>, name: &str) -> bool {
+    section == "symref"
+        || section == super::container_transaction::OPHEAD_CONF_SECTION
+        || (section.eq_ignore_ascii_case("core")
+            && subsection.is_none()
+            && name.eq_ignore_ascii_case("authoritysecret"))
+}
+
 /// One opened repository, ready for read commands.
 pub struct RepoView {
     git_dir: PathBuf,
@@ -120,6 +129,69 @@ impl RepoView {
     /// Propagates native section decode failures.
     pub fn wktr_section(&self) -> FractalResult<Option<&fg_native::WktrSection>> {
         self.taxc.wktr_section()
+    }
+
+    /// Reads the last value for `(section, subsection, name)` from cached `repo.txc` `CONF`,
+    /// falling back to `<common_dir>/config` when no native container is present.
+    pub fn conf_value(
+        &self,
+        section: &str,
+        subsection: Option<&str>,
+        name: &str,
+    ) -> Option<String> {
+        if is_internal_or_secret_conf(section, subsection, name) {
+            return None;
+        }
+        if let Ok(Some(conf)) = self.taxc.conf() {
+            return conf.get(section, subsection, name).map(str::to_owned);
+        }
+        let key = fg_index::config::ConfigKey::new(section, subsection, name).ok()?;
+        fg_index::config::read_value(&self.common_dir.join("config"), &key)
+            .ok()
+            .flatten()
+    }
+
+    /// Reads all user-visible config entries from cached `repo.txc` `CONF` or `<common_dir>/config`.
+    pub fn conf_entries(&self) -> Vec<fg_index::config::ConfigEntry> {
+        if let Ok(Some(conf)) = self.taxc.conf() {
+            return conf
+                .entries()
+                .iter()
+                .filter(|entry| {
+                    !is_internal_or_secret_conf(
+                        &entry.section,
+                        entry.subsection.as_deref(),
+                        &entry.name,
+                    )
+                })
+                .filter_map(|entry| {
+                    fg_index::config::ConfigKey::new(
+                        &entry.section,
+                        entry.subsection.as_deref(),
+                        &entry.name,
+                    )
+                    .ok()
+                    .map(|key| fg_index::config::ConfigEntry::new(key, Some(entry.value.clone())))
+                })
+                .collect();
+        }
+        super::config::read_repo_config(&self.common_dir.join("config")).unwrap_or_default()
+    }
+
+    /// Runs `visitor` against a zero-copy [`fg_native::FlatIndxView`] backed by primary
+    /// `repo.txc` `INDX` or linked-worktree `index.txi`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates native container/index decode errors or errors returned by `visitor`.
+    pub fn with_flat_indx<R>(
+        &self,
+        visitor: impl FnOnce(&fg_native::FlatIndxView<'_>) -> FractalResult<R>,
+    ) -> FractalResult<Option<R>> {
+        match self.taxc.flat_indx()? {
+            Some(flat) => visitor(&flat).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Borrowed common staging index decoded from `repo.txc` without touching linked disk files.
@@ -527,17 +599,17 @@ impl RepoView {
         };
         if revision.is_empty() {
             let normalized = path.strip_prefix("0:").unwrap_or(path);
-            let index = self.index()?.ok_or_else(|| {
-                FractalError::ObjectCodec(format!("path '{normalized}' is not in the index"))
+            let found = self.with_flat_indx(|flat| {
+                let entry = flat
+                    .find_by_path(normalized, fg_core::models::IndexStage::Normal)
+                    .or_else(|| flat.find_by_path(normalized, fg_core::models::IndexStage::Base))
+                    .or_else(|| flat.find_by_path(normalized, fg_core::models::IndexStage::Ours))
+                    .or_else(|| flat.find_by_path(normalized, fg_core::models::IndexStage::Theirs));
+                Ok(entry.map(|rec| Oid::from_bytes(*rec.oid)))
             })?;
-            return index
-                .entries()
-                .iter()
-                .find(|entry| entry.path == normalized)
-                .map(|entry| entry.oid)
-                .ok_or_else(|| {
-                    FractalError::ObjectCodec(format!("path '{normalized}' is not in the index"))
-                });
+            return found.flatten().ok_or_else(|| {
+                FractalError::ObjectCodec(format!("path '{normalized}' is not in the index"))
+            });
         }
         let mut current = self.peel(&self.resolve(revision)?)?;
         let mut object = self.object(&current)?;

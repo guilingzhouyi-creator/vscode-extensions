@@ -32,12 +32,14 @@ fn is_missing_worktree_io(work_root: &Path, rel_path: &str, err: &std::io::Error
 fn push_deleted_worktree_cmp(
     view: &RepoView,
     staged: &fg_index::IndexEntry,
-    quiet_probe: bool,
+    skip_payload: bool,
     comparisons: &mut Vec<FileComparison>,
 ) -> FractalResult<()> {
-    let old_text = (!quiet_probe)
-        .then(|| view.payload_for(staged.mode, &staged.oid))
-        .transpose()?;
+    let old_text = if skip_payload {
+        Some(Vec::new())
+    } else {
+        Some(view.payload_for(staged.mode, &staged.oid)?)
+    };
     comparisons.push(make_worktree_cmp(
         &staged.path,
         old_text,
@@ -48,13 +50,27 @@ fn push_deleted_worktree_cmp(
     Ok(())
 }
 
+fn push_modified_metadata_cmp(
+    path: &str,
+    modes: (FileMode, FileMode),
+    comparisons: &mut Vec<FileComparison>,
+) {
+    comparisons.push(make_worktree_cmp(
+        path,
+        Some(Vec::new()),
+        Some(Vec::new()),
+        Some(modes.0),
+        Some(modes.1),
+    ));
+}
+
 /// Fast worktree-vs-index diff using single-stat `lstat` probing and lazy ancestor-only
 /// `.gitattributes` loading without duplicate `stat` syscalls or temporary `Snapshot` maps.
 pub(super) fn collect_worktree_comparisons(
     view: &RepoView,
     request: &DiffRequest,
 ) -> FractalResult<Vec<FileComparison>> {
-    let Some(index) = view.index()? else {
+    let Some(index) = view.index_cow()? else {
         return Ok(Vec::new());
     };
     let stage_zero: Vec<&fg_index::IndexEntry> = index
@@ -91,7 +107,12 @@ pub(super) fn collect_worktree_comparisons(
     };
 
     let mut comparisons = Vec::with_capacity(candidates.len());
-    let quiet_probe = request.quiet && !request.ast_summary;
+    let quiet_probe = request.quiet && !request.ast_summary && !request.json_mode;
+    let metadata_only = (request.name_only || request.name_status)
+        && !request.ast_summary
+        && !request.stat_only
+        && !request.json_mode;
+    let skip_payload = quiet_probe || metadata_only;
     let index_timestamp = view.index_file_timestamp_nanos();
     for (idx, outcome) in candidates {
         let staged = stage_zero[idx];
@@ -106,7 +127,7 @@ pub(super) fn collect_worktree_comparisons(
             StatProbeOutcome::Clean => {}
             StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
             StatProbeOutcome::Missing => {
-                push_deleted_worktree_cmp(view, staged, quiet_probe, &mut comparisons)?;
+                push_deleted_worktree_cmp(view, staged, skip_payload, &mut comparisons)?;
                 if quiet_probe {
                     return Ok(comparisons);
                 }
@@ -115,15 +136,14 @@ pub(super) fn collect_worktree_comparisons(
                 plan_worktree_path(view.work_root(), &staged.path)
                     .map_err(FractalError::PolicyViolation)?;
                 if has_symlink_ancestor(view.work_root(), &staged.path) {
-                    push_deleted_worktree_cmp(view, staged, quiet_probe, &mut comparisons)?;
+                    push_deleted_worktree_cmp(view, staged, skip_payload, &mut comparisons)?;
                     if quiet_probe {
                         return Ok(comparisons);
                     }
                     continue;
                 }
-                let direct_small_read = !quiet_probe
+                let direct_small_read = !skip_payload
                     && !request.stat_only
-                    && !request.name_only
                     && matches!(
                         outcome,
                         StatProbeOutcome::NeedsHash(_, live_stat)
@@ -141,7 +161,12 @@ pub(super) fn collect_worktree_comparisons(
                         Err(FractalError::Io(err))
                             if is_missing_worktree_io(view.work_root(), &staged.path, &err) =>
                         {
-                            push_deleted_worktree_cmp(view, staged, quiet_probe, &mut comparisons)?;
+                            push_deleted_worktree_cmp(
+                                view,
+                                staged,
+                                skip_payload,
+                                &mut comparisons,
+                            )?;
                             if quiet_probe {
                                 return Ok(comparisons);
                             }
@@ -153,14 +178,20 @@ pub(super) fn collect_worktree_comparisons(
                         continue;
                     }
                     if quiet_probe {
-                        comparisons.push(make_worktree_cmp(
+                        push_modified_metadata_cmp(
                             &staged.path,
-                            None,
-                            None,
-                            Some(staged.mode),
-                            Some(mode),
-                        ));
+                            (staged.mode, mode),
+                            &mut comparisons,
+                        );
                         return Ok(comparisons);
+                    }
+                    if metadata_only {
+                        push_modified_metadata_cmp(
+                            &staged.path,
+                            (staged.mode, mode),
+                            &mut comparisons,
+                        );
+                        continue;
                     }
                 }
                 let payload =
@@ -170,7 +201,12 @@ pub(super) fn collect_worktree_comparisons(
                         Err(FractalError::Io(err))
                             if is_missing_worktree_io(view.work_root(), &staged.path, &err) =>
                         {
-                            push_deleted_worktree_cmp(view, staged, false, &mut comparisons)?;
+                            push_deleted_worktree_cmp(
+                                view,
+                                staged,
+                                skip_payload,
+                                &mut comparisons,
+                            )?;
                             continue;
                         }
                         Err(err) => return Err(err),

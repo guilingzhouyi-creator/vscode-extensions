@@ -26,6 +26,7 @@ use fg_native::{ContainerView, FlatIndxView, NativeError, SectionTag};
 use fractal_git::constants::cli::CliTag;
 
 use super::common::{fail_fatal, print_json, reject, CliContext};
+use super::native_index::map_native_err;
 use super::repo_view::RepoView;
 use super::tree_view::write_record;
 
@@ -155,16 +156,14 @@ pub fn handle_ls_files(ctx: &CliContext) {
             return;
         }
     }
-    if is_cached_only_text_mode(ctx.json_mode, &opts)
-        && try_stream_primary_flat_indx(&ctx.git_dir, &opts)
-    {
+    if is_cached_only_text_mode(ctx.json_mode, &opts) && try_stream_flat_indx(&ctx.git_dir, &opts) {
         return;
     }
     let view = match RepoView::open(ctx) {
         Ok(opened) => opened,
         Err(open_err) => fail_fatal(open_err),
     };
-    let index = match view.index() {
+    let index = match view.index_cow() {
         Ok(loaded) => loaded,
         Err(load_err) => reject(CliTag::ERROR, load_err),
     };
@@ -198,27 +197,40 @@ fn is_cached_only_text_mode(json_mode: bool, opts: &LsFilesOptions) -> bool {
         && !opts.show_ignored
 }
 
-/// Attempts the zero-`String`-allocation `FlatIndxView` fast path on primary `.taxis/repo.txc`.
-/// Returns `false` for linked worktrees (`index.txi`) or repositories without `repo.txc`.
-fn try_stream_primary_flat_indx(git_dir_arg: &Path, opts: &LsFilesOptions) -> bool {
+/// Attempts the zero-`String`-allocation `FlatIndxView` fast path on primary `.taxis/repo.txc`
+/// or linked-worktree `index.txi`. Returns `false` when no native index store exists.
+fn try_stream_flat_indx(git_dir_arg: &Path, opts: &LsFilesOptions) -> bool {
     let git_dir = match super::repo_view_locate::locate_git_dir(git_dir_arg) {
         Ok(located) => located,
         Err(open_err) => fail_fatal(open_err),
     };
-    if super::repo_view_locate::is_linked_worktree(&git_dir) {
-        return false;
+    let is_linked = super::repo_view_locate::is_linked_worktree(&git_dir);
+    let source_path = if is_linked {
+        let common_dir = super::repo_view_locate::resolve_common_dir(&git_dir);
+        if !fg_native::container_path(&common_dir).is_file() {
+            return false;
+        }
+        git_dir.join("index.txi")
+    } else {
+        fg_native::container_path(&git_dir)
+    };
+    if !source_path.is_file() {
+        return is_linked;
     }
-    let container_path = fg_native::container_path(&git_dir);
-    if !container_path.is_file() {
-        return false;
-    }
-    let bytes = match fs::read(&container_path) {
+    let bytes = match fs::read(&source_path) {
         Ok(raw) => raw,
         Err(io_err) => reject(CliTag::ERROR, FractalError::Io(io_err)),
     };
     let stdout = std::io::stdout();
     let mut sink = BufWriter::with_capacity(64 * 1024, stdout.lock());
-    if let Err(err) = stream_flat_indx_to_writer(&bytes, opts, &mut sink) {
+    let stream_outcome = if is_linked {
+        FlatIndxView::parse(&bytes)
+            .map_err(map_native_err)
+            .and_then(|flat| stream_flat_view_to_writer(&flat, opts, &mut sink))
+    } else {
+        stream_flat_indx_to_writer(&bytes, opts, &mut sink)
+    };
+    if let Err(err) = stream_outcome {
         reject(CliTag::ERROR, err);
     }
     true
@@ -237,10 +249,19 @@ fn stream_flat_indx_to_writer<W: Write>(
         Err(err) => return Err(map_native_err(err)),
     };
     let flat = FlatIndxView::parse(indx_bytes).map_err(map_native_err)?;
+    stream_flat_view_to_writer(&flat, opts, sink)
+}
+
+/// Streams entries from a borrowed [`FlatIndxView`] directly into `sink`.
+fn stream_flat_view_to_writer<W: Write>(
+    flat: &FlatIndxView<'_>,
+    opts: &LsFilesOptions,
+    sink: &mut W,
+) -> FractalResult<()> {
     let terminator: &[u8] = if opts.nul_terminated { b"\0" } else { b"\n" };
     let mut hex_buf = [0u8; 40];
     let write_outcome: std::io::Result<()> = (|| {
-        for entry in &flat {
+        for entry in flat {
             if !matches_filters(entry.path, &opts.path_filters) {
                 continue;
             }
@@ -267,13 +288,6 @@ fn encode_hex_40(oid: &[u8; 20], out: &mut [u8; 40]) {
     for (idx, &byte) in oid.iter().enumerate() {
         out[idx * 2] = HEX[(byte >> 4) as usize];
         out[idx * 2 + 1] = HEX[(byte & 0x0F) as usize];
-    }
-}
-
-fn map_native_err(err: NativeError) -> FractalError {
-    match err {
-        NativeError::Io(io_err) => FractalError::Io(io_err),
-        other => FractalError::CorruptStore(other.to_string()),
     }
 }
 

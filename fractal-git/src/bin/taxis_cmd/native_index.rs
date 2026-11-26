@@ -205,7 +205,8 @@ impl StagingIndex {
     }
 }
 
-fn map_native_err(err: fg_native::NativeError) -> FractalError {
+/// Maps a native container/section error onto [`FractalError`].
+pub(crate) fn map_native_err(err: fg_native::NativeError) -> FractalError {
     match err {
         fg_native::NativeError::Io(io_err) => FractalError::Io(io_err),
         other => FractalError::CorruptStore(other.to_string()),

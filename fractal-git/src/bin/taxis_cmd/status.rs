@@ -336,28 +336,102 @@ fn render_porcelain_v2(
         return;
     }
 
-    let (head_tree, index_map) = if needs_entry_details {
-        let tree = effective
+    let head_tree_oid = if needs_entry_details {
+        effective
             .as_ref()
-            .and_then(|(_, oid)| super::tree_view::flatten_commit_tree(view, oid).ok())
-            .unwrap_or_default();
-        let idx_map = view
-            .index()
-            .ok()
-            .flatten()
-            .map(|idx| super::status_collect::stage_zero_map(&idx))
-            .unwrap_or_default();
-        (tree, idx_map)
+            .and_then(|(_, oid)| view.object(oid).ok())
+            .and_then(|obj| super::repo_view::parse_commit_tree(&obj.payload).ok())
     } else {
-        (
-            std::collections::BTreeMap::new(),
-            std::collections::BTreeMap::new(),
-        )
+        None
     };
 
-    for entry in entries {
-        render_porcelain_v2_entry(entry, &head_tree, &index_map, nul_terminated, &mut sink);
+    if needs_entry_details {
+        let rendered_via_flat = view
+            .with_flat_indx(|flat| {
+                for entry in entries {
+                    let meta = if entry.is_untracked() {
+                        (None, None)
+                    } else {
+                        (
+                            resolve_head_entry(view, head_tree_oid, entry),
+                            lookup_flat_index_entry(flat, &entry.path),
+                        )
+                    };
+                    render_porcelain_v2_entry(entry, meta, nul_terminated, &mut sink);
+                }
+                Ok(())
+            })
+            .ok()
+            .flatten()
+            .is_some();
+        if rendered_via_flat {
+            return;
+        }
     }
+
+    let fallback_index = if needs_entry_details {
+        view.index_cow().ok().flatten()
+    } else {
+        None
+    };
+    for entry in entries {
+        let meta = if entry.is_untracked() {
+            (None, None)
+        } else {
+            let head_entry = resolve_head_entry(view, head_tree_oid, entry);
+            let idx_entry = fallback_index
+                .as_deref()
+                .and_then(|idx| lookup_staging_index_entry(idx, &entry.path));
+            (head_entry, idx_entry)
+        };
+        render_porcelain_v2_entry(entry, meta, nul_terminated, &mut sink);
+    }
+}
+
+const PORCELAIN_V2_STAGE_ORDER: [fg_core::models::IndexStage; 4] = [
+    fg_core::models::IndexStage::Normal,
+    fg_core::models::IndexStage::Ours,
+    fg_core::models::IndexStage::Theirs,
+    fg_core::models::IndexStage::Base,
+];
+
+fn resolve_head_entry(
+    view: &RepoView,
+    head_tree_oid: Option<fg_core::models::Oid>,
+    entry: &StatusEntry,
+) -> Option<super::tree_view::TreeEntry> {
+    let head_lookup_path = entry.rename_from.as_deref().unwrap_or(&entry.path);
+    head_tree_oid
+        .and_then(|tree| super::path_filter::resolve_entry_in_tree(view, &tree, head_lookup_path))
+}
+
+fn lookup_flat_index_entry(
+    flat: &fg_native::FlatIndxView<'_>,
+    path: &str,
+) -> Option<super::tree_view::TreeEntry> {
+    PORCELAIN_V2_STAGE_ORDER.iter().find_map(|&stage| {
+        flat.find_by_path(path, stage)
+            .map(|rec| super::tree_view::TreeEntry {
+                mode: rec.mode,
+                oid: fg_core::models::Oid::from_bytes(*rec.oid),
+            })
+    })
+}
+
+fn lookup_staging_index_entry(
+    index: &super::native_index::StagingIndex,
+    path: &str,
+) -> Option<super::tree_view::TreeEntry> {
+    let staged = index.entries();
+    PORCELAIN_V2_STAGE_ORDER.iter().find_map(|&stage| {
+        staged
+            .binary_search_by(|rec| (rec.path.as_str(), rec.stage).cmp(&(path, stage)))
+            .ok()
+            .map(|idx| super::tree_view::TreeEntry {
+                mode: staged[idx].mode,
+                oid: staged[idx].oid,
+            })
+    })
 }
 
 fn render_porcelain_v2_branch_headers(
@@ -381,11 +455,14 @@ fn render_porcelain_v2_branch_headers(
 
 fn render_porcelain_v2_entry(
     entry: &StatusEntry,
-    head_tree: &std::collections::BTreeMap<String, super::tree_view::TreeEntry>,
-    index_map: &std::collections::BTreeMap<String, fg_index::IndexEntry>,
+    entries_meta: (
+        Option<super::tree_view::TreeEntry>,
+        Option<super::tree_view::TreeEntry>,
+    ),
     nul_terminated: bool,
     sink: &mut impl std::io::Write,
 ) {
+    let (head_entry, idx_entry) = entries_meta;
     if entry.is_untracked() {
         let _ = write_record(sink, &format!("? {}", entry.path), nul_terminated);
         return;
@@ -400,9 +477,6 @@ fn render_porcelain_v2_entry(
     } else {
         entry.worktree_code
     };
-    let head_lookup_path = entry.rename_from.as_deref().unwrap_or(&entry.path);
-    let head_entry = head_tree.get(head_lookup_path);
-    let idx_entry = index_map.get(&entry.path);
     let zero_hex = fg_core::models::Oid::ZERO.to_hex();
 
     let m_h = head_entry

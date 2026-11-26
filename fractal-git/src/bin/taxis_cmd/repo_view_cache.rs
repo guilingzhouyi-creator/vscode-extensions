@@ -17,15 +17,16 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_index::config::ConfigKey;
 use fg_native::{
-    ConfSection, ContainerView, HeadState as NativeHeadState, IndxSection, NativeError,
-    RefsSection, SectionTag, WktrSection,
+    ConfSection, ContainerView, FlatIndxView, HeadState as NativeHeadState, IndxSection,
+    NativeError, RefsSection, SectionTag, WktrSection,
 };
 use fg_topology::HeadState;
 
 use super::config::RepoConfig;
-use super::native_index::StagingIndex;
+use super::native_index::{map_native_err, StagingIndex};
 
 const MAX_NATIVE_SYMREF_DEPTH: usize = 8;
+static EMPTY_INDX_BYTES: [u8; 4] = [0; 4];
 
 struct ContainerBlob {
     bytes: Vec<u8>,
@@ -41,6 +42,7 @@ pub(super) struct CachedTaxcState {
     git_dir: PathBuf,
     container_path: PathBuf,
     blob: OnceLock<Result<Option<ContainerBlob>, (bool, String)>>,
+    linked_index_bytes: OnceLock<Result<Option<Vec<u8>>, String>>,
 }
 
 fn file_mtime_nanos(path: &Path) -> Option<(u64, u32)> {
@@ -78,6 +80,7 @@ impl CachedTaxcState {
             git_dir: git_dir.to_path_buf(),
             container_path: fg_native::container_path(&common_dir),
             blob: OnceLock::new(),
+            linked_index_bytes: OnceLock::new(),
         }
     }
 
@@ -222,6 +225,48 @@ impl CachedTaxcState {
             return Ok(None);
         };
         blob.indx().map(Some)
+    }
+
+    pub(super) fn conf(&self) -> FractalResult<Option<&ConfSection>> {
+        let Some(blob) = self.load_blob()? else {
+            return Ok(None);
+        };
+        blob.conf().map(Some)
+    }
+
+    pub(super) fn flat_indx(&self) -> FractalResult<Option<FlatIndxView<'_>>> {
+        if !self.has_container() {
+            return Ok(None);
+        }
+        if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
+            let cached = self.linked_index_bytes.get_or_init(|| {
+                let index_path = self.git_dir.join("index.txi");
+                match std::fs::read(&index_path) {
+                    Ok(raw) => Ok(Some(raw)),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(err) => Err(err.to_string()),
+                }
+            });
+            return match cached {
+                Ok(Some(raw)) => FlatIndxView::parse(raw).map_err(map_native_err).map(Some),
+                Ok(None) => FlatIndxView::parse(&EMPTY_INDX_BYTES)
+                    .map_err(map_native_err)
+                    .map(Some),
+                Err(msg) => Err(FractalError::Io(std::io::Error::other(msg.clone()))),
+            };
+        }
+        let Some(blob) = self.load_blob()? else {
+            return Ok(None);
+        };
+        let container = ContainerView::parse(&blob.bytes).map_err(map_native_err)?;
+        let indx_bytes = match container.payload(SectionTag::Indx) {
+            Ok(payload) => payload,
+            Err(NativeError::MissingSection { .. }) => &EMPTY_INDX_BYTES,
+            Err(other) => return Err(map_native_err(other)),
+        };
+        FlatIndxView::parse(indx_bytes)
+            .map_err(map_native_err)
+            .map(Some)
     }
 
     pub(super) fn wktr_section(&self) -> FractalResult<Option<&WktrSection>> {

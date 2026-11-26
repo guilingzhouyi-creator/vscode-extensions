@@ -15,7 +15,6 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::FileMode;
 use fg_index::{IgnoreMatcher, IndexEntry, UntrackedCache};
 
-use super::super::config;
 use super::super::native_index::StagingIndex;
 use super::super::repo_view::RepoView;
 use super::super::status::{StatusOptions, UntrackedMode};
@@ -58,15 +57,12 @@ pub(in super::super) fn probe_worktree_stat(
 }
 
 fn load_trust_ctime(view: &RepoView) -> bool {
-    let Ok(key) = fg_index::config::ConfigKey::new("core", None, "trustctime") else {
-        return true;
-    };
-    match config::read_repo_value(&view.common_dir().join("config"), &key) {
-        Ok(Some(raw)) => !matches!(
+    match view.conf_value("core", None, "trustctime") {
+        Some(raw) => !matches!(
             raw.trim().to_ascii_lowercase().as_str(),
             "false" | "no" | "off" | "0"
         ),
-        _ => true,
+        None => true,
     }
 }
 
@@ -124,39 +120,17 @@ pub(super) fn collect_stat_candidates_filtered(
     }
     let work_root = view.work_root();
     let cfg = stat_probe_config(view);
-    let workers = if indices.len() >= PARALLEL_STAT_THRESHOLD {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .clamp(1, MAX_STAT_WORKERS)
-    } else {
-        1
-    };
-    if workers <= 1 {
+    if indices.len() < PARALLEL_STAT_THRESHOLD {
         return Ok(probe_indexed_chunk(work_root, stage_zero, &indices, cfg));
     }
-
-    let chunk_size = indices.len().div_ceil(workers);
-    let mut per_worker: Vec<Vec<(usize, StatProbeOutcome)>> = Vec::with_capacity(workers);
-    std::thread::scope(|scope| -> FractalResult<()> {
-        let mut handles = Vec::with_capacity(workers);
-        for chunk in indices.chunks(chunk_size) {
-            handles
-                .push(scope.spawn(move || probe_indexed_chunk(work_root, stage_zero, chunk, cfg)));
-        }
-        for handle in handles {
-            let found = handle
-                .join()
-                .map_err(|_| FractalError::CorruptStore("stat probe worker panicked".into()))?;
-            per_worker.push(found);
-        }
-        Ok(())
-    })?;
-    let mut merged = Vec::new();
-    for part in per_worker {
-        merged.extend(part);
-    }
-    Ok(merged)
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, MAX_STAT_WORKERS);
+    fg_pools::try_run_morsel_parallel(&indices, 64, workers, |_, chunk| {
+        probe_indexed_chunk(work_root, stage_zero, chunk, cfg)
+    })
+    .map_err(|msg| FractalError::CorruptStore(msg.to_owned()))
 }
 
 pub(super) fn run_standard_worktree_pass(

@@ -463,6 +463,7 @@ pub fn merge_side(all: &mut BTreeMap<String, StatusEntry>, path: String, entry: 
 }
 
 /// Builds stage-0 path -> entry map for callers that inspect indexed OIDs by path.
+#[cfg(test)]
 pub fn stage_zero_map(index: &StagingIndex) -> BTreeMap<String, IndexEntry> {
     index
         .entries_at_stage(IndexStage::Normal)
