@@ -1,46 +1,60 @@
 //! Module: taxis_cmd::status_collect — Status Comparison and Collection Engine
 //! File Path: src/bin/taxis_cmd/status_collect.rs
-//! Architecture Role: Compares `HEAD`, index, and worktree to produce the three-way status model.
-//! Dependencies & Triggers: Dispatched by `status::handle_status`, `checkout`, and `stash`.
-//! Responsibilities: Tree flattening, staged/unstaged classification, rename detection,
-//!   and merge-conflict mapping.
-//! Exit Semantics & Design Rationale:
-//!   - Decoupled from CLI rendering to keep comparison performance and formatting separate.
-//!   - Pre-allocated functional collectors eliminate transient heap churn in hot loops.
+//! Architecture Role: Compares `HEAD`, index, and worktree to produce the three-way status model,
+//!   integrating `TREE` cache-tree pruning, `UNTR` untracked caching, daemon FSMonitor deltas,
+//!   streaming O(1)-RAM SHA-1 verification, parallel `NeedsHash`, and non-blocking `INDX` stat refresh.
+//! Dependencies & Triggers: Dispatched by `status::handle_status`, `checkout`, `stash`, and `diff_worktree`.
+//! Responsibilities: Tree comparison, staged/unstaged classification, rename detection,
+//!   merge-conflict mapping, and fail-closed worktree sidecar coordination.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::sync::Arc;
 
 use fg_algorithms::{detect_renames, BlobRef};
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, FileMode, IndexStage, ObjectKind, Oid};
-use fg_index::{AttributeSet, IgnoreMatcher, IndexEntry};
+use fg_core::models::{IndexStage, ObjectKind, Oid};
+use fg_index::{CacheTreeNode, IndexEntry, WorktreeSidecarCache};
 use fg_object::{GitCommitRef, GitTreeRef};
 
-use super::native_index::StagingIndex;
+use super::daemon_cli_bridge::try_query_daemon_fsmonitor;
+use super::native_index::{try_refresh_index_stats, StagingIndex};
 use super::repo_view::RepoView;
 use super::status::{
-    StatusEntry, CODE_ADDED, CODE_DELETED, CODE_MODIFIED, CODE_RENAMED, CODE_UNCHANGED,
+    StatusEntry, StatusOptions, UntrackedMode, CODE_ADDED, CODE_DELETED, CODE_MODIFIED,
+    CODE_RENAMED, CODE_UNCHANGED,
 };
-use super::status_untracked::find_untracked_entries;
-use super::status_walk::walk_worktree_unified;
-use super::tree_view::{worktree_mode, SideBlob, TreeEntry};
+use super::status_sidecar::{
+    build_cache_tree_from_stage_zero, compute_global_exclude_hash, compute_stage_zero_fingerprint,
+    load_sidecar, save_sidecar_best_effort,
+};
+use super::status_untracked::{dir_intersects_pathspecs, path_matches_pathspecs};
+use super::tree_view::{SideBlob, TreeEntry};
+
+#[path = "status_collect_fsmon.rs"]
+mod fsmon;
+#[path = "status_collect_hash.rs"]
+mod hash;
+#[path = "status_collect_probe.rs"]
+mod probe;
+#[path = "status_collect_stat.rs"]
+mod stat;
+
+use fsmon::{can_use_fsmonitor_fast_path, run_fsmonitor_fast_pass, FsMonitorGate};
+pub(super) use probe::{collect_stat_candidates, probe_worktree_stat};
+use probe::{run_standard_worktree_pass, stat_probe_config};
+#[cfg(windows)]
+pub(super) use stat::classify_fast_dir_entry;
+#[cfg(test)]
+use stat::stat_matches;
+pub(super) use stat::{
+    entry_is_racy_nanos, has_symlink_ancestor, is_missing_or_not_dir, stat_cache_matches_nanos,
+    StatProbeConfig, StatProbeOutcome,
+};
 
 const STAGE_BASE: u8 = 1;
 const STAGE_OURS: u8 = 2;
 const STAGE_THEIRS: u8 = 3;
-
-const PARALLEL_STAT_THRESHOLD: usize = 128;
-const MAX_STAT_WORKERS: usize = 8;
-
-#[derive(Clone, Copy)]
-pub(super) struct StatProbeConfig {
-    pub(super) trust_exec: bool,
-    pub(super) allow_size_shortcut: bool,
-    pub(super) index_timestamp: Option<(u64, u32)>,
-}
 
 /// Resolves the repository index by borrowing cached `INDX` when possible.
 fn resolve_status_index(view: &RepoView) -> FractalResult<Cow<'_, StagingIndex>> {
@@ -79,15 +93,34 @@ struct StreamTreeFrame {
     hi: usize,
 }
 
-/// Zero-`BTreeMap` streaming comparison of the effective `HEAD` tree against sorted `stage_zero`.
+fn cache_tree_subtree_matches(
+    cache_tree: Option<&CacheTreeNode>,
+    dir_rel: &str,
+    tree_oid: Oid,
+    span_len: usize,
+) -> bool {
+    let Some(node) = cache_tree.and_then(|root| root.lookup_dir(dir_rel)) else {
+        return false;
+    };
+    node.is_valid()
+        && node.tree_oid == Some(tree_oid)
+        && usize::try_from(node.entry_count).ok() == Some(span_len)
+}
+
+/// Zero-`BTreeMap` streaming comparison of `HEAD` tree against sorted `stage_zero` with
+/// `TREE` cache-tree subtree skipping and pathspec pruning.
 fn compare_head_tree_to_index_slice(
     view: &RepoView,
     stage_zero: &[&IndexEntry],
+    cache_tree: Option<&CacheTreeNode>,
+    pathspecs: &[String],
 ) -> FractalResult<BTreeMap<String, StatusEntry>> {
     let mut entries = BTreeMap::new();
     let Some((_, commit_oid)) = view.effective_head_commit()? else {
         for staged in stage_zero {
-            push_staged_status(&mut entries, &staged.path, CODE_ADDED);
+            if path_matches_pathspecs(&staged.path, pathspecs) {
+                push_staged_status(&mut entries, &staged.path, CODE_ADDED);
+            }
         }
         return Ok(entries);
     };
@@ -110,8 +143,12 @@ fn compare_head_tree_to_index_slice(
     };
     let commit_ref = GitCommitRef::parse(&commit_payload)?;
     let root_tree_oid = *commit_ref.tree_oid();
-    let root_payload = load_tree_payload(view, &root_tree_oid)?;
 
+    if cache_tree_subtree_matches(cache_tree, "", root_tree_oid, stage_zero.len()) {
+        return Ok(entries);
+    }
+
+    let root_payload = load_tree_payload(view, &root_tree_oid)?;
     let mut stack = Vec::with_capacity(16);
     stack.push(StreamTreeFrame {
         payload: root_payload,
@@ -138,42 +175,79 @@ fn compare_head_tree_to_index_slice(
                 path_buf.push_str(entry.name);
 
                 if entry.mode.is_tree() {
+                    let dir_rel_len = path_buf.len();
                     path_buf.push('/');
                     while cursor < frame_hi && stage_zero[cursor].path.as_str() < path_buf.as_str()
                     {
-                        push_staged_status(&mut entries, &stage_zero[cursor].path, CODE_ADDED);
-                        has_added = true;
+                        if path_matches_pathspecs(&stage_zero[cursor].path, pathspecs) {
+                            push_staged_status(&mut entries, &stage_zero[cursor].path, CODE_ADDED);
+                            has_added = true;
+                        }
                         cursor += 1;
                     }
                     let sub_end = cursor
                         + stage_zero[cursor..frame_hi]
-                            .partition_point(|item| item.path.starts_with(path_buf.as_str()));
+                            .partition_point(|staged| staged.path.starts_with(path_buf.as_str()));
+                    if sub_end == cursor + 1
+                        && stage_zero[cursor].mode.is_tree()
+                        && stage_zero[cursor].path.as_str() == path_buf.as_str()
+                    {
+                        if stage_zero[cursor].oid != entry.oid
+                            && path_matches_pathspecs(&stage_zero[cursor].path, pathspecs)
+                        {
+                            push_staged_status(
+                                &mut entries,
+                                &stage_zero[cursor].path,
+                                CODE_MODIFIED,
+                            );
+                        }
+                        cursor = sub_end;
+                        continue;
+                    }
+                    let dir_rel = &path_buf[..dir_rel_len];
+                    if !dir_intersects_pathspecs(dir_rel, pathspecs)
+                        || cache_tree_subtree_matches(
+                            cache_tree,
+                            dir_rel,
+                            entry.oid,
+                            sub_end - cursor,
+                        )
+                    {
+                        cursor = sub_end;
+                        continue;
+                    }
                     let sub_payload = load_tree_payload(view, &entry.oid)?;
                     descend = Some((next_offset, sub_payload, path_buf.len(), sub_end));
                     break;
                 }
 
                 while cursor < frame_hi && stage_zero[cursor].path.as_str() < path_buf.as_str() {
-                    push_staged_status(&mut entries, &stage_zero[cursor].path, CODE_ADDED);
-                    has_added = true;
+                    if path_matches_pathspecs(&stage_zero[cursor].path, pathspecs) {
+                        push_staged_status(&mut entries, &stage_zero[cursor].path, CODE_ADDED);
+                        has_added = true;
+                    }
                     cursor += 1;
                 }
                 match stage_zero.get(cursor).filter(|_| cursor < frame_hi) {
                     Some(staged) if staged.path.as_str() == path_buf.as_str() => {
-                        if entry.oid != staged.oid || entry.mode.to_u32() != staged.mode.to_u32() {
+                        if (entry.oid != staged.oid || entry.mode.to_u32() != staged.mode.to_u32())
+                            && path_matches_pathspecs(&staged.path, pathspecs)
+                        {
                             push_staged_status(&mut entries, &staged.path, CODE_MODIFIED);
                         }
                         cursor += 1;
                     }
                     _ => {
-                        push_staged_status(&mut entries, &path_buf, CODE_DELETED);
-                        deleted_entries.insert(
-                            path_buf.clone(),
-                            TreeEntry {
-                                mode: entry.mode,
-                                oid: entry.oid,
-                            },
-                        );
+                        if path_matches_pathspecs(&path_buf, pathspecs) {
+                            push_staged_status(&mut entries, &path_buf, CODE_DELETED);
+                            deleted_entries.insert(
+                                path_buf.clone(),
+                                TreeEntry {
+                                    mode: entry.mode,
+                                    oid: entry.oid,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -192,8 +266,10 @@ fn compare_head_tree_to_index_slice(
             }
             None => {
                 while cursor < frame_hi {
-                    push_staged_status(&mut entries, &stage_zero[cursor].path, CODE_ADDED);
-                    has_added = true;
+                    if path_matches_pathspecs(&stage_zero[cursor].path, pathspecs) {
+                        push_staged_status(&mut entries, &stage_zero[cursor].path, CODE_ADDED);
+                        has_added = true;
+                    }
                     cursor += 1;
                 }
             }
@@ -206,28 +282,22 @@ fn compare_head_tree_to_index_slice(
     Ok(entries)
 }
 
-/// Merges worktree changes into the accumulated status changes map.
-fn merge_worktree_changes(
-    view: &RepoView,
-    stage_zero: &[&IndexEntry],
+/// Merges conflict stage records matching `pathspecs` into the accumulated status changes map.
+fn merge_conflict_entries(
+    index: &StagingIndex,
+    pathspecs: &[String],
     changes: &mut BTreeMap<String, StatusEntry>,
-) -> FractalResult<()> {
-    for (path, entry) in compare_worktree_to_index_slice(view, stage_zero)? {
-        merge_side(changes, path, entry);
-    }
-    Ok(())
-}
-
-/// Merges conflict stage records into the accumulated status changes map.
-fn merge_conflict_entries(index: &StagingIndex, changes: &mut BTreeMap<String, StatusEntry>) {
+) {
     for (path, entry) in conflict_entries(index) {
-        changes.insert(path, entry);
+        if path_matches_pathspecs(&path, pathspecs) {
+            changes.insert(path, entry);
+        }
     }
 }
 
-/// Builds the complete status report for `view`, including untracked files.
+/// Builds the complete status report for `view`, including untracked files (`-unormal`).
 pub fn collect_status(view: &RepoView) -> FractalResult<Vec<StatusEntry>> {
-    collect_status_with_untracked(view, true)
+    collect_status_entries_with_options(view, &StatusOptions::default())
 }
 
 /// Builds the status report for `view`, optionally skipping untracked worktree discovery.
@@ -235,8 +305,26 @@ pub fn collect_status_with_untracked(
     view: &RepoView,
     include_untracked: bool,
 ) -> FractalResult<Vec<StatusEntry>> {
-    let index = resolve_status_index(view)?;
+    let options = StatusOptions {
+        untracked: if include_untracked {
+            UntrackedMode::Normal
+        } else {
+            UntrackedMode::No
+        },
+        pathspecs: Vec::new(),
+    };
+    collect_status_entries_with_options(view, &options)
+}
 
+/// Builds the status report for `view` honoring `StatusOptions` (untracked mode & pathspecs).
+///
+/// Integrates `worktree.txw` (`TREE` cache-tree + `UNTR` cache), daemon FSMonitor incremental
+/// deltas, streaming O(1)-RAM hashing, parallel `NeedsHash`, and non-blocking `INDX` stat refresh.
+pub fn collect_status_entries_with_options(
+    view: &RepoView,
+    options: &StatusOptions,
+) -> FractalResult<Vec<StatusEntry>> {
+    let index = resolve_status_index(view)?;
     let mut stage_zero: Vec<&IndexEntry> = index.entries_at_stage(IndexStage::Normal).collect();
     if !stage_zero
         .windows(2)
@@ -244,36 +332,121 @@ pub fn collect_status_with_untracked(
     {
         stage_zero.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     }
-    let mut changes = compare_head_tree_to_index_slice(view, &stage_zero)?;
 
-    if include_untracked && stage_zero.len() == index.entries().len() {
-        let root_matcher = IgnoreMatcher::load_root(view.git_dir(), view.work_root())?;
-        let walk_outcome = walk_worktree_unified(view, &stage_zero, &root_matcher)?;
-        for (path, entry) in
-            resolve_stat_candidates(view, &stage_zero, walk_outcome.stat_candidates)?
-        {
-            merge_side(&mut changes, path, entry);
+    let index_fp = compute_stage_zero_fingerprint(&stage_zero, &[]);
+    let prev_sidecar = load_sidecar(view, &index_fp);
+    let cached_tree_ref = prev_sidecar
+        .as_ref()
+        .and_then(|sidecar| sidecar.cache_tree.as_ref());
+
+    let mut changes =
+        compare_head_tree_to_index_slice(view, &stage_zero, cached_tree_ref, &options.pathspecs)?;
+
+    let has_conflicts = stage_zero.len() < index.entries().len();
+    let prev_instance_id = prev_sidecar.as_ref().map_or(0, |s| s.monitor_instance_id);
+    let prev_epoch = prev_sidecar.as_ref().map_or(0, |s| s.last_fsmonitor_epoch);
+    let fsmon_delta = try_query_daemon_fsmonitor(view.git_dir(), prev_instance_id, prev_epoch);
+    let prev_untr = prev_sidecar
+        .as_ref()
+        .and_then(|sidecar| sidecar.untracked_cache.as_ref());
+    let stat_cfg = stat_probe_config(view);
+    let global_exclude_hash = compute_global_exclude_hash(view, stat_cfg.trust_ctime);
+
+    let fsmon_gate = FsMonitorGate {
+        work_root: view.work_root(),
+        options,
+        has_conflicts,
+        prev_instance_id,
+        prev_epoch,
+        delta: fsmon_delta.as_ref(),
+        prev_untr,
+        global_exclude_hash,
+    };
+    let pass = if can_use_fsmonitor_fast_path(&fsmon_gate) {
+        match (fsmon_delta.as_ref(), prev_untr) {
+            (Some(delta), Some(untr)) => run_fsmonitor_fast_pass(
+                view,
+                &stage_zero,
+                options,
+                stat_cfg,
+                delta,
+                untr,
+                global_exclude_hash,
+            )?,
+            _ => run_standard_worktree_pass(
+                view,
+                &index,
+                &stage_zero,
+                options,
+                stat_cfg,
+                prev_untr,
+                global_exclude_hash,
+            )?,
         }
-        let mut ordered: Vec<StatusEntry> = changes.into_values().collect();
-        ordered.extend(walk_outcome.untracked);
-        return Ok(ordered);
+    } else {
+        run_standard_worktree_pass(
+            view,
+            &index,
+            &stage_zero,
+            options,
+            stat_cfg,
+            prev_untr,
+            global_exclude_hash,
+        )?
+    };
+
+    let worktree_dirty_count = pass.worktree_entries.len();
+    for (path, entry) in pass.worktree_entries {
+        merge_side(&mut changes, path, entry);
+    }
+    if has_conflicts {
+        merge_conflict_entries(&index, &options.pathspecs, &mut changes);
     }
 
-    merge_worktree_changes(view, &stage_zero, &mut changes)?;
-    if stage_zero.len() < index.entries().len() {
-        merge_conflict_entries(&index, &mut changes);
+    let did_refresh = if pass.refreshed_clean.is_empty() {
+        false
+    } else {
+        try_refresh_index_stats(view, &pass.refreshed_clean).unwrap_or(false)
+    };
+    let saved_fp = if did_refresh {
+        compute_stage_zero_fingerprint(&stage_zero, &pass.refreshed_clean)
+    } else {
+        index_fp
+    };
+
+    let next_cache_tree = match cached_tree_ref.filter(|node| node.is_valid()) {
+        Some(existing) => existing.clone(),
+        None => build_cache_tree_from_stage_zero(&stage_zero),
+    };
+    let next_untr = pass.next_untr.or_else(|| prev_untr.cloned());
+    let can_anchor_fsmonitor = worktree_dirty_count == 0
+        && options.untracked == UntrackedMode::Normal
+        && options.pathspecs.is_empty()
+        && !has_conflicts
+        && next_untr.is_some();
+    let (next_instance_id, next_epoch) = if can_anchor_fsmonitor {
+        fsmon_delta
+            .as_ref()
+            .filter(|delta| delta.active)
+            .map_or((0, 0), |delta| {
+                (delta.monitor_instance_id, delta.current_epoch)
+            })
+    } else {
+        (0, 0)
+    };
+    let next_sidecar = WorktreeSidecarCache {
+        bound_index_fingerprint: saved_fp,
+        monitor_instance_id: next_instance_id,
+        last_fsmonitor_epoch: next_epoch,
+        cache_tree: Some(next_cache_tree),
+        untracked_cache: next_untr,
+    };
+    if prev_sidecar.as_ref() != Some(&next_sidecar) {
+        save_sidecar_best_effort(view, &next_sidecar);
     }
 
     let mut ordered: Vec<StatusEntry> = changes.into_values().collect();
-    if include_untracked {
-        let mut all_paths: Vec<&str> = index.entries().iter().map(|e| e.path.as_str()).collect();
-        if !all_paths.windows(2).all(|pair| pair[0] <= pair[1]) {
-            all_paths.sort_unstable();
-        }
-        all_paths.dedup();
-        let root_matcher = IgnoreMatcher::load_root(view.git_dir(), view.work_root())?;
-        ordered.extend(find_untracked_entries(view, &all_paths, &root_matcher)?);
-    }
+    ordered.extend(pass.untracked_entries);
     Ok(ordered)
 }
 
@@ -461,254 +634,6 @@ fn apply_rename_pairs(
     }
 }
 
-pub(super) enum StatProbeOutcome {
-    Clean,
-    Missing,
-    Modified(FileMode),
-    NeedsHash(FileMode),
-    IoError(std::io::Error),
-}
-
-pub(super) fn entry_is_racy_nanos(
-    staged: &IndexEntry,
-    index_timestamp: Option<(u64, u32)>,
-) -> bool {
-    let Some((idx_sec, idx_nsec)) = index_timestamp else {
-        return false;
-    };
-    let staged_sec = u64::from(staged.mtime_seconds);
-    if staged.mtime_nanos == 0 || idx_nsec == 0 {
-        staged_sec >= idx_sec
-    } else {
-        (staged_sec, staged.mtime_nanos) >= (idx_sec, idx_nsec)
-    }
-}
-
-pub(super) fn stat_cache_matches_nanos(
-    staged: &IndexEntry,
-    file_len: u64,
-    fs_mtime: Option<(u64, u32)>,
-    index_timestamp: Option<(u64, u32)>,
-) -> bool {
-    if file_len != u64::from(staged.size) {
-        return false;
-    }
-    let Some((fs_sec, fs_nsec)) = fs_mtime else {
-        return false;
-    };
-    if fs_sec != u64::from(staged.mtime_seconds) || fs_nsec != staged.mtime_nanos {
-        return false;
-    }
-    !entry_is_racy_nanos(staged, index_timestamp)
-}
-
-#[inline]
-pub(super) fn classify_stat_metadata(
-    staged: &IndexEntry,
-    metadata: &fs::Metadata,
-    cfg: StatProbeConfig,
-) -> StatProbeOutcome {
-    let actual_mode = worktree_mode(metadata, staged.mode, cfg.trust_exec);
-    if actual_mode != staged.mode {
-        return StatProbeOutcome::Modified(actual_mode);
-    }
-    let fs_mtime = metadata
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| (d.as_secs(), d.subsec_nanos()));
-    if stat_cache_matches_nanos(staged, metadata.len(), fs_mtime, cfg.index_timestamp) {
-        return StatProbeOutcome::Clean;
-    }
-    if cfg.allow_size_shortcut && metadata.len() != u64::from(staged.size) && staged.size != 0 {
-        return StatProbeOutcome::Modified(actual_mode);
-    }
-    StatProbeOutcome::NeedsHash(actual_mode)
-}
-
-pub(super) fn probe_worktree_stat(
-    work_root: &std::path::Path,
-    staged: &IndexEntry,
-    cfg: StatProbeConfig,
-) -> StatProbeOutcome {
-    if staged.mode == FileMode::Gitlink || staged.skip_worktree {
-        return StatProbeOutcome::Clean;
-    }
-    let absolute = work_root.join(&staged.path);
-    let metadata = match fs::symlink_metadata(&absolute) {
-        Ok(found) => found,
-        Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => {
-            return StatProbeOutcome::Missing;
-        }
-        Err(io_err) => return StatProbeOutcome::IoError(io_err),
-    };
-    classify_stat_metadata(staged, &metadata, cfg)
-}
-
-fn probe_chunk_candidates(
-    work_root: &std::path::Path,
-    chunk: &[&IndexEntry],
-    base_offset: usize,
-    cfg: StatProbeConfig,
-) -> Vec<(usize, StatProbeOutcome)> {
-    let mut candidates = Vec::new();
-    for (local_idx, staged) in chunk.iter().enumerate() {
-        let outcome = probe_worktree_stat(work_root, staged, cfg);
-        if !matches!(outcome, StatProbeOutcome::Clean) {
-            candidates.push((base_offset + local_idx, outcome));
-        }
-    }
-    candidates
-}
-
-pub(super) fn stat_probe_config(view: &RepoView) -> StatProbeConfig {
-    StatProbeConfig {
-        trust_exec: view.config().trust_executable_bit(),
-        allow_size_shortcut: view.config().auto_crlf() == fg_index::AutoCrlf::False,
-        index_timestamp: view.index_file_timestamp_nanos(),
-    }
-}
-
-pub(super) fn collect_stat_candidates(
-    view: &RepoView,
-    stage_zero: &[&IndexEntry],
-) -> Vec<(usize, StatProbeOutcome)> {
-    let work_root = view.work_root();
-    let cfg = stat_probe_config(view);
-    let workers = if stage_zero.len() >= PARALLEL_STAT_THRESHOLD {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .clamp(1, MAX_STAT_WORKERS)
-    } else {
-        1
-    };
-    if workers <= 1 {
-        return probe_chunk_candidates(work_root, stage_zero, 0, cfg);
-    }
-
-    let chunk_size = stage_zero.len().div_ceil(workers);
-    let mut per_worker: Vec<Vec<(usize, StatProbeOutcome)>> = Vec::with_capacity(workers);
-    std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(workers);
-        for (chunk_idx, chunk) in stage_zero.chunks(chunk_size).enumerate() {
-            let base_offset = chunk_idx * chunk_size;
-            handles.push(
-                scope.spawn(move || probe_chunk_candidates(work_root, chunk, base_offset, cfg)),
-            );
-        }
-        for handle in handles {
-            if let Ok(found) = handle.join() {
-                per_worker.push(found);
-            }
-        }
-    });
-    let mut merged = Vec::new();
-    for part in per_worker {
-        merged.extend(part);
-    }
-    merged
-}
-
-/// Resolves stat probe candidates via lazy `.gitignore`/`.gitattributes` and content hashing.
-pub(super) fn resolve_stat_candidates(
-    view: &RepoView,
-    stage_zero: &[&IndexEntry],
-    candidates: Vec<(usize, StatProbeOutcome)>,
-) -> FractalResult<Vec<(String, StatusEntry)>> {
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let missing_paths: Vec<&str> = candidates
-        .iter()
-        .filter(|(_, outcome)| matches!(outcome, StatProbeOutcome::Missing))
-        .map(|(idx, _)| stage_zero[*idx].path.as_str())
-        .collect();
-    let lazy_matcher = if missing_paths.is_empty() {
-        None
-    } else {
-        Some(IgnoreMatcher::load_for_paths(
-            view.git_dir(),
-            view.work_root(),
-            missing_paths,
-        )?)
-    };
-
-    let hash_paths: Vec<&str> = candidates
-        .iter()
-        .filter(|(_, outcome)| matches!(outcome, StatProbeOutcome::NeedsHash(_)))
-        .map(|(idx, _)| stage_zero[*idx].path.as_str())
-        .collect();
-    let lazy_attributes = if hash_paths.is_empty() {
-        None
-    } else {
-        Some(AttributeSet::load_for_paths(
-            view.git_dir(),
-            view.work_root(),
-            hash_paths,
-        )?)
-    };
-
-    let mut results = Vec::with_capacity(candidates.len());
-    for (idx, outcome) in candidates {
-        let staged = stage_zero[idx];
-        match outcome {
-            StatProbeOutcome::Clean => {}
-            StatProbeOutcome::IoError(io_err) => return Err(FractalError::Io(io_err)),
-            StatProbeOutcome::Missing => {
-                let ignored = lazy_matcher
-                    .as_ref()
-                    .is_some_and(|matcher| matcher.is_ignored(&staged.path, false));
-                if !ignored {
-                    results.push((
-                        staged.path.clone(),
-                        StatusEntry::new(CODE_UNCHANGED, CODE_DELETED, &staged.path),
-                    ));
-                }
-            }
-            StatProbeOutcome::Modified(_) => {
-                results.push((
-                    staged.path.clone(),
-                    StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
-                ));
-            }
-            StatProbeOutcome::NeedsHash(_) => {
-                if let Some(attributes) = lazy_attributes.as_ref() {
-                    if !hash_matches(view, staged, attributes)? {
-                        results.push((
-                            staged.path.clone(),
-                            StatusEntry::new(CODE_UNCHANGED, CODE_MODIFIED, &staged.path),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    Ok(results)
-}
-
-/// Compares the worktree against stage-0 index entries using parallel `lstat` probing and lazy
-/// ancestor-only loading for `.gitattributes` and `.gitignore`.
-fn compare_worktree_to_index_slice(
-    view: &RepoView,
-    stage_zero: &[&IndexEntry],
-) -> FractalResult<Vec<(String, StatusEntry)>> {
-    let candidates = collect_stat_candidates(view, stage_zero);
-    resolve_stat_candidates(view, stage_zero, candidates)
-}
-
-/// Reports whether a worktree file still hashes to the staged id.
-fn hash_matches(
-    view: &RepoView,
-    staged: &IndexEntry,
-    attributes: &AttributeSet,
-) -> FractalResult<bool> {
-    let payload =
-        view.worktree_payload(&staged.path, staged.mode, Some(&staged.oid), attributes)?;
-    Ok(compute_object_oid(ObjectKind::Blob, &payload) == staged.oid)
-}
-
 /// Builds one entry per conflicted path.
 fn conflict_entries(index: &StagingIndex) -> BTreeMap<String, StatusEntry> {
     let mut by_path: BTreeMap<&str, BTreeSet<u8>> = BTreeMap::new();
@@ -750,58 +675,5 @@ pub fn conflict_code(stages: &BTreeSet<u8>) -> (char, char) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{entry_is_racy_nanos, stat_cache_matches_nanos};
-    use fg_core::models::{FileMode, IndexStage, Oid};
-    use fg_index::IndexEntry;
-
-    fn sample_entry(sec: u32, nsec: u32, size: u32) -> IndexEntry {
-        IndexEntry {
-            path: "a.txt".to_owned(),
-            mode: FileMode::RegularFile,
-            oid: Oid::ZERO,
-            stage: IndexStage::Normal,
-            size,
-            mtime_seconds: sec,
-            mtime_nanos: nsec,
-            assume_valid: false,
-            skip_worktree: false,
-            intent_to_add: false,
-        }
-    }
-
-    #[test]
-    fn nanosecond_stat_cache_catches_subsecond_racy_edits_without_coarse_false_misses() {
-        let entry_ns = sample_entry(100, 200_000_000, 4);
-        assert!(stat_cache_matches_nanos(
-            &entry_ns,
-            4,
-            Some((100, 200_000_000)),
-            Some((100, 500_000_000)),
-        ));
-        assert!(!stat_cache_matches_nanos(
-            &entry_ns,
-            4,
-            Some((100, 200_000_000)),
-            Some((100, 200_000_000)),
-        ));
-        assert!(!stat_cache_matches_nanos(
-            &entry_ns,
-            4,
-            Some((100, 250_000_000)),
-            Some((100, 500_000_000)),
-        ));
-
-        let coarse = sample_entry(99, 0, 4);
-        assert!(stat_cache_matches_nanos(
-            &coarse,
-            4,
-            Some((99, 0)),
-            Some((100, 0)),
-        ));
-        assert!(entry_is_racy_nanos(
-            &sample_entry(100, 0, 4),
-            Some((100, 500_000_000))
-        ));
-    }
-}
+#[path = "status_collect_tests.rs"]
+mod tests;
