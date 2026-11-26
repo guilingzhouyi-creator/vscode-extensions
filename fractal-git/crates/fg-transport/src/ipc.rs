@@ -151,6 +151,24 @@ pub enum IpcMessage {
         #[serde(default)]
         aas_json: Option<String>,
     },
+    /// Queries the daemon's OS-native FSMonitor for dirty paths since `since_epoch`.
+    QueryFsMonitorDirty {
+        #[serde(default)]
+        monitor_instance_id: u64,
+        since_epoch: u64,
+    },
+    /// Reports incremental worktree changes observed by the daemon's OS-native FSMonitor.
+    FsMonitorDirtyReply {
+        active: bool,
+        #[serde(default)]
+        monitor_instance_id: u64,
+        current_epoch: u64,
+        full_rescan_required: bool,
+        #[serde(default)]
+        dirty_paths: Vec<String>,
+        #[serde(default)]
+        dirty_dirs: Vec<String>,
+    },
 }
 
 /// Length-prefixed binary frame encoder/decoder.
@@ -378,6 +396,67 @@ mod tests {
         assert_eq!(
             IpcCodec::read_bounded_frame(&mut cursor_ok, &mut buf_ok).expect("eof"),
             None
+        );
+    }
+
+    #[test]
+    fn ipc_fsmonitor_dirty_frames_round_trip() {
+        let frames = [
+            IpcMessage::QueryFsMonitorDirty {
+                monitor_instance_id: 9001,
+                since_epoch: 42,
+            },
+            IpcMessage::FsMonitorDirtyReply {
+                active: true,
+                monitor_instance_id: 9001,
+                current_epoch: 45,
+                full_rescan_required: false,
+                dirty_paths: vec![String::from("src/lib.rs"), String::from("README.md")],
+                dirty_dirs: vec![String::from("src")],
+            },
+            IpcMessage::FsMonitorDirtyReply {
+                active: false,
+                monitor_instance_id: 0,
+                current_epoch: 0,
+                full_rescan_required: true,
+                dirty_paths: Vec::new(),
+                dirty_dirs: Vec::new(),
+            },
+        ];
+
+        for msg in &frames {
+            let encoded = IpcCodec::encode(msg).expect("encode fsmonitor frame");
+            let (decoded, consumed) = IpcCodec::decode(&encoded)
+                .expect("decode fsmonitor frame")
+                .expect("complete fsmonitor frame");
+            assert_eq!(consumed, encoded.len());
+            assert_eq!(&decoded, msg);
+        }
+
+        let compact_query = br#"{"type":"QueryFsMonitorDirty","payload":{"since_epoch":7}}"#;
+        let parsed_query: IpcMessage =
+            serde_json::from_slice(compact_query).expect("deserialize default monitor_instance_id");
+        assert_eq!(
+            parsed_query,
+            IpcMessage::QueryFsMonitorDirty {
+                monitor_instance_id: 0,
+                since_epoch: 7,
+            }
+        );
+
+        let compact_json = br#"{"type":"FsMonitorDirtyReply","payload":{"active":true,"current_epoch":7,"full_rescan_required":false}}"#;
+        let parsed: IpcMessage =
+            serde_json::from_slice(compact_json).expect("deserialize default vec fields");
+        assert_eq!(
+            parsed,
+            IpcMessage::FsMonitorDirtyReply {
+                active: true,
+                monitor_instance_id: 0,
+                current_epoch: 7,
+                full_rescan_required: false,
+                dirty_paths: Vec::new(),
+                dirty_dirs: Vec::new(),
+            }
         );
     }
 }
