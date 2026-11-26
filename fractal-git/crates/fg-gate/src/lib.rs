@@ -19,6 +19,8 @@ pub mod conflict_guard;
 pub mod credit;
 pub mod diff_bounds;
 pub mod hook;
+pub mod hook_dispatch;
+mod hook_dispatch_eval;
 pub mod policy_floor;
 pub mod pre_receive;
 pub mod projection_quota;
@@ -46,6 +48,10 @@ pub use hook::{
     CommitGovernanceHook, DiffBoundsGovernanceHook, DiffBoundsHookInput,
     ElevationPromotionGateHook, FractalHook, HookContext, HookPipeline, HookTier, HookVerdict,
     HygieneConflictHook,
+};
+pub use hook_dispatch::{
+    evaluate_declarative_hook, CustomHookExecutor, HookDispatchReport, HookRunRecord,
+    MatchedHookFile,
 };
 pub use policy_floor::{preset_for_tier, PolicyFloor, PolicyVaultHealth};
 pub use pre_receive::{ActorIdentity, AgentPushContext, PreReceiveGuard};

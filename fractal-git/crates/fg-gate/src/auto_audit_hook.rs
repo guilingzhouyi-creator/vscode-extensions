@@ -28,7 +28,7 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::quality_contracts::TrialMeasurement;
 use fg_core::models::{
     ct_eq_bytes, current_unix_seconds, AuditIkceVerdict, AuditRecord, AuditScore, AuditTkcvVerdict,
-    AuthoritySecret, EnforcementTier, UnsignedAuditRecordParams,
+    AuthoritySecret, UnsignedAuditRecordParams,
 };
 use fg_topology::refs::DiskRefStore;
 use serde::{Deserialize, Serialize};
@@ -298,10 +298,12 @@ impl FractalHook for AutoAuditHook {
         if ctx.staged_files.is_empty() {
             return Ok(HookVerdict::Pass);
         }
-        let enforce_source = ctx.policy.enforcement_tier() != EnforcementTier::Native;
+        let caps = ctx.effective_hygiene();
+        let default_tax = fg_core::models::FileTaxonomyPolicy::default();
+        let taxonomy = ctx.taxonomy.unwrap_or(&default_tax);
 
         for path in ctx.staged_files {
-            if let Some(reason) = self.inspect_staged_path(path, enforce_source, ctx) {
+            if let Some(reason) = self.inspect_staged_path(path, (taxonomy, caps), ctx) {
                 return Ok(HookVerdict::Block { reason });
             }
         }
@@ -311,33 +313,47 @@ impl FractalHook for AutoAuditHook {
 }
 
 impl AutoAuditHook {
-    /// Inspects a staged path for Path Jail confinement and source-level invariants over staged blobs.
+    /// Inspects a staged path for Path Jail confinement and taxonomy-routed audit checks.
     fn inspect_staged_path(
         &self,
         path: &str,
-        enforce_source: bool,
+        policy_pair: (
+            &fg_core::models::FileTaxonomyPolicy,
+            fg_core::models::HygieneCapabilities,
+        ),
         ctx: &HookContext<'_>,
     ) -> Option<String> {
+        let (taxonomy, caps) = policy_pair;
         if let Some(jail_violation) = self.verifier.verify_path_jail(path) {
             return Some(format!(
                 "[{}] {}",
                 jail_violation.rule_id, jail_violation.message
             ));
         }
-        let is_source = is_source_slice_path(path);
-        let is_config_text = is_secret_scannable_config_path(path);
-        if !enforce_source
-            || (!is_source && !is_config_text)
-            || crate::audit_engine::rule_registry::is_test_or_fixture_path(path)
-        {
+        if crate::audit_engine::rule_registry::is_test_or_fixture_path(path) {
+            return None;
+        }
+        let is_binary_hint = ctx
+            .staged_blobs
+            .and_then(|blobs| blobs.get(path))
+            .is_some_and(|raw| raw.iter().take(8000).any(|&b| b == 0));
+        let resolved = taxonomy.classify_for_hygiene(path, is_binary_hint, caps);
+        if resolved.audit_treatment == fg_core::models::AuditTreatment::Exempt {
+            return None;
+        }
+        let needs_content = match resolved.audit_treatment {
+            fg_core::models::AuditTreatment::Exempt => false,
+            fg_core::models::AuditTreatment::BinaryBounded => resolved.max_file_bytes > 0,
+            fg_core::models::AuditTreatment::SecretAndConflict
+            | fg_core::models::AuditTreatment::TextEloc => caps.secret_scan(),
+            fg_core::models::AuditTreatment::AstDeep => caps.ast_deep_audit() || caps.secret_scan(),
+        };
+        if !needs_content {
             return None;
         }
         if let Some(blobs) = ctx.staged_blobs {
             let raw_bytes = blobs.get(path)?;
-            if is_source {
-                return self.audit_utf8_source_slice(path, raw_bytes);
-            }
-            return audit_config_text_secrets(path, raw_bytes);
+            return self.audit_by_treatment(path, raw_bytes, resolved, caps);
         }
         let file_path = match ctx.work_root {
             Some(root) => match fg_core::safe_join(root, path) {
@@ -366,27 +382,70 @@ impl AutoAuditHook {
                 ));
             }
         };
-        if is_source {
-            self.audit_utf8_source_slice(path, &raw_bytes)
-        } else {
-            audit_config_text_secrets(path, &raw_bytes)
+        self.audit_by_treatment(path, &raw_bytes, resolved, caps)
+    }
+
+    fn audit_by_treatment(
+        &self,
+        path: &str,
+        raw_bytes: &[u8],
+        resolved: fg_core::models::ResolvedFilePolicy,
+        caps: fg_core::models::HygieneCapabilities,
+    ) -> Option<String> {
+        match resolved.audit_treatment {
+            fg_core::models::AuditTreatment::Exempt => None,
+            fg_core::models::AuditTreatment::BinaryBounded => {
+                let len = raw_bytes.len() as u64;
+                if resolved.max_file_bytes > 0 && len > resolved.max_file_bytes {
+                    Some(format!(
+                        "[FGT-POL-001] Staged binary artifact '{path}' ({len} B) exceeds ceiling ({} B)",
+                        resolved.max_file_bytes
+                    ))
+                } else {
+                    None
+                }
+            }
+            fg_core::models::AuditTreatment::SecretAndConflict
+            | fg_core::models::AuditTreatment::TextEloc => {
+                if caps.secret_scan() {
+                    audit_config_text_secrets(path, raw_bytes)
+                } else {
+                    None
+                }
+            }
+            fg_core::models::AuditTreatment::AstDeep => {
+                if caps.ast_deep_audit() {
+                    self.audit_utf8_source_slice(path, raw_bytes, caps)
+                } else if caps.secret_scan() {
+                    audit_config_text_secrets(path, raw_bytes)
+                } else {
+                    None
+                }
+            }
         }
     }
 
-    fn audit_utf8_source_slice(&self, path: &str, raw_bytes: &[u8]) -> Option<String> {
+    fn audit_utf8_source_slice(
+        &self,
+        path: &str,
+        raw_bytes: &[u8],
+        caps: fg_core::models::HygieneCapabilities,
+    ) -> Option<String> {
         let Ok(source_code) = std::str::from_utf8(raw_bytes) else {
             return Some(format!(
                 "[FGT-GAT-001] Staged file '{path}' contains invalid UTF-8"
             ));
         };
         let violations = self.verifier.verify_source_slice(path, source_code);
-        let (mut summary, _) = collect_verifier_blocks(&violations);
+        let (mut summary, _) = collect_verifier_blocks_for_caps(&violations, caps);
         if !crate::audit_engine::rule_registry::is_test_or_fixture_path(path) {
-            for (line, reason) in crate::audit_engine::scan_content_secrets(source_code) {
-                if !summary.is_empty() {
-                    summary.push_str("; ");
+            if caps.secret_scan() {
+                for (line, reason) in crate::audit_engine::scan_content_secrets(source_code) {
+                    if !summary.is_empty() {
+                        summary.push_str("; ");
+                    }
+                    let _ = write!(summary, "[HC-SECRET] {path}:{line}: {reason}");
                 }
-                let _ = write!(summary, "[HC-SECRET] {path}:{line}: {reason}");
             }
             for (line, rule_id, message) in
                 crate::audit_engine::scan_destructive_taint(path, source_code)
@@ -396,7 +455,9 @@ impl AutoAuditHook {
                 }
                 let _ = write!(summary, "[{rule_id}] {path}:{line}: {message}");
             }
-            append_trampoline_chain_blocks(path, raw_bytes, &mut summary);
+            if caps.trampoline_guard() {
+                append_trampoline_chain_blocks(path, raw_bytes, &mut summary);
+            }
         }
         (!summary.is_empty()).then_some(summary)
     }
@@ -479,7 +540,9 @@ fn append_trampoline_eval_error(path: &str, err: &FractalError, summary: &mut St
 
 fn audit_config_text_secrets(path: &str, raw_bytes: &[u8]) -> Option<String> {
     if raw_bytes.iter().take(8000).any(|&b| b == 0) {
-        return None;
+        return Some(format!(
+            "[FGT-GAT-001] Staged text/config '{path}' contains unexpected NUL byte (use BinaryBounded treatment for binaries)"
+        ));
     }
     let Ok(text) = std::str::from_utf8(raw_bytes) else {
         return Some(format!(
@@ -496,40 +559,44 @@ fn audit_config_text_secrets(path: &str, raw_bytes: &[u8]) -> Option<String> {
     (!summary.is_empty()).then_some(summary)
 }
 
-fn is_secret_scannable_config_path(path: &str) -> bool {
-    let file_name = path.rsplit('/').next().unwrap_or(path);
-    file_name == ".env"
-        || file_name.starts_with(".env.")
-        || path.ends_with(".env")
-        || path.ends_with(".json")
-        || path.ends_with(".toml")
-        || path.ends_with(".yaml")
-        || path.ends_with(".yml")
-        || path.ends_with(".ini")
-        || path.ends_with(".conf")
-        || path.ends_with(".cfg")
-        || path.ends_with(".properties")
+/// Returns true when `path` requires content auditing under `taxonomy` and `hygiene`.
+#[must_use]
+pub fn is_auditable_or_secret_path_with(
+    path: &str,
+    taxonomy: &fg_core::models::FileTaxonomyPolicy,
+    hygiene: fg_core::models::HygieneCapabilities,
+) -> bool {
+    let resolved = taxonomy.classify_for_hygiene(path, false, hygiene);
+    matches!(
+        resolved.audit_treatment,
+        fg_core::models::AuditTreatment::AstDeep
+            | fg_core::models::AuditTreatment::TextEloc
+            | fg_core::models::AuditTreatment::SecretAndConflict
+    )
 }
 
-/// Returns true when `path` is classified by native file taxonomy as AST-auditable source code.
-fn is_source_slice_path(path: &str) -> bool {
-    fg_core::models::FileTaxonomyPolicy::default()
-        .classify_path(path, false)
-        .enforce_ast_audit
-}
-
-/// Returns true when `path` is AST-auditable source code or a secret-scannable config file.
+/// Returns true when `path` is AST-auditable source code or a secret-scannable config file
+/// under compiled strict defaults.
 #[must_use]
 pub fn is_auditable_or_secret_path(path: &str) -> bool {
-    is_source_slice_path(path) || is_secret_scannable_config_path(path)
+    let default_tax = fg_core::models::FileTaxonomyPolicy::default();
+    let strict_caps = fg_core::models::HygieneProfile::Strict.default_capabilities();
+    is_auditable_or_secret_path_with(path, &default_tax, strict_caps)
 }
 
-/// Collects blocking TKCV violations into one pre-allocated summary buffer without loop formatting.
-fn collect_verifier_blocks(violations: &[VerifierViolation]) -> (String, usize) {
+/// Collects blocking TKCV violations filtered by active [`fg_core::models::HygieneCapabilities`].
+fn collect_verifier_blocks_for_caps(
+    violations: &[VerifierViolation],
+    caps: fg_core::models::HygieneCapabilities,
+) -> (String, usize) {
     let mut summary = String::with_capacity(256);
     let mut transient_allocs = 0usize;
     for v in violations {
         if v.severity == ViolationSeverity::Block {
+            let is_loop_alloc = v.rule_id == "FGT-PRF-001" || v.rule_id == "ADV-PRF-002";
+            if is_loop_alloc && !caps.loop_alloc_guard() {
+                continue;
+            }
             if !summary.is_empty() {
                 summary.push_str("; ");
             }
@@ -538,11 +605,18 @@ fn collect_verifier_blocks(violations: &[VerifierViolation]) -> (String, usize) 
                 "[{}] {}:{}: {}",
                 v.rule_id, v.file, v.line, v.message
             );
-            transient_allocs +=
-                usize::from(v.rule_id == "FGT-PRF-001" || v.rule_id == "ADV-PRF-002");
+            transient_allocs += usize::from(is_loop_alloc);
         }
     }
     (summary, transient_allocs)
+}
+
+/// Collects blocking TKCV violations into one pre-allocated summary buffer without loop formatting.
+fn collect_verifier_blocks(violations: &[VerifierViolation]) -> (String, usize) {
+    collect_verifier_blocks_for_caps(
+        violations,
+        fg_core::models::HygieneProfile::Strict.default_capabilities(),
+    )
 }
 
 /// Appends blocking IKCE canary violations into `summary`.
@@ -700,11 +774,15 @@ mod tests {
 
         let missing_files = vec![missing.to_string_lossy().into_owned()];
         let ctx_missing = HookContext {
+            phase: fg_core::models::HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
             target_ref: "refs/fractal/cell/c1/card/k1/main",
             actor: &actor,
             policy: &policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &missing_files,
             commit_message: None,
             work_root: None,
@@ -739,11 +817,15 @@ mod tests {
 
         let allowed = vec!["crates/fg-demo/src/helper_tests.rs".to_owned()];
         let ctx_ok = HookContext {
+            phase: fg_core::models::HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
             target_ref: "refs/fractal/cell/c1/card/k1/main",
             actor: &actor,
             policy: &policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &allowed,
             commit_message: None,
             work_root: None,
@@ -783,11 +865,15 @@ mod tests {
         let mut blobs_bad = BTreeMap::new();
         blobs_bad.insert(files_bad[0].clone(), jump_chain.as_bytes().to_vec());
         let ctx_bad = HookContext {
+            phase: fg_core::models::HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
             target_ref: "refs/fractal/cell/c1/card/k1/main",
             actor: &actor,
             policy: &policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &files_bad,
             commit_message: None,
             work_root: None,

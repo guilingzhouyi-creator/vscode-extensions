@@ -24,7 +24,9 @@ use std::sync::Arc;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{
-    current_unix_seconds, ActorIdentity, EnforcementTier, TaxisPolicy, AUTHORITY_REMEDIATION,
+    current_unix_seconds, ActorIdentity, AuditTreatment, CustomHookRegistry, EnforcementTier,
+    FileTaxonomyPolicy, HookPhase, HygieneCapabilities, HygieneProfile, TaxisPolicy,
+    AUTHORITY_REMEDIATION,
 };
 
 use crate::commit_guard::CommitMessageGuard;
@@ -86,15 +88,47 @@ impl HookVerdict {
 /// Structured context passed to a `FractalHook` during evaluation.
 #[derive(Debug, Clone)]
 pub struct HookContext<'a> {
+    /// Fine-grained kernel lifecycle phase being evaluated.
+    pub phase: HookPhase,
+    /// Optional fractal boundary tier (`SubToCard` default for non-promotion phases).
     pub tier: HookTier,
+    /// Source reference name.
     pub source_ref: &'a str,
+    /// Target reference name.
     pub target_ref: &'a str,
+    /// Acting human or agent identity.
     pub actor: &'a ActorIdentity,
+    /// Active commit/branch governance policy.
     pub policy: &'a TaxisPolicy,
+    /// Optional explicit hygiene capability mask from vault (`None` derives from `policy`).
+    pub hygiene: Option<HygieneCapabilities>,
+    /// Optional vault file taxonomy policy (`None` falls back to compiled defaults).
+    pub taxonomy: Option<&'a FileTaxonomyPolicy>,
+    /// Optional authenticated custom hook registry from TXPF v4 vault.
+    pub custom_hooks: Option<&'a CustomHookRegistry>,
+    /// Normalized touched/staged file paths.
     pub staged_files: &'a [String],
+    /// Optional commit message under inspection.
     pub commit_message: Option<&'a str>,
+    /// Optional working tree root directory.
     pub work_root: Option<&'a Path>,
+    /// Optional TOCTOU-safe staged blob map.
     pub staged_blobs: Option<&'a BTreeMap<String, Vec<u8>>>,
+}
+
+impl<'a> HookContext<'a> {
+    /// Resolves effective hygiene capabilities, honoring explicit vault profile overrides first.
+    #[must_use]
+    pub fn effective_hygiene(&self) -> HygieneCapabilities {
+        if let Some(explicit) = self.hygiene {
+            return explicit;
+        }
+        match self.policy.enforcement_tier() {
+            EnforcementTier::Native => HygieneProfile::Minimal.default_capabilities(),
+            EnforcementTier::Conventional => HygieneProfile::Standard.default_capabilities(),
+            EnforcementTier::Strict => HygieneProfile::Strict.default_capabilities(),
+        }
+    }
 }
 
 /// Extensible hook interface supporting custom multi-agent review injections.
@@ -103,6 +137,14 @@ pub trait FractalHook: Send + Sync {
     fn id(&self) -> &'static str;
     /// Target tier this hook intercepts.
     fn tier(&self) -> HookTier;
+    /// Fine-grained lifecycle phase this hook intercepts (defaults to `PreCommit`).
+    fn phase(&self) -> HookPhase {
+        HookPhase::PreCommit
+    }
+    /// Returns true when this hook belongs to non-bypassable Layer 0 kernel invariants.
+    fn is_layer0_invariant(&self) -> bool {
+        false
+    }
     /// Evaluates the hook against the contextual transition request.
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict>;
 }
@@ -122,8 +164,16 @@ impl HygieneConflictHook {
         work_root: &Path,
         ctx: &HookContext<'_>,
     ) -> FractalResult<HookVerdict> {
-        let enforce_content = ctx.policy.enforcement_tier() != EnforcementTier::Native;
+        let caps = ctx.effective_hygiene();
+        let default_tax = FileTaxonomyPolicy::default();
+        let taxonomy = ctx.taxonomy.unwrap_or(&default_tax);
         for path in ctx.staged_files {
+            let resolved = taxonomy.classify_for_hygiene(path, false, caps);
+            let enforce_content = caps.conflict_markers()
+                && !matches!(
+                    resolved.audit_treatment,
+                    AuditTreatment::Exempt | AuditTreatment::BinaryBounded
+                );
             if let Some(reason) = inspect_staged_file_hygiene(work_root, path, enforce_content)? {
                 return Ok(HookVerdict::Block { reason });
             }
@@ -209,9 +259,20 @@ impl FractalHook for HygieneConflictHook {
     }
 
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
-        let enforce_content = ctx.policy.enforcement_tier() != EnforcementTier::Native;
+        let caps = ctx.effective_hygiene();
         if let Some(blobs) = ctx.staged_blobs {
+            let default_tax = FileTaxonomyPolicy::default();
+            let taxonomy = ctx.taxonomy.unwrap_or(&default_tax);
             for path in ctx.staged_files {
+                let is_bin = blobs
+                    .get(path)
+                    .is_some_and(|raw| raw.iter().take(8000).any(|&b| b == 0));
+                let resolved = taxonomy.classify_for_hygiene(path, is_bin, caps);
+                let enforce_content = caps.conflict_markers()
+                    && !matches!(
+                        resolved.audit_treatment,
+                        AuditTreatment::Exempt | AuditTreatment::BinaryBounded
+                    );
                 if let Some(reason) = inspect_staged_blob_hygiene(path, blobs, enforce_content) {
                     return Ok(HookVerdict::Block { reason });
                 }
@@ -237,6 +298,10 @@ impl FractalHook for CommitGovernanceHook {
 
     fn tier(&self) -> HookTier {
         HookTier::SubToCard
+    }
+
+    fn phase(&self) -> HookPhase {
+        HookPhase::CommitMsg
     }
 
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
@@ -435,7 +500,8 @@ impl FractalHook for DiffBoundsGovernanceHook {
 
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
         let tier = ctx.policy.enforcement_tier();
-        if tier == EnforcementTier::Native {
+        let caps = ctx.effective_hygiene();
+        if tier == EnforcementTier::Native || !caps.eloc_bounds() {
             return Ok(HookVerdict::Pass);
         }
         let Some(ref bounds_input) = self.input else {
@@ -452,8 +518,9 @@ impl FractalHook for DiffBoundsGovernanceHook {
             borrowed.push((path.as_str(), *bounds, *has_witness));
         }
         if let Some(ref precomputed) = bounds_input.precomputed_verdict {
-            let include_admission =
-                tier == EnforcementTier::Strict && bounds_input.enforce_admission_floor;
+            let include_admission = tier == EnforcementTier::Strict
+                && caps.admission_floor()
+                && bounds_input.enforce_admission_floor;
             return Ok(verdict_to_hook_verdict(precomputed, include_admission));
         }
         Ok(self.evaluate_bounds_for_tier(
@@ -461,7 +528,7 @@ impl FractalHook for DiffBoundsGovernanceHook {
             &bounds_input.batch_totals,
             &bounds_input.recent_samples,
             tier,
-            bounds_input.enforce_admission_floor,
+            bounds_input.enforce_admission_floor && caps.admission_floor(),
         ))
     }
 }
@@ -624,6 +691,10 @@ impl HookPipeline {
         self.hooks.push(hook);
     }
 
+    pub(crate) fn hooks_slice(&self) -> &[Arc<dyn FractalHook>] {
+        &self.hooks
+    }
+
     /// Evaluates all registered hooks applicable to `tier`, collecting individual verdicts.
     pub fn evaluate_tier(
         &self,
@@ -698,11 +769,15 @@ mod tests {
 
         let staged_empty = vec!["empty.rs".to_string()];
         let ctx_empty = HookContext {
+            phase: HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
             target_ref: "refs/fractal/cell/c1/card/k1/main",
             actor: &actor,
             policy: &policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &staged_empty,
             commit_message: None,
             work_root: None,
@@ -749,11 +824,15 @@ mod tests {
         for bad_path in ["../escape.rs", "/etc/passwd", "a/../../secret.rs"] {
             let staged = vec![bad_path.to_string()];
             let ctx = HookContext {
+                phase: HookPhase::PreCommit,
                 tier: HookTier::SubToCard,
                 source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
                 target_ref: "refs/fractal/cell/c1/card/k1/main",
                 actor: &actor,
                 policy: &policy,
+                hygiene: None,
+                taxonomy: None,
+                custom_hooks: None,
                 staged_files: &staged,
                 commit_message: None,
                 work_root: None,
@@ -775,11 +854,15 @@ mod tests {
         let hook = TopologyFractalHook::new(HookTier::SubToCard);
 
         let ctx_bad_fractal = HookContext {
+            phase: HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/broken/path",
             target_ref: "refs/fractal/cell/c1/main",
             actor: &actor,
             policy: &strict_policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &[],
             commit_message: None,
             work_root: None,
@@ -814,11 +897,15 @@ mod tests {
             precomputed_verdict: None,
         });
         let ctx = HookContext {
+            phase: HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
             target_ref: "refs/fractal/cell/c1/card/k1/main",
             actor: &actor,
             policy: &strict_policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &staged,
             commit_message: None,
             work_root: None,
@@ -869,11 +956,15 @@ mod tests {
         let strict_policy = TaxisPolicy::strict_default();
 
         let base_ctx = HookContext {
+            phase: HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "refs/fractal/cell/c1/card/k1/sub/s1",
             target_ref: "refs/fractal/cell/c1/card/k1/main",
             actor: &actor,
             policy: &native_policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: &staged,
             commit_message: None,
             work_root: None,

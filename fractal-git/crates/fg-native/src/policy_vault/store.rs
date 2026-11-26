@@ -77,9 +77,7 @@ impl PolicyVaultStore {
                 }
             }
         };
-        if let Some((_, RepoMode::Normal)) = container_meta {
-            return PolicyVaultState::UninitializedExternal;
-        }
+        let is_normal_mode = matches!(container_meta, Some((_, RepoMode::Normal)));
         let container_id = container_meta.map(|(repo_id, _)| repo_id);
         let seal_id = match read_verified_seal(&seal_path) {
             Ok(found) => found,
@@ -100,7 +98,7 @@ impl PolicyVaultStore {
         }
         let bound_repo_id = container_id.or(seal_id);
         if !vault_path.is_file() {
-            return if bound_repo_id.is_some() {
+            return if bound_repo_id.is_some() && !is_normal_mode {
                 PolicyVaultState::MissingAfterInit {
                     common_dir,
                     expected_path: vault_path,
@@ -149,13 +147,9 @@ impl PolicyVaultStore {
     ) -> FractalResult<LoadedPolicyVault> {
         let common_dir = Self::resolve_common_repo_dir(repo_or_git_dir);
         let container_path = common_dir.join(CONTAINER_FILE_NAME);
-        if let Ok(Some((container_id, mode))) = read_container_meta_identity(&container_path) {
-            if mode.is_normal() {
-                return Err(FractalError::PolicyViolation(
-                    "cannot create or mutate policy vault in immutable 'normal' repository mode"
-                        .to_owned(),
-                ));
-            }
+        if let Some((container_id, _mode)) =
+            read_container_meta_identity(&container_path).map_err(FractalError::CorruptStore)?
+        {
             if !ct_eq_bytes(&container_id, &payload.repo_id) {
                 return Err(FractalError::AuthProofInvalid(
                     "cannot seal policy vault with a repo_id that differs from container META"
@@ -221,11 +215,6 @@ impl PolicyVaultStore {
         let common_dir = Self::resolve_common_repo_dir(repo_or_git_dir);
         let container_meta = read_container_meta_identity(&common_dir.join(CONTAINER_FILE_NAME))
             .map_err(FractalError::CorruptStore)?;
-        if let Some((_, RepoMode::Normal)) = container_meta {
-            return Err(FractalError::PolicyViolation(
-                "cannot initialize policy vault in immutable 'normal' repository mode".to_owned(),
-            ));
-        }
         let container_id = container_meta.map(|(repo_id, _)| repo_id);
         let seal_id = read_verified_seal(&Self::seal_path(&common_dir))
             .ok()

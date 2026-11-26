@@ -69,6 +69,7 @@ impl WorktreeScopeHook {
         &self,
         input: &WorktreeScopeInput,
         fallback_staged: &[String],
+        caps: fg_core::models::HygieneCapabilities,
     ) -> HookVerdict {
         let paths = if input.staged_paths.is_empty() {
             fallback_staged
@@ -91,7 +92,7 @@ impl WorktreeScopeHook {
 
         if input.is_strict {
             for (path, file_bytes, is_binary) in &input.staged_file_meta {
-                let policy = input.taxonomy.classify_path(path, *is_binary);
+                let policy = input.taxonomy.classify_for_hygiene(path, *is_binary, caps);
                 if !policy.allow_commit_in_strict {
                     return block_disallowed_artifact(path, policy.kind.as_str(), *is_binary);
                 }
@@ -114,11 +115,15 @@ impl FractalHook for WorktreeScopeHook {
         HookTier::SubToCard
     }
 
+    fn is_layer0_invariant(&self) -> bool {
+        true
+    }
+
     fn evaluate(&self, ctx: &HookContext<'_>) -> FractalResult<HookVerdict> {
         let Some(ref input) = self.input else {
             return Ok(HookVerdict::Pass);
         };
-        Ok(self.evaluate_paths(input, ctx.staged_files))
+        Ok(self.evaluate_paths(input, ctx.staged_files, ctx.effective_hygiene()))
     }
 }
 
@@ -189,11 +194,15 @@ mod tests {
         staged: &'a [String],
     ) -> HookContext<'a> {
         HookContext {
+            phase: fg_core::models::HookPhase::PreCommit,
             tier: HookTier::SubToCard,
             source_ref: "fractal/cell/core/card/a/sub/worker",
             target_ref: "fractal/cell/core/card/a/sub/worker",
             actor,
             policy,
+            hygiene: None,
+            taxonomy: None,
+            custom_hooks: None,
             staged_files: staged,
             commit_message: Some("feat(core): update lib"),
             work_root: None,
