@@ -5,11 +5,6 @@
 //! Dependencies & Triggers: Consumed exclusively by `verifier::KernelAstVerifier`.
 //! Responsibilities: Pure zero-alloc-per-line scanning helpers.
 
-/// Reports whether `trimmed` is a single-line or block-comment continuation line.
-pub(super) fn is_comment_line(trimmed: &str) -> bool {
-    trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*')
-}
-
 /// Reports whether `trimmed` begins a Rust or JS/TS loop construct.
 pub(super) fn is_loop_header(trimmed: &str) -> bool {
     trimmed.starts_with("for ")
@@ -20,48 +15,60 @@ pub(super) fn is_loop_header(trimmed: &str) -> bool {
         || trimmed.contains(".forEach(")
 }
 
-/// Tracks brace balance and active loop nesting stack during lexical scanning.
-pub(super) struct LoopBraceState {
-    loop_stack: Vec<isize>,
-    brace_balance: isize,
-    pending_loop: bool,
+/// Cross-line lexical brace scanner that skips `//` comments, nested `/* ... */` block
+/// comments, Rust raw strings (`r"..."`, `r#"..."#`), string literals, and character literals.
+#[derive(Default)]
+pub(super) struct BraceScanState {
+    block_comment_depth: usize,
+    raw_string_hashes: Option<usize>,
 }
 
-impl LoopBraceState {
-    pub(super) fn new() -> Self {
-        Self {
-            loop_stack: Vec::with_capacity(8),
-            brace_balance: 0,
-            pending_loop: false,
-        }
+impl BraceScanState {
+    pub(super) const fn in_block_comment(&self) -> bool {
+        self.block_comment_depth > 0
     }
 
-    pub(super) fn in_loop(&self) -> bool {
-        !self.loop_stack.is_empty()
+    pub(super) const fn in_raw_string(&self) -> bool {
+        self.raw_string_hashes.is_some()
     }
 
-    pub(super) fn observe_line(&mut self, trimmed: &str, source_line: &str) {
-        if is_loop_header(trimmed) {
-            self.pending_loop = true;
-        }
-        let bytes = source_line.as_bytes();
+    /// Scans `line` for code-level braces while updating cross-line block comment and raw-string
+    /// state. Returns `true` when `line` contains any non-whitespace token outside comments.
+    pub(super) fn scan_braces<F: FnMut(u8)>(&mut self, line: &str, mut on_brace: F) -> bool {
+        let bytes = line.as_bytes();
         let mut idx = 0usize;
         let mut in_string = false;
         let mut in_char = false;
-        let mut in_block_comment = false;
         let mut escaped = false;
+        let mut has_code = false;
         while idx < bytes.len() {
             let byte = bytes[idx];
-            if in_block_comment {
+            if self.block_comment_depth > 0 {
+                if byte == b'/' && bytes.get(idx + 1) == Some(&b'*') {
+                    self.block_comment_depth += 1;
+                    idx += 2;
+                    continue;
+                }
                 if byte == b'*' && bytes.get(idx + 1) == Some(&b'/') {
-                    in_block_comment = false;
+                    self.block_comment_depth -= 1;
                     idx += 2;
                     continue;
                 }
                 idx += 1;
                 continue;
             }
+            if let Some(hashes) = self.raw_string_hashes {
+                has_code = true;
+                if byte == b'"' && raw_string_closes_at(bytes, idx, hashes) {
+                    self.raw_string_hashes = None;
+                    idx += 1 + hashes;
+                    continue;
+                }
+                idx += 1;
+                continue;
+            }
             if in_string {
+                has_code = true;
                 if escaped {
                     escaped = false;
                 } else if byte == b'\\' {
@@ -73,6 +80,7 @@ impl LoopBraceState {
                 continue;
             }
             if in_char {
+                has_code = true;
                 if escaped {
                     escaped = false;
                 } else if byte == b'\\' {
@@ -87,38 +95,132 @@ impl LoopBraceState {
                 break;
             }
             if byte == b'/' && bytes.get(idx + 1) == Some(&b'*') {
-                in_block_comment = true;
+                self.block_comment_depth = 1;
                 idx += 2;
                 continue;
             }
+            if !byte.is_ascii_whitespace() {
+                has_code = true;
+            }
+            if byte == b'r' {
+                if let Some((hashes, next_idx)) = try_start_raw_string(bytes, idx) {
+                    self.raw_string_hashes = Some(hashes);
+                    idx = next_idx;
+                    continue;
+                }
+            }
             if byte == b'"' {
                 in_string = true;
-            } else if byte == b'\'' {
-                if bytes
-                    .get(idx + 1..idx + 5)
-                    .is_some_and(|w| w.contains(&b'\''))
-                    || bytes.get(idx + 2) == Some(&b'\'')
-                {
-                    in_char = true;
-                }
-            } else if byte == b'{' {
-                if self.pending_loop {
-                    self.loop_stack.push(self.brace_balance);
-                    self.pending_loop = false;
-                }
-                self.brace_balance += 1;
-            } else if byte == b'}' {
-                self.brace_balance -= 1;
-                while self
-                    .loop_stack
-                    .last()
-                    .is_some_and(|&entry| self.brace_balance <= entry)
-                {
-                    self.loop_stack.pop();
-                }
+            } else if byte == b'\'' && is_char_literal_start(bytes, idx) {
+                in_char = true;
+            } else if byte == b'{' || byte == b'}' {
+                on_brace(byte);
             }
             idx += 1;
         }
+        has_code
+    }
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn try_start_raw_string(bytes: &[u8], idx: usize) -> Option<(usize, usize)> {
+    let valid_prefix = idx == 0
+        || !is_ident_byte(bytes[idx - 1])
+        || ((bytes[idx - 1] == b'b' || bytes[idx - 1] == b'c')
+            && (idx == 1 || !is_ident_byte(bytes[idx - 2])));
+    if !valid_prefix {
+        return None;
+    }
+    let mut scan = idx + 1;
+    while bytes.get(scan) == Some(&b'#') {
+        scan += 1;
+    }
+    if bytes.get(scan) == Some(&b'"') {
+        Some((scan - (idx + 1), scan + 1))
+    } else {
+        None
+    }
+}
+
+fn raw_string_closes_at(bytes: &[u8], quote_idx: usize, hashes: usize) -> bool {
+    let end = quote_idx.saturating_add(1).saturating_add(hashes);
+    bytes
+        .get(quote_idx + 1..end)
+        .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
+}
+
+fn is_char_literal_start(bytes: &[u8], idx: usize) -> bool {
+    if bytes.get(idx + 1) != Some(&b'\\')
+        && bytes.get(idx + 1) != Some(&b'\'')
+        && bytes.get(idx + 2) == Some(&b'\'')
+    {
+        return true;
+    }
+    if bytes.get(idx + 1) == Some(&b'\\') {
+        let start = (idx + 3).min(bytes.len());
+        let max_offset = if bytes.get(idx + 2) == Some(&b'u') {
+            12
+        } else {
+            6
+        };
+        let end = (idx + max_offset).min(bytes.len());
+        return bytes[start..end].contains(&b'\'');
+    }
+    false
+}
+
+/// Tracks brace balance and active loop nesting stack during lexical scanning.
+pub(super) struct LoopBraceState {
+    loop_stack: Vec<isize>,
+    brace_balance: isize,
+    pending_loop: bool,
+    scanner: BraceScanState,
+}
+
+impl LoopBraceState {
+    pub(super) fn new() -> Self {
+        Self {
+            loop_stack: Vec::with_capacity(8),
+            brace_balance: 0,
+            pending_loop: false,
+            scanner: BraceScanState::default(),
+        }
+    }
+
+    pub(super) fn in_loop(&self) -> bool {
+        !self.loop_stack.is_empty()
+    }
+
+    pub(super) fn observe_line(&mut self, trimmed: &str, source_line: &str) {
+        if !self.scanner.in_block_comment()
+            && !self.scanner.in_raw_string()
+            && is_loop_header(trimmed)
+        {
+            self.pending_loop = true;
+        }
+        let loop_stack = &mut self.loop_stack;
+        let brace_balance = &mut self.brace_balance;
+        let pending_loop = &mut self.pending_loop;
+        self.scanner.scan_braces(source_line, |brace| {
+            if brace == b'{' {
+                if *pending_loop {
+                    loop_stack.push(*brace_balance);
+                    *pending_loop = false;
+                }
+                *brace_balance += 1;
+            } else {
+                *brace_balance -= 1;
+                while loop_stack
+                    .last()
+                    .is_some_and(|&entry| *brace_balance <= entry)
+                {
+                    loop_stack.pop();
+                }
+            }
+        });
     }
 }
 
@@ -128,36 +230,63 @@ impl LoopBraceState {
 pub(crate) struct CfgTestBlockState {
     pending_item: bool,
     brace_depth: usize,
+    scanner: BraceScanState,
 }
 
 impl CfgTestBlockState {
     pub(crate) fn observe_line(&mut self, trimmed: &str) -> bool {
+        let was_in_comment = self.scanner.in_block_comment();
+        let was_in_raw = self.scanner.in_raw_string();
         if self.brace_depth > 0 {
             self.apply_braces(trimmed);
             return true;
         }
-        if is_cfg_test_attribute(trimmed) {
-            self.pending_item = true;
-            if trimmed.contains('{') {
-                self.apply_braces(trimmed);
-                self.pending_item = false;
-            }
-            return true;
-        }
         if self.pending_item {
-            if trimmed.contains('{') {
-                self.apply_braces(trimmed);
-                self.pending_item = false;
-            } else if trimmed.ends_with(';') {
+            let mut saw_brace = false;
+            let depth = &mut self.brace_depth;
+            let has_code = self.scanner.scan_braces(trimmed, |brace| {
+                saw_brace = true;
+                if brace == b'{' {
+                    *depth += 1;
+                } else {
+                    *depth = depth.saturating_sub(1);
+                }
+            });
+            if saw_brace || (has_code && !was_in_comment && !was_in_raw && trimmed.ends_with(';')) {
                 self.pending_item = false;
             }
             return true;
         }
+        if !was_in_comment && !was_in_raw && is_cfg_test_attribute(trimmed) {
+            self.pending_item = true;
+            let mut saw_brace = false;
+            let depth = &mut self.brace_depth;
+            self.scanner.scan_braces(trimmed, |brace| {
+                saw_brace = true;
+                if brace == b'{' {
+                    *depth += 1;
+                } else {
+                    *depth = depth.saturating_sub(1);
+                }
+            });
+            if saw_brace {
+                self.pending_item = false;
+            }
+            return true;
+        }
+        self.scanner.scan_braces(trimmed, |_| {});
         false
     }
 
     fn apply_braces(&mut self, line: &str) {
-        apply_braces_to_depth(&mut self.brace_depth, line);
+        let depth = &mut self.brace_depth;
+        self.scanner.scan_braces(line, |brace| {
+            if brace == b'{' {
+                *depth += 1;
+            } else {
+                *depth = depth.saturating_sub(1);
+            }
+        });
     }
 }
 
@@ -165,87 +294,39 @@ impl CfgTestBlockState {
 #[derive(Default)]
 pub(super) struct ExternBlockState {
     brace_depth: usize,
+    scanner: BraceScanState,
 }
 
 impl ExternBlockState {
     pub(super) fn observe_line(&mut self, trimmed: &str) -> bool {
+        let was_in_comment = self.scanner.in_block_comment();
+        let was_in_raw = self.scanner.in_raw_string();
         if self.brace_depth > 0 {
-            apply_braces_to_depth(&mut self.brace_depth, trimmed);
+            self.apply_braces(trimmed);
             return true;
         }
-        let is_extern_block = (trimmed.starts_with("extern \"")
-            || trimmed.starts_with("unsafe extern \""))
+        let is_extern_block = !was_in_comment
+            && !was_in_raw
+            && (trimmed.starts_with("extern \"") || trimmed.starts_with("unsafe extern \""))
             && !trimmed.contains(" fn ")
             && trimmed.contains('{');
         if is_extern_block {
-            apply_braces_to_depth(&mut self.brace_depth, trimmed);
+            self.apply_braces(trimmed);
             return true;
         }
+        self.scanner.scan_braces(trimmed, |_| {});
         false
     }
-}
 
-fn apply_braces_to_depth(depth: &mut usize, line: &str) {
-    let bytes = line.as_bytes();
-    let mut idx = 0usize;
-    let mut in_string = false;
-    let mut in_char = false;
-    let mut in_block_comment = false;
-    let mut escaped = false;
-    while idx < bytes.len() {
-        let byte = bytes[idx];
-        if in_block_comment {
-            if byte == b'*' && bytes.get(idx + 1) == Some(&b'/') {
-                in_block_comment = false;
-                idx += 2;
-                continue;
+    fn apply_braces(&mut self, line: &str) {
+        let depth = &mut self.brace_depth;
+        self.scanner.scan_braces(line, |brace| {
+            if brace == b'{' {
+                *depth += 1;
+            } else {
+                *depth = depth.saturating_sub(1);
             }
-            idx += 1;
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
-            }
-            idx += 1;
-            continue;
-        }
-        if in_char {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'\'' {
-                in_char = false;
-            }
-            idx += 1;
-            continue;
-        }
-        if byte == b'/' && bytes.get(idx + 1) == Some(&b'/') {
-            break;
-        }
-        if byte == b'/' && bytes.get(idx + 1) == Some(&b'*') {
-            in_block_comment = true;
-            idx += 2;
-            continue;
-        }
-        if byte == b'"' {
-            in_string = true;
-        } else if byte == b'\''
-            && (bytes.get(idx + 2) == Some(&b'\'')
-                || (bytes.get(idx + 1) == Some(&b'\\') && bytes.get(idx + 3) == Some(&b'\'')))
-        {
-            in_char = true;
-        } else if byte == b'{' {
-            *depth += 1;
-        } else if byte == b'}' {
-            *depth = depth.saturating_sub(1);
-        }
-        idx += 1;
+        });
     }
 }
 
@@ -314,14 +395,7 @@ pub(super) fn count_effective_fn_parameters(sig_text: &str) -> Option<usize> {
     if params_str.is_empty() {
         return Some(0);
     }
-    let count = split_params_respecting_brackets(params_str)
-        .into_iter()
-        .map(str::trim)
-        .filter(|param| {
-            !param.is_empty() && *param != "self" && *param != "&self" && *param != "&mut self"
-        })
-        .count();
-    Some(count)
+    Some(count_non_self_params(params_str))
 }
 
 fn find_fn_param_open_paren(after_fn: &str) -> Option<usize> {
@@ -351,8 +425,13 @@ fn find_matching_paren(tail: &str) -> Option<usize> {
     None
 }
 
-fn split_params_respecting_brackets(params_str: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
+fn is_non_self_param(raw: &str) -> bool {
+    let param = raw.trim();
+    !param.is_empty() && param != "self" && param != "&self" && param != "&mut self"
+}
+
+fn count_non_self_params(params_str: &str) -> usize {
+    let mut count = 0usize;
     let mut depth = 0usize;
     let mut start_idx = 0usize;
 
@@ -361,16 +440,18 @@ fn split_params_respecting_brackets(params_str: &str) -> Vec<&str> {
             '<' | '(' | '[' => depth += 1,
             '>' | ')' | ']' => depth = depth.saturating_sub(1),
             ',' if depth == 0 => {
-                tokens.push(&params_str[start_idx..char_idx]);
+                if is_non_self_param(&params_str[start_idx..char_idx]) {
+                    count += 1;
+                }
                 start_idx = char_idx + 1;
             }
             _ => {}
         }
     }
 
-    if start_idx < params_str.len() {
-        tokens.push(&params_str[start_idx..]);
+    if start_idx < params_str.len() && is_non_self_param(&params_str[start_idx..]) {
+        count += 1;
     }
 
-    tokens
+    count
 }
