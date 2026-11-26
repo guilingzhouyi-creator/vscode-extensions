@@ -1,9 +1,7 @@
-//! Module: fg-core — Native Binary File Artifact Taxonomy & Per-Extension Bounds
+//! Module: fg-core — Native Binary File Artifact Taxonomy & Dual-Track Audit/Projection Rules
 //! File Path: crates/fg-core/src/models/file_taxonomy/mod.rs
 //! Architecture Role: Pure-Rust compiled + binary-vault-configurable file extension classifier
-//!   distinguishing `SourceCode`, `Documentation`, and `InvalidOther` with zero JSON config.
-//! Dependencies & Triggers: Consumed by `SealedPolicyPayload` (v3), `fg-gate::diff_bounds`,
-//!   `WorktreeScopeHook`, `AutoAuditHook`, and `taxis worktree` / `taxis policy ext`.
+//!   separating AuditTreatment (审查) and ProjectionTreatment (投影) with zero JSON config.
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
@@ -12,17 +10,22 @@
 
 mod catalog;
 mod codec;
+mod compiled_index;
 mod matcher;
+mod normalize;
 mod rules;
+mod treatments;
 #[cfg(test)]
 mod unit_tests;
 
 use crate::error::{FractalError, FractalResult};
 
-pub use self::matcher::normalize_extension_key;
+pub use self::compiled_index::CompiledTaxonomyIndex;
+pub use self::normalize::normalize_extension_key;
+pub use self::treatments::{AnalyzerDialect, AuditTreatment, ProjectionTreatment};
 
-/// Maximum ASCII byte length of a normalized extension or exact special filename key.
-pub const MAX_EXTENSION_KEY_LEN: usize = 32;
+/// Maximum ASCII byte length of a normalized extension, compound extension, prefix, or exact filename key.
+pub const MAX_EXTENSION_KEY_LEN: usize = 48;
 
 /// Maximum basis-points multiplier permitted in taxonomy weights (`2.00x`).
 pub const MAX_TAXONOMY_WEIGHT_BPS: u16 = 20_000;
@@ -87,13 +90,19 @@ impl FileArtifactKind {
     }
 }
 
-/// Binary-persistable per-extension or exact-filename taxonomy rule (fixed-point tenths & bps).
+/// Binary-persistable per-extension, compound-extension, prefix, or exact-filename taxonomy rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtensionRule {
-    /// Normalized lowercase key (`.rs`, `.md`, or exact filename like `cargo.lock`).
+    /// Normalized key (`.rs`, `.d.ts`, `prefix:.env.`, `exact:my-file`, or special filename).
     pub extension: String,
     /// Semantic artifact class.
     pub kind: FileArtifactKind,
+    /// Orthogonal audit processing channel (审查通道).
+    pub audit_treatment: AuditTreatment,
+    /// Orthogonal worktree projection channel (投影通道).
+    pub projection_treatment: ProjectionTreatment,
+    /// Language or manifest analyzer dialect.
+    pub dialect: AnalyzerDialect,
     /// Whether this artifact may enter an Agent's writable projection scope.
     pub allow_in_agent_projection: bool,
     /// Whether this artifact may be committed under `Strict` enforcement.
@@ -123,6 +132,13 @@ pub struct ExtensionRule {
 }
 
 impl ExtensionRule {
+    /// Synchronizes convenience booleans from orthogonal `audit_treatment` and `projection_treatment`.
+    pub fn sync_flags_from_treatments(&mut self) {
+        self.allow_in_agent_projection =
+            matches!(self.projection_treatment, ProjectionTreatment::Writable);
+        self.enforce_ast_audit = matches!(self.audit_treatment, AuditTreatment::AstDeep);
+    }
+
     /// Converts this rule into a zero-allocation copyable [`ResolvedFilePolicy`].
     #[must_use]
     pub const fn to_resolved(
@@ -132,6 +148,9 @@ impl ExtensionRule {
     ) -> ResolvedFilePolicy {
         ResolvedFilePolicy {
             kind: self.kind,
+            audit_treatment: self.audit_treatment,
+            projection_treatment: self.projection_treatment,
+            dialect: self.dialect,
             matched_known,
             has_explicit_override,
             allow_in_agent_projection: self.allow_in_agent_projection,
@@ -181,6 +200,14 @@ impl ExtensionRule {
                 self.extension, self.file_add_floor_tenths, self.existing_add_ceiling_tenths
             )));
         }
+        if self.new_file_add_ceiling_tenths > 0
+            && self.file_add_floor_tenths > self.new_file_add_ceiling_tenths
+        {
+            return Err(FractalError::PolicyViolation(format!(
+                "extension '{}': file_add_floor_tenths ({}) exceeds new_file_add_ceiling_tenths ({})",
+                self.extension, self.file_add_floor_tenths, self.new_file_add_ceiling_tenths
+            )));
+        }
         if self.existing_add_ceiling_tenths > self.refactor_add_ceiling_tenths
             || self.new_file_add_ceiling_tenths > self.refactor_add_ceiling_tenths
         {
@@ -196,11 +223,17 @@ impl ExtensionRule {
     }
 }
 
-/// Zero-allocation resolved policy snapshot returned by [`FileTaxonomyPolicy::classify_path`].
+/// Zero-allocation resolved dual-track policy snapshot returned by [`FileTaxonomyPolicy::classify_path`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedFilePolicy {
     /// Classified artifact category.
     pub kind: FileArtifactKind,
+    /// Orthogonal audit processing channel (审查通道).
+    pub audit_treatment: AuditTreatment,
+    /// Orthogonal worktree projection channel (投影通道).
+    pub projection_treatment: ProjectionTreatment,
+    /// Language or manifest analyzer dialect.
+    pub dialect: AnalyzerDialect,
     /// True when matched against overrides or built-in default rules.
     pub matched_known: bool,
     /// True when matched against an explicit vault override.
@@ -241,12 +274,12 @@ impl ResolvedFilePolicy {
     }
 }
 
-/// Compiled defaults overlaid by binary vault custom extension rules (`TXPF` v3).
+/// Compiled defaults overlaid by binary vault custom extension rules (`TXPF` v4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileTaxonomyPolicy {
     /// When true, unrecognized extensions without overrides fail closed in `Strict` commits.
     pub strict_reject_unknown_extensions: bool,
-    /// Sorted list of custom extension or special-filename overrides.
+    /// Sorted list of custom extension, compound-extension, prefix, or exact-filename overrides.
     pub overrides: Vec<ExtensionRule>,
 }
 

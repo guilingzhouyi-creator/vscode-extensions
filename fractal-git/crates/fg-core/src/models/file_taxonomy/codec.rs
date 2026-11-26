@@ -1,7 +1,7 @@
-//! Module: fg-core::models::file_taxonomy::codec — Binary Wire Codec for Extension Overrides
+//! Module: fg-core::models::file_taxonomy::codec — Binary Wire Codec for Dual-Track Extension Rules
 //! File Path: crates/fg-core/src/models/file_taxonomy/codec.rs
 //! Architecture Role: Encodes and decodes compact little-endian `FileTaxonomyPolicy` frames inside
-//!   authenticated `TXPF` v3 vaults with zero JSON dependence.
+//!   authenticated `TXPF` v4 vaults with zero JSON dependence.
 
 use crate::constants::policy::MAX_CUSTOM_EXTENSION_RULES;
 use crate::error::{FractalError, FractalResult};
@@ -12,7 +12,10 @@ use crate::models::branch_policy::wire_encode::{
     write_bool, write_len_str, write_u16, write_u32, write_u64, write_u8,
 };
 
-use super::{ExtensionRule, FileArtifactKind, FileTaxonomyPolicy};
+use super::{
+    AnalyzerDialect, AuditTreatment, ExtensionRule, FileArtifactKind, FileTaxonomyPolicy,
+    ProjectionTreatment,
+};
 
 const FLAG_ALLOW_PROJECT: u8 = 1 << 0;
 const FLAG_ALLOW_COMMIT_STRICT: u8 = 1 << 1;
@@ -93,6 +96,9 @@ impl FileTaxonomyPolicy {
 fn encode_single_rule(out: &mut Vec<u8>, rule: &ExtensionRule) -> FractalResult<()> {
     write_len_str(out, &rule.extension)?;
     write_u8(out, rule.kind.to_u8());
+    write_u8(out, rule.audit_treatment.to_u8());
+    write_u8(out, rule.projection_treatment.to_u8());
+    write_u8(out, rule.dialect.to_u8());
     let mut flags = 0u8;
     if rule.allow_in_agent_projection {
         flags |= FLAG_ALLOW_PROJECT;
@@ -124,6 +130,11 @@ fn encode_single_rule(out: &mut Vec<u8>, rule: &ExtensionRule) -> FractalResult<
 fn decode_single_rule(payload: &[u8], cursor: &mut usize) -> FractalResult<ExtensionRule> {
     let extension = read_len_str(payload, cursor, "taxonomy_extension")?;
     let kind = FileArtifactKind::from_u8(read_u8(payload, cursor, "taxonomy_kind")?)?;
+    let audit_treatment =
+        AuditTreatment::from_u8(read_u8(payload, cursor, "taxonomy_audit_treatment")?)?;
+    let projection_treatment =
+        ProjectionTreatment::from_u8(read_u8(payload, cursor, "taxonomy_projection_treatment")?)?;
+    let dialect = AnalyzerDialect::from_u8(read_u8(payload, cursor, "taxonomy_dialect")?)?;
     let flags = read_u8(payload, cursor, "taxonomy_flags")?;
     if flags & !ALLOWED_FLAG_MASK != 0 {
         return Err(err_reserved_flags(flags));
@@ -140,6 +151,9 @@ fn decode_single_rule(payload: &[u8], cursor: &mut usize) -> FractalResult<Exten
     let rule = ExtensionRule {
         extension,
         kind,
+        audit_treatment,
+        projection_treatment,
+        dialect,
         allow_in_agent_projection: (flags & FLAG_ALLOW_PROJECT) != 0,
         allow_commit_in_strict: (flags & FLAG_ALLOW_COMMIT_STRICT) != 0,
         enforce_ast_audit: (flags & FLAG_ENFORCE_AST) != 0,

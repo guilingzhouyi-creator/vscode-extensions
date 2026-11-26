@@ -6,14 +6,14 @@
 use crate::error::FractalResult;
 
 use super::catalog::{
-    controlled_asset_rule, doc_rule, source_rule, StaticRule, DEFAULT_EXT_RULES,
-    SPECIAL_FILENAME_RULES,
+    controlled_asset_rule, doc_rule, source_rule, StaticRule, COMPOUND_EXT_RULES,
+    DEFAULT_EXT_RULES, PREFIX_FILENAME_RULES, SPECIAL_FILENAME_RULES,
 };
-use super::matcher::normalize_extension_key;
-use super::{ExtensionRule, FileArtifactKind, FileTaxonomyPolicy};
+use super::normalize::normalize_extension_key;
+use super::{AnalyzerDialect, ExtensionRule, FileArtifactKind, FileTaxonomyPolicy};
 
 impl FileTaxonomyPolicy {
-    /// Builds a default rule template for `kind` anchored to `extension`.
+    /// Builds a default rule template for `kind` anchored to `raw_extension`.
     ///
     /// # Errors
     ///
@@ -24,13 +24,18 @@ impl FileTaxonomyPolicy {
     ) -> FractalResult<ExtensionRule> {
         let key = normalize_extension_key(raw_extension)?;
         let base = match kind {
-            FileArtifactKind::SourceCode => source_rule("", true).policy,
+            FileArtifactKind::SourceCode => {
+                source_rule("", true, AnalyzerDialect::GenericText).policy
+            }
             FileArtifactKind::Documentation => doc_rule("", 600, 400).policy,
             FileArtifactKind::InvalidOther => controlled_asset_rule("", true, 64 * 1024).policy,
         };
         Ok(ExtensionRule {
             extension: key,
             kind,
+            audit_treatment: base.audit_treatment,
+            projection_treatment: base.projection_treatment,
+            dialect: base.dialect,
             allow_in_agent_projection: base.allow_in_agent_projection,
             allow_commit_in_strict: base.allow_commit_in_strict,
             enforce_ast_audit: base.enforce_ast_audit,
@@ -50,11 +55,16 @@ impl FileTaxonomyPolicy {
     /// Returns the combined built-in rules overlaid with repository overrides.
     #[must_use]
     pub fn effective_rules(&self) -> Vec<ExtensionRule> {
-        let mut combined: Vec<ExtensionRule> = Vec::with_capacity(
-            SPECIAL_FILENAME_RULES.len() + DEFAULT_EXT_RULES.len() + self.overrides.len(),
-        );
+        let total = SPECIAL_FILENAME_RULES.len()
+            + PREFIX_FILENAME_RULES.len()
+            + COMPOUND_EXT_RULES.len()
+            + DEFAULT_EXT_RULES.len()
+            + self.overrides.len();
+        let mut combined: Vec<ExtensionRule> = Vec::with_capacity(total);
         for static_rule in SPECIAL_FILENAME_RULES
             .iter()
+            .chain(PREFIX_FILENAME_RULES.iter())
+            .chain(COMPOUND_EXT_RULES.iter())
             .chain(DEFAULT_EXT_RULES.iter())
         {
             combined.push(static_to_extension_rule(static_rule));
@@ -79,6 +89,9 @@ fn static_to_extension_rule(static_rule: &StaticRule) -> ExtensionRule {
     ExtensionRule {
         extension: static_rule.key.to_owned(),
         kind: p.kind,
+        audit_treatment: p.audit_treatment,
+        projection_treatment: p.projection_treatment,
+        dialect: p.dialect,
         allow_in_agent_projection: p.allow_in_agent_projection,
         allow_commit_in_strict: p.allow_commit_in_strict,
         enforce_ast_audit: p.enforce_ast_audit,
