@@ -67,16 +67,6 @@ pub fn flatten_tree(
     )
 }
 
-/// Flattens a tree revision that is already known to be a tree into `flat`.
-pub fn flatten_tree_for_diff(
-    view: &RepoView,
-    tree_oid: &Oid,
-    prefix: &str,
-    flat: &mut BTreeMap<String, TreeEntry>,
-) -> FractalResult<()> {
-    flatten_tree(view, tree_oid, prefix, flat)
-}
-
 /// Iteratively flattens a tree into `out`, skipping any directory subtree where `visit_dir`
 /// returns `false` without reading or decompressing that subtree's ODB objects.
 ///

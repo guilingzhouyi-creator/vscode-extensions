@@ -57,7 +57,7 @@ use super::rebase_state::{
 };
 use super::repo_view::RepoView;
 use super::repo_view_locate::is_linked_worktree;
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff};
+use super::tree_view::{flatten_commit_tree, flatten_tree};
 use super::workflow_state::{has_native_container, has_rebase_in_progress, write_rebase_head};
 
 /// Parsed options for 'taxis rebase'.
@@ -337,9 +337,9 @@ impl<'a> ReplaySession<'a> {
         let mut base_files = BTreeMap::new();
         let mut theirs_files = BTreeMap::new();
         let mut ours_files = BTreeMap::new();
-        let _ = flatten_tree_for_diff(self.view, &base_tree_oid, "", &mut base_files);
-        let _ = flatten_tree_for_diff(self.view, &theirs_tree_oid, "", &mut theirs_files);
-        let _ = flatten_tree_for_diff(self.view, &ours_tree_oid, "", &mut ours_files);
+        let _ = flatten_tree(self.view, &base_tree_oid, "", &mut base_files);
+        let _ = flatten_tree(self.view, &theirs_tree_oid, "", &mut theirs_files);
+        let _ = flatten_tree(self.view, &ours_tree_oid, "", &mut ours_files);
 
         let base_map = oid_map(&base_files);
         let theirs_map = oid_map(&theirs_files);
@@ -690,7 +690,7 @@ pub(crate) fn materialize_rebase_worktree(
         Err(err) => reject(CliTag::ERROR, err),
     };
     let mut target_files = BTreeMap::new();
-    let _ = flatten_tree_for_diff(view, &target_tree, "", &mut target_files);
+    let _ = flatten_tree(view, &target_tree, "", &mut target_files);
 
     let mutated_paths: Vec<&str> = current_files
         .iter()

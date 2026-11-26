@@ -22,7 +22,7 @@ use super::stage::{
     matches_any_pathspec, normalize_rel_spec, path_matches_spec, persist_index_state,
     rebase_specs_to_root,
 };
-use super::tree_view::{flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_tree, TreeEntry};
 
 /// Parsed options for `taxis restore`.
 struct RestoreOptions {
@@ -242,7 +242,7 @@ fn restore_worktree_from_tree(
         Err(err) => fail_fatal(err),
     };
     let mut source_tree = BTreeMap::new();
-    if let Err(err) = flatten_tree_for_diff(view, &tree_oid, "", &mut source_tree) {
+    if let Err(err) = flatten_tree(view, &tree_oid, "", &mut source_tree) {
         fail_fatal(err);
     }
     for (path, tree_entry) in &source_tree {
@@ -340,7 +340,7 @@ fn load_revision_tree_or_empty(view: &RepoView, rev: &str) -> BTreeMap<String, T
                     Err(err) => fail_fatal(err),
                 };
                 let mut tree = BTreeMap::new();
-                if let Err(err) = flatten_tree_for_diff(view, &tree_oid, "", &mut tree) {
+                if let Err(err) = flatten_tree(view, &tree_oid, "", &mut tree) {
                     fail_fatal(err);
                 }
                 return tree;
@@ -354,7 +354,7 @@ fn load_revision_tree_or_empty(view: &RepoView, rev: &str) -> BTreeMap<String, T
         Err(err) => fail_fatal(err),
     };
     let mut tree = BTreeMap::new();
-    if let Err(err) = flatten_tree_for_diff(view, &tree_oid, "", &mut tree) {
+    if let Err(err) = flatten_tree(view, &tree_oid, "", &mut tree) {
         fail_fatal(err);
     }
     tree

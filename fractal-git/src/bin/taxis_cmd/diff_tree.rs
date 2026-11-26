@@ -16,7 +16,7 @@ use fg_core::models::{FileMode, ObjectKind, Oid};
 
 use super::diff::EMPTY_TREE_MARKER;
 use super::repo_view::RepoView;
-use super::tree_view::{flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_tree, TreeEntry};
 
 /// Resolves a revision string into an optional root tree OID (`EMPTY_TREE_MARKER` maps to `None`).
 pub(super) fn resolve_optional_tree_oid(
@@ -62,10 +62,10 @@ pub(super) fn collect_pruned_tree_diff(
         }
         match (left_opt, right_opt) {
             (Some(left_oid), None) => {
-                flatten_tree_for_diff(view, &left_oid, &prefix, old_entries)?;
+                flatten_tree(view, &left_oid, &prefix, old_entries)?;
             }
             (None, Some(right_oid)) => {
-                flatten_tree_for_diff(view, &right_oid, &prefix, new_entries)?;
+                flatten_tree(view, &right_oid, &prefix, new_entries)?;
             }
             (Some(left_oid), Some(right_oid)) => {
                 decode_tree_into(view, &left_oid, &mut left_list)?;

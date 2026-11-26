@@ -59,7 +59,7 @@ use super::merge_lineage::{
 };
 use super::repo_view::RepoView;
 use super::repo_view_locate::is_linked_worktree;
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 use super::workflow_state::{
     clear_merge_and_transplant_wkfl, clear_merge_state, has_merge_in_progress,
     has_native_container, mutate_wkfl_section, persist_index_and_wkfl,
@@ -436,7 +436,7 @@ fn execute_fast_forward(
     };
 
     let mut new_files = BTreeMap::new();
-    if let Err(diff_err) = flatten_tree_for_diff(view, &theirs_tree, "", &mut new_files) {
+    if let Err(diff_err) = flatten_tree(view, &theirs_tree, "", &mut new_files) {
         reject(CliTag::ERROR, diff_err);
     }
 
@@ -586,7 +586,7 @@ fn execute_three_way_merge(
 
     // A tree that cannot be read aborts the merge. Continuing with an empty map would compute a
     // three-way merge against no base at all, which turns a corrupt object into silent data loss.
-    if let Err(read_err) = flatten_tree_for_diff(view, &base_tree_oid, "", &mut base_files) {
+    if let Err(read_err) = flatten_tree(view, &base_tree_oid, "", &mut base_files) {
         reject(
             CliTag::ERROR,
             format!(
@@ -595,7 +595,7 @@ fn execute_three_way_merge(
             ),
         );
     }
-    if let Err(read_err) = flatten_tree_for_diff(view, &ours_tree_oid, "", &mut ours_files) {
+    if let Err(read_err) = flatten_tree(view, &ours_tree_oid, "", &mut ours_files) {
         reject(
             CliTag::ERROR,
             format!(
@@ -604,7 +604,7 @@ fn execute_three_way_merge(
             ),
         );
     }
-    if let Err(read_err) = flatten_tree_for_diff(view, &theirs_tree_oid, "", &mut theirs_files) {
+    if let Err(read_err) = flatten_tree(view, &theirs_tree_oid, "", &mut theirs_files) {
         reject(
             CliTag::ERROR,
             format!(

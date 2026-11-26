@@ -38,7 +38,7 @@ use super::switch::{
     assert_switch_branch_target, execute_orphan_branch, resolve_previous_head_target,
     take_flag_value, validate_branch_fork,
 };
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 
 /// Parsed options for `taxis checkout` and `taxis switch`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +211,7 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
         .unwrap_or_else(|| "0".repeat(40));
 
     let mut new_files = BTreeMap::new();
-    if let Err(diff_err) = flatten_tree_for_diff(&view, &tree_oid, "", &mut new_files) {
+    if let Err(diff_err) = flatten_tree(&view, &tree_oid, "", &mut new_files) {
         reject(CliTag::ERROR, diff_err);
     }
 
@@ -826,7 +826,7 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
             Err(err) => reject(CliTag::ERROR, err),
         };
         let mut files = BTreeMap::new();
-        if let Err(err) = flatten_tree_for_diff(view, &tree_oid, "", &mut files) {
+        if let Err(err) = flatten_tree(view, &tree_oid, "", &mut files) {
             reject(CliTag::ERROR, err);
         }
         files

@@ -40,7 +40,7 @@ use super::native_index::StagingIndex;
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::repo_view_locate::is_linked_worktree;
-use super::tree_view::{flatten_commit_tree, flatten_tree_for_diff, TreeEntry};
+use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 use super::workflow_state::has_native_container;
 
 /// Reset mode indicating how much state to reset.
@@ -265,7 +265,7 @@ fn prepare_reset_trees(
     if mode == ResetMode::Soft {
         return (target_files, current_files);
     }
-    if let Err(diff_err) = flatten_tree_for_diff(view, tree_oid, "", &mut target_files) {
+    if let Err(diff_err) = flatten_tree(view, tree_oid, "", &mut target_files) {
         reject(CliTag::ERROR, diff_err);
     }
     if mode == ResetMode::Hard {

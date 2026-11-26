@@ -18,7 +18,7 @@ use fractal_git::constants::cli::CliTag;
 use super::common::{print_json, reject, CliContext};
 use super::config::write_config_entry;
 use super::repo_view::RepoView;
-use super::tree_view::flatten_tree_for_diff;
+use super::tree_view::flatten_tree;
 
 /// Dispatches the `taxis submodule` command.
 pub fn handle_submodule(ctx: &CliContext) {
@@ -61,7 +61,7 @@ pub(crate) fn collect_head_tree_gitlinks(view: &RepoView) -> BTreeMap<String, (F
     };
 
     let mut tree_files = BTreeMap::new();
-    if flatten_tree_for_diff(view, &head_tree_oid, "", &mut tree_files).is_ok() {
+    if flatten_tree(view, &head_tree_oid, "", &mut tree_files).is_ok() {
         for (path, entry) in tree_files {
             if entry.mode == FileMode::Gitlink {
                 gitlinks.insert(path, (entry.mode, entry.oid));
