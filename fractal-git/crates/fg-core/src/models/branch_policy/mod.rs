@@ -17,7 +17,7 @@ use crate::error::{FractalError, FractalResult};
 use crate::models::authority::ct_eq_bytes;
 
 pub use envelope::{seal_policy_envelope, unseal_policy_envelope, POLICY_VAULT_HEADER_LEN};
-pub use payload::SealedPolicyPayload;
+pub use payload::{SealedPolicyPayload, POLICY_PAYLOAD_SCHEMA_VERSION};
 pub use types::{BranchEnforcementTier, BranchPolicySpec};
 pub use wire_decode::POLICY_REPO_ID_LEN;
 

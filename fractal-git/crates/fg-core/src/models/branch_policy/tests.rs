@@ -92,9 +92,16 @@ fn seal_record_round_trips_and_rejects_corruption() {
 }
 
 #[test]
-fn v3_taxonomy_and_limit_overrides_round_trip_without_json() {
-    use crate::models::file_taxonomy::{ExtensionRule, FileArtifactKind, FileTaxonomyPolicy};
+fn v4_hygiene_taxonomy_custom_hooks_and_log_retention_round_trip() {
+    use crate::models::custom_hook::{
+        CustomHookFailureMode, CustomHookRuntime, CustomHookSpec, DeclarativeRuleKind, HookPhase,
+        HookTierFilter, DEFAULT_CUSTOM_HOOK_TIMEOUT_MS, MAX_CUSTOM_HOOK_OUTPUT_BYTES,
+    };
+    use crate::models::file_taxonomy::{
+        AuditTreatment, ExtensionRule, FileArtifactKind, FileTaxonomyPolicy, ProjectionTreatment,
+    };
     use crate::models::fractal_limits::{FractalLimitOverrides, TierLimitOverride};
+    use crate::models::hygiene_profile::{HygienePolicy, HygieneProfile};
     use crate::models::projection_tier::ProjectionTier;
 
     let mut payload = SealedPolicyPayload::with_tiers(
@@ -104,14 +111,40 @@ fn v3_taxonomy_and_limit_overrides_round_trip_without_json() {
         true,
         1_760_000_000,
     );
+    payload.hygiene_policy = HygienePolicy::from_profile(HygieneProfile::Standard);
     payload.file_taxonomy.strict_reject_unknown_extensions = true;
+    let mut proto =
+        FileTaxonomyPolicy::template_rule("proto", FileArtifactKind::SourceCode).expect("proto");
+    proto.audit_treatment = AuditTreatment::SecretAndConflict;
+    proto.projection_treatment = ProjectionTreatment::SharedReadOnly;
+    proto.sync_flags_from_treatments();
     payload
         .file_taxonomy
-        .upsert_override(
-            FileTaxonomyPolicy::template_rule("proto", FileArtifactKind::SourceCode)
-                .expect("proto"),
-        )
+        .upsert_override(proto)
         .expect("upsert proto");
+    payload
+        .custom_hooks
+        .upsert(CustomHookSpec {
+            id: "ban-scratch".to_owned(),
+            enabled: true,
+            phase: HookPhase::PreStage,
+            tier_filter: HookTierFilter::Any,
+            target_audit_mask: 0,
+            target_projection_mask: 0,
+            target_extensions: vec![".proto".to_owned()],
+            priority: 10,
+            timeout_ms: DEFAULT_CUSTOM_HOOK_TIMEOUT_MS,
+            max_output_bytes: MAX_CUSTOM_HOOK_OUTPUT_BYTES,
+            failure_mode: CustomHookFailureMode::FailClosed,
+            allow_no_verify_skip: false,
+            runtime: CustomHookRuntime::InProcessDeclarative {
+                kind: DeclarativeRuleKind::ForbidPathPrefix,
+                pattern: "tmp/".to_owned(),
+                limit: 0,
+            },
+        })
+        .expect("upsert custom hook");
+    payload.log_retention.auto_gc_enabled = false;
     let custom_sub = TierLimitOverride {
         max_writable_files: 64,
         max_sparse_root_shared: 1200,
@@ -128,16 +161,20 @@ fn v3_taxonomy_and_limit_overrides_round_trip_without_json() {
         ..FractalLimitOverrides::default()
     };
 
-    let envelope = seal_policy_envelope(&payload, [0x71u8; 16], [0x82u8; 16]).expect("seal v3");
+    let envelope = seal_policy_envelope(&payload, [0x71u8; 16], [0x82u8; 16]).expect("seal v4");
     let rendered = String::from_utf8_lossy(&envelope);
     assert!(
-        !rendered.contains("proto") && !rendered.contains("\"file_taxonomy\""),
+        !rendered.contains("proto")
+            && !rendered.contains("ban-scratch")
+            && !rendered.contains("\"file_taxonomy\""),
         "must be opaque binary"
     );
 
-    let decoded = unseal_policy_envelope(&envelope, Some(&sample_repo_id())).expect("unseal v3");
+    let decoded = unseal_policy_envelope(&envelope, Some(&sample_repo_id())).expect("unseal v4");
     assert_eq!(decoded, payload);
-    assert!(decoded.file_taxonomy.strict_reject_unknown_extensions);
+    assert_eq!(decoded.hygiene_policy.profile, HygieneProfile::Standard);
+    assert!(!decoded.log_retention.auto_gc_enabled);
+    assert_eq!(decoded.custom_hooks.hooks.len(), 1);
     assert_eq!(
         decoded
             .limit_overrides
@@ -148,17 +185,26 @@ fn v3_taxonomy_and_limit_overrides_round_trip_without_json() {
     let proto_info = decoded
         .file_taxonomy
         .classify_path("api/service.proto", false);
-    assert_eq!(proto_info.kind, FileArtifactKind::SourceCode);
+    assert_eq!(
+        proto_info.audit_treatment,
+        AuditTreatment::SecretAndConflict
+    );
+    assert_eq!(
+        proto_info.projection_treatment,
+        ProjectionTreatment::SharedReadOnly
+    );
     let _: Option<&ExtensionRule> = decoded.file_taxonomy.overrides.first();
 }
 
 #[test]
-fn v2_legacy_payload_remains_readable_with_v3_defaults() {
-    use super::wire_encode::{
-        commit_tier_to_u8, write_len_str, write_pair_list, write_str_list, write_u16,
-    };
-    use crate::models::file_taxonomy::FileTaxonomyPolicy;
-    use crate::models::fractal_limits::FractalLimitOverrides;
+fn retired_legacy_schema_versions_and_trailing_bytes_fail_closed() {
+    for legacy_ver in [2u16, 3u16] {
+        let mut legacy = vec![0u8; 32];
+        legacy[..2].copy_from_slice(&legacy_ver.to_le_bytes());
+        let err = SealedPolicyPayload::decode_binary(&legacy)
+            .expect_err("retired legacy schema must fail closed");
+        assert!(matches!(err, FractalError::PolicyViolation(_)));
+    }
 
     let base = SealedPolicyPayload::with_tiers(
         sample_repo_id(),
@@ -167,32 +213,9 @@ fn v2_legacy_payload_remains_readable_with_v3_defaults() {
         false,
         1_700_000_000,
     );
-    let mut legacy = Vec::with_capacity(128);
-    write_u16(&mut legacy, 2);
-    legacy.extend_from_slice(&base.repo_id);
-    legacy.extend_from_slice(&base.revision.to_le_bytes());
-    legacy.push(commit_tier_to_u8(base.commit_floor));
-    legacy.push(base.branch_floor.as_u8());
-    legacy.push(u8::from(base.locked_by_authority));
-    legacy.extend_from_slice(&base.updated_at_secs.to_le_bytes());
-    write_len_str(&mut legacy, &base.branch_spec.card_canonical_leaf).expect("card leaf");
-    legacy.push(u8::from(base.branch_spec.require_kebab_case));
-    legacy.extend_from_slice(&base.branch_spec.max_segment_len.to_le_bytes());
-    legacy.push(u8::from(base.branch_spec.enforce_dynamic_leases));
-    write_str_list(&mut legacy, &base.branch_spec.recognized_cells).expect("cells");
-    write_pair_list(&mut legacy, &base.branch_spec.cell_aliases).expect("aliases");
-    write_str_list(&mut legacy, &base.branch_spec.facade_types).expect("facades");
-    write_str_list(&mut legacy, &base.branch_spec.forbidden_prefixes).expect("prefixes");
-
-    let decoded = SealedPolicyPayload::decode_binary(&legacy).expect("decode v2");
-    assert_eq!(decoded.commit_floor, EnforcementTier::Strict);
-    assert_eq!(decoded.branch_floor, BranchEnforcementTier::Native);
-    assert_eq!(decoded.file_taxonomy, FileTaxonomyPolicy::default());
-    assert_eq!(decoded.limit_overrides, FractalLimitOverrides::default());
-
-    let mut truncated_v3 = base.encode_binary().expect("encode v3");
-    truncated_v3.push(0xFF);
+    let mut with_trailing = base.encode_binary().expect("encode v4");
+    with_trailing.push(0xFF);
     let trailing_err =
-        SealedPolicyPayload::decode_binary(&truncated_v3).expect_err("trailing byte must fail");
+        SealedPolicyPayload::decode_binary(&with_trailing).expect_err("trailing byte must fail");
     assert!(matches!(trailing_err, FractalError::PolicyViolation(_)));
 }
