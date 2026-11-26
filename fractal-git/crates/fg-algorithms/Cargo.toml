@@ -8,6 +8,7 @@ license-file = "../../../LICENSE"
 
 [features]
 bench = []
+wasm = []
 
 [dependencies]
 fg-core = { path = "../fg-core" }
