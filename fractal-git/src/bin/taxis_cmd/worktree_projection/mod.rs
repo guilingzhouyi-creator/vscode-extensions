@@ -100,17 +100,29 @@ pub struct ProjectionPreflightPlan {
 
 /// Extracted inputs for zero-write preflight computation and quota verification.
 pub struct ProjectionPreflightRequest<'a> {
+    /// Repository common `.taxis` directory shared across linked worktrees.
     pub common_dir: &'a Path,
+    /// Source working tree root used for workspace-sourced materialization plans.
     pub work_root: &'a Path,
+    /// Optional pre-opened repository view for ODB tree inspection.
     pub repo_view: Option<&'a super::repo_view::RepoView>,
+    /// Scope projection filter defining writable and excluded paths.
     pub projection: &'a ScopeProjection,
+    /// Requested worktree materialization strategy (`Virtual`/`Sparse`/`Cow`/`Full`).
     pub mode: WorktreeMode,
+    /// Resolved four-tier projection hierarchy level.
     pub tier: ProjectionTier,
+    /// Optional commit OID or ref name to project directly from ODB.
     pub target_commit_or_ref: Option<&'a str>,
+    /// Forces workspace-sourced preflight scanning instead of ODB tree reads.
     pub from_workspace: bool,
+    /// Active dual-track file taxonomy governing projection channels and weights.
     pub taxonomy: &'a FileTaxonomyPolicy,
+    /// Configured four-tier projection and batch limit overrides.
     pub overrides: &'a FractalLimitOverrides,
+    /// Optional preloaded `WKTR` worktree registry section for aggregate totals.
     pub wktr: Option<&'a WktrSection>,
+    /// Quota governor validating tier and workspace-wide limits fail-closed.
     pub quota: &'a QuotaGovernor,
 }
 

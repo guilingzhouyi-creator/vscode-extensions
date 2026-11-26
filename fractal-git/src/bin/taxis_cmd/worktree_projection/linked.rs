@@ -134,22 +134,28 @@ fn build_seeded_index_entries(spec: &LinkedProvisionSpec<'_>) -> Result<Vec<Inde
             let mut entries = Vec::with_capacity(plan_entries.len());
             for item in plan_entries {
                 let skip_worktree = !(spec.projection.is_full || item.in_scope);
-                let (size, mtime_seconds, mtime_nanos) = if !skip_worktree {
+                let stat = if !skip_worktree {
                     fg_core::safe_join(spec.destination, &item.rel_path)
                         .ok()
                         .filter(|full| full.is_file())
-                        .map_or((0, 0, 0), |full| worktree_stat(&full, 0))
+                        .map_or_else(fg_index::entry::EntryStat::default, |full| {
+                            worktree_stat(&full, 0)
+                        })
                 } else {
-                    (0, 0, 0)
+                    fg_index::entry::EntryStat::default()
                 };
                 entries.push(IndexEntry {
                     path: item.rel_path.clone(),
                     mode: item.mode,
                     oid: item.oid,
                     stage: IndexStage::Normal,
-                    size,
-                    mtime_seconds,
-                    mtime_nanos,
+                    size: stat.size,
+                    mtime_seconds: stat.mtime_seconds,
+                    mtime_nanos: stat.mtime_nanos,
+                    ctime_seconds: stat.ctime_seconds,
+                    ctime_nanos: stat.ctime_nanos,
+                    dev: stat.dev,
+                    ino: stat.ino,
                     assume_valid: false,
                     skip_worktree,
                     intent_to_add: false,
@@ -183,23 +189,28 @@ fn build_seeded_index_entries(spec: &LinkedProvisionSpec<'_>) -> Result<Vec<Inde
     for (rel_path, tree_entry) in tree {
         let in_scope = spec.projection.is_full || spec.projection.contains_path(&rel_path);
         let skip_worktree = !in_scope;
-        let (size, mtime_seconds, mtime_nanos) =
-            if !skip_worktree && spec.mode != WorktreeMode::Virtual {
-                fg_core::safe_join(spec.destination, &rel_path)
-                    .ok()
-                    .filter(|full| full.is_file())
-                    .map_or((0, 0, 0), |full| worktree_stat(&full, 0))
-            } else {
-                (0, 0, 0)
-            };
+        let stat = if !skip_worktree && spec.mode != WorktreeMode::Virtual {
+            fg_core::safe_join(spec.destination, &rel_path)
+                .ok()
+                .filter(|full| full.is_file())
+                .map_or_else(fg_index::entry::EntryStat::default, |full| {
+                    worktree_stat(&full, 0)
+                })
+        } else {
+            fg_index::entry::EntryStat::default()
+        };
         entries.push(IndexEntry {
             path: rel_path,
             mode: tree_entry.mode,
             oid: tree_entry.oid,
             stage: IndexStage::Normal,
-            size,
-            mtime_seconds,
-            mtime_nanos,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree,
             intent_to_add: false,

@@ -109,6 +109,53 @@ pub(super) fn handle_normal_mode_commit(ctx: &CliContext, flags: &CommitCliFlags
     let actor = ActorIdentity::human(sig.name, sig.email, "git-native");
     let policy = TaxisPolicy::git_native();
     let witness = unvalidated_witness(&final_message, &policy);
+    let target_git_ref = target_ref.to_git_ref();
+    let source_ref = active_head
+        .clone()
+        .unwrap_or_else(|| target_git_ref.clone());
+    let has_opt_in_vault = match fg_topology::PolicyVaultStore::load_state(&ctx.git_dir) {
+        fg_topology::PolicyVaultState::Sealed(loaded) => {
+            let hygiene_caps = loaded.payload.hygiene_policy.effective_capabilities();
+            let pipeline_ctx = fg_gate::HookContext {
+                phase: fg_core::models::HookPhase::PreCommit,
+                tier: fg_gate::HookTier::SubToCard,
+                source_ref: &source_ref,
+                target_ref: &target_git_ref,
+                actor: &actor,
+                policy: &policy,
+                hygiene: Some(hygiene_caps),
+                taxonomy: Some(&loaded.payload.file_taxonomy),
+                custom_hooks: Some(&loaded.payload.custom_hooks),
+                staged_files: &staged_files,
+                commit_message: Some(&final_message),
+                work_root: Some(&work_root),
+                staged_blobs: None,
+            };
+            super::pipeline_hooks::assert_pipeline_context_approved_with_repo(
+                Some(&ctx.git_dir),
+                &pipeline_ctx,
+                None,
+                None,
+                flags.no_verify,
+            );
+            true
+        }
+        fg_topology::PolicyVaultState::UninitializedExternal => false,
+        fg_topology::PolicyVaultState::MissingAfterInit { expected_path, .. } => reject(
+            CliTag::ERROR,
+            format!(
+                "hidden policy vault '{}' is missing after init",
+                expected_path.display()
+            ),
+        ),
+        fg_topology::PolicyVaultState::TamperedOrCorrupt { path, reason } => reject(
+            CliTag::AUTHORITY_BREACH,
+            format!(
+                "hidden policy vault '{}' failed HMAC-SM3 integrity check ({reason})",
+                path.display()
+            ),
+        ),
+    };
     let common_dir = super::repo_view_locate::resolve_common_dir(&ctx.git_dir);
     let is_linked = super::repo_view_locate::is_linked_worktree(&ctx.git_dir);
     let has_container = fg_native::container_path(&common_dir).is_file();
@@ -134,7 +181,6 @@ pub(super) fn handle_normal_mode_commit(ctx: &CliContext, flags: &CommitCliFlags
         .is_some_and(|state| state.detached_head);
 
     if has_container {
-        let target_git_ref = target_ref.to_git_ref();
         let actor_name = actor.display_name();
         if let Err(err) = run_container_txn(&ctx.git_dir, |txn| {
             let replacement_indx = if is_linked {
@@ -203,6 +249,17 @@ pub(super) fn handle_normal_mode_commit(ctx: &CliContext, flags: &CommitCliFlags
         } else {
             advance_head_after_commit(&ctx.git_dir, &target_ref, &materialized.commit_oid);
         }
+    }
+
+    if has_opt_in_vault {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            &ctx.git_dir,
+            &work_root,
+            fg_core::models::HookPhase::PostCommit,
+            &target_git_ref,
+            &staged_files,
+            flags.no_verify,
+        );
     }
 
     output_commit_result(

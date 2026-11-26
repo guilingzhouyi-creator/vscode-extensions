@@ -52,22 +52,58 @@ pub fn open_materialized_pool_for_repo(common_dir: &Path) -> MaterializedBlobPoo
 
 /// Shared repository context for physical materialization of a preflight plan.
 pub struct MaterializeContext<'a> {
+    /// Repository common `.taxis` directory owning objects and cache pool.
     pub common_dir: &'a Path,
+    /// Source working tree root for workspace-backed materialization.
     pub work_root: &'a Path,
+    /// Target worktree directory receiving materialized files.
     pub destination: &'a Path,
+    /// Active worktree materialization strategy.
     pub mode: WorktreeMode,
+    /// Optional shared ODB router avoiding per-worker initialization overhead.
     pub odb: Option<&'a fg_storage::OdbRouter>,
+}
+
+fn collect_plan_touched_paths(
+    ctx: &MaterializeContext<'_>,
+    plan: &MaterializationPlan,
+) -> Option<Vec<String>> {
+    match plan {
+        MaterializationPlan::Virtual => None,
+        MaterializationPlan::Odb(entries) if entries.is_empty() => None,
+        MaterializationPlan::Odb(entries) => {
+            Some(entries.iter().map(|entry| entry.rel_path.clone()).collect())
+        }
+        MaterializationPlan::Workspace(entries)
+            if entries.is_empty()
+                || ctx.mode == WorktreeMode::Virtual
+                || !ctx.work_root.exists() =>
+        {
+            None
+        }
+        MaterializationPlan::Workspace(entries) => {
+            Some(entries.iter().map(|entry| entry.rel_path.clone()).collect())
+        }
+    }
 }
 
 /// Materializes an already quota-admitted preflight plan inside `ctx.destination`.
 pub fn execute_preflight_plan(ctx: &MaterializeContext<'_>, plan: &MaterializationPlan) -> usize {
+    let Some(touched_paths) = collect_plan_touched_paths(ctx, plan) else {
+        return 0;
+    };
+    super::super::pipeline_hooks::dispatch_lifecycle_phase(
+        ctx.common_dir,
+        ctx.work_root,
+        fg_core::models::HookPhase::PreWorktreeProject,
+        "HEAD",
+        &touched_paths,
+        false,
+    );
     let mut created_parents: HashSet<PathBuf> = HashSet::new();
-    match plan {
+    let materialized = match plan {
         MaterializationPlan::Virtual => 0,
         MaterializationPlan::Odb(entries) => {
-            if entries.is_empty() {
-                return 0;
-            }
             let mut prepared = Vec::with_capacity(entries.len());
             for entry in entries {
                 let dst = resolve_safe_dest(ctx.destination, &entry.rel_path);
@@ -77,9 +113,6 @@ pub fn execute_preflight_plan(ctx: &MaterializeContext<'_>, plan: &Materializati
             materialize_odb_entries(ctx, &prepared)
         }
         MaterializationPlan::Workspace(entries) => {
-            if entries.is_empty() || ctx.mode == WorktreeMode::Virtual || !ctx.work_root.exists() {
-                return 0;
-            }
             let mut pairs = Vec::with_capacity(entries.len());
             for entry in entries {
                 let src = resolve_safe_dest(ctx.work_root, &entry.rel_path);
@@ -90,7 +123,16 @@ pub fn execute_preflight_plan(ctx: &MaterializeContext<'_>, plan: &Materializati
             }
             materialize_workspace_pairs(&pairs)
         }
-    }
+    };
+    super::super::pipeline_hooks::dispatch_lifecycle_phase(
+        ctx.common_dir,
+        ctx.work_root,
+        fg_core::models::HookPhase::PostWorktreeProject,
+        "HEAD",
+        &touched_paths,
+        false,
+    );
+    materialized
 }
 
 fn resolve_safe_dest(root: &Path, rel_path: &str) -> PathBuf {

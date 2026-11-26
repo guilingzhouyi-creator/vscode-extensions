@@ -120,25 +120,28 @@ pub(super) fn refresh_linked_metadata_after_reslice(
     let mut entries = Vec::with_capacity(targets.len());
     for target in targets {
         let skip_worktree = !(projection.is_full || target.in_scope);
-        let (size, mtime_seconds, mtime_nanos) = if !skip_worktree && mode != WorktreeMode::Virtual
-        {
+        let stat = if !skip_worktree && mode != WorktreeMode::Virtual {
             fg_core::safe_join(disk_path, &target.rel_path)
                 .ok()
                 .filter(|full| full.is_file())
-                .map_or((0, 0, 0), |full| {
+                .map_or_else(fg_index::entry::EntryStat::default, |full| {
                     super::super::checkout::worktree_stat(&full, 0)
                 })
         } else {
-            (0, 0, 0)
+            fg_index::entry::EntryStat::default()
         };
         entries.push(fg_index::IndexEntry {
             path: target.rel_path.clone(),
             mode: target.mode,
             oid: target.oid,
             stage: fg_core::models::IndexStage::Normal,
-            size,
-            mtime_seconds,
-            mtime_nanos,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree,
             intent_to_add: false,

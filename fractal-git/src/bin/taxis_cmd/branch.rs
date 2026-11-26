@@ -308,6 +308,15 @@ pub(super) fn create_branch(
         );
     }
 
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        view.work_root(),
+        fg_core::models::HookPhase::PreRefUpdate,
+        &full_ref,
+        &[],
+        false,
+    );
+
     if let Err(write_err) = ref_store.update_ref(&full_ref, &target_oid, None) {
         reject(
             CliTag::ERROR,
@@ -381,6 +390,15 @@ fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
             ),
         );
     }
+
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        view.work_root(),
+        fg_core::models::HookPhase::PreRefUpdate,
+        &full_ref,
+        &[],
+        false,
+    );
 
     match ref_store.delete_ref(&full_ref) {
         Ok(true) => {}
@@ -461,6 +479,15 @@ fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext)
             format!("fatal: A branch named '{new_name}' already exists."),
         );
     }
+
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        view.work_root(),
+        fg_core::models::HookPhase::PreRefUpdate,
+        &new_full_ref,
+        &[],
+        false,
+    );
 
     let rename_message = format!("Branch: renamed {old_full_ref} to {new_full_ref}");
     if let Err(write_err) =

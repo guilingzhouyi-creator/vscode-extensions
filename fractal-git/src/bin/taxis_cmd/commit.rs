@@ -241,11 +241,15 @@ pub fn handle_commit(ctx: &CliContext) {
     );
 
     let pipeline_ctx = fg_gate::HookContext {
+        phase: fg_core::models::HookPhase::PreCommit,
         tier: fg_gate::HookTier::SubToCard,
         source_ref: &source_ref,
         target_ref: &target_ref.to_git_ref(),
         actor: &actor,
         policy: &policy,
+        hygiene: None,
+        taxonomy: None,
+        custom_hooks: None,
         staged_files: &staged_files,
         commit_message: if bypass.is_some() {
             None
@@ -255,7 +259,8 @@ pub fn handle_commit(ctx: &CliContext) {
         work_root: Some(&work_root),
         staged_blobs: Some(&staged_blobs),
     };
-    super::pipeline_hooks::assert_pipeline_context_approved_full(
+    super::pipeline_hooks::assert_pipeline_context_approved_with_repo(
+        Some(&ctx.git_dir),
         &pipeline_ctx,
         diff_bounds_input,
         scope_input,
@@ -298,6 +303,14 @@ pub fn handle_commit(ctx: &CliContext) {
         audited_turnover,
     };
     if try_commit_via_daemon_fast_path(ctx, &fast_ctx) {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            &ctx.git_dir,
+            &work_root,
+            fg_core::models::HookPhase::PostCommit,
+            &target_ref.to_git_ref(),
+            &staged_files,
+            flags.no_verify,
+        );
         return;
     }
 
@@ -445,6 +458,14 @@ pub fn handle_commit(ctx: &CliContext) {
     super::daemon::daemon_transport::notify_daemon_async_audit(
         &ctx.git_dir,
         Some(&target_ref.to_git_ref()),
+    );
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        &ctx.git_dir,
+        &work_root,
+        fg_core::models::HookPhase::PostCommit,
+        &target_ref.to_git_ref(),
+        &staged_files,
+        flags.no_verify,
     );
 
     output_commit_result(
@@ -763,6 +784,10 @@ fn collect_staged_hook_blobs(
         .cached_index
         .map_or(&[], super::native_index::StagingIndex::entries);
     let fallback_odb = LooseOdb::new(&req.ctx.git_dir);
+    let vault_bundle = super::pipeline_hooks::load_vault_hook_bundle(&req.ctx.git_dir);
+    let hygiene_caps = vault_bundle
+        .hygiene
+        .unwrap_or_else(|| fg_core::models::HygieneProfile::Strict.default_capabilities());
 
     for path in staged_files {
         insert_single_staged_blob(
@@ -771,6 +796,7 @@ fn collect_staged_hook_blobs(
                 index_entries,
                 req,
                 &fallback_odb,
+                (&vault_bundle.taxonomy, hygiene_caps),
                 (MAX_HOOK_BLOB_BYTES, MAX_TOTAL_HOOK_BYTES),
             ),
             (&mut blobs, &mut total_bytes),
@@ -779,20 +805,27 @@ fn collect_staged_hook_blobs(
     Ok(blobs)
 }
 
+type HookBlobLookup<'a> = (
+    &'a [fg_index::IndexEntry],
+    &'a HookBlobRequest<'a>,
+    &'a LooseOdb,
+    (
+        &'a fg_core::models::FileTaxonomyPolicy,
+        fg_core::models::HygieneCapabilities,
+    ),
+    (usize, usize),
+);
+
 fn insert_single_staged_blob(
     path: &str,
-    lookup: (
-        &[fg_index::IndexEntry],
-        &HookBlobRequest<'_>,
-        &LooseOdb,
-        (usize, usize),
-    ),
+    lookup: HookBlobLookup<'_>,
     state: (&mut std::collections::BTreeMap<String, Vec<u8>>, &mut usize),
 ) -> Result<(), String> {
-    let (index_entries, req, fallback_odb, (max_bytes, max_total_bytes)) = lookup;
+    let (index_entries, req, fallback_odb, (taxonomy, hygiene_caps), (max_bytes, max_total_bytes)) =
+        lookup;
     let (out, total_bytes) = state;
-    let must_inspect =
-        req.strict_source_blobs && fg_gate::auto_audit_hook::is_auditable_or_secret_path(path);
+    let must_inspect = req.strict_source_blobs
+        && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(path, taxonomy, hygiene_caps);
 
     if let Some(entry) = find_stage_zero_entry(index_entries, path) {
         if !matches!(

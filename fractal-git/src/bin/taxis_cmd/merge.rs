@@ -223,8 +223,7 @@ pub fn handle_merge(ctx: &CliContext) {
         execute_fast_forward(
             &view,
             &opts,
-            ours_commit,
-            theirs_commit,
+            (ours_commit, theirs_commit, false),
             effective_branch.as_deref(),
             ctx,
         );
@@ -414,11 +413,11 @@ fn compute_carried_and_check_blackboard(
 fn execute_fast_forward(
     view: &RepoView,
     opts: &MergeOptions,
-    ours_commit: Oid,
-    theirs_commit: Oid,
+    ff_target: (Oid, Oid, bool),
     branch_name: Option<&str>,
     ctx: &CliContext,
 ) {
+    let (ours_commit, theirs_commit, pre_merge_dispatched) = ff_target;
     let (_, theirs_tree) = match view.resolve_tree(&theirs_commit.to_hex()) {
         Ok(resolved) => resolved,
         Err(err) => reject(CliTag::ERROR, err),
@@ -439,6 +438,19 @@ fn execute_fast_forward(
     let mut new_files = BTreeMap::new();
     if let Err(diff_err) = flatten_tree_for_diff(view, &theirs_tree, "", &mut new_files) {
         reject(CliTag::ERROR, diff_err);
+    }
+
+    let ff_changed_paths = collect_tree_changed_paths(&current_files, &new_files);
+    let hook_ref = branch_name.unwrap_or("HEAD");
+    if !pre_merge_dispatched {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PreMerge,
+            hook_ref,
+            &ff_changed_paths,
+            false,
+        );
     }
 
     let is_normal_mode = super::repo_mode::resolve_repo_mode(view.git_dir())
@@ -518,6 +530,14 @@ fn execute_fast_forward(
             },
         );
     }
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PostMerge,
+        hook_ref,
+        &ff_changed_paths,
+        false,
+    );
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -603,12 +623,38 @@ fn execute_three_way_merge(
         .map(|(p, e)| (p.clone(), e.oid))
         .collect();
 
+    let pre_merge_paths: Vec<String> = theirs_map
+        .iter()
+        .filter(|(path, oid)| ours_map.get(*path) != Some(*oid))
+        .map(|(path, _)| path.clone())
+        .chain(
+            ours_map
+                .keys()
+                .filter(|path| !theirs_map.contains_key(*path))
+                .cloned(),
+        )
+        .collect();
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreMerge,
+        branch_name.unwrap_or("HEAD"),
+        &pre_merge_paths,
+        false,
+    );
+
     let merge_res = ThreeWayMerge::merge_with_renames(&base_map, &ours_map, &theirs_map, |oid| {
         view.blob_payload(oid).ok()
     });
     match merge_res {
         ThreeWayMergeResult::FastForward => {
-            execute_fast_forward(view, opts, ours_commit, theirs_commit, branch_name, ctx);
+            execute_fast_forward(
+                view,
+                opts,
+                (ours_commit, theirs_commit, true),
+                branch_name,
+                ctx,
+            );
         }
         ThreeWayMergeResult::Clean { merged_tree } => {
             let m_ctx = CleanMergeContext {
@@ -646,6 +692,18 @@ fn execute_three_way_merge(
                 };
                 finish_clean_merge(&m_ctx, &merged_tree);
             } else {
+                let conflict_paths: Vec<String> = remaining_conflicts
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                super::pipeline_hooks::dispatch_lifecycle_phase(
+                    view.git_dir(),
+                    view.work_root(),
+                    fg_core::models::HookPhase::OnConflict,
+                    branch_name.unwrap_or("HEAD"),
+                    &conflict_paths,
+                    false,
+                );
                 let conflict_mode = opts.conflict_mode.unwrap_or_else(|| {
                     super::config::load_repo_config(view.git_dir()).conflict_mode()
                 });
@@ -996,6 +1054,15 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
             },
         );
     }
+    let post_merge_paths = collect_tree_changed_paths(m_ctx.ours_files, &new_files);
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        m_ctx.view.git_dir(),
+        m_ctx.view.work_root(),
+        fg_core::models::HookPhase::PostMerge,
+        m_ctx.branch_name.unwrap_or("HEAD"),
+        &post_merge_paths,
+        false,
+    );
 
     if m_ctx.ctx.json_mode {
         print_json(&serde_json::json!({
@@ -1100,6 +1167,25 @@ fn check_single_merge_blob(view: &RepoView, path: &str, oid: &Oid) -> Option<Str
         }
     }
     None
+}
+
+/// Computes repository-relative paths added, modified, or deleted between two flattened trees.
+fn collect_tree_changed_paths(
+    ours: &BTreeMap<String, TreeEntry>,
+    next: &BTreeMap<String, TreeEntry>,
+) -> Vec<String> {
+    next.iter()
+        .filter(|(path, entry)| {
+            ours.get(*path)
+                .is_none_or(|prev| prev.oid != entry.oid || prev.mode != entry.mode)
+        })
+        .map(|(path, _)| path.clone())
+        .chain(
+            ours.keys()
+                .filter(|path| !next.contains_key(*path))
+                .cloned(),
+        )
+        .collect()
 }
 
 #[cold]

@@ -95,6 +95,9 @@ pub(super) fn evaluate_tiered_slice_verdict(
 ) -> (Vec<AdmissionSample>, DiffBoundsVerdict) {
     let (taxonomy, overrides) =
         super::worktree_projection::load_policy_taxonomy_and_limits(git_dir);
+    let hygiene_caps = super::pipeline_hooks::load_vault_hook_bundle(git_dir)
+        .hygiene
+        .unwrap_or_else(|| fg_core::models::HygieneProfile::Strict.default_capabilities());
     let tier = super::worktree_projection::resolve_active_worktree_record(git_dir, work_root)
         .and_then(|rec| rec.projection_tier)
         .unwrap_or(ProjectionTier::SystemTrunk);
@@ -105,7 +108,7 @@ pub(super) fn evaluate_tiered_slice_verdict(
     let mut evaluated = Vec::with_capacity(artifact_metas.len().max(slice_entries.len()));
     if artifact_metas.is_empty() {
         for (slice, &witness) in slice_entries.iter().zip(witness_flags.iter()) {
-            let resolved = taxonomy.classify_path(&slice.path, false);
+            let resolved = taxonomy.classify_for_hygiene(&slice.path, false, hygiene_caps);
             evaluated.push(EvaluatedArtifactEntry {
                 path: slice.path.as_str(),
                 file_bytes: 0,
@@ -118,7 +121,7 @@ pub(super) fn evaluate_tiered_slice_verdict(
         }
     } else {
         for meta in artifact_metas {
-            let resolved = taxonomy.classify_path(&meta.path, meta.is_binary);
+            let resolved = taxonomy.classify_for_hygiene(&meta.path, meta.is_binary, hygiene_caps);
             let matched = find_slice_and_witness(&meta.path, slice_entries, witness_flags);
             let bounds_opt = if !meta.is_binary
                 && matches!(

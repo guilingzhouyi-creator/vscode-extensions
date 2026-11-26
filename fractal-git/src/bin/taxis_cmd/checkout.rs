@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fg_core::models::{safe_join, FileMode, IndexStage, Oid};
+use fg_index::entry::{stat_from_metadata, EntryStat};
 use fg_index::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard, IndexEntry};
 use fg_storage::{MaterializeTargetKind, MaterializedBlobPool};
 use fg_topology::DiskRefStore;
@@ -124,6 +125,25 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     }
 
     if let Some(orphan_branch) = opts.orphan.clone() {
+        let orphan_paths: Vec<String> = if opts.is_switch {
+            view.head_commit()
+                .ok()
+                .flatten()
+                .or_else(|| view.resolve("HEAD").ok())
+                .and_then(|oid| flatten_commit_tree(&view, &oid).ok())
+                .map(|files| files.into_keys().collect())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PreCheckout,
+            &orphan_branch,
+            &orphan_paths,
+            false,
+        );
         execute_orphan_branch(&view, &opts, &orphan_branch);
         return;
     }
@@ -138,6 +158,14 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
             if let Some(ref new_b) = opts.new_branch {
                 if opts.target == "HEAD" && view.effective_head_commit().ok().flatten().is_none() {
                     validate_branch_fork(&view, new_b, Some(&opts.target), &opts);
+                    super::pipeline_hooks::dispatch_lifecycle_phase(
+                        view.git_dir(),
+                        view.work_root(),
+                        fg_core::models::HookPhase::PreCheckout,
+                        new_b,
+                        &[],
+                        false,
+                    );
                     let sym_target = format!("refs/heads/{new_b}");
                     if let Err(err) =
                         DiskRefStore::new(view.git_dir()).update_head_symbolic(&sym_target)
@@ -204,6 +232,16 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
         .map(String::as_str)
         .collect();
     super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &mutated_paths);
+    let hook_paths: Vec<String> = mutated_paths.iter().copied().map(str::to_owned).collect();
+    let hook_ref = effective_branch.as_deref().unwrap_or(opts.target.as_str());
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreCheckout,
+        hook_ref,
+        &hook_paths,
+        false,
+    );
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
@@ -659,16 +697,20 @@ pub(crate) fn materialize_files_preserving(
             }
         }
 
-        let (size, mtime_sec, mtime_nano) = worktree_stat(&full_path, 0);
+        let stat = worktree_stat(&full_path, 0);
 
         index_entries.push(IndexEntry {
             path: path.clone(),
             mode: tree_entry.mode,
             oid: tree_entry.oid,
             stage: IndexStage::Normal,
-            size,
-            mtime_seconds: mtime_sec,
-            mtime_nanos: mtime_nano,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
@@ -731,35 +773,34 @@ fn remove_blocking_parent_files(work_root: &Path, parent: &Path) {
 
 /// Records the stat cache of a carried file whose index entry was never written.
 fn describe_worktree_file(full_path: &Path, path: &str, tree_entry: &TreeEntry) -> IndexEntry {
-    let (size, mtime_seconds, mtime_nanos) = worktree_stat(full_path, 0);
+    let stat = worktree_stat(full_path, 0);
     IndexEntry {
         path: path.to_string(),
         mode: tree_entry.mode,
         oid: tree_entry.oid,
         stage: IndexStage::Normal,
-        size,
-        mtime_seconds,
-        mtime_nanos,
+        size: stat.size,
+        mtime_seconds: stat.mtime_seconds,
+        mtime_nanos: stat.mtime_nanos,
+        ctime_seconds: stat.ctime_seconds,
+        ctime_nanos: stat.ctime_nanos,
+        dev: stat.dev,
+        ino: stat.ino,
         assume_valid: false,
         skip_worktree: false,
         intent_to_add: false,
     }
 }
 
-/// Reads the stat cache tuple for a worktree file, falling back to the payload length.
-pub(crate) fn worktree_stat(full_path: &Path, fallback_size: u32) -> (u32, u32, u32) {
-    let Ok(meta) = fs::metadata(full_path) else {
-        return (fallback_size, 0, 0);
+/// Reads the full 64-bit stat cache snapshot for a worktree file, falling back to `fallback_size`.
+pub(crate) fn worktree_stat(full_path: &Path, fallback_size: u64) -> EntryStat {
+    let Ok(meta) = fs::symlink_metadata(full_path) else {
+        return EntryStat {
+            size: fallback_size,
+            ..EntryStat::default()
+        };
     };
-    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    let duration = mtime
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    (
-        meta.len() as u32,
-        duration.as_secs() as u32,
-        duration.subsec_nanos(),
-    )
+    stat_from_metadata(&meta)
 }
 
 /// Converts `IndexEntry` slice into a native `IndxSection` in memory without re-reading disk.
@@ -795,6 +836,16 @@ fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str])
 
     let index = load_index_entries(view.git_dir());
     super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), paths);
+    let hook_paths: Vec<String> = paths.iter().copied().map(str::to_owned).collect();
+    let hook_ref = tree_spec.unwrap_or("INDEX");
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreCheckout,
+        hook_ref,
+        &hook_paths,
+        false,
+    );
 
     for path in paths {
         let oid = if tree_spec.is_some() {

@@ -764,6 +764,7 @@ fn commit_ingested_odb_tree(
         _ => target_ref.to_git_ref(),
     };
     super::pipeline_hooks::assert_pipeline_approved(
+        git_dir,
         &target_ref_name,
         &target_ref_name,
         &actor,

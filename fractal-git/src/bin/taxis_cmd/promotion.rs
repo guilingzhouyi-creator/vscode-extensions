@@ -560,6 +560,15 @@ fn handle_elevation_approval(
     let authorizer = StandardNonceAuthorizer::new().with_authority_secret(authority_secret);
     let ref_store = DiskRefStore::new(&ctx.git_dir);
     let odb = LooseOdb::without_cache(&ctx.git_dir);
+    let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        &ctx.git_dir,
+        &work_root,
+        fg_core::models::HookPhase::PrePromotion,
+        "refs/heads/main",
+        &[],
+        false,
+    );
 
     match ledger.apply_elevation_approval(&target_id, &proof, &authorizer, &ref_store, &odb) {
         Ok(()) => {

@@ -178,6 +178,15 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
         )
         .collect();
     super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &touched_paths);
+    let hook_paths: Vec<String> = touched_paths.iter().copied().map(str::to_owned).collect();
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreRebase,
+        effective_branch.as_deref().unwrap_or("HEAD"),
+        &hook_paths,
+        false,
+    );
 
     let merged_tree =
         reconcile_transplant_trees(&view, &trees, ours_commit, &target_record, spec, ctx);

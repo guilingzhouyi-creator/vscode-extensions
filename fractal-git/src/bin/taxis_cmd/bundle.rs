@@ -108,6 +108,14 @@ fn handle_bundle_unbundle(ctx: &CliContext, args: &[String]) {
         Ok(repo_view) => repo_view,
         Err(err) => reject(CliTag::ERROR, format!("open repository: {err}")),
     };
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreExchange,
+        "HEAD",
+        &[],
+        false,
+    );
 
     let consume_options = BundleConsumeOptions {
         truncate_source: options.truncate_source,
@@ -219,6 +227,17 @@ fn handle_bundle_create(ctx: &CliContext, args: &[String]) {
     };
 
     let (positive_refs, negative_oids) = parse_bundle_revisions(&view, rev_args);
+    let exchange_ref = positive_refs
+        .first()
+        .map_or("HEAD", |(_, ref_name)| ref_name.as_str());
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreExchange,
+        exchange_ref,
+        &[],
+        false,
+    );
     let prerequisites = match prerequisite_entries(&view, &negative_oids) {
         Ok(entries) => entries,
         Err(err) => reject(CliTag::ERROR, format!("resolve prerequisites: {err}")),

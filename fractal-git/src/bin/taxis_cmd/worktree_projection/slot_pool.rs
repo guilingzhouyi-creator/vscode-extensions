@@ -131,7 +131,7 @@ pub fn build_manifest_from_linked_worktree(
             rel_path: entry.path.clone(),
             oid: entry.oid,
             mode: entry.mode,
-            size: u64::from(entry.size),
+            size: entry.size,
             in_scope,
         });
     }

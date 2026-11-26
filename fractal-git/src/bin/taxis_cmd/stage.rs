@@ -109,10 +109,47 @@ pub fn handle_add(ctx: &CliContext) {
         IgnoreMatcher::load_root(view.git_dir(), view.work_root())
     }
     .unwrap_or_else(|err| fail_fatal(err));
+    let stage_hook_ref = if options.dry_run {
+        String::new()
+    } else {
+        view.head_symbolic_ref()
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "HEAD".to_owned())
+    };
+    let stage_hook_paths: Vec<String> = if options.dry_run {
+        Vec::new()
+    } else {
+        options
+            .pathspecs
+            .iter()
+            .map(|spec| spec.trim_end_matches('/'))
+            .filter(|spec| !spec.is_empty() && *spec != "." && !spec.contains(['*', '?', '[']))
+            .map(str::to_owned)
+            .collect()
+    };
+    if !options.dry_run {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PreStage,
+            &stage_hook_ref,
+            &stage_hook_paths,
+            false,
+        );
+    }
     if !options.dry_run && can_target {
         if let Some(receipt) =
             super::daemon_cli_bridge::try_forward_add(&view, &matcher, &options.pathspecs)
         {
+            super::pipeline_hooks::dispatch_lifecycle_phase(
+                view.git_dir(),
+                view.work_root(),
+                fg_core::models::HookPhase::PostStage,
+                &stage_hook_ref,
+                &stage_hook_paths,
+                false,
+            );
             if ctx.json_mode {
                 print_json(&serde_json::json!({
                     "engine": "taxis", "ok": true, "operation": "add", "dry_run": false,
@@ -125,6 +162,10 @@ pub fn handle_add(ctx: &CliContext) {
         }
     }
     let mut index_map = load_index_entries(view.git_dir());
+    let before_snapshot: BTreeMap<String, (fg_core::models::Oid, FileMode)> = index_map
+        .iter()
+        .map(|(path, entry)| (path.clone(), (entry.oid, entry.mode)))
+        .collect();
     let tracked_before: BTreeSet<String> = index_map.keys().cloned().collect();
     let odb = LooseOdb::new(view.git_dir());
     let index_timestamp = view.index_file_timestamp_nanos();
@@ -152,6 +193,20 @@ pub fn handle_add(ctx: &CliContext) {
         LooseOdb::sync_objects_dir(view.common_dir());
         persist_index_state(view.git_dir(), &index_map);
         super::daemon::daemon_transport::notify_daemon_async_audit(view.git_dir(), None);
+        let delta_paths = collect_index_delta(&before_snapshot, &index_map);
+        let post_stage_paths = if delta_paths.is_empty() {
+            &stage_hook_paths
+        } else {
+            &delta_paths
+        };
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PostStage,
+            &stage_hook_ref,
+            post_stage_paths,
+            false,
+        );
     }
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -166,20 +221,106 @@ pub fn handle_add(ctx: &CliContext) {
 pub(crate) fn stage_tracked_for_commit(ctx: &CliContext) {
     let view = RepoView::open_or_exit(ctx);
     let mut index_map = load_index_entries(view.git_dir());
+    let before_snapshot: BTreeMap<String, (fg_core::models::Oid, FileMode)> = index_map
+        .iter()
+        .map(|(path, entry)| (path.clone(), (entry.oid, entry.mode)))
+        .collect();
+    let index_timestamp = view.index_file_timestamp_nanos();
+    let dirty_tracked = collect_dirty_tracked_paths(&view, &index_map, index_timestamp);
+    let hook_ref = view
+        .head_symbolic_ref()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "HEAD".to_owned());
+    let no_verify = ctx
+        .args
+        .iter()
+        .any(|arg| arg == "-n" || arg == "--no-verify");
+    if !dirty_tracked.is_empty() {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PreStage,
+            &hook_ref,
+            &dirty_tracked,
+            no_verify,
+        );
+    }
     let odb = LooseOdb::new(view.git_dir());
     let options = AddOptions {
         update: true,
         ..AddOptions::default()
     };
-    stage_tracked_updates(
-        &view,
-        &odb,
-        view.index_file_timestamp_nanos(),
-        &options,
-        &mut index_map,
-    );
+    stage_tracked_updates(&view, &odb, index_timestamp, &options, &mut index_map);
     LooseOdb::sync_objects_dir(view.common_dir());
     persist_index_state(view.git_dir(), &index_map);
+    let staged_delta = collect_index_delta(&before_snapshot, &index_map);
+    if !staged_delta.is_empty() {
+        super::pipeline_hooks::dispatch_lifecycle_phase(
+            view.git_dir(),
+            view.work_root(),
+            fg_core::models::HookPhase::PostStage,
+            &hook_ref,
+            &staged_delta,
+            no_verify,
+        );
+    }
+}
+
+/// Computes paths added, modified, or removed between two staging index snapshots.
+fn collect_index_delta(
+    before: &BTreeMap<String, (fg_core::models::Oid, FileMode)>,
+    after: &BTreeMap<String, IndexEntry>,
+) -> Vec<String> {
+    after
+        .iter()
+        .filter(|(path, entry)| before.get(*path) != Some(&(entry.oid, entry.mode)))
+        .map(|(path, _)| path.clone())
+        .chain(
+            before
+                .keys()
+                .filter(|path| !after.contains_key(*path))
+                .cloned(),
+        )
+        .collect()
+}
+
+/// Identifies tracked non-`skip_worktree` paths whose working-tree state may differ from the index.
+fn collect_dirty_tracked_paths(
+    view: &RepoView,
+    index_map: &BTreeMap<String, IndexEntry>,
+    index_timestamp: Option<(u64, u32)>,
+) -> Vec<String> {
+    index_map
+        .iter()
+        .filter(|(rel_path, entry)| is_tracked_entry_dirty(view, rel_path, entry, index_timestamp))
+        .map(|(rel_path, _)| rel_path.clone())
+        .collect()
+}
+
+fn is_tracked_entry_dirty(
+    view: &RepoView,
+    rel_path: &str,
+    entry: &IndexEntry,
+    index_timestamp: Option<(u64, u32)>,
+) -> bool {
+    if entry.skip_worktree {
+        return false;
+    }
+    let full_path = view.work_root().join(rel_path);
+    let Ok(meta) = fs::symlink_metadata(&full_path) else {
+        return true;
+    };
+    if !meta.is_file() && !meta.file_type().is_symlink() {
+        return true;
+    }
+    let fs_mtime = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|dur| (dur.as_secs(), dur.subsec_nanos()));
+    entry.stage != IndexStage::Normal
+        || !stat_cache_matches_nanos(entry, meta.len(), fs_mtime, index_timestamp)
 }
 
 /// Parses command-line arguments for `taxis add`.
@@ -547,7 +688,7 @@ fn stage_single_file(
         Ok(oid) => oid,
         Err(err) => fail_fatal(format!("unable to write blob for '{rel_path}': {err}")),
     };
-    let (size, mtime_seconds, mtime_nanos) = worktree_stat(&full_path, payload.len() as u32);
+    let stat = worktree_stat(&full_path, payload.len() as u64);
     index_map.insert(
         rel_path.to_string(),
         IndexEntry {
@@ -555,9 +696,13 @@ fn stage_single_file(
             mode,
             oid: blob_oid,
             stage: IndexStage::Normal,
-            size,
-            mtime_seconds,
-            mtime_nanos,
+            size: stat.size,
+            mtime_seconds: stat.mtime_seconds,
+            mtime_nanos: stat.mtime_nanos,
+            ctime_seconds: stat.ctime_seconds,
+            ctime_nanos: stat.ctime_nanos,
+            dev: stat.dev,
+            ino: stat.ino,
             assume_valid: false,
             skip_worktree: false,
             intent_to_add: false,
@@ -698,11 +843,15 @@ pub fn handle_mv(ctx: &CliContext) {
         fail_fatal(format!("bad source, source={source}, destination={dest}"));
     };
     let dst_full = execute_mv_rename(view.work_root(), (&source, &dest), force);
-    let (size, mtime_seconds, mtime_nanos) = worktree_stat(&dst_full, entry.size);
+    let stat = worktree_stat(&dst_full, entry.size);
     entry.path = dest.clone();
-    entry.size = size;
-    entry.mtime_seconds = mtime_seconds;
-    entry.mtime_nanos = mtime_nanos;
+    entry.size = stat.size;
+    entry.mtime_seconds = stat.mtime_seconds;
+    entry.mtime_nanos = stat.mtime_nanos;
+    entry.ctime_seconds = stat.ctime_seconds;
+    entry.ctime_nanos = stat.ctime_nanos;
+    entry.dev = stat.dev;
+    entry.ino = stat.ino;
     index_map.insert(dest.clone(), entry);
     persist_index_state(view.git_dir(), &index_map);
     if ctx.json_mode {

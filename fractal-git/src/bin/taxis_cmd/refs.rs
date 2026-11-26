@@ -182,6 +182,15 @@ fn assert_ref_mutation_allowed(
             reject(CliTag::AUTHORITY_BREACH, err.to_string());
         }
     }
+    let work_root = super::repo_view::resolve_work_root(git_dir);
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        git_dir,
+        &work_root,
+        fg_core::models::HookPhase::PreRefUpdate,
+        checked_ref,
+        &[],
+        false,
+    );
 }
 
 /// Deletes a ref, enforcing compare-and-swap inside `DiskRefStore` lock.
@@ -293,6 +302,14 @@ pub fn handle_symbolic_ref(ctx: &CliContext) {
                     reject(CliTag::VERIFY_FAIL, err.to_string());
                 }
             }
+            super::pipeline_hooks::dispatch_lifecycle_phase(
+                view.git_dir(),
+                view.work_root(),
+                fg_core::models::HookPhase::PreRefUpdate,
+                target,
+                &[],
+                false,
+            );
         } else {
             assert_ref_mutation_allowed(view.git_dir(), &ctx.args, name, false);
         }

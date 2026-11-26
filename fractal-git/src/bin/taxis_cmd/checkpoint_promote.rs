@@ -97,6 +97,14 @@ pub(super) fn run_promote(req: &PromoteRequest<'_>) {
         &changed.metas,
     );
     enforce_snapshot_audit(&changed.blobs);
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        req.view.git_dir(),
+        req.view.work_root(),
+        fg_core::models::HookPhase::PreCheckpointPromote,
+        &target_ref_name,
+        &changed.touched,
+        false,
+    );
 
     let ckpt_tree_oid = read_commit_tree(req.view, &req.ckpt_commit_oid);
     let (promoted_commit_oid, _) = persist_raw_tree_and_commit(

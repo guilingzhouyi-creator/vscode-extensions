@@ -24,13 +24,21 @@ const BINARY_SNIFF_LIMIT: usize = 8000;
 
 /// Inputs required to evaluate worktree scope projection and TOCTOU-safe blob taxonomy.
 pub struct WorktreeScopeRequest<'a> {
+    /// Active repository `.taxis` / `.git` metadata directory.
     pub git_dir: &'a Path,
+    /// Root path of the working tree being inspected.
     pub work_root: &'a Path,
+    /// Normalized repository-relative staged paths to validate.
     pub staged_files: &'a [String],
+    /// Whether Strict governance rules apply to this evaluation.
     pub is_strict: bool,
+    /// Permits empty staged path lists when operating on trunk (`--allow-empty`).
     pub allow_empty_on_trunk: bool,
+    /// Optional pre-opened repository view for zero-reopen blob lookup.
     pub repo_view: Option<&'a RepoView>,
+    /// Optional cached staging index avoiding redundant disk reads.
     pub cached_index: Option<&'a StagingIndex>,
+    /// Optional preloaded staged blob contents keyed by repository-relative path.
     pub staged_blobs: Option<&'a BTreeMap<String, Vec<u8>>>,
 }
 
@@ -150,7 +158,7 @@ fn inspect_staged_file_meta(
     let (loaded_idx, fallback_odb) = index_and_odb;
     if let Some(entry) = loaded_idx.and_then(|idx| find_staged_entry(idx.entries(), rel_path)) {
         if !matches!(entry.mode, FileMode::RegularFile | FileMode::ExecutableFile) {
-            return Some((u64::from(entry.size), false));
+            return Some((entry.size, false));
         }
         if let Some(view) = req.repo_view {
             if let Ok(Some((_, shared))) = view.object_shared(&entry.oid) {
@@ -165,10 +173,12 @@ fn inspect_staged_file_meta(
                 return Some((body.len() as u64, is_bin));
             }
         }
-        return Some((u64::from(entry.size), false));
+        return Some((entry.size, false));
     }
 
-    if loaded_idx.is_none() && req.work_root.join(rel_path).is_file() {
+    if loaded_idx.is_none()
+        && fg_core::safe_join(req.work_root, rel_path).is_ok_and(|path| path.is_file())
+    {
         return Some(inspect_worktree_file_meta(req.work_root, rel_path));
     }
     None
@@ -183,6 +193,9 @@ pub fn assert_paths_within_active_worktree(
 ) -> Result<(), String> {
     let active = resolve_active_worktree_record(git_dir, work_root);
     let (taxonomy, _) = load_policy_taxonomy_and_limits(git_dir);
+    let hygiene_caps = super::super::pipeline_hooks::load_vault_hook_bundle(git_dir)
+        .hygiene
+        .unwrap_or_else(|| fg_core::models::HygieneProfile::Strict.default_capabilities());
 
     for raw in rel_paths {
         if let Some(ref rec) = active {
@@ -195,13 +208,14 @@ pub fn assert_paths_within_active_worktree(
         }
         if is_strict {
             let (file_bytes, is_binary) = inspect_worktree_file_meta(work_root, raw);
-            let disk_path = work_root.join(raw);
-            if disk_path.is_file() {
-                let policy = taxonomy.classify_path(raw, is_binary);
+            if fg_core::safe_join(work_root, raw).is_ok_and(|path| path.is_file()) {
+                let policy = taxonomy.classify_for_hygiene(raw, is_binary, hygiene_caps);
                 if !policy.allow_commit_in_strict {
                     return Err(format!(
-                        "FGT-POL-001: path '{raw}' (class '{}', binary={is_binary}) is forbidden by native file taxonomy under Strict governance",
-                        policy.kind.as_str()
+                        "FGT-POL-001: path '{raw}' (class '{}', audit='{}', projection='{}', binary={is_binary}) is forbidden by native file taxonomy under Strict governance",
+                        policy.kind.as_str(),
+                        policy.audit_treatment.as_str(),
+                        policy.projection_treatment.as_str(),
                     ));
                 }
                 if policy.max_file_bytes > 0 && file_bytes > policy.max_file_bytes {

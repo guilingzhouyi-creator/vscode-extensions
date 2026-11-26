@@ -539,6 +539,14 @@ pub fn handle_rebase(ctx: &CliContext) {
     }
 
     super::blackboard::assert_blackboard_full_permitted(view.git_dir());
+    super::pipeline_hooks::dispatch_lifecycle_phase(
+        view.git_dir(),
+        view.work_root(),
+        fg_core::models::HookPhase::PreRebase,
+        effective_branch.as_deref().unwrap_or("HEAD"),
+        &[],
+        false,
+    );
 
     let mut state = RebaseState {
         upstream: upstream_commit,
