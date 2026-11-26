@@ -15,6 +15,7 @@ pub mod conf;
 mod conf_codec;
 pub mod head;
 pub mod indx;
+pub mod indx_flat;
 pub mod meta;
 pub mod oplog;
 pub mod prom;
@@ -25,6 +26,7 @@ pub mod worktree_registry;
 pub use conf::{parse_dotted_key, ConfEntry, ConfSection};
 pub use head::HeadState;
 pub use indx::{IndexEntry, IndxSection, StatCache};
+pub use indx_flat::{FlatIndxEntryRef, FlatIndxIter, FlatIndxView};
 pub use meta::{LayoutMode, MetaSection, ObjectFormat, REPO_ID_LEN};
 pub use oplog::{OpLogEntry, OpLogParts, OpLogSection, MAX_OPLOG_ENTRIES};
 pub use prom::{

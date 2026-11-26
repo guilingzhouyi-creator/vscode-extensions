@@ -58,11 +58,12 @@ pub use repo_layout::{
 };
 pub use section_tag::SectionTag;
 pub use sections::{
-    parse_dotted_key, ConfEntry, ConfSection, FileMode, HeadState, IndexEntry, IndexStage,
-    IndxSection, LayoutMode, MetaSection, ObjectFormat, OpLogEntry, OpLogParts, OpLogSection,
-    PromSection, PromotionRecord, PromotionStatus, RefRecord, RefsSection, RepoMode, StatCache,
-    WkflSection, WktrSection, WorktreeMode, WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN,
-    MAX_OPLOG_ENTRIES, MAX_PROM_HISTORY, REPO_ID_LEN,
+    parse_dotted_key, ConfEntry, ConfSection, FileMode, FlatIndxEntryRef, FlatIndxIter,
+    FlatIndxView, HeadState, IndexEntry, IndexStage, IndxSection, LayoutMode, MetaSection,
+    ObjectFormat, OpLogEntry, OpLogParts, OpLogSection, PromSection, PromotionRecord,
+    PromotionStatus, RefRecord, RefsSection, RepoMode, StatCache, WkflSection, WktrSection,
+    WorktreeMode, WorktreeRecord, WorktreeTier, CHALLENGE_NONCE_LEN, MAX_OPLOG_ENTRIES,
+    MAX_PROM_HISTORY, REPO_ID_LEN,
 };
 
 /// Canonical facade contract version for the `fg-native` container layer.

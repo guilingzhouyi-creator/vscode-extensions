@@ -47,13 +47,13 @@ pub const FLAG_INTENT_TO_ADD: u8 = 1 << 2;
 const KNOWN_FLAGS: u8 = FLAG_ASSUME_VALID | FLAG_SKIP_WORKTREE | FLAG_INTENT_TO_ADD;
 
 /// Byte width of the stat cache carried by every record.
-const STAT_LEN: usize = 56;
+pub(super) const STAT_LEN: usize = 56;
 
 /// Byte width of the fixed tail that follows the variable-length path in each record.
 ///
 /// `mode` (4) + `oid` (20) + `stage` (1) + `flags` (1) + stat cache. Derived from the member widths
 /// rather than restated, so the capacity hint cannot drift away from the encoder.
-const RECORD_TAIL_LEN: usize = 4 + 20 + 1 + 1 + STAT_LEN;
+pub(super) const RECORD_TAIL_LEN: usize = 4 + 20 + 1 + 1 + STAT_LEN;
 
 /// Cached filesystem metadata used to decide whether a worktree file is still clean.
 ///
@@ -383,7 +383,7 @@ impl IndxSection {
 /// # Errors
 ///
 /// Returns [`NativeError::UnknownFileMode`] for any word outside the five defined modes.
-fn decode_mode(mode: u32) -> NativeResult<FileMode> {
+pub(super) fn decode_mode(mode: u32) -> NativeResult<FileMode> {
     FileMode::from_u32(mode).map_err(|_| NativeError::UnknownFileMode { mode })
 }
 
@@ -392,7 +392,7 @@ fn decode_mode(mode: u32) -> NativeResult<FileMode> {
 /// # Errors
 ///
 /// Returns [`NativeError::UnknownIndexStage`] for any byte above three.
-fn decode_stage(stage: u8) -> NativeResult<IndexStage> {
+pub(super) fn decode_stage(stage: u8) -> NativeResult<IndexStage> {
     IndexStage::from_u8(stage).map_err(|_| NativeError::UnknownIndexStage { stage })
 }
 
@@ -414,7 +414,7 @@ fn write_stat(writer: &mut FieldWriter, stat: &StatCache) {
 /// # Errors
 ///
 /// Returns [`NativeError::FieldOverrun`] when fewer than [`STAT_LEN`] bytes remain.
-fn read_stat(reader: &mut FieldReader<'_>) -> NativeResult<StatCache> {
+pub(super) fn read_stat(reader: &mut FieldReader<'_>) -> NativeResult<StatCache> {
     Ok(StatCache {
         mtime_secs: reader.read_i64("stat_mtime_secs")?,
         mtime_nanos: reader.read_u32("stat_mtime_nanos")?,
@@ -433,7 +433,7 @@ fn read_stat(reader: &mut FieldReader<'_>) -> NativeResult<StatCache> {
 /// # Errors
 ///
 /// Returns [`NativeError::UnknownDiscriminant`] naming `entry_flags` for any undefined bit.
-fn validate_flags(flags: u8) -> NativeResult<()> {
+pub(super) fn validate_flags(flags: u8) -> NativeResult<()> {
     if flags & !KNOWN_FLAGS == 0 {
         Ok(())
     } else {
@@ -456,7 +456,7 @@ fn validate_flags(flags: u8) -> NativeResult<()> {
 /// Returns [`NativeError::InvalidPath`] for an empty path, an absolute path, a Windows drive or
 /// backslash separator, an empty or dot component, or a trailing slash that disagrees with the
 /// entry kind.
-fn validate_path(path: &str, mode: FileMode) -> NativeResult<()> {
+pub(super) fn validate_path(path: &str, mode: FileMode) -> NativeResult<()> {
     if path.is_empty() {
         return Err(NativeError::InvalidPath {
             reason: "path is empty",
