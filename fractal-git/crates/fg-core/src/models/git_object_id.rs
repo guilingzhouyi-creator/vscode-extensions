@@ -23,6 +23,12 @@ use sha1::{Digest, Sha1};
 use crate::error::{FractalError, FractalResult};
 use crate::models::oid::Oid;
 
+pub use crate::models::streaming_hash::{
+    buffer_looks_binary, compute_object_oid_from_reader, hash_worktree_file_streaming,
+    hash_worktree_file_streaming_with_mode, StreamCrlfMode, BINARY_SNIFF_BYTES,
+    STREAM_HASH_BUF_BYTES,
+};
+
 /// Width of the stack buffer that holds `<type> <length>\0`.
 ///
 /// The longest type name is `commit` (6 bytes), the longest `usize` decimal is 20 digits, plus one
