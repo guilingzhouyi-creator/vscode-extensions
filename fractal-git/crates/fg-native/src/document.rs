@@ -20,7 +20,7 @@
 use std::path::Path;
 
 use crate::constants::DEFAULT_BRANCH_REF;
-use crate::container::{ContainerBuilder, ContainerView};
+use crate::container::{ContainerBuilder, ContainerFileLock, ContainerView};
 use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
 use crate::sections::conf::ConfSection;
@@ -185,15 +185,24 @@ impl RepoDocument {
     ///
     /// # Errors
     ///
-    /// Propagates section-encoding and I/O failures. The staging file is removed on failure so a
-    /// half-written container never survives to be mistaken for the real one.
+    /// Propagates lock acquisition, immutable-`META` validation (fail-closed), section-encoding,
+    /// and I/O failures. The staging file is removed on failure so a half-written container never
+    /// survives to be mistaken for the real one.
     pub fn save_atomic(&self, path: &Path) -> NativeResult<()> {
-        if path.is_file() {
-            if let Ok(existing) = Self::load_meta_section(path) {
-                existing.assert_immutable_match(&self.meta)?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
             }
         }
-        self.build_container()?.write_atomic(path)
+        let lock_path = path.with_extension("txc.lock");
+        let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        match Self::load_meta_section(path) {
+            Ok(existing) => existing.assert_immutable_match(&self.meta)?,
+            Err(NativeError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        self.build_container()?
+            .write_atomic_with_lock(path, &lock_guard)
     }
 
     /// Assembles every section into a container builder in the mandated tag order.

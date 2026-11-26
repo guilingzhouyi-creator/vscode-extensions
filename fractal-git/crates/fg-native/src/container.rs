@@ -27,12 +27,32 @@ pub use crate::container_lock::ContainerFileLock;
 
 use crate::checksum::crc32c;
 use crate::constants::{
-    FLAG_READ_ONLY, FLAG_ZLIB_SECTIONS, HEADER_LEN, MAX_SECTION_COUNT, MAX_SECTION_PAYLOAD_LEN,
-    MIN_CONTAINER_LEN, SECTION_ALIGNMENT, SECTION_ENTRY_LEN, TAXC_FORMAT_VERSION, TAXC_MAGIC,
-    TAXC_MAGIC_WORD, TRAILER_LEN,
+    FLAG_READ_ONLY, HEADER_LEN, MAX_SECTION_COUNT, MAX_SECTION_PAYLOAD_LEN, MIN_CONTAINER_LEN,
+    SECTION_ALIGNMENT, SECTION_ENTRY_LEN, TAXC_FORMAT_VERSION, TAXC_MAGIC, TAXC_MAGIC_WORD,
+    TRAILER_LEN,
 };
 use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
+
+/// Number of closed [`SectionTag`] variants stored inline in [`ContainerView`].
+const SECTION_SLOT_COUNT: usize = SectionTag::ALL.len();
+
+/// Maps a [`SectionTag`] to its fixed stack slot matching `SectionTag`'s `Ord` order.
+#[inline]
+const fn tag_slot(tag: SectionTag) -> usize {
+    match tag {
+        SectionTag::Meta => 0,
+        SectionTag::Head => 1,
+        SectionTag::Refs => 2,
+        SectionTag::Indx => 3,
+        SectionTag::Conf => 4,
+        SectionTag::OpLog => 5,
+        SectionTag::Prom => 6,
+        SectionTag::Wktr => 7,
+        SectionTag::Wkfl => 8,
+        SectionTag::Idmp => 9,
+    }
+}
 
 /// One decoded section-table entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,17 +63,10 @@ pub struct SectionEntry {
     pub offset: u64,
     /// Payload length in bytes.
     pub length: u64,
-    /// CRC32C over the stored payload bytes (pre-decompression when the zlib flag is set).
+    /// CRC32C over the stored payload bytes.
     pub crc32c: u32,
-    /// Section flags; bit 0 means the payload is zlib-compressed.
+    /// Reserved section flags (must be zero in TAXC v2).
     pub flags: u32,
-}
-
-impl SectionEntry {
-    /// Reports whether this section's payload is zlib-compressed on disk.
-    pub const fn is_zlib(&self) -> bool {
-        self.flags & crate::constants::SECTION_FLAG_ZLIB != 0
-    }
 }
 
 /// Decoded header fields of a container.
@@ -69,6 +82,16 @@ pub struct ContainerHeader {
     pub body_len: u64,
 }
 
+/// Zero-sized drop marker without lifetime bounds so `ContainerView` keeps explicit `drop(view)`
+/// compatibility (previously provided by `BTreeMap`) without extending the `'a` borrow in dropck.
+#[derive(Debug)]
+struct ViewDropMarker;
+
+impl Drop for ViewDropMarker {
+    #[inline]
+    fn drop(&mut self) {}
+}
+
 /// A parsed container that borrows its backing bytes.
 ///
 /// The borrow is deliberate: section payloads are handed out as slices into `bytes`, so decoding
@@ -77,7 +100,9 @@ pub struct ContainerHeader {
 pub struct ContainerView<'a> {
     bytes: &'a [u8],
     header: ContainerHeader,
-    entries: BTreeMap<SectionTag, SectionEntry>,
+    entries: [Option<SectionEntry>; SECTION_SLOT_COUNT],
+    section_count: usize,
+    _drop_marker: ViewDropMarker,
 }
 
 impl<'a> ContainerView<'a> {
@@ -97,7 +122,7 @@ impl<'a> ContainerView<'a> {
         Self::check_body_length(bytes, &header)?;
         Self::check_table_crc(bytes, &header)?;
         Self::check_header_flags(&header)?;
-        let entries = Self::decode_section_table(bytes, &header)?;
+        let (entries, section_count) = Self::decode_section_table(bytes, &header)?;
         Self::check_section_layout(bytes, &header, &entries)?;
         Self::check_mandatory_sections(&entries)?;
 
@@ -105,6 +130,8 @@ impl<'a> ContainerView<'a> {
             bytes,
             header,
             entries,
+            section_count,
+            _drop_marker: ViewDropMarker,
         })
     }
 
@@ -115,17 +142,17 @@ impl<'a> ContainerView<'a> {
 
     /// Returns the number of sections present.
     pub fn section_count(&self) -> usize {
-        self.entries.len()
+        self.section_count
     }
 
     /// Returns every section entry in ascending tag order.
     pub fn entries(&self) -> impl Iterator<Item = &SectionEntry> {
-        self.entries.values()
+        self.entries.iter().flatten()
     }
 
     /// Reports whether a section is present.
     pub fn has_section(&self, tag: SectionTag) -> bool {
-        self.entries.contains_key(&tag)
+        self.entries[tag_slot(tag)].is_some()
     }
 
     /// Returns the raw stored payload for a section without verifying its CRC.
@@ -137,9 +164,8 @@ impl<'a> ContainerView<'a> {
     ///
     /// Returns [`NativeError::MissingSection`] when the tag is absent.
     pub fn raw_payload(&self, tag: SectionTag) -> NativeResult<&'a [u8]> {
-        let entry = self
-            .entries
-            .get(&tag)
+        let entry = self.entries[tag_slot(tag)]
+            .as_ref()
             .ok_or(NativeError::MissingSection { tag: tag.as_str() })?;
         Self::slice_entry(self.bytes, entry)
     }
@@ -151,10 +177,8 @@ impl<'a> ContainerView<'a> {
     /// Returns [`NativeError::MissingSection`] when absent, or
     /// [`NativeError::SectionCrcMismatch`] when the stored bytes no longer match the recorded CRC.
     pub fn payload(&self, tag: SectionTag) -> NativeResult<&'a [u8]> {
-        let entry = *self
-            .entries
-            .get(&tag)
-            .ok_or(NativeError::MissingSection { tag: tag.as_str() })?;
+        let entry =
+            self.entries[tag_slot(tag)].ok_or(NativeError::MissingSection { tag: tag.as_str() })?;
         let payload = Self::slice_entry(self.bytes, &entry)?;
         let computed = crc32c(payload);
         if computed != entry.crc32c {
@@ -174,7 +198,7 @@ impl<'a> ContainerView<'a> {
     /// needs the complete damage map in a single pass.
     pub fn verify_all_sections(&self) -> Vec<NativeError> {
         let mut failures = Vec::new();
-        for entry in self.entries.values() {
+        for entry in self.entries.iter().flatten() {
             match Self::slice_entry(self.bytes, entry) {
                 Ok(payload) => {
                     let computed = crc32c(payload);
@@ -330,8 +354,9 @@ impl<'a> ContainerView<'a> {
     fn decode_section_table(
         bytes: &[u8],
         header: &ContainerHeader,
-    ) -> NativeResult<BTreeMap<SectionTag, SectionEntry>> {
-        let mut entries = BTreeMap::new();
+    ) -> NativeResult<([Option<SectionEntry>; SECTION_SLOT_COUNT], usize)> {
+        let mut entries = [None; SECTION_SLOT_COUNT];
+        let mut count = 0usize;
         let mut previous_tag: Option<SectionTag> = None;
 
         for index in 0..header.section_count as usize {
@@ -355,13 +380,17 @@ impl<'a> ContainerView<'a> {
             previous_tag = Some(entry.tag);
 
             Self::check_entry_bounds(bytes, header, &entry)?;
-            entries.insert(entry.tag, entry);
+            let slot = tag_slot(entry.tag);
+            if entries[slot].is_none() {
+                count += 1;
+            }
+            entries[slot] = Some(entry);
         }
 
-        Ok(entries)
+        Ok((entries, count))
     }
 
-    /// Decodes one 24-byte section-table entry.
+    /// Decodes one 28-byte section-table entry.
     fn decode_entry(bytes: &[u8], offset: usize) -> NativeResult<SectionEntry> {
         let tag_end = offset.checked_add(4).ok_or(NativeError::FileTooShort {
             actual: bytes.len(),
@@ -403,9 +432,9 @@ impl<'a> ContainerView<'a> {
         })
     }
 
-    /// Rejects compressed container flags fail-closed after the header CRC has been verified.
+    /// Rejects unsupported container flags fail-closed after the header CRC has been verified.
     fn check_header_flags(header: &ContainerHeader) -> NativeResult<()> {
-        if header.flags & FLAG_ZLIB_SECTIONS != 0 {
+        if header.flags & !FLAG_READ_ONLY != 0 {
             return Err(NativeError::UnsupportedFlags {
                 context: "container header",
                 flags: u32::from(header.flags),
@@ -420,7 +449,7 @@ impl<'a> ContainerView<'a> {
         header: &ContainerHeader,
         entry: &SectionEntry,
     ) -> NativeResult<()> {
-        if entry.is_zlib() {
+        if entry.flags != 0 {
             return Err(NativeError::UnsupportedFlags {
                 context: "section entry",
                 flags: entry.flags,
@@ -472,7 +501,7 @@ impl<'a> ContainerView<'a> {
     fn check_section_layout(
         bytes: &[u8],
         header: &ContainerHeader,
-        entries: &BTreeMap<SectionTag, SectionEntry>,
+        entries: &[Option<SectionEntry>; SECTION_SLOT_COUNT],
     ) -> NativeResult<()> {
         let table_len = usize::try_from(header.section_count)
             .ok()
@@ -493,8 +522,9 @@ impl<'a> ContainerView<'a> {
                 minimum: MIN_CONTAINER_LEN,
             })?;
 
-        let mut spans: Vec<(u64, u64, SectionTag)> = Vec::with_capacity(entries.len());
-        for entry in entries.values() {
+        let mut spans = [(0u64, 0u64, SectionTag::Meta); SECTION_SLOT_COUNT];
+        let mut span_count = 0usize;
+        for entry in entries.iter().flatten() {
             let end =
                 entry
                     .offset
@@ -502,14 +532,15 @@ impl<'a> ContainerView<'a> {
                     .ok_or(NativeError::IntegerOverflow {
                         context: "section interval end",
                     })?;
-            spans.push((entry.offset, end, entry.tag));
+            spans[span_count] = (entry.offset, end, entry.tag);
+            span_count += 1;
         }
-        spans.sort_unstable_by_key(|span| (span.0, span.1));
+        spans[..span_count].sort_unstable_by_key(|span| (span.0, span.1));
 
         let mut cursor = u64::try_from(table_end).map_err(|_| NativeError::IntegerOverflow {
             context: "table end u64",
         })?;
-        for (start, end, tag) in spans {
+        for &(start, end, tag) in &spans[..span_count] {
             if start < cursor {
                 return Err(NativeError::SectionOverlap {
                     tag: tag.as_str(),
@@ -534,9 +565,11 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Step 7: every mandatory section must be present.
-    fn check_mandatory_sections(entries: &BTreeMap<SectionTag, SectionEntry>) -> NativeResult<()> {
+    fn check_mandatory_sections(
+        entries: &[Option<SectionEntry>; SECTION_SLOT_COUNT],
+    ) -> NativeResult<()> {
         for tag in SectionTag::ALL {
-            if tag.is_mandatory() && !entries.contains_key(&tag) {
+            if tag.is_mandatory() && entries[tag_slot(tag)].is_none() {
                 return Err(NativeError::MissingSection { tag: tag.as_str() });
             }
         }
@@ -643,123 +676,15 @@ impl ContainerBuilder {
     /// Returns [`NativeError::TooManySections`], [`NativeError::UnsupportedFlags`],
     /// [`NativeError::SectionPayloadExceeded`], or [`NativeError::IntegerOverflow`].
     pub fn try_build(&self) -> NativeResult<Vec<u8>> {
-        if self.flags & FLAG_ZLIB_SECTIONS != 0 {
-            return Err(NativeError::UnsupportedFlags {
-                context: "container header",
-                flags: u32::from(self.flags),
+        let mut sections: Vec<MergedSection<'_>> = Vec::with_capacity(self.sections.len());
+        for (&tag, payload) in &self.sections {
+            sections.push(MergedSection {
+                tag,
+                payload: payload.as_slice(),
+                crc: crc32c(payload),
             });
         }
-        let section_count = self.sections.len();
-        let section_count_u32 =
-            u32::try_from(section_count).map_err(|_| NativeError::TooManySections {
-                requested: section_count,
-                ceiling: MAX_SECTION_COUNT as usize,
-            })?;
-        let table_len =
-            section_count
-                .checked_mul(SECTION_ENTRY_LEN)
-                .ok_or(NativeError::IntegerOverflow {
-                    context: "section table byte length",
-                })?;
-        let table_end = HEADER_LEN
-            .checked_add(table_len)
-            .ok_or(NativeError::IntegerOverflow {
-                context: "section table end offset",
-            })?;
-        let table_end_u64 = u64::try_from(table_end).map_err(|_| NativeError::IntegerOverflow {
-            context: "section table end u64",
-        })?;
-
-        let mut payload_offsets = Vec::with_capacity(section_count);
-        let mut cursor = align_up_checked(table_end_u64)?;
-        let mut payload_end = cursor;
-        for (tag, payload) in &self.sections {
-            let payload_len =
-                u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
-                    context: "section payload u64 length",
-                })?;
-            if payload_len > MAX_SECTION_PAYLOAD_LEN {
-                return Err(NativeError::SectionPayloadExceeded {
-                    tag: tag.as_str(),
-                    length: payload_len,
-                    ceiling: MAX_SECTION_PAYLOAD_LEN,
-                });
-            }
-            payload_offsets.push(cursor);
-            payload_end = cursor
-                .checked_add(payload_len)
-                .ok_or(NativeError::IntegerOverflow {
-                    context: "section payload end offset",
-                })?;
-            cursor = align_up_checked(payload_end)?;
-        }
-        let body_len =
-            payload_end
-                .checked_sub(table_end_u64)
-                .ok_or(NativeError::IntegerOverflow {
-                    context: "container body length",
-                })?;
-        let trailer_u64 = u64::try_from(TRAILER_LEN).map_err(|_| NativeError::IntegerOverflow {
-            context: "trailer length",
-        })?;
-        let total_len_u64 =
-            payload_end
-                .checked_add(trailer_u64)
-                .ok_or(NativeError::IntegerOverflow {
-                    context: "container total length",
-                })?;
-        let total_len =
-            usize::try_from(total_len_u64).map_err(|_| NativeError::IntegerOverflow {
-                context: "container total usize length",
-            })?;
-
-        let mut output = Vec::with_capacity(total_len);
-        output.extend_from_slice(&TAXC_MAGIC);
-        output.extend_from_slice(&TAXC_FORMAT_VERSION.to_le_bytes());
-        output.extend_from_slice(&self.flags.to_le_bytes());
-        output.extend_from_slice(&section_count_u32.to_le_bytes());
-        output.extend_from_slice(&body_len.to_le_bytes());
-        output.extend_from_slice(&0u32.to_le_bytes());
-
-        for ((tag, payload), offset) in self.sections.iter().zip(payload_offsets.iter()) {
-            let len_u64 =
-                u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
-                    context: "section table entry length",
-                })?;
-            output.extend_from_slice(&tag.as_bytes());
-            output.extend_from_slice(&offset.to_le_bytes());
-            output.extend_from_slice(&len_u64.to_le_bytes());
-            output.extend_from_slice(&crc32c(payload).to_le_bytes());
-            output.extend_from_slice(&0u32.to_le_bytes());
-        }
-
-        for (payload, offset) in self.sections.values().zip(payload_offsets.iter()) {
-            let current =
-                u64::try_from(output.len()).map_err(|_| NativeError::IntegerOverflow {
-                    context: "current output offset",
-                })?;
-            let pad_u64 = offset
-                .checked_sub(current)
-                .ok_or(NativeError::IntegerOverflow {
-                    context: "section alignment padding",
-                })?;
-            let pad = usize::try_from(pad_u64).map_err(|_| NativeError::IntegerOverflow {
-                context: "section padding usize",
-            })?;
-            let padded_len = output
-                .len()
-                .checked_add(pad)
-                .ok_or(NativeError::IntegerOverflow {
-                    context: "padded output length",
-                })?;
-            output.resize(padded_len, 0);
-            output.extend_from_slice(payload);
-        }
-
-        let table_crc = crc32c(&output[..table_end]);
-        output.extend_from_slice(&table_crc.to_le_bytes());
-        output.extend_from_slice(&TAXC_MAGIC);
-        Ok(output)
+        assemble_container_bytes(self.flags, &sections)
     }
 
     /// Serializes the container to a byte vector.
@@ -810,59 +735,15 @@ struct MergedSection<'a> {
     crc: u32,
 }
 
-/// Republishes a container under `lock` reusing untouched section bytes and existing CRC32C sums.
-pub(crate) fn write_patched_container_with_lock(
-    path: &Path,
-    view_and_lock: (&ContainerView<'_>, &ContainerFileLock),
-    overrides: &[(SectionTag, Vec<u8>)],
-) -> NativeResult<()> {
-    let (view, _lock) = view_and_lock;
-    let flags = view.header().flags;
-    if flags & FLAG_ZLIB_SECTIONS != 0 {
+/// Shared checked TAXC container binary serializer used by both full builds and section patches.
+fn assemble_container_bytes(flags: u16, sections: &[MergedSection<'_>]) -> NativeResult<Vec<u8>> {
+    if flags & !FLAG_READ_ONLY != 0 {
         return Err(NativeError::UnsupportedFlags {
             context: "container header",
             flags: u32::from(flags),
         });
     }
-
-    let mut merged: Vec<MergedSection<'_>> =
-        Vec::with_capacity(view.section_count().saturating_add(overrides.len()));
-    for entry in view.entries() {
-        if overrides.iter().any(|(tag, _)| *tag == entry.tag) {
-            continue;
-        }
-        let payload = view.raw_payload(entry.tag)?;
-        merged.push(MergedSection {
-            tag: entry.tag,
-            payload,
-            crc: entry.crc32c,
-        });
-    }
-    for (tag, payload) in overrides {
-        let len_u64 = u64::try_from(payload.len()).map_err(|_| NativeError::IntegerOverflow {
-            context: "section payload length",
-        })?;
-        if len_u64 > MAX_SECTION_PAYLOAD_LEN {
-            return Err(NativeError::SectionPayloadExceeded {
-                tag: tag.as_str(),
-                length: len_u64,
-                ceiling: MAX_SECTION_PAYLOAD_LEN,
-            });
-        }
-        let next = MergedSection {
-            tag: *tag,
-            payload: payload.as_slice(),
-            crc: crc32c(payload),
-        };
-        if let Some(pos) = merged.iter().position(|item| item.tag == *tag) {
-            merged[pos] = next;
-        } else {
-            merged.push(next);
-        }
-    }
-    merged.sort_unstable_by_key(|item| item.tag);
-
-    let section_count = merged.len();
+    let section_count = sections.len();
     if section_count > MAX_SECTION_COUNT as usize {
         return Err(NativeError::TooManySections {
             requested: section_count,
@@ -892,14 +773,14 @@ pub(crate) fn write_patched_container_with_lock(
     let mut payload_offsets = Vec::with_capacity(section_count);
     let mut cursor = align_up_checked(table_end_u64)?;
     let mut payload_end = cursor;
-    for item in &merged {
+    for section in sections {
         let payload_len =
-            u64::try_from(item.payload.len()).map_err(|_| NativeError::IntegerOverflow {
+            u64::try_from(section.payload.len()).map_err(|_| NativeError::IntegerOverflow {
                 context: "section payload u64 length",
             })?;
         if payload_len > MAX_SECTION_PAYLOAD_LEN {
             return Err(NativeError::SectionPayloadExceeded {
-                tag: item.tag.as_str(),
+                tag: section.tag.as_str(),
                 length: payload_len,
                 ceiling: MAX_SECTION_PAYLOAD_LEN,
             });
@@ -939,19 +820,19 @@ pub(crate) fn write_patched_container_with_lock(
     output.extend_from_slice(&body_len.to_le_bytes());
     output.extend_from_slice(&0u32.to_le_bytes());
 
-    for (item, offset) in merged.iter().zip(payload_offsets.iter()) {
+    for (section, offset) in sections.iter().zip(payload_offsets.iter()) {
         let len_u64 =
-            u64::try_from(item.payload.len()).map_err(|_| NativeError::IntegerOverflow {
+            u64::try_from(section.payload.len()).map_err(|_| NativeError::IntegerOverflow {
                 context: "section table entry length",
             })?;
-        output.extend_from_slice(&item.tag.as_bytes());
+        output.extend_from_slice(&section.tag.as_bytes());
         output.extend_from_slice(&offset.to_le_bytes());
         output.extend_from_slice(&len_u64.to_le_bytes());
-        output.extend_from_slice(&item.crc.to_le_bytes());
+        output.extend_from_slice(&section.crc.to_le_bytes());
         output.extend_from_slice(&0u32.to_le_bytes());
     }
 
-    for (item, offset) in merged.iter().zip(payload_offsets.iter()) {
+    for (section, offset) in sections.iter().zip(payload_offsets.iter()) {
         let current = u64::try_from(output.len()).map_err(|_| NativeError::IntegerOverflow {
             context: "current output offset",
         })?;
@@ -970,12 +851,52 @@ pub(crate) fn write_patched_container_with_lock(
                 context: "padded output length",
             })?;
         output.resize(padded_len, 0);
-        output.extend_from_slice(item.payload);
+        output.extend_from_slice(section.payload);
     }
 
     let table_crc = crc32c(&output[..table_end]);
     output.extend_from_slice(&table_crc.to_le_bytes());
     output.extend_from_slice(&TAXC_MAGIC);
+    Ok(output)
+}
+
+/// Republishes a container under `lock` reusing untouched section bytes and existing CRC32C sums.
+pub(crate) fn write_patched_container_with_lock(
+    path: &Path,
+    view_and_lock: (&ContainerView<'_>, &ContainerFileLock),
+    overrides: &[(SectionTag, Vec<u8>)],
+) -> NativeResult<()> {
+    let (view, _lock) = view_and_lock;
+    let flags = view.header().flags;
+
+    let mut merged: Vec<MergedSection<'_>> =
+        Vec::with_capacity(view.section_count().saturating_add(overrides.len()));
+    for entry in view.entries() {
+        if overrides.iter().any(|(tag, _)| *tag == entry.tag) {
+            continue;
+        }
+        let payload = view.raw_payload(entry.tag)?;
+        merged.push(MergedSection {
+            tag: entry.tag,
+            payload,
+            crc: entry.crc32c,
+        });
+    }
+    for (tag, payload) in overrides {
+        let next = MergedSection {
+            tag: *tag,
+            payload: payload.as_slice(),
+            crc: crc32c(payload),
+        };
+        if let Some(pos) = merged.iter().position(|existing| existing.tag == *tag) {
+            merged[pos] = next;
+        } else {
+            merged.push(next);
+        }
+    }
+    merged.sort_unstable_by_key(|section| section.tag);
+
+    let output = assemble_container_bytes(flags, &merged)?;
     fg_core::write_file_atomic(path, &output, true)?;
     Ok(())
 }

@@ -55,23 +55,30 @@ impl ConfEntry {
         }
     }
 
-    /// Compares this entry's normalized key against `(section, subsection, name)`.
+    /// Compares this entry's normalized key against `(section, subsection, name)` without
+    /// allocating lowercase copies of `section` or `name`.
     fn cmp_key(&self, section: &str, subsection: Option<&str>, name: &str) -> Ordering {
-        self.section
-            .as_str()
-            .cmp(section)
+        cmp_stored_lower_to_raw(self.section.as_str(), section)
             .then_with(|| self.subsection.as_deref().cmp(&subsection))
-            .then_with(|| self.name.as_str().cmp(name))
+            .then_with(|| cmp_stored_lower_to_raw(self.name.as_str(), name))
     }
 
     /// Compares two entries strictly by their normalized sort key.
     pub(super) fn cmp_entry_key(&self, other: &Self) -> Ordering {
-        self.cmp_key(
-            other.section.as_str(),
-            other.subsection.as_deref(),
-            other.name.as_str(),
-        )
+        self.section
+            .as_str()
+            .cmp(other.section.as_str())
+            .then_with(|| self.subsection.as_deref().cmp(&other.subsection.as_deref()))
+            .then_with(|| self.name.as_str().cmp(other.name.as_str()))
     }
+}
+
+/// Compares an already ASCII-lowercased stored identifier against raw input with zero allocation.
+#[inline]
+fn cmp_stored_lower_to_raw(stored_lower: &str, raw: &str) -> Ordering {
+    stored_lower
+        .bytes()
+        .cmp(raw.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 /// Parses a dotted key specification (`section.name` or `section.subsection.name`).
@@ -143,14 +150,12 @@ impl ConfSection {
 
     /// Returns the last value matching `(section, subsection, name)`, if present.
     pub fn get(&self, section: &str, subsection: Option<&str>, name: &str) -> Option<&str> {
-        let lower_section = section.to_ascii_lowercase();
-        let lower_name = name.to_ascii_lowercase();
-        let end = self.upper_bound(&lower_section, subsection, &lower_name);
+        let end = self.upper_bound(section, subsection, name);
         if end == 0 {
             return None;
         }
         let candidate = &self.entries[end - 1];
-        if candidate.cmp_key(&lower_section, subsection, &lower_name) == Ordering::Equal {
+        if candidate.cmp_key(section, subsection, name) == Ordering::Equal {
             Some(candidate.value.as_str())
         } else {
             None
@@ -159,10 +164,8 @@ impl ConfSection {
 
     /// Returns every value matching `(section, subsection, name)` in stored order.
     pub fn get_all(&self, section: &str, subsection: Option<&str>, name: &str) -> Vec<&str> {
-        let lower_section = section.to_ascii_lowercase();
-        let lower_name = name.to_ascii_lowercase();
-        let start = self.lower_bound(&lower_section, subsection, &lower_name);
-        let end = self.upper_bound(&lower_section, subsection, &lower_name);
+        let start = self.lower_bound(section, subsection, name);
+        let end = self.upper_bound(section, subsection, name);
         self.entries[start..end]
             .iter()
             .map(|entry| entry.value.as_str())
@@ -230,10 +233,8 @@ impl ConfSection {
         name: &str,
         literal: Option<&str>,
     ) -> usize {
-        let lower_section = section.to_ascii_lowercase();
-        let lower_name = name.to_ascii_lowercase();
-        let start = self.lower_bound(&lower_section, subsection, &lower_name);
-        let end = self.upper_bound(&lower_section, subsection, &lower_name);
+        let start = self.lower_bound(section, subsection, name);
+        let end = self.upper_bound(section, subsection, name);
         if start == end {
             return 0;
         }

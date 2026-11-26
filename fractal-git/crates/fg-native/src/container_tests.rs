@@ -5,10 +5,7 @@
 
 use super::{ContainerBuilder, ContainerFileLock, ContainerView};
 use crate::checksum::crc32c;
-use crate::constants::{
-    FLAG_ZLIB_SECTIONS, HEADER_LEN, SECTION_ENTRY_LEN, SECTION_FLAG_ZLIB, TAXC_FORMAT_VERSION,
-    TRAILER_LEN,
-};
+use crate::constants::{HEADER_LEN, SECTION_ENTRY_LEN, TAXC_FORMAT_VERSION, TRAILER_LEN};
 use crate::error::NativeError;
 use crate::section_tag::SectionTag;
 
@@ -141,7 +138,7 @@ fn rejects_overlapping_sections_nonzero_padding_and_zlib_flags() {
     }
 
     let mut hdr_zlib = sample_builder().build();
-    hdr_zlib[6..8].copy_from_slice(&FLAG_ZLIB_SECTIONS.to_le_bytes());
+    hdr_zlib[6..8].copy_from_slice(&1u16.to_le_bytes());
     refresh_table_crc(&mut hdr_zlib, count);
     assert!(matches!(
         ContainerView::parse(&hdr_zlib),
@@ -149,7 +146,7 @@ fn rejects_overlapping_sections_nonzero_padding_and_zlib_flags() {
     ));
 
     let mut sec_zlib = sample_builder().build();
-    sec_zlib[HEADER_LEN + 24..HEADER_LEN + 28].copy_from_slice(&SECTION_FLAG_ZLIB.to_le_bytes());
+    sec_zlib[HEADER_LEN + 24..HEADER_LEN + 28].copy_from_slice(&1u32.to_le_bytes());
     refresh_table_crc(&mut sec_zlib, count);
     assert!(matches!(
         ContainerView::parse(&sec_zlib),

@@ -48,7 +48,7 @@ pub(super) fn to_projection_scope(record: &WorktreeRecord) -> ProjectionScope {
     let exclude_patterns = record
         .exclude_patterns
         .iter()
-        .map(|excl| normalize_exclude_for_projection(excl))
+        .map(|excl| normalize_scope_for_projection(excl))
         .collect();
     ProjectionScope {
         tier,
@@ -213,8 +213,4 @@ fn normalize_scope_for_projection(raw: &str) -> String {
     out.push_str(trimmed);
     out.push_str("/**");
     out
-}
-
-fn normalize_exclude_for_projection(raw: &str) -> String {
-    normalize_scope_for_projection(raw)
 }

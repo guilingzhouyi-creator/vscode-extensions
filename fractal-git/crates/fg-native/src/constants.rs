@@ -59,14 +59,8 @@ pub const MAX_SECTION_PAYLOAD_LEN: u64 = 64 * 1024 * 1024;
 /// Minimum viable container length: header, trailer, and zero sections.
 pub const MIN_CONTAINER_LEN: usize = HEADER_LEN + TRAILER_LEN;
 
-/// Header flag: one or more section payloads are zlib-compressed.
-pub const FLAG_ZLIB_SECTIONS: u16 = 1 << 0;
-
 /// Header flag: the container is logically read-only.
 pub const FLAG_READ_ONLY: u16 = 1 << 1;
-
-/// Section flag: this section's payload is zlib-compressed.
-pub const SECTION_FLAG_ZLIB: u32 = 1 << 0;
 
 /// Conventional branch a freshly initialized repository has its head attached to.
 pub const DEFAULT_BRANCH_REF: &str = "refs/heads/main";

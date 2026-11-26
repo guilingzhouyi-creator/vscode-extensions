@@ -78,10 +78,6 @@ pub enum NativeError {
         computed: u32,
     },
 
-    /// The section table lists the same tag twice.
-    #[error("duplicate section tag {tag} in section table")]
-    DuplicateSection { tag: &'static str },
-
     /// The section table is not sorted by ascending tag as the format requires.
     #[error("section table not sorted: {tag} appears after {previous}")]
     SectionTableUnsorted {
