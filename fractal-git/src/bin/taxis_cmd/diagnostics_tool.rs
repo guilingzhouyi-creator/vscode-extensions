@@ -16,6 +16,9 @@ use fg_core::diagnostics::{active_subcommand, trace_id, DiagnosticRecord};
 
 use super::common::{print_json, reject, CliContext};
 
+#[path = "diagnostics_log_gc.rs"]
+mod log_gc;
+
 /// Bytes read from the end of the log when serving `tail`.
 ///
 /// One record is bounded by the sanitized message plus fixed metadata, so a few dozen KiB is far
@@ -146,9 +149,15 @@ pub fn handle_diagnostics(ctx: &CliContext) {
                 }
             }
         }
+        "timeline" => log_gc::handle_diagnostics_timeline(ctx),
+        "anomalies" => log_gc::handle_diagnostics_anomalies(ctx),
+        "gc" => log_gc::handle_diagnostics_gc(ctx),
+        "config" => log_gc::handle_diagnostics_config(ctx),
         _ => reject(
             CliTag::ERROR,
-            format!("unknown diagnostics action '{action}'. Valid: status, path, tail"),
+            format!(
+                "unknown diagnostics action '{action}'. Valid: status, path, tail, timeline, anomalies, gc, config"
+            ),
         ),
     }
 }

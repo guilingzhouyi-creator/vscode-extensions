@@ -664,7 +664,13 @@ pub fn handle_gc(ctx: &CliContext) {
     };
 
     if fg_native::container_path(view.git_dir()).is_file() {
+        let log_gc = run_best_effort_log_gc(view.git_dir());
         super::reclaim::handle_reclaim(ctx);
+        if !ctx.json_mode && !quiet {
+            if let Some(ref report) = log_gc {
+                print_log_gc_summary(report);
+            }
+        }
         return;
     }
 
@@ -693,6 +699,7 @@ pub fn handle_gc(ctx: &CliContext) {
     } else {
         (None, None, None, None)
     };
+    let log_gc = run_best_effort_log_gc(view.git_dir());
 
     if ctx.json_mode {
         let mut payload = serde_json::json!({
@@ -714,6 +721,15 @@ pub fn handle_gc(ctx: &CliContext) {
         }
         if let Some(seeds) = seed_prune {
             payload["env_seeds_pruned"] = serde_json::json!(seeds.removed_seeds);
+        }
+        if let Some(ref report) = log_gc {
+            payload["log_gc_reclaimed_bytes"] = serde_json::json!(report.reclaimed_bytes);
+            payload["log_gc_lossy_compressed"] =
+                serde_json::json!(report.lossy_compressed_segments);
+            payload["log_gc_expired_deleted"] = serde_json::json!(report.expired_segments_deleted);
+            payload["log_gc_anomaly_files_preserved"] =
+                serde_json::json!(report.anomaly_files_preserved);
+            payload["log_gc_skipped_disabled"] = serde_json::json!(report.skipped_disabled);
         }
         print_json(&payload);
     } else if !quiet {
@@ -744,7 +760,36 @@ pub fn handle_gc(ctx: &CliContext) {
                 seeds.removed_seeds, seeds.freed_bytes
             );
         }
+        if let Some(ref report) = log_gc {
+            print_log_gc_summary(report);
+        }
     }
+}
+
+fn run_best_effort_log_gc(git_dir: &Path) -> Option<fg_storage::LogGcReport> {
+    let bundle = super::pipeline_hooks::load_vault_hook_bundle(git_dir);
+    fg_storage::run_tiered_disk_gc(
+        git_dir,
+        &bundle.log_retention,
+        fg_core::models::current_unix_seconds(),
+        false,
+        false,
+    )
+    .ok()
+}
+
+fn print_log_gc_summary(report: &fg_storage::LogGcReport) {
+    if report.skipped_disabled {
+        println!("Tiered log GC skipped (auto_gc_enabled=false).");
+        return;
+    }
+    println!(
+        "Tiered log GC: reclaimed {} B ({} lossy compressed, {} expired deleted, {} anomaly file(s) preserved).",
+        report.reclaimed_bytes,
+        report.lossy_compressed_segments,
+        report.expired_segments_deleted,
+        report.anomaly_files_preserved
+    );
 }
 
 /// Traverses all objects reachable from `root_oids` and inserts their OIDs into `reachable`.
