@@ -131,3 +131,47 @@ fn wkfl_and_prom_atomic_helpers_and_multi_section_commit_round_trip() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn try_mutate_sections_atomic_skips_when_locked_and_commits_when_uncontended() {
+    use crate::container::ContainerFileLock;
+
+    let path = crate::test_support::scratch_path("txn-try-mutate.txc");
+    let lock_path = path.with_extension("txc.lock");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&lock_path);
+    sample_doc().save_atomic(&path).expect("save");
+
+    // 1. Contended lock -> returns Ok(None) immediately without running closure.
+    let held_lock = ContainerFileLock::acquire(&lock_path, 500).expect("hold lock");
+    let start = std::time::Instant::now();
+    let contended = RepoDocument::try_mutate_sections_atomic(&path, |txn| {
+        txn.wkfl_mut()?.merge_msg = Some("should-not-run".to_owned());
+        Ok(MutationOutcome::Commit(99usize))
+    })
+    .expect("contended try_mutate");
+    assert_eq!(contended, None);
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(250),
+        "non-blocking try_mutate must not sleep/retry on contention"
+    );
+    drop(held_lock);
+
+    // 2. Uncontended (even with existing .txc.lock file on disk) -> commits and returns Ok(Some).
+    let committed = RepoDocument::try_mutate_sections_atomic(&path, |txn| {
+        txn.wkfl_mut()?.merge_msg = Some("non-blocking-ok".to_owned());
+        Ok(MutationOutcome::Commit(77usize))
+    })
+    .expect("uncontended try_mutate");
+    assert_eq!(committed, Some(77));
+    assert_eq!(
+        RepoDocument::load_wkfl_section(&path)
+            .expect("reload wkfl")
+            .merge_msg
+            .as_deref(),
+        Some("non-blocking-ok")
+    );
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&lock_path);
+}

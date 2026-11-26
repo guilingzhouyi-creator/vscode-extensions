@@ -153,19 +153,22 @@ impl RepoDocument {
     {
         let lock_path = path.with_extension("txc.lock");
         let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        let mut txn = SectionTxn::new(&view);
-        let value = match mutate(&mut txn)? {
-            MutationOutcome::Unchanged(value) => return Ok(value),
-            MutationOutcome::Commit(value) => value,
+        execute_locked_section_txn(path, &lock_guard, mutate)
+    }
+
+    /// Non-blocking variant of [`RepoDocument::mutate_sections_atomic`].
+    ///
+    /// Attempts a single immediate exclusive lock acquisition without waiting or retrying.
+    /// Returns `Ok(None)` immediately when the container lock is currently contended.
+    pub fn try_mutate_sections_atomic<F, R>(path: &Path, mutate: F) -> NativeResult<Option<R>>
+    where
+        F: FnOnce(&mut SectionTxn<'_>) -> NativeResult<MutationOutcome<R>>,
+    {
+        let lock_path = path.with_extension("txc.lock");
+        let Some(lock_guard) = ContainerFileLock::try_acquire(&lock_path)? else {
+            return Ok(None);
         };
-        let overrides = txn.encode_dirty_overrides()?;
-        if overrides.is_empty() {
-            return Ok(value);
-        }
-        republish_with_overrides(path, &view, &overrides, &lock_guard)?;
-        Ok(value)
+        execute_locked_section_txn(path, &lock_guard, mutate).map(Some)
     }
 
     /// Atomically replaces only the sections populated in `patch`, passing untouched sections
@@ -265,6 +268,29 @@ impl RepoDocument {
             Ok(MutationOutcome::Commit(mutate(txn.wkfl_mut()?)?))
         })
     }
+}
+
+fn execute_locked_section_txn<F, R>(
+    path: &Path,
+    lock_guard: &ContainerFileLock,
+    mutate: F,
+) -> NativeResult<R>
+where
+    F: FnOnce(&mut SectionTxn<'_>) -> NativeResult<MutationOutcome<R>>,
+{
+    let bytes = std::fs::read(path)?;
+    let view = ContainerView::parse(&bytes)?;
+    let mut txn = SectionTxn::new(&view);
+    let value = match mutate(&mut txn)? {
+        MutationOutcome::Unchanged(value) => return Ok(value),
+        MutationOutcome::Commit(value) => value,
+    };
+    let overrides = txn.encode_dirty_overrides()?;
+    if overrides.is_empty() {
+        return Ok(value);
+    }
+    republish_with_overrides(path, &view, &overrides, lock_guard)?;
+    Ok(value)
 }
 
 /// Rebuilds and atomically publishes a container using `overrides` while copying untouched
