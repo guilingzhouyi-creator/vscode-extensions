@@ -9,13 +9,36 @@
 
 use std::cmp::Ordering;
 
-use fg_core::error::FractalResult;
+use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{Oid, ProjectionScope};
+use fg_object::{GitTreeEntryRef, GitTreeRef};
 
-use self::walk::{
-    cmp_tree_entries, collect_sorted_entries, diff_shared_entry, diff_unpaired_entry,
-};
+use self::walk::{cmp_tree_entries, diff_shared_entry, diff_unpaired_entry, next_tree_entry};
 use crate::query::FilesetExpr;
+
+/// Maximum directory nesting depth allowed during tree-diff traversal.
+const MAX_TREE_DEPTH: usize = 128;
+
+/// Shared mutable traversal context for recursive scoped tree diffs.
+pub(super) struct DiffWalkCtx<'a, M, F> {
+    pub(super) path_buf: String,
+    pub(super) left_ancestors: Vec<Oid>,
+    pub(super) right_ancestors: Vec<Oid>,
+    pub(super) matcher: &'a M,
+    pub(super) read_payload: &'a F,
+}
+
+impl<'a, M, F> DiffWalkCtx<'a, M, F> {
+    fn new(matcher: &'a M, read_payload: &'a F) -> Self {
+        Self {
+            path_buf: String::with_capacity(128),
+            left_ancestors: Vec::with_capacity(16),
+            right_ancestors: Vec::with_capacity(16),
+            matcher,
+            read_payload,
+        }
+    }
+}
 
 /// Abstract matcher bridging `ProjectionScope` and `FilesetExpr` for O(Delta_scoped) tree diffs.
 pub trait ScopeMatcher {
@@ -68,14 +91,8 @@ where
     if scope.is_whole() {
         return Ok(true);
     }
-    let mut path_buf = String::with_capacity(128);
-    diff_tree_pair(
-        left_tree,
-        Some(right_tree),
-        &mut path_buf,
-        scope,
-        read_payload,
-    )
+    let mut ctx = DiffWalkCtx::new(scope, read_payload);
+    diff_tree_pair((left_tree, Some(right_tree)), &mut ctx)
 }
 
 /// Reports whether the diff between `left_tree` (`None` = empty root tree) and `right_tree`
@@ -101,103 +118,145 @@ where
     if matches!(fileset, FilesetExpr::All) {
         return Ok(true);
     }
-    let mut path_buf = String::with_capacity(128);
-    diff_tree_pair(
-        left_tree,
-        Some(right_tree),
-        &mut path_buf,
-        fileset,
-        read_payload,
-    )
+    let mut ctx = DiffWalkCtx::new(fileset, read_payload);
+    diff_tree_pair((left_tree, Some(right_tree)), &mut ctx)
 }
 
 pub(super) fn diff_tree_pair<M, F, P>(
-    left_tree: Option<&Oid>,
-    right_tree: Option<&Oid>,
-    path_buf: &mut String,
-    matcher: &M,
-    read_payload: &F,
+    trees: (Option<&Oid>, Option<&Oid>),
+    ctx: &mut DiffWalkCtx<'_, M, F>,
 ) -> FractalResult<bool>
 where
     M: ScopeMatcher,
     F: Fn(&Oid) -> FractalResult<P>,
     P: AsRef<[u8]>,
 {
+    let (left_tree, right_tree) = trees;
     match (left_tree, right_tree) {
         (Some(l_oid), Some(r_oid)) if l_oid == r_oid => return Ok(false),
         (None, None) => return Ok(false),
         _ => {}
     }
 
+    let current_depth = ctx.left_ancestors.len().max(ctx.right_ancestors.len());
+    if current_depth >= MAX_TREE_DEPTH {
+        return Err(tree_depth_exceeded_err(current_depth));
+    }
+    if let Some(l_oid) = left_tree {
+        if ctx.left_ancestors.contains(l_oid) {
+            return Err(tree_cycle_err(l_oid));
+        }
+    }
+    if let Some(r_oid) = right_tree {
+        if ctx.right_ancestors.contains(r_oid) {
+            return Err(tree_cycle_err(r_oid));
+        }
+    }
+
+    if let Some(l_oid) = left_tree {
+        ctx.left_ancestors.push(*l_oid);
+    }
+    if let Some(r_oid) = right_tree {
+        ctx.right_ancestors.push(*r_oid);
+    }
+
+    let outcome = diff_tree_pair_streams(trees, ctx);
+
+    if left_tree.is_some() {
+        ctx.left_ancestors.pop();
+    }
+    if right_tree.is_some() {
+        ctx.right_ancestors.pop();
+    }
+    outcome
+}
+
+fn diff_tree_pair_streams<M, F, P>(
+    trees: (Option<&Oid>, Option<&Oid>),
+    ctx: &mut DiffWalkCtx<'_, M, F>,
+) -> FractalResult<bool>
+where
+    M: ScopeMatcher,
+    F: Fn(&Oid) -> FractalResult<P>,
+    P: AsRef<[u8]>,
+{
+    let (left_tree, right_tree) = trees;
     let left_payload = match left_tree {
-        Some(oid) => Some(read_payload(oid)?),
+        Some(oid) => Some((ctx.read_payload)(oid)?),
         None => None,
     };
     let right_payload = match right_tree {
-        Some(oid) => Some(read_payload(oid)?),
+        Some(oid) => Some((ctx.read_payload)(oid)?),
         None => None,
     };
 
-    let left_entries = match left_payload.as_ref() {
-        Some(payload) => collect_sorted_entries(payload.as_ref())?,
-        None => Vec::new(),
-    };
-    let right_entries = match right_payload.as_ref() {
-        Some(payload) => collect_sorted_entries(payload.as_ref())?,
-        None => Vec::new(),
-    };
+    let mut left_iter = left_payload
+        .as_ref()
+        .map(|payload| GitTreeRef::from_bytes(payload.as_ref()).iter());
+    let mut right_iter = right_payload
+        .as_ref()
+        .map(|payload| GitTreeRef::from_bytes(payload.as_ref()).iter());
 
-    let mut left_idx = 0usize;
-    let mut right_idx = 0usize;
-    while left_idx < left_entries.len() || right_idx < right_entries.len() {
-        match (left_entries.get(left_idx), right_entries.get(right_idx)) {
+    let mut left_cur: Option<GitTreeEntryRef<'_>> = next_tree_entry(&mut left_iter)?;
+    let mut right_cur: Option<GitTreeEntryRef<'_>> = next_tree_entry(&mut right_iter)?;
+
+    loop {
+        match (left_cur, right_cur) {
             (Some(left_entry), Some(right_entry)) => {
-                match cmp_tree_entries(left_entry, right_entry) {
+                match cmp_tree_entries(&left_entry, &right_entry) {
                     Ordering::Equal => {
-                        if diff_shared_entry(
-                            left_entry,
-                            right_entry,
-                            path_buf,
-                            matcher,
-                            read_payload,
-                        )? {
+                        if diff_shared_entry(&left_entry, &right_entry, ctx)? {
                             return Ok(true);
                         }
-                        left_idx += 1;
-                        right_idx += 1;
+                        left_cur = next_tree_entry(&mut left_iter)?;
+                        right_cur = next_tree_entry(&mut right_iter)?;
                     }
                     Ordering::Less => {
-                        if diff_unpaired_entry(left_entry, true, path_buf, matcher, read_payload)? {
+                        if diff_unpaired_entry(&left_entry, true, ctx)? {
                             return Ok(true);
                         }
-                        left_idx += 1;
+                        left_cur = next_tree_entry(&mut left_iter)?;
                     }
                     Ordering::Greater => {
-                        if diff_unpaired_entry(right_entry, false, path_buf, matcher, read_payload)?
-                        {
+                        if diff_unpaired_entry(&right_entry, false, ctx)? {
                             return Ok(true);
                         }
-                        right_idx += 1;
+                        right_cur = next_tree_entry(&mut right_iter)?;
                     }
                 }
             }
             (Some(left_entry), None) => {
-                if diff_unpaired_entry(left_entry, true, path_buf, matcher, read_payload)? {
+                if diff_unpaired_entry(&left_entry, true, ctx)? {
                     return Ok(true);
                 }
-                left_idx += 1;
+                left_cur = next_tree_entry(&mut left_iter)?;
             }
             (None, Some(right_entry)) => {
-                if diff_unpaired_entry(right_entry, false, path_buf, matcher, read_payload)? {
+                if diff_unpaired_entry(&right_entry, false, ctx)? {
                     return Ok(true);
                 }
-                right_idx += 1;
+                right_cur = next_tree_entry(&mut right_iter)?;
             }
             (None, None) => break,
         }
     }
 
     Ok(false)
+}
+
+#[cold]
+fn tree_depth_exceeded_err(depth: usize) -> FractalError {
+    FractalError::CorruptStore(format!(
+        "tree diff recursion exceeded maximum depth {MAX_TREE_DEPTH} (depth {depth})"
+    ))
+}
+
+#[cold]
+fn tree_cycle_err(oid: &Oid) -> FractalError {
+    FractalError::CorruptStore(format!(
+        "cyclic tree reference detected at {}",
+        oid.to_hex()
+    ))
 }
 
 #[path = "projection_diff_walk.rs"]

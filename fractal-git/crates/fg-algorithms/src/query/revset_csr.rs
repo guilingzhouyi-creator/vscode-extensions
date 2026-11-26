@@ -27,6 +27,50 @@ struct DiscoveryBuffers<'a> {
     raw_parent_oids: &'a mut Vec<Oid>,
 }
 
+/// Reports whether evaluating `expr` requires discovering all reachable heads and compiling
+/// reverse-child CSR edges (as opposed to seeding only AST symbols with forward-parent edges).
+pub(super) fn needs_full_graph_and_reverse_edges(expr: &RevsetExpr) -> bool {
+    match expr {
+        RevsetExpr::All
+        | RevsetExpr::Heads
+        | RevsetExpr::Roots
+        | RevsetExpr::Merges
+        | RevsetExpr::Children(_)
+        | RevsetExpr::Descendants(_)
+        | RevsetExpr::DagRange(_, _)
+        | RevsetExpr::Files(_)
+        | RevsetExpr::Not(_) => true,
+        RevsetExpr::None | RevsetExpr::Symbol(_) => false,
+        RevsetExpr::Parents(inner) | RevsetExpr::Ancestors(inner) => {
+            needs_full_graph_and_reverse_edges(inner)
+        }
+        RevsetExpr::HalfOpenRange(left, right) | RevsetExpr::Union(left, right) => {
+            needs_full_graph_and_reverse_edges(left) || needs_full_graph_and_reverse_edges(right)
+        }
+        RevsetExpr::And(left, right) => match (left.as_ref(), right.as_ref()) {
+            (other, RevsetExpr::Files(_)) | (RevsetExpr::Files(_), other) => {
+                needs_full_graph_and_reverse_edges(other)
+            }
+            (other, RevsetExpr::Not(inner)) | (RevsetExpr::Not(inner), other)
+                if matches!(inner.as_ref(), RevsetExpr::Files(_)) =>
+            {
+                needs_full_graph_and_reverse_edges(other)
+            }
+            _ => {
+                needs_full_graph_and_reverse_edges(left)
+                    || needs_full_graph_and_reverse_edges(right)
+            }
+        },
+        RevsetExpr::Diff(left, right) => match right.as_ref() {
+            RevsetExpr::Files(_) => needs_full_graph_and_reverse_edges(left),
+            _ => {
+                needs_full_graph_and_reverse_edges(left)
+                    || needs_full_graph_and_reverse_edges(right)
+            }
+        },
+    }
+}
+
 /// Discovers commits and compiles forward/reverse flat CSR edge arrays.
 pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> CsrGraphData {
     let mut oids = Vec::new();
@@ -35,10 +79,16 @@ pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> 
     let mut parent_counts = Vec::new();
     let mut raw_parent_oids = Vec::new();
 
-    let mut stack = graph.all_heads();
-    if let Ok(Some(head_oid)) = graph.resolve_symbol("HEAD") {
-        stack.push(head_oid);
-    }
+    let needs_full = needs_full_graph_and_reverse_edges(expr);
+    let mut stack = if needs_full {
+        let mut heads = graph.all_heads();
+        if let Ok(Some(head_oid)) = graph.resolve_symbol("HEAD") {
+            heads.push(head_oid);
+        }
+        heads
+    } else {
+        Vec::new()
+    };
 
     let mut bufs = DiscoveryBuffers {
         oids: &mut oids,
@@ -47,8 +97,14 @@ pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> 
         parent_counts: &mut parent_counts,
         raw_parent_oids: &mut raw_parent_oids,
     };
-    discover_commits(graph, &mut stack, &mut bufs);
-    let reachable_len = u32::try_from(bufs.oids.len()).unwrap_or(u32::MAX);
+    if !stack.is_empty() {
+        discover_commits(graph, &mut stack, &mut bufs);
+    }
+    let reachable_len = if needs_full {
+        u32::try_from(bufs.oids.len()).unwrap_or(u32::MAX)
+    } else {
+        0
+    };
 
     collect_missing_symbol_seeds(graph, expr, (bufs.oid_to_idx, &mut stack));
     if !stack.is_empty() {
@@ -58,8 +114,13 @@ pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> 
     let sentinel = u32::try_from(raw_parent_oids.len()).unwrap_or(u32::MAX);
     parent_offsets.push(sentinel);
 
-    let (parent_ids, child_offsets, child_ids) =
-        build_csr_edges(&oid_to_idx, &mut parent_offsets, &raw_parent_oids);
+    let (parent_ids, child_offsets, child_ids) = if needs_full {
+        build_csr_edges(&oid_to_idx, &mut parent_offsets, &raw_parent_oids)
+    } else {
+        let forward_ids =
+            build_forward_csr_edges(&oid_to_idx, &mut parent_offsets, &raw_parent_oids);
+        (forward_ids, Vec::new(), Vec::new())
+    };
 
     CsrGraphData {
         oids,
@@ -71,6 +132,29 @@ pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> 
         child_ids,
         reachable_len,
     }
+}
+
+fn build_forward_csr_edges(
+    oid_to_idx: &FastOidMap<u32>,
+    parent_offsets: &mut [u32],
+    raw_parent_oids: &[Oid],
+) -> Vec<u32> {
+    let node_count = parent_offsets.len().saturating_sub(1);
+    let mut parent_ids = Vec::with_capacity(raw_parent_oids.len());
+    for node_idx in 0..node_count {
+        let old_start = parent_offsets[node_idx] as usize;
+        let old_end = parent_offsets[node_idx + 1] as usize;
+        parent_offsets[node_idx] = u32::try_from(parent_ids.len()).unwrap_or(u32::MAX);
+        if let Some(slice) = raw_parent_oids.get(old_start..old_end) {
+            for parent_oid in slice {
+                if let Some(&parent_idx) = oid_to_idx.get(parent_oid) {
+                    parent_ids.push(parent_idx);
+                }
+            }
+        }
+    }
+    parent_offsets[node_count] = u32::try_from(parent_ids.len()).unwrap_or(u32::MAX);
+    parent_ids
 }
 
 /// Safe slice accessor into a flat CSR edge buffer.

@@ -35,7 +35,7 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{CorrectedCommitDate, FastOidMap, FastOidSet, Oid};
 
 use super::dag_walk::{DagWalker, SmallParentList};
-use super::window::{collect_window, Window, WindowSet};
+use super::window::{collect_window_with_table, Window, WindowSet};
 
 /// Upper bound on distinct commits materialised in one index.
 ///
@@ -170,28 +170,21 @@ impl CcdIndex {
     ///
     /// # Errors
     ///
-    /// Propagates [`collect_window`]'s failure and any error [`Self::from_table`] would raise.
+    /// Propagates [`super::window::collect_window`]'s failure and any error [`Self::from_table`] would raise.
     pub fn build_windowed<F>(
         tips: &[Oid],
         window: Window,
-        mut parents_of: F,
+        parents_of: F,
     ) -> FractalResult<(Self, WindowSet)>
     where
         F: FnMut(&Oid) -> Option<(Vec<Oid>, u64)>,
     {
-        let set = collect_window(tips, window, &mut parents_of);
-        let mut table: FastOidMap<(Vec<Oid>, u64)> = HashMap::with_capacity_and_hasher(
-            set.kept.len().min(MAX_INDEXED_COMMITS),
-            Default::default(),
-        );
-        for oid in set.kept.iter() {
-            if let Some((mut parents, timestamp)) = parents_of(oid) {
-                // Parents outside the window are dropped, not looked up. Keeping them would make
-                // the topological pass demand a row the table cannot have, since a boundary commit
-                // is by definition never read.
-                parents.retain(|parent| set.kept.contains(parent));
-                table.insert(*oid, (parents, timestamp));
-            }
+        let (set, mut table) = collect_window_with_table(tips, window, parents_of);
+        // Parents outside the window are dropped, not looked up. Keeping them would make
+        // the topological pass demand a row the table cannot have, since a boundary commit
+        // is by definition never read.
+        for (parents, _) in table.values_mut() {
+            parents.retain(|parent| set.kept.contains(parent));
         }
         let kept_tips: Vec<Oid> = tips
             .iter()

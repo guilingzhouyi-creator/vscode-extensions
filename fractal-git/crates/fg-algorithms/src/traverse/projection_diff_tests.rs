@@ -111,3 +111,40 @@ fn tree_diff_prunes_identical_and_out_of_scope_subtrees_without_reading() {
     );
     assert_eq!(reads.get(), 2);
 }
+
+#[test]
+fn tree_diff_rejects_cyclic_tree_with_corrupt_store_error() {
+    let mut trees: BTreeMap<Oid, Vec<u8>> = BTreeMap::new();
+    let cyclic_root = oid(0xE1);
+    let cyclic_child = oid(0xE2);
+
+    // Cycle: cyclic_root -> sub (cyclic_child) -> loop_back (cyclic_root)
+    trees.insert(
+        cyclic_root,
+        encode_tree(&[(FileMode::Directory, "sub", cyclic_child)]),
+    );
+    trees.insert(
+        cyclic_child,
+        encode_tree(&[(FileMode::Directory, "loop_back", cyclic_root)]),
+    );
+
+    let read_payload = |tree_oid: &Oid| -> FractalResult<Vec<u8>> {
+        trees.get(tree_oid).cloned().ok_or_else(|| {
+            FractalError::CorruptStore(format!("missing tree {}", tree_oid.to_hex()))
+        })
+    };
+
+    let scope = ProjectionScope::restricted(
+        ProjectionTier::AgentCard,
+        vec!["sub/**".to_owned()],
+        Vec::new(),
+    )
+    .expect("sub scope");
+
+    let err = tree_diff_touches_scope(None, &cyclic_root, &scope, &read_payload)
+        .expect_err("cyclic tree must return CorruptStore error");
+    assert!(
+        matches!(err, FractalError::CorruptStore(_)),
+        "expected CorruptStore, got {err:?}"
+    );
+}

@@ -22,7 +22,7 @@
 use std::collections::{BinaryHeap, VecDeque};
 
 use fg_core::error::FractalError;
-use fg_core::models::{FastOidSet, Oid};
+use fg_core::models::{FastOidMap, FastOidSet, Oid};
 
 /// Which part of a history a window keeps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,28 +111,36 @@ impl WindowSet {
     }
 }
 
-fn collect_unbounded_window<F>(tips: &[Oid], parents_of: &mut F) -> WindowSet
+/// Commit parent list plus committer timestamp table collected during a window walk.
+pub(super) type WindowCommitTable = FastOidMap<(Vec<Oid>, u64)>;
+
+fn collect_unbounded_window_with_table<F>(
+    tips: &[Oid],
+    parents_of: &mut F,
+) -> (WindowSet, WindowCommitTable)
 where
     F: FnMut(&Oid) -> Option<(Vec<Oid>, u64)>,
 {
     // The unbounded path visits everything and reports no boundary, so a caller cannot mistake
     // a complete history for a truncated one.
     let mut set = WindowSet::default();
+    let mut table = WindowCommitTable::default();
     let mut queue: VecDeque<Oid> = tips.iter().copied().collect();
     while let Some(oid) = queue.pop_front() {
         if !set.kept.insert(oid) {
             continue;
         }
-        let Some((parents, _)) = parents_of(&oid) else {
+        let Some((parents, timestamp)) = parents_of(&oid) else {
             continue;
         };
-        for parent in parents {
+        for &parent in &parents {
             if !set.kept.contains(&parent) {
                 queue.push_back(parent);
             }
         }
+        table.insert(oid, (parents, timestamp));
     }
-    set
+    (set, table)
 }
 
 #[inline]
@@ -149,57 +157,62 @@ fn exceeds_window_limit(
     }
 }
 
-fn enqueue_unseen_parents<F>(
-    oid: &Oid,
-    kept: &FastOidSet,
-    queued: &mut FastOidSet,
-    frontier: &mut BinaryHeap<(u64, Oid)>,
-    parents_of: &mut F,
-) where
+struct BoundedWalkState<'a> {
+    kept: &'a FastOidSet,
+    queued: &'a mut FastOidSet,
+    frontier: &'a mut BinaryHeap<(u64, Oid)>,
+    pending: &'a mut WindowCommitTable,
+}
+
+fn enqueue_unseen_parents<F>(parents: &[Oid], walk: &mut BoundedWalkState<'_>, parents_of: &mut F)
+where
     F: FnMut(&Oid) -> Option<(Vec<Oid>, u64)>,
 {
-    let Some((parents, _)) = parents_of(oid) else {
-        return;
-    };
-    for parent in parents {
-        if kept.contains(&parent) || !queued.insert(parent) {
+    for &parent in parents {
+        if walk.kept.contains(&parent) || !walk.queued.insert(parent) {
             continue;
         }
         // A parent whose timestamp cannot be read is still queued: leaving it out would
         // report a shorter history than exists, and the walk needs to see it to decide.
-        let parent_timestamp = parents_of(&parent).map_or(0, |(_, stamp)| stamp);
-        frontier.push((parent_timestamp, parent));
+        let parent_timestamp = match parents_of(&parent) {
+            Some((grandparents, stamp)) => {
+                walk.pending.insert(parent, (grandparents, stamp));
+                stamp
+            }
+            None => 0,
+        };
+        walk.frontier.push((parent_timestamp, parent));
     }
 }
 
-/// Walks from `tips` back until `window` is satisfied.
-///
-/// Commits are visited newest-first so a depth window keeps the newest commits rather than an
-/// arbitrary reachable subset, which is what "the recent past" means to a reader.
-///
-/// # Errors
-///
-/// Returns [`fg_core::error::FractalError::CorruptStore`] when a commit inside the window is
-/// unreadable. A commit outside the window is never read, so its readability is irrelevant.
-#[must_use]
-pub fn collect_window<F>(tips: &[Oid], window: Window, mut parents_of: F) -> WindowSet
+/// Walks from `tips` back until `window` is satisfied, returning both the [`WindowSet`] and the
+/// cached `(parents, timestamp)` rows for every kept commit so callers never invoke `parents_of`
+/// a second time.
+pub(super) fn collect_window_with_table<F>(
+    tips: &[Oid],
+    window: Window,
+    mut parents_of: F,
+) -> (WindowSet, WindowCommitTable)
 where
     F: FnMut(&Oid) -> Option<(Vec<Oid>, u64)>,
 {
     let mut set = WindowSet::default();
+    let mut kept_table = WindowCommitTable::default();
     if tips.is_empty() {
-        return set;
+        return (set, kept_table);
     }
 
     if window.is_unbounded() {
-        return collect_unbounded_window(tips, &mut parents_of);
+        return collect_unbounded_window_with_table(tips, &mut parents_of);
     }
 
     // Newest-first ordering is what makes a depth window mean "the recent past". A max-heap keyed by
     // `(timestamp, oid)` pops the newest commit in `O(log n)`.
+    let mut pending = WindowCommitTable::default();
     let mut seeds: Vec<(u64, Oid)> = Vec::with_capacity(tips.len());
     for tip in tips {
-        if let Some((_, timestamp)) = parents_of(tip) {
+        if let Some((parents, timestamp)) = parents_of(tip) {
+            pending.insert(*tip, (parents, timestamp));
             seeds.push((timestamp, *tip));
         }
     }
@@ -224,14 +237,41 @@ where
         if exceeds_window_limit(window, set.kept.len(), newest_timestamp, timestamp) {
             set.truncated = true;
             set.boundary.insert(oid);
+            pending.remove(&oid);
             continue;
         }
 
         set.kept.insert(oid);
-        enqueue_unseen_parents(&oid, &set.kept, &mut queued, &mut frontier, &mut parents_of);
+        if let Some((parents, stamp)) = pending.remove(&oid) {
+            let mut walk = BoundedWalkState {
+                kept: &set.kept,
+                queued: &mut queued,
+                frontier: &mut frontier,
+                pending: &mut pending,
+            };
+            enqueue_unseen_parents(&parents, &mut walk, &mut parents_of);
+            kept_table.insert(oid, (parents, stamp));
+        }
     }
 
-    set
+    (set, kept_table)
+}
+
+/// Walks from `tips` back until `window` is satisfied.
+///
+/// Commits are visited newest-first so a depth window keeps the newest commits rather than an
+/// arbitrary reachable subset, which is what "the recent past" means to a reader.
+///
+/// # Errors
+///
+/// Returns [`fg_core::error::FractalError::CorruptStore`] when a commit inside the window is
+/// unreadable. A commit outside the window is never read, so its readability is irrelevant.
+#[must_use]
+pub fn collect_window<F>(tips: &[Oid], window: Window, parents_of: F) -> WindowSet
+where
+    F: FnMut(&Oid) -> Option<(Vec<Oid>, u64)>,
+{
+    collect_window_with_table(tips, window, parents_of).0
 }
 
 #[cfg(test)]

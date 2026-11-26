@@ -19,6 +19,8 @@
 //! - `FGT-OBJ-001`: Git plumbing byte parity and merge reproducibility guard
 //! - `FGT-PRF-001`: Pure algorithmic computation with minimal allocation
 
+use fg_core::simd::contains_zero_byte_simd;
+
 use crate::diff::{compute_xdiff_change_flags, split_lines, text_ends_with_newline};
 
 #[path = "text_merge_moves.rs"]
@@ -132,7 +134,10 @@ impl TextThreeWayMerge {
         }
 
         // Binary check: NUL bytes or invalid UTF-8 force full-file conflict markers
-        if base.contains(&0) || ours.contains(&0) || theirs.contains(&0) {
+        if contains_zero_byte_simd(base)
+            || contains_zero_byte_simd(ours)
+            || contains_zero_byte_simd(theirs)
+        {
             return Self::binary_conflict_fallback(ours, theirs, ours_label, theirs_label);
         }
 

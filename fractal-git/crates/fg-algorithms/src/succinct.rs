@@ -410,6 +410,11 @@ impl EliasFano {
             u32::from_be_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]) as usize;
         let inventory_len =
             u32::from_be_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]) as usize;
+        if inventory_len != 0 {
+            return Err(FractalError::ObjectCodec(format!(
+                "EliasFano unsupported nonzero inventory_len {inventory_len}"
+            )));
+        }
 
         let required_low_bits = count
             .checked_mul(usize::from(low_bit_width))
@@ -423,14 +428,13 @@ impl EliasFano {
 
         let total_words = low_words_len
             .checked_add(high_words_len)
-            .and_then(|sum| sum.checked_add(inventory_len))
             .ok_or_else(|| FractalError::ObjectCodec("EliasFano word count overflow".into()))?;
         let expected_payload = total_words
             .checked_mul(8)
             .ok_or_else(|| FractalError::ObjectCodec("EliasFano payload size overflow".into()))?;
-        if trailer_start.saturating_sub(36) < expected_payload {
+        if trailer_start.saturating_sub(36) != expected_payload {
             return Err(FractalError::ObjectCodec(
-                "EliasFano payload truncated".into(),
+                "EliasFano payload size mismatch (truncated or trailing bytes)".into(),
             ));
         }
 

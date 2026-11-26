@@ -135,11 +135,8 @@ pub fn encode_git_delta(base: &[u8], target: &[u8]) -> Option<Vec<u8>> {
         ]);
 
         if let Some(&base_pos) = index.get(&key) {
-            let match_len = base[base_pos..]
-                .iter()
-                .zip(&target[target_cursor..])
-                .take_while(|(left, right)| left == right)
-                .count();
+            let match_len =
+                fg_core::simd::common_prefix_len_simd(&base[base_pos..], &target[target_cursor..]);
 
             if match_len >= MIN_MATCH_LEN {
                 if pending_insert_start < target_cursor {

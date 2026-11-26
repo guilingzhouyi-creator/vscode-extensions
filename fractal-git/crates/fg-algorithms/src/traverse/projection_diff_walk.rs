@@ -6,16 +6,17 @@ use std::cmp::Ordering;
 
 use fg_core::error::FractalResult;
 use fg_core::models::Oid;
-use fg_object::{GitTreeEntryRef, GitTreeRef};
+use fg_object::{GitTreeEntryRef, GitTreeIter};
 
-use super::{diff_tree_pair, ScopeMatcher};
+use super::{diff_tree_pair, DiffWalkCtx, ScopeMatcher};
 
-pub(super) fn collect_sorted_entries(bytes: &[u8]) -> FractalResult<Vec<GitTreeEntryRef<'_>>> {
-    let mut entries = GitTreeRef::from_bytes(bytes)
-        .iter()
-        .collect::<FractalResult<Vec<_>>>()?;
-    entries.sort_by(cmp_tree_entries);
-    Ok(entries)
+pub(super) fn next_tree_entry<'a>(
+    iter: &mut Option<GitTreeIter<'a>>,
+) -> FractalResult<Option<GitTreeEntryRef<'a>>> {
+    match iter {
+        Some(stream) => stream.next().transpose(),
+        None => Ok(None),
+    }
 }
 
 pub(super) fn cmp_tree_entries(
@@ -44,9 +45,7 @@ pub(super) fn cmp_tree_entries(
 pub(super) fn diff_shared_entry<M, F, P>(
     left_entry: &GitTreeEntryRef<'_>,
     right_entry: &GitTreeEntryRef<'_>,
-    path_buf: &mut String,
-    matcher: &M,
-    read_payload: &F,
+    ctx: &mut DiffWalkCtx<'_, M, F>,
 ) -> FractalResult<bool>
 where
     M: ScopeMatcher,
@@ -57,89 +56,75 @@ where
         return Ok(false);
     }
 
-    let prev_len = path_buf.len();
-    if !path_buf.is_empty() {
-        path_buf.push('/');
+    let prev_len = ctx.path_buf.len();
+    if !ctx.path_buf.is_empty() {
+        ctx.path_buf.push('/');
     }
-    path_buf.push_str(left_entry.name);
+    ctx.path_buf.push_str(left_entry.name);
 
     let outcome = match (left_entry.mode.is_tree(), right_entry.mode.is_tree()) {
         (true, true) => {
-            if left_entry.oid == right_entry.oid || !matcher.may_contain_dir(path_buf) {
+            if left_entry.oid == right_entry.oid || !ctx.matcher.may_contain_dir(&ctx.path_buf) {
                 Ok(false)
             } else {
-                diff_tree_pair(
-                    Some(&left_entry.oid),
-                    Some(&right_entry.oid),
-                    path_buf,
-                    matcher,
-                    read_payload,
-                )
+                diff_tree_pair((Some(&left_entry.oid), Some(&right_entry.oid)), ctx)
             }
         }
-        (false, false) => Ok(matcher.admits_path(path_buf)),
+        (false, false) => Ok(ctx.matcher.admits_path(&ctx.path_buf)),
         (true, false) => {
-            if matcher.admits_path(path_buf) {
+            if ctx.matcher.admits_path(&ctx.path_buf) {
                 Ok(true)
-            } else if matcher.may_contain_dir(path_buf) {
-                diff_tree_pair(Some(&left_entry.oid), None, path_buf, matcher, read_payload)
+            } else if ctx.matcher.may_contain_dir(&ctx.path_buf) {
+                diff_tree_pair((Some(&left_entry.oid), None), ctx)
             } else {
                 Ok(false)
             }
         }
         (false, true) => {
-            if matcher.admits_path(path_buf) {
+            if ctx.matcher.admits_path(&ctx.path_buf) {
                 Ok(true)
-            } else if matcher.may_contain_dir(path_buf) {
-                diff_tree_pair(
-                    None,
-                    Some(&right_entry.oid),
-                    path_buf,
-                    matcher,
-                    read_payload,
-                )
+            } else if ctx.matcher.may_contain_dir(&ctx.path_buf) {
+                diff_tree_pair((None, Some(&right_entry.oid)), ctx)
             } else {
                 Ok(false)
             }
         }
     };
 
-    path_buf.truncate(prev_len);
+    ctx.path_buf.truncate(prev_len);
     outcome
 }
 
 pub(super) fn diff_unpaired_entry<M, F, P>(
     entry: &GitTreeEntryRef<'_>,
     is_left: bool,
-    path_buf: &mut String,
-    matcher: &M,
-    read_payload: &F,
+    ctx: &mut DiffWalkCtx<'_, M, F>,
 ) -> FractalResult<bool>
 where
     M: ScopeMatcher,
     F: Fn(&Oid) -> FractalResult<P>,
     P: AsRef<[u8]>,
 {
-    let prev_len = path_buf.len();
-    if !path_buf.is_empty() {
-        path_buf.push('/');
+    let prev_len = ctx.path_buf.len();
+    if !ctx.path_buf.is_empty() {
+        ctx.path_buf.push('/');
     }
-    path_buf.push_str(entry.name);
+    ctx.path_buf.push_str(entry.name);
 
     let outcome = if entry.mode.is_tree() {
-        if matcher.may_contain_dir(path_buf) {
+        if ctx.matcher.may_contain_dir(&ctx.path_buf) {
             if is_left {
-                diff_tree_pair(Some(&entry.oid), None, path_buf, matcher, read_payload)
+                diff_tree_pair((Some(&entry.oid), None), ctx)
             } else {
-                diff_tree_pair(None, Some(&entry.oid), path_buf, matcher, read_payload)
+                diff_tree_pair((None, Some(&entry.oid)), ctx)
             }
         } else {
             Ok(false)
         }
     } else {
-        Ok(matcher.admits_path(path_buf))
+        Ok(ctx.matcher.admits_path(&ctx.path_buf))
     };
 
-    path_buf.truncate(prev_len);
+    ctx.path_buf.truncate(prev_len);
     outcome
 }
