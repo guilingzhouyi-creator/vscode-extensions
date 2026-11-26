@@ -14,7 +14,9 @@ use super::common::{fail_fatal, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 use super::status_render::{branch_header, render_long};
 
-pub use super::status_collect::{collect_status, collect_status_with_untracked};
+pub use super::status_collect::{
+    collect_status, collect_status_entries_with_options, collect_status_with_untracked,
+};
 use super::tree_view::write_record;
 
 /// Status code for an unmodified side.
@@ -132,6 +134,27 @@ impl StatusEntry {
     }
 }
 
+/// Controls how `taxis status` discovers and formats untracked worktree files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UntrackedMode {
+    /// Omit untracked files completely (`-uno` / `--untracked-files=no`).
+    No,
+    /// Collapse purely untracked directories to `<dir>/` (`-unormal`, default).
+    #[default]
+    Normal,
+    /// Expand untracked directories to list every non-ignored file individually (`-u` / `-uall`).
+    All,
+}
+
+/// Structured options governing `taxis status` collection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusOptions {
+    /// Untracked file discovery and collapsing mode.
+    pub untracked: UntrackedMode,
+    /// Normalized repository-relative pathspecs; empty inspects the entire worktree.
+    pub pathspecs: Vec<String>,
+}
+
 /// Output flavour for `taxis status`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StatusFormat {
@@ -149,7 +172,25 @@ struct ParsedStatusFlags {
     nul_terminated: bool,
     format: StatusFormat,
     show_branch: bool,
-    include_untracked: bool,
+    options: StatusOptions,
+}
+
+fn normalize_status_pathspec(raw: &str) -> String {
+    let mut normalized = if raw.contains('\\') {
+        raw.replace('\\', "/")
+    } else {
+        raw.to_owned()
+    };
+    while let Some(stripped) = normalized.strip_prefix("./") {
+        normalized = stripped.to_owned();
+    }
+    while normalized.ends_with('/') {
+        normalized.pop();
+    }
+    if normalized == "." {
+        normalized.clear();
+    }
+    normalized
 }
 
 fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
@@ -157,27 +198,49 @@ fn parse_status_flags(args: &[String]) -> Result<ParsedStatusFlags, String> {
         nul_terminated: false,
         format: StatusFormat::Long,
         show_branch: false,
-        include_untracked: true,
+        options: StatusOptions::default(),
     };
+    let mut after_dashdash = false;
+    let mut match_all_paths = false;
 
     for argument in args {
+        if after_dashdash {
+            let spec = normalize_status_pathspec(argument);
+            if spec.is_empty() {
+                match_all_paths = true;
+            } else {
+                flags.options.pathspecs.push(spec);
+            }
+            continue;
+        }
         match argument.as_str() {
+            "--" => after_dashdash = true,
             OPT_NUL => flags.nul_terminated = true,
             OPT_LONG | OPT_VERBOSE_SHORT | OPT_VERBOSE_LONG => flags.format = StatusFormat::Long,
             OPT_SHORT | OPT_SHORT_FLAG => flags.format = StatusFormat::Short,
             OPT_PORCELAIN | OPT_PORCELAIN_V1 => flags.format = StatusFormat::Porcelain,
             OPT_PORCELAIN_V2 => flags.format = StatusFormat::PorcelainV2,
             OPT_BRANCH_SHORT | OPT_BRANCH => flags.show_branch = true,
-            "-uno" | "--untracked-files=no" => flags.include_untracked = false,
-            "-u"
-            | "-unormal"
-            | "-uall"
-            | "--untracked-files"
-            | "--untracked-files=normal"
-            | "--untracked-files=all" => flags.include_untracked = true,
+            "-uno" | "--untracked-files=no" => flags.options.untracked = UntrackedMode::No,
+            "-unormal" | "--untracked-files=normal" => {
+                flags.options.untracked = UntrackedMode::Normal;
+            }
+            "-u" | "-uall" | "--untracked-files" | "--untracked-files=all" => {
+                flags.options.untracked = UntrackedMode::All;
+            }
             other if other.starts_with('-') => return Err(unknown_status_flag_msg(other)),
-            _ => {}
+            positional => {
+                let spec = normalize_status_pathspec(positional);
+                if spec.is_empty() {
+                    match_all_paths = true;
+                } else {
+                    flags.options.pathspecs.push(spec);
+                }
+            }
         }
+    }
+    if match_all_paths {
+        flags.options.pathspecs.clear();
     }
     Ok(flags)
 }
@@ -214,7 +277,7 @@ pub fn handle_status(ctx: &CliContext) {
         ),
     };
 
-    let entries = match collect_status_with_untracked(&view, flags.include_untracked) {
+    let entries = match collect_status_entries_with_options(&view, &flags.options) {
         Ok(collected) => collected,
         Err(status_err) => reject(CliTag::ERROR, status_err),
     };
