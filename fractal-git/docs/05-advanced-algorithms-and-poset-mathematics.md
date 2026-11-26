@@ -21,11 +21,12 @@ $$\Phi(v) = \begin{cases} \tau(v), & \text{if } \text{parents}(v) = \emptyset \\
 
 ---
 
-## 二、 补丁可交换性与三方树合并（`ThreeWayMerge`）
+## 二、 补丁可交换性与搬移感知三方文本合并（`ThreeWayMerge` / `TextThreeWayMerge`）
 
 在三方合并 $\text{Merge}(O, A, B)$ 中，当两个分支修改的文件路径集合互不相交（$\text{Paths}(A) \cap \text{Paths}(B) = \emptyset$）时，变更顺序可交换，无需进入行级文本三方合并，只需合并变更条目集合并重建受影响的树节点（复杂度随变动路径数与树深度线性增长，非绝对 $O(1)$）。
 
-当两分支触及同一路径时，退回行级三方文本合并（`crates/fg-algorithms/src/merge/three_way.rs`）与冲突标记/结构化冲突表示。
+当两分支触及同一路径时，进入行级三方文本合并 [`TextThreeWayMerge`](../crates/fg-algorithms/src/merge/text_merge.rs) 与搬移感知嫁接子模块 [`text_merge_moves.rs`](../crates/fg-algorithms/src/merge/text_merge_moves.rs)：
+- **搬移感知图嫁接（Move Grafting）**：当同一基线簇（$\ge 5$ 行）出现「一方完整删除并搬移至他处（`AdvancedDiffEngine::diff` 检出唯一搬移块，相似度 $\ge 90\%$）vs 另一方在原位做局部修改」且目标位置无重叠修改或重复片段干扰时，`plan_move_grafts` 以 `allow_move_graft = false` 单层递归合入修改并嫁接至搬移新址；若存在任何歧义或内部冲突，Fail-Closed 回退标准 Git 冲突标记。
 
 ---
 
@@ -41,15 +42,20 @@ $$g_i(x) = h_1(x) + i \cdot h_2(x) \pmod{256}$$
 
 ---
 
-## 四、 序列差分：SWAR 词元前缀扫描、Bit-Parallel 与 Myers/Histogram
+## 四、 序列差分：SIMD 边沿裁剪、256-Bit 多字位并行、Histogram 与搬移/词内多阶段差分
 
-在 [`../crates/fg-algorithms/src/diff/`](../crates/fg-algorithms/src/diff/) 中组合了多种文本差分算子：
-- **词元哈希与 4-wide `u64` 公共前后缀裁剪**（`patch.rs`）：将行映射为 64 位哈希并以 4 个 `u64` 为步长跳过相同前后缀；`old_text == new_text` 短路检查为线性 $O(n)$ 字节比对（非 $O(1)$），可跳过后续差分图构建。
-- **64 行以内位并行 Myers（`bit_parallel.rs`）**：仅针对 $\le 64$ 行输入生效，超过 64 行自动回退通用 Myers/Histogram（多字分块扩展仍为调研提案）。
-- **实测（`taxis bench -m 5`, `release`）**：
+在 [`../crates/fg-algorithms/src/diff/`](../crates/fg-algorithms/src/diff/mod.rs) 中组合了多级文本差分算子，并由 [`AdvancedDiffEngine`](../crates/fg-algorithms/src/diff/advanced.rs) 与 [`DiffEngine`](../crates/fg-algorithms/src/diff/engine.rs) 统一调度：
+- **SIMD 边沿裁剪与 SoA `LineTable`（[`line_table.rs`](../crates/fg-algorithms/src/diff/line_table.rs)）**：`common_line_edges` 调用 `fg_core::simd::{common_prefix_len_simd, common_suffix_len_simd}` 跳过相同头尾并对齐 `\n` 边界；`LineTable::from_slice` 经 `find_newlines_into`（32B AVX2 / 16B SSE2）与 64 位 `fx_hash_bytes` 单遍构建紧凑 SoA 索引（`starts`/`ends`/`hashes`，16 B/行）；`old_text == new_text` 短路检查为线性 $O(n)$ 字节比对（非 $O(1)$），可跳过后续差分图构建。
+- **三级自适应位并行与 Histogram 路由**：
+  - `<= 64` 行（`BIT_PARALLEL_MAX_LINES = 64`）：单字 64 位寄存器 Myers/LCS（[`bit_parallel.rs`](../crates/fg-algorithms/src/diff/bit_parallel.rs)）+ Git `Compaction`；
+  - `65..=256` 行（`BIT_PARALLEL_WIDE_MAX_LINES = 256`）：4 字 256 位多字位并行 Myers（[`bit_parallel_wide.rs`](../crates/fg-algorithms/src/diff/bit_parallel_wide.rs)，512 槽开放寻址 `PeqTableWide` + `add_256` 跨字进位链 + `lcs_score_wide` POPCNT 回溯）+ `Compaction`；
+  - `> 256` 行（或显式 `DiffAlgorithm::Histogram`）：自动切换 `imara_diff::Algorithm::Histogram`（避免 Myers 最坏 $O(ND)$ 退化）；保留 `DiffAlgorithm::Myers`（`compute_xdiff_change_flags`）。
+- **词内子差分、3 行 Shingle 搬移检测与搬移守恒 5D ELOC**：[`inline_diff.rs`](../crates/fg-algorithms/src/diff/inline_diff.rs) 对修改块执行 UTF-8 安全词元切分与微间隙合并（`MAX_MICRO_GAP_BYTES = 2`）；[`moved_blocks.rs`](../crates/fg-algorithms/src/diff/moved_blocks.rs) 与 [`moved_blocks_expand.rs`](../crates/fg-algorithms/src/diff/moved_blocks_expand.rs) 基于 3 行 shingle 倒排索引与双向 gap 桥接（`GAP_LIMIT = 4`）识别块搬移及 `inner_edits`（可由 `verify_offset_edits` 逐字节无损重构校验）；[`eloc_5d_moves.rs`](../crates/fg-algorithms/src/diff/eloc_5d_moves.rs) 对 $\ge 5$ 行、$\ge 90\%$ 相似度的纯搬移未改写代码行按 `MOVE_CONSERVATION_WEIGHT = 0.15` 折减有效行数。
+- **实测（`taxis bench -m 5`, `release` 历史基线 & `taxis bench --simd`, `release`）**：
   - `bit_parallel_myers_64_lines`：Linux `239 ns` / Windows `248 ns`
   - `myers_diff_swar_tokens`：Linux `1.28 µs` / Windows `1.73 µs`
   - `canonical_tree_diff_streaming`：Linux `739 ns` / Windows `814 ns`
+  - `diff_256_lines_bit_parallel_wide`：`3.38 us/op`（256 行）；`diff_10k_lines_single_edit`：`51.32 us/op`（10,000 行 1 hunk）；`diff_moved_150_lines_agent_compact`：`50.55 us/op`（`moved_blocks=1, inner_edits=1`）
 
 ---
 
@@ -112,3 +118,12 @@ $$\mathbb{E}[\theta] = \frac{k + 0.5}{n + 1.0}, \quad \text{Var}(\theta) = \frac
 [`../crates/fg-pools/src/sieve_sharded.rs`](../crates/fg-pools/src/sieve_sharded.rs) 实现 16 分片（`max_bytes >= 16 KiB`）抗扫描字节预算缓存：采用分片 `RwLock` + 槽位 `AtomicBool` 读锁标记实现稳态零写锁竞争命中，通过 `hash_sieve_key(key) >> 32` 中位比特路由分片以正交隔离分片内哈希桶碰撞，并在全局超限时按字节比例跨**非源分片**执行全局预算淘汰（最小记账权重 `1 B`，全程溢出安全算术）。该缓存已统一覆盖 `OdbRouter`、`LooseOdb`（含 `without_cache`）、`PackFile` 与守护进程 `DaemonHotCaches`。
 
 > 上述三大子系统及双轨发行版打包详情请参阅 [`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md)。
+
+---
+
+## 十一、 零依赖 SIMD 内核、多阶段差分与 DOD 内存布局
+
+- **`fg-core::simd` 运行时分级原语**（[`../crates/fg-core/src/simd/mod.rs`](../crates/fg-core/src/simd/mod.rs)）：基于 `OnceLock<CpuCaps>` 分发 3 路 PCLMULQDQ+SSE4.2 Castagnoli CRC32C（`crc32c`、`>= 1024 B` 并行折叠，实测 `2.29 us/op` / `28.64 GB/s`）、AVX2 32B 公共前后缀比对（`common_prefix_len_simd`，实测 `1.09 us/op` / `60.32 GB/s`）、AVX2 文本/换行/NUL 扫描（`scan_text_stats_simd`、`find_newlines_into`、`contains_zero_byte_simd`）以及 2 字节 8 桶 Teddy 多模式预过滤（`TeddyPrefilter`，驱动 `secrets.rs` 达 `979.47 MB/s`）。
+- **DOD 零拷贝布局与无锁并行池**：[`FlatIndxView`](../crates/fg-native/src/sections/indx_flat.rs) 以 4 B 偏移索引实现 `INDX` 零 `String` 分配随机读取与二分检索（5,000 条目 `695.23 us/op`）；[`morsel_pool.rs`](../crates/fg-pools/src/morsel_pool.rs) 采用原子游标 `AtomicUsize::fetch_add` 无锁并行切分；[`math.rs`](../crates/fg-core/src/math.rs) 提供栈 `[u8; 10]` 双射变长整数与 4 路 ASCII 直方图熵。
+
+> 完整 SIMD 内核、VSCode 同构多阶段差分（含可选 `wasm` 特性）、DOD 布局、搬移守恒 5D ELOC 与 `taxis bench --simd` 基线请参阅 [`19-simd-kernels-advanced-diff-and-dod-architecture.md`](19-simd-kernels-advanced-diff-and-dod-architecture.md)。

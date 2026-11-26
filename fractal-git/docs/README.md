@@ -27,6 +27,7 @@
 | [**`16-large-tree-worktree-engine-and-fsmonitor.md`**](16-large-tree-worktree-engine-and-fsmonitor.md) | **大目录与大文件工作树状态内核、`TXWC` v2 热侧车与守护进程 OS FSMonitor 规约** | 阐明 64 位 `IndexEntry`/`EntryStat`、4 桶 `ignore_compiled`、零依赖 Win32 `fs_enum_win`、64 KiB 3 模式流式 SHA-1（`streaming_hash`）、`worktree.txw`（`TXWC` v2：`CacheTreeNode` + `UntrackedCache`）及守护进程 OS FSMonitor 增量脏路径协议（`QueryFsMonitorDirty`/`FsMonitorDirtyReply`）。 |
 | [**`17-dag-revset-sieve-cache-and-distribution-guide.md`**](17-dag-revset-sieve-cache-and-distribution-guide.md) | **统一 CommitGraph/DAG 祖先判定、CSR+RoaringBitmap Revset、16 分片 SIEVE 缓存与双轨发行打包指南** | 阐明统一 `CcdIndex` 单调校正日期与 DAG 祖先判定、扁平 CSR（`revset_csr`）+ `RoaringBitmap` 组合式 Revset 查询、16 分片抗扫描 `ShardedSieveCache`（`OdbRouter`/`LooseOdb`/`PackFile`/`DaemonHotCaches`）及双轨发行产物（`taxis-ast.exe` / `taxis-slim.exe`）打包规约。 |
 | [**`18-developer-and-agent-operations-handbook.md`**](18-developer-and-agent-operations-handbook.md) | **开发者与 AI Agent 实战运维与故障排查手册** | 提供开发者与 AI Agent 在 `RepoMode::Normal`/`Strict` 初始化、严格 `TXPF v4` 策略保险箱、链接工作树、VFS 叠加层、守护进程 OS FSMonitor 与日志 GC 场景下的实战运维流程与故障排查指南。 |
+| [**`19-simd-kernels-advanced-diff-and-dod-architecture.md`**](19-simd-kernels-advanced-diff-and-dod-architecture.md) | **SIMD 硬件原语、自适应高级差分与 DOD 零拷贝架构规约** | 阐明纯 Rust `std::arch` 运行时调度 `fg-core::simd`（CRC32C/文本扫描/公共前缀/10 前缀 `TeddyPrefilter`）、`AdvancedDiffEngine`（64/256 位位并行 Myers + Histogram + 移动块 + 可选 `wasm` 导出）、`morsel_pool`、零反序列化 `FlatIndxView`、移动守恒 5D ELOC 与移动感知三路合并。 |
 | [**`ALGORITHMIC_OPTIMIZATION_SURVEY.md`**](ALGORITHMIC_OPTIMIZATION_SURVEY.md) | **算法优化调研与远期演进路线（研究提案）** | 针对现有基线的算法调研报告，涵盖 `select9`、PTHash、LeapCDC/WideCDC、GRAIL、HAMT、LOUDS 与 COLA 等**待演进研究方向**（非当前已实现特性）。 |
 | [**`quality-evidence.md`**](quality-evidence.md) | **质量证据 v1 数据契约与 Ring 1 摄入协议** | 说明 Rust／TypeScript 共用 schema、RFC 8785 规范字节、SM3/HMAC-SM3 回执签名范围、旧记录兼容边界与 `taxis audit ingest` 外部证据摄入流程。 |
 | [**`ARCHITECTURE.md`**](ARCHITECTURE.md) | **系统架构总览与接口速查手册** | 涵盖五层分形拓扑、原生 TAXC v2 与链接工作树布局、Ring 0 ↔ Ring 1 双层治理架构、10-crate 依赖矩阵、原生 CLI 命令面与基准口径说明。 |
@@ -42,8 +43,8 @@
 - **内核代码规模**：10 个 Rust 子系统 crate + CLI，`crates/` 与 `src/` 下当前实测 `725` 个 `.rs` 文件，`tests/` 下 `125` 个 `.rs` 文件；`taxis audit kernel --topology --boundary` 审计 `10` 个 crate 与 `689` 个 Rust 文件全部通过（0 违规）；`crate-type = ["rlib"]`（无 `gix-*` 依赖、无 C/N-API 动态库）。
 - **原生容器布局**：TAXC v2（`.taxis/repo.txc`），包含 `8` 个必选节（`META`/`HEAD`/`REFS`/`INDX`/`CONF`/`OPLG`/`PROM`/`WKTR`）与 `2` 个按需可选节（`IDMP`/`WKFL`），策略保险箱采用严格 `TXPF v4`（`POLICY_PAYLOAD_SCHEMA_VERSION = 4`，`v2`/`v3` 已退役并 fail-closed；`RepoMode::Normal` 下为可选启用的 opt-in vault）；链接工作树于 `<common_dir>/projections/<wt_id>/` 隔离维护各自私有的 `HEAD`、`index.txi`、`workflow.txw` 与 `cache/worktree.txw`（`TXWC` v2 热侧车）；原生仓库 `.taxis/` 顶层无 `.git`、`HEAD`、`refs/`、`index`、`config`、`hooks/`、`MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`rebase-merge` 文件/目录。
 - **Windows `release-compact` 双轨发行产物**（`scripts/ps1/build-dist.ps1 -Variant all`，当前实测）：
-  - `taxis-ast.exe`：`6.80 MiB`（`7,127,552` 字节）
-  - `taxis-slim.exe`：`5.94 MiB`（`6,224,384` 字节）
+  - `taxis-ast.exe`：`6.86 MiB`（`7,198,208` 字节）
+  - `taxis-slim.exe`：`6.00 MiB`（`6,295,040` 字节）
 - **Linux x86_64 发行产物体积**（Rust 1.99.0 + `mold`，历史 Linux 参考）：
   - `release`（默认全特性）：`8.2 MiB`（`8,528,264` 字节）
   - `release`（`--no-default-features` 纯本地）：`6.1 MiB`（`6,386,808` 字节）
@@ -88,3 +89,17 @@
 
 ### 5. 单串行 E2E 夹具对比口径说明（`src/bench/e2e/`）
 - 该套件使用 `6` 文件 / `23` 对象（`58 KB`）的确定性小规模夹具，对比 **系统 `git clone` 外部子进程全量检出** 与 **Taxis 进程内库调用原位解析 + 内存稀疏树挂载（不落盘工作树文件）**；因此其 `20 ms vs 272 ms`、`0 KB 物理工作树写入` 等指标反映的是「进程内虚拟挂载 vs 子进程物理检出」的机制差异，不可直接外推为同口径完整检出的倍速。详见 [`10-single-threaded-e2e-benchmark-and-progressive-projection.md`](10-single-threaded-e2e-benchmark-and-progressive-projection.md)。
+
+### 6. SIMD 内核与高级差分微基准实测（`taxis bench --simd`, `release` 配置）
+在支持 `AVX2 / SSE4.2 / PCLMULQDQ / SSSE3` 的 x86_64 宿主上执行 `taxis bench --simd` 的实测结果（详情参见 [`19-simd-kernels-advanced-diff-and-dod-architecture.md`](19-simd-kernels-advanced-diff-and-dod-architecture.md)）：
+
+| 指标 | 单次延迟 | 吞吐 / 负载说明 |
+| :--- | :---: | :--- |
+| `crc32c_64k_simd` | `2.29 us/op` | `28.64 GB/s`（64 KiB PCLMULQDQ + SSE4.2 折叠校验） |
+| `text_stats_64k_simd` | `4.40 us/op` | `14.90 GB/s`（64 KiB AVX2 文本统计/换行/NUL 扫描） |
+| `common_prefix_64k_simd` | `1.09 us/op` | `60.32 GB/s`（64 KiB AVX2 公共前缀匹配） |
+| `diff_10k_lines_single_edit` | `51.32 us/op` | 10,000 行单处编辑自适应差分 |
+| `diff_256_lines_bit_parallel_wide` | `3.38 us/op` | 256 行宽字位并行 Myers 差分 |
+| `diff_moved_150_lines_agent_compact` | `50.55 us/op` | `moved_blocks=1, inner_edits=1`（150 行移动块检测与内联差分） |
+| `secrets_scan_clean_1mb_teddy` | `1.07 ms/op` | `979.47 MB/s`（1 MiB 干净源码，10 前缀 `TeddyPrefilter`，0 命中） |
+| `flat_indx_5k_zero_copy` | `695.23 us/op` | 5,000 条目、550 KB `INDX` 零拷贝借用视图解析遍历 |

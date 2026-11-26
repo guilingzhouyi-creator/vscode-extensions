@@ -2,7 +2,7 @@
 
 > **所属模块**：`fractal-git/docs/`
 > **权威源码**：[`src/bin/taxis.rs`](../src/bin/taxis.rs)、[`src/bin/taxis_cmd/registry.rs`](../src/bin/taxis_cmd/registry.rs)、[`registry_{early,middle,late}.rs`](../src/bin/taxis_cmd/registry_early.rs)、[`crates/fg-transport/src/ipc.rs`](../crates/fg-transport/src/ipc.rs)、[`src/bin/taxis_cmd/daemon_runtime.rs`](../src/bin/taxis_cmd/daemon_runtime.rs)、[`src/bin/taxis_cmd/daemon_persistent.rs`](../src/bin/taxis_cmd/daemon_persistent.rs)、[`src/bin/taxis_cmd/daemon_fsmonitor.rs`](../src/bin/taxis_cmd/daemon_fsmonitor.rs)、[`src/bin/taxis_cmd/status_sidecar.rs`](../src/bin/taxis_cmd/status_sidecar.rs)、[`crates/fg-pools/src/sieve_sharded.rs`](../crates/fg-pools/src/sieve_sharded.rs)、[`crates/fg-storage/src/backends/odb_router.rs`](../crates/fg-storage/src/backends/odb_router.rs)、[`ts/native-binding.ts`](../ts/native-binding.ts)、[`ts/client/praxis-client.ts`](../ts/client/praxis-client.ts)
-> **关联规约**：[`15-generalized-taxonomy-hooks-and-loose-object-model.md`](15-generalized-taxonomy-hooks-and-loose-object-model.md)、[`16-large-tree-worktree-engine-and-fsmonitor.md`](16-large-tree-worktree-engine-and-fsmonitor.md)、[`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md)、[`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)
+> **关联规约**：[`15-generalized-taxonomy-hooks-and-loose-object-model.md`](15-generalized-taxonomy-hooks-and-loose-object-model.md)、[`16-large-tree-worktree-engine-and-fsmonitor.md`](16-large-tree-worktree-engine-and-fsmonitor.md)、[`17-dag-revset-sieve-cache-and-distribution-guide.md`](17-dag-revset-sieve-cache-and-distribution-guide.md)、[`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)、[`19-simd-kernels-advanced-diff-and-dod-architecture.md`](19-simd-kernels-advanced-diff-and-dod-architecture.md)
 > **领域治理规则**：`FGT-COR-001`、`FGT-PRF-001`、`FGT-TRN-001`、`FGT-OBJ-001`、`FGT-STO-001`
 
 ---
@@ -14,7 +14,7 @@
 | 功能域 | 活跃子命令与别名（括号内为简写/别名） | 编译特性开关 |
 | :--- | :--- | :--- |
 | **仓库生命周期与布局** | `init` (`--mode normal|strict`), `doctor`, `relocate`, `install`, `uninstall`, `policy` (`init`/`status`/`show`/`ext`/`hygiene`/`hook`/`log-gc`/`limits`/`check`), `config` (`cfg`), `version` (`-v`/`--version`), `help` (`-h`/`--help`), `diagnostics` (`diag`: `status`/`path`/`tail`/`timeline`/`anomalies`/`gc`/`config`) | 始终启用 |
-| **工作区与暂存区（`INDX`）** | `status` (`st`, `-uno`/`-unormal`/`-uall`/`--porcelain=v2`/`-- <pathspec>`), `add`, `rm`, `mv`, `restore`, `diff` (`di`), `ls-files`, `check-ignore`, `clean`, `stash`, `apply`, `vfs` (`read`/`list`/`stat`/`grep`/`write`/`edit`/`rm`/`diff`/`flush`/`clear`/`sessions`) | 始终启用 |
+| **工作区与暂存区（`INDX`）** | `status` (`st`, `-uno`/`-unormal`/`-uall`/`--porcelain=v2`/`-- <pathspec>`), `add`, `rm`, `mv`, `restore`, `diff` (`di`, `--detect-moves`/`--word-diff`/`--format agent-compact|ast-summary`), `ls-files` (`FlatIndxView` 零拷贝快路径), `check-ignore`, `clean`, `stash`, `apply`, `vfs` (`read`/`list`/`stat`/`grep`/`write`/`edit`/`rm`/`diff`/`flush`/`clear`/`sessions`) | 始终启用 |
 | **提交、分支与历史重写** | `commit` (`ci`), `branch` (`br`), `checkout` (`co`), `switch` (`sw`), `merge` (`mg`, 含 `merge.allowlww` 非源码 `.taxis-lww`), `reset`, `rebase` (`rb`), `cherry-pick` (`cp`), `revert`, `tag`, `checkpoint` (`ckpt`: `save`/`list`/`fork`/`rewind`/`diff`/`promote`) | 始终启用 |
 | **历史查询与差异分析** | `log` (`lg`), `show` (`sh`), `view`, `rev-list`, `rev-parse`, `merge-base`, `reflog`, `grep`, `shortlog`, `describe`, `blame`, `bisect`, `range-diff`, `cherry`, `patch-id`, `name-rev`, `changed` | 始终启用 |
 | **Git 数据协议底层管道** | `hash-object`, `cat-file`, `ls-tree`, `mktree`, `write-tree`, `read-tree`, `commit-tree`, `update-index`, `mktag`, `verify-commit`, `verify-tag`, `merge-tree`, `show-ref`, `for-each-ref`, `update-ref`, `symbolic-ref`, `bundle`, `repack` (`pack-objects`), `unpack-objects`, `index-pack`, `multi-pack-index` (`midx`), `commit-graph`, `count-objects`, `gc` (`--prune-cache`), `prune`, `fsck`, `maintenance` | 始终启用 |
@@ -22,7 +22,7 @@
 | **门禁、晋级与审计检疫** | `verify` (`gate`/`check`, `--exec` 绑定 [`verify_exec_job.rs`](../src/bin/taxis_cmd/verify_exec_job.rs) 进程树隔离), `gate-slice` (`slice-gate`), `authority` (`auth`), `promotion` (`pm`/`promo`), `quality` (`trace`), `audit` (`aud`, 8 项子命令: `status`/`pause`/`resume`/`latest`/`trace`/`run`/`ingest`/`kernel`), `quarantine` (`quar`), `daemon` (`serve`, 含 `ShardedSieveCache` 与 OS FSMonitor), `preflight`, `schema` (`--calls [--group]`) | 始终启用 |
 | **远端同步与克隆** | `clone`, `remote`, `fetch`, `push`, `pull` | `feature = "network"`（默认开启） |
 | **原位归档（TIPSE）** | `archive`, `unarchive` (`extract`) | `feature = "archive"`（默认开启） |
-| **性能微基准** | `bench` (`benchmark`)（含 `--cache` 与 `--e2e --native` / `--native-only`） | `feature = "bench"`（按需开启，默认关闭） |
+| **性能微基准** | `bench` (`benchmark`)（含 `--simd`、`--cache` 与 `--e2e --native` / `--native-only`） | `feature = "bench"`（按需开启，默认关闭） |
 
 ### 1.2 全局日志门控、4 级状态引擎与统一分片 SIEVE 热路径
 - **显式日志分级门控（`taxis --log-level <trace|debug|info|warn|error|off>`）**：[`src/bin/taxis.rs`](../src/bin/taxis.rs) 解析 `--log-level`（优先于 `TAXIS_LOG_LEVEL` / `TAXIS_LOG`）并配置 [`crates/fg-core/src/diagnostics.rs`](../crates/fg-core/src/diagnostics.rs) 的原子 `LogLevel` 阈值，被过滤记录在格式化之前直接短路，消除默认路径上的诊断堆分配开销。
@@ -34,6 +34,10 @@
   3. **Tier 2（零额外 `stat` 枚举 + 工作窃取池 + 4 桶规则索引）**：Windows 端采用 [`FindFirstFileExW`](../crates/fg-index/src/fs_enum_win.rs)（`FindExInfoBasic`）一次系统调用同时获取文件名与元数据，配合 [`run_dir_work_queue`](../src/bin/taxis_cmd/status_walk_pool.rs) 多深度动态工作窃取目录池以及 [`CompiledIgnoreBucketIndex`](../crates/fg-index/src/ignore_compiled.rs)（`exact_basenames` / `exact_rel_paths` / `pure_suffixes` / `wildcard_rules` 四桶索引，保留最后匹配优先语义）；
   4. **Tier 3（并行 `NeedsHash` 64 KiB 流式 SHA-1）**：对疑似 racy/变更候选用 [`StreamCrlfMode`](../crates/fg-core/src/models/streaming_hash.rs)（`Raw` / `ForceCrlfToLf` / `AutoCrlfToLf`）固定 64 KiB 栈缓冲执行 $O(1)$ 内存流式 SHA-1 校验，并对非竞争干净条目机会式刷新 `INDX` stat 缓存。
 - **结构化治理与可观测子命令**：[`policy`](../src/bin/taxis_cmd/policy/mod.rs) 提供二进制 TXPF v4 的 `ext`、`hygiene`、`hook`、`log-gc`、`limits` 全套子命令；[`operation`](../src/bin/taxis_cmd/operation.rs) 与 [`diagnostics`](../src/bin/taxis_cmd/diagnostics_tool.rs) 提供面向 Agent 的 JJ 风格单行紧凑操作时间线（`--anomalies`、`--compact`、`--limit`、`--json`）与 7d/14d 分层磁盘 GC（详细实战配方参见 [`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)）。
+- **高级差分渲染、`ls-files` 零拷贝快路径与 SIMD 微基准**：
+  - `taxis diff`（[`diff.rs`](../src/bin/taxis_cmd/diff.rs)、[`diff_advanced_render.rs`](../src/bin/taxis_cmd/diff_advanced_render.rs)）接入 `fg_algorithms::diff::AdvancedDiffEngine`，新增 `--detect-moves`（输出 `~ MOVE L..-L.. -> L..-L.. (sim=..%, .. inline edits)` 块及 `@L..:` 行内变更）、`--word-diff`（行内词元 `[-...-]{+...+}` 差异）与 `--format agent-compact`（等价 `--format=agent-compact`，输出紧凑头部 `=== <path> (+N/-M, moves=K) ===` 并折叠完整移动块）；
+  - `taxis ls-files`（[`list_files.rs`](../src/bin/taxis_cmd/list_files.rs) `try_stream_primary_flat_indx`）在纯缓存文本模式下对主仓库 `.taxis/repo.txc` `INDX` 节走 [`FlatIndxView`](../crates/fg-native/src/sections/indx_flat.rs) 零 `String` 堆分配流式输出（支持 `-s`/`--stage`、位置路径过滤与 `-z`；链接工作树 `index.txi` 或 `--json`/其他状态标志回退常规路径）；
+  - `taxis bench --simd`（[`bench_simd.rs`](../src/bin/taxis_cmd/bench_simd.rs)）探测并汇报 `CpuCaps`（结构体与 JSON 字段 `sse2`/`ssse3`/`sse42`/`pclmulqdq`/`avx2`/`neon`，表格头显示 `sse4.2`），运行 `crc32c_64k_simd`、`text_stats_64k_simd`、`common_prefix_64k_simd`、`diff_10k_lines_single_edit`、`diff_256_lines_bit_parallel_wide`、`diff_moved_150_lines_agent_compact`、`secrets_scan_clean_1mb_teddy` 与 `flat_indx_5k_zero_copy` 共 8 项微基准（支持 `--json`）。
 
 ### 1.1 已永久退役并闭环拒绝的 14 项历史命令
 以下历史兼容通道与旧瓷器/空桩命令已从内核移除，调用一律返回非零退出码（由 `test_native_purification_invariants.rs` 回归守护）：
@@ -52,11 +56,12 @@
 - **发行版一 · 含 AST 全特性（`dist-ast`）**：`--no-default-features --features dist-ast`（启用 `["ast-gate", "mimalloc", "network", "archive"]`），保留完整 JS/TS（`oxc_parser`）与 Rust（`syn`，已裁剪 `quote`/`printing`/`proc-macro`）纯内存 AST 门禁与全部运行特性。
 - **发行版二 · 无 AST 全特性（`dist-slim`）**：`--no-default-features --features dist-slim`（启用 `["mimalloc", "network", "archive"]`），仅剔除 `ast-gate` 解析器与 `bench`，**完整保留 `mimalloc`、`network`、`archive`/`unarchive`、守护进程 IPC、TAXC v2 容器及所有版本控制功能**（`diff --format ast-summary` 对 `.rs`/`.ts` 自动优雅降级为 `line-fallback` 行/ELOC 统计）。
 - **纯本地极限裁剪（`--no-default-features`）**：移除全部可选特性，仅保留核心本地版本控制与 Git 数据协议读写能力。
+- **`fg-algorithms` 可选 `wasm` 特性（`crates/fg-algorithms/Cargo.toml`）**：独立按需开启 `wasm = []`（`cargo check -p fg-algorithms --features wasm`），在 [`crates/fg-algorithms/src/diff/wasm_api.rs`](../crates/fg-algorithms/src/diff/wasm_api.rs) 暴露零额外依赖的 `diff_packed_offsets`（线性内存紧凑 `[old_start, old_end, new_start, new_end]` `Vec<u32>`）与 `diff_to_json`；该特性不纳入工作区默认特性与发行配置，对原生 `taxis-ast` / `taxis-slim` 二进制体积影响为 **0 字节**。
 
 ### 2.2 双轨编译优化配置与一键产物打包
 - **`release`（默认速度优先）**：内核、存储、加密、压缩、差分与根 CLI 热路径保持 `opt-level = 3` + Fat LTO + `codegen-units = 1` + `strip = "symbols"`；冷治理/IPC/JSON/AST 子 crate（含 `oxc_*`、`syn`、`fg-gate`、`fg-transport`、`fg-topology`）使用 `opt-level = "s"` 控制体积。
 - **`release-compact`（正式发行打包配置）**：根 CLI 切换至 `opt-level = "z"` + `panic = "abort"`（剥离 unwind 展开表），同时对 `fg-core`/`fg-object`/`fg-index`/`fg-algorithms`/`fg-pools`/`fg-native`/`fg-storage`/`zlib-rs`/`flate2`/`mimalloc` 等热路径保留 `opt-level = 3`。
-- 一键输出双发行产物至 `target/dist/`（`taxis-ast` 与 `taxis-slim`）：`pwsh -File scripts/ps1/build-dist.ps1` / `bash scripts/sh/build-dist.sh`。
+- 一键输出双发行产物至 `target/dist/`（Windows `release-compact` 实测 `taxis-ast.exe` `6.86 MiB` / `7,198,208` 字节、`taxis-slim.exe` `6.00 MiB` / `6,295,040` 字节）：`pwsh -File scripts/ps1/build-dist.ps1 -Variant all` / `bash scripts/sh/build-dist.sh`。
 
 ---
 
