@@ -388,7 +388,7 @@ fn span_hashes(payload: &[u8], is_text: bool) -> SpanSketch {
 }
 
 fn is_binary(payload: &[u8]) -> bool {
-    payload[..payload.len().min(BINARY_SNIFF_LEN)].contains(&0)
+    fg_core::simd::contains_zero_byte_simd(&payload[..payload.len().min(BINARY_SNIFF_LEN)])
 }
 
 fn is_regular(mode: FileMode) -> bool {

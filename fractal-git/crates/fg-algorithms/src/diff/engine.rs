@@ -17,6 +17,7 @@
 use imara_diff::{Algorithm, Diff, InternedInput};
 
 use crate::diff::bit_parallel::{bit_parallel_diff, BIT_PARALLEL_MAX_LINES};
+use crate::diff::bit_parallel_wide::{bit_parallel_wide_diff, BIT_PARALLEL_WIDE_MAX_LINES};
 use crate::diff::compact::{Compaction, Side};
 use crate::diff::patch::{split_lines, trim_common_tail, PatchGenerator, UnifiedPatchRef};
 use crate::diff::xdiff::mark_changed;
@@ -25,7 +26,7 @@ use crate::diff::xdiff_prepare::{prepare, PreparedSide};
 /// Strategy to select the diff algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffAlgorithm {
-    /// Adaptive routing based on input size (`<= 64` lines Bit-Parallel, Histogram otherwise).
+    /// Adaptive routing (`<= 64` 64-bit Bit-Parallel, `65..=256` 256-bit Bit-Parallel, Histogram otherwise).
     #[default]
     Auto,
     /// Fast 64-bit register-level bit-parallel Myers (requires `<= 64` lines).
@@ -107,8 +108,8 @@ impl DiffEngine {
         }
         let use_histogram = matches!(self.algorithm, DiffAlgorithm::Histogram)
             || (matches!(self.algorithm, DiffAlgorithm::Auto)
-                && (has_more_than_lines(old_text, BIT_PARALLEL_MAX_LINES)
-                    || has_more_than_lines(new_text, BIT_PARALLEL_MAX_LINES)));
+                && (has_more_than_lines(old_text, BIT_PARALLEL_WIDE_MAX_LINES)
+                    || has_more_than_lines(new_text, BIT_PARALLEL_WIDE_MAX_LINES)));
         if use_histogram {
             return self.compute_imara_flags(old_text, new_text, Algorithm::Histogram);
         }
@@ -131,13 +132,20 @@ impl DiffEngine {
 
         let fits_bit_parallel =
             old_lines.len() <= BIT_PARALLEL_MAX_LINES && new_lines.len() <= BIT_PARALLEL_MAX_LINES;
-        let selected_algorithm = match self.algorithm {
-            DiffAlgorithm::Auto if fits_bit_parallel => DiffAlgorithm::BitParallel,
-            DiffAlgorithm::Auto => DiffAlgorithm::Histogram,
-            other => other,
-        };
+        let fits_bit_parallel_wide = old_lines.len() <= BIT_PARALLEL_WIDE_MAX_LINES
+            && new_lines.len() <= BIT_PARALLEL_WIDE_MAX_LINES;
 
-        match selected_algorithm {
+        match self.algorithm {
+            DiffAlgorithm::Auto if fits_bit_parallel => {
+                run_compacted_alignment(old_text, new_text, old_lines, new_lines, |old_p, new_p| {
+                    bit_parallel_diff(&old_p.classes, &new_p.classes)
+                })
+            }
+            DiffAlgorithm::Auto if fits_bit_parallel_wide => {
+                run_compacted_alignment(old_text, new_text, old_lines, new_lines, |old_p, new_p| {
+                    bit_parallel_wide_diff(&old_p.classes, &new_p.classes)
+                })
+            }
             DiffAlgorithm::BitParallel if fits_bit_parallel => {
                 run_compacted_alignment(old_text, new_text, old_lines, new_lines, |old_p, new_p| {
                     bit_parallel_diff(&old_p.classes, &new_p.classes)
@@ -301,5 +309,25 @@ fn display() {
         let same = "line1\nline2\n";
         let patch_same = engine.generate_patch("same.txt", same, same, 3);
         assert!(patch_same.hunks.is_empty());
+    }
+
+    #[test]
+    fn test_diff_engine_auto_routes_wide_bit_parallel_65_to_256_lines() {
+        let old_vec: Vec<String> = (0..180)
+            .map(|idx| format!("let v_{idx} = {idx};"))
+            .collect();
+        let mut new_vec = old_vec.clone();
+        new_vec[12] = "let v_12 = 9999;".to_string();
+        new_vec.insert(120, "let inserted_mid = 777;".to_string());
+        let old_text = format!("{}\n", old_vec.join("\n"));
+        let new_text = format!("{}\n", new_vec.join("\n"));
+
+        let auto_flags = DiffEngine::new().compute_change_flags(&old_text, &new_text);
+        let myers_flags = DiffEngine::with_algorithm(DiffAlgorithm::Myers)
+            .compute_change_flags(&old_text, &new_text);
+        assert_eq!(auto_flags, myers_flags);
+        assert!(auto_flags.0[12]);
+        assert!(auto_flags.1[12]);
+        assert!(auto_flags.1[120]);
     }
 }

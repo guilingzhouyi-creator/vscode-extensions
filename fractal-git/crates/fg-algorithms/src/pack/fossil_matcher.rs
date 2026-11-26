@@ -13,6 +13,8 @@
 //!
 //! Domain Governance Rules: FGT-ALG-001 (delta encoding), FGT-COR-001, FGT-PRF-001.
 
+use fg_core::simd::{common_prefix_len_simd, common_suffix_len_simd};
+
 use crate::pack::delta_opcodes::{emit_insert_ops, emit_match_copies, write_varint};
 
 /// Size of the sliding rolling hash window in bytes (16 bytes).
@@ -90,23 +92,18 @@ fn find_best_landmark_match(
         if base[candidate_base_offset..candidate_base_offset + FOSSIL_WINDOW_SIZE]
             == target[target_cursor..target_cursor + FOSSIL_WINDOW_SIZE]
         {
-            let mut base_start = candidate_base_offset;
-            let mut target_start = target_cursor;
-            while base_start > 0
-                && target_start > pending_insert_start
-                && base[base_start - 1] == target[target_start - 1]
-            {
-                base_start -= 1;
-                target_start -= 1;
-            }
+            let back_len = common_suffix_len_simd(
+                &base[..candidate_base_offset],
+                &target[pending_insert_start..target_cursor],
+            );
+            let base_start = candidate_base_offset - back_len;
+            let target_start = target_cursor - back_len;
 
-            let mut match_len = (target_cursor - target_start) + FOSSIL_WINDOW_SIZE;
-            while target_start + match_len < target.len()
-                && base_start + match_len < base.len()
-                && target[target_start + match_len] == base[base_start + match_len]
-            {
-                match_len += 1;
-            }
+            let fwd_len = common_prefix_len_simd(
+                &base[candidate_base_offset + FOSSIL_WINDOW_SIZE..],
+                &target[target_cursor + FOSSIL_WINDOW_SIZE..],
+            );
+            let match_len = back_len + FOSSIL_WINDOW_SIZE + fwd_len;
 
             if match_len > best_match_len {
                 best_match_len = match_len;

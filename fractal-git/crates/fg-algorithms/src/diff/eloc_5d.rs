@@ -6,8 +6,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::eloc_5d_lang::classify_trimmed_for_syntax;
+#[path = "eloc_5d_moves.rs"]
+mod moves;
 use super::engine::DiffEngine;
 use super::patch::split_lines;
+
+pub use moves::{MOVE_CONSERVATION_WEIGHT, MOVE_GATE_MIN_LINES, MOVE_GATE_MIN_SIMILARITY_BPS};
 
 /// Language comment syntax family inferred from a file extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -430,6 +434,7 @@ struct DiffDeltaCounters {
     comment_lines_added: usize,
     doc_comment_lines_added: usize,
     trampoline_lines_added: usize,
+    raw_substantive_lines_added: usize,
     effective_lines_added: f64,
     physical_lines_deleted: usize,
     effective_lines_deleted: f64,
@@ -464,7 +469,7 @@ fn assemble_diff_delta(counters: DiffDeltaCounters) -> Diff5dElocDelta {
     let preservation_ratio_added = if counters.physical_lines_added == 0 {
         1.0
     } else if non_comment_non_blank_added > 0 {
-        counters.effective_lines_added / non_comment_non_blank_added as f64
+        counters.raw_substantive_lines_added as f64 / non_comment_non_blank_added as f64
     } else {
         0.0
     };
@@ -562,7 +567,10 @@ fn evaluate_file_diff_5d_eloc_with_syntax(
                 counters.doc_comment_lines_added += 1;
             }
             LineSemanticKind::Trampoline => counters.trampoline_lines_added += 1,
-            LineSemanticKind::Substantive => counters.effective_lines_added += 1.0,
+            LineSemanticKind::Substantive => {
+                counters.raw_substantive_lines_added += 1;
+                counters.effective_lines_added += 1.0;
+            }
         }
     }
 
@@ -580,6 +588,12 @@ fn evaluate_file_diff_5d_eloc_with_syntax(
             LineSemanticKind::Blank | LineSemanticKind::Comment | LineSemanticKind::DocComment => {}
         }
     }
+
+    moves::apply_move_conservation(
+        (old_content, new_content),
+        ((&old_kinds, &old_changed), (&new_kinds, &new_changed)),
+        &mut counters,
+    );
 
     assemble_diff_delta(counters)
 }
@@ -603,7 +617,10 @@ pub fn evaluate_diff_5d_eloc<'a>(
                 counters.doc_comment_lines_added += 1;
             }
             LineSemanticKind::Trampoline => counters.trampoline_lines_added += 1,
-            LineSemanticKind::Substantive => counters.effective_lines_added += 1.0,
+            LineSemanticKind::Substantive => {
+                counters.raw_substantive_lines_added += 1;
+                counters.effective_lines_added += 1.0;
+            }
         }
     }
 

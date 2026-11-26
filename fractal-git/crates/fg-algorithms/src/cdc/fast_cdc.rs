@@ -129,30 +129,19 @@ impl FastCdcChunker {
         let slice = &input_bytes[current_offset..current_offset + max_cut];
 
         let mut fingerprint: u64 = 0;
-        let mut found = false;
-
-        // Small-mask normalization window [min_size..midpoint)
-        while cut_offset < midpoint {
-            let byte = slice[cut_offset];
-            fingerprint = (fingerprint << 1).wrapping_add(GEAR_TABLE[byte as usize]);
-            cut_offset += 1;
-            if (fingerprint & self.mask_s) == 0 {
-                found = true;
-                break;
-            }
-        }
+        let mut found = scan_gear_window(
+            slice,
+            (&mut cut_offset, &mut fingerprint),
+            (midpoint, self.mask_s),
+        );
 
         // Large-mask normalization window [midpoint..max_cut)
         if !found {
-            while cut_offset < max_cut {
-                let byte = slice[cut_offset];
-                fingerprint = (fingerprint << 1).wrapping_add(GEAR_TABLE[byte as usize]);
-                cut_offset += 1;
-                if (fingerprint & self.mask_l) == 0 {
-                    found = true;
-                    break;
-                }
-            }
+            found = scan_gear_window(
+                slice,
+                (&mut cut_offset, &mut fingerprint),
+                (max_cut, self.mask_l),
+            );
         }
 
         if !found {
@@ -191,6 +180,60 @@ impl FastCdcChunker {
     fn make_chunk(input_bytes: &[u8], offset: usize, length: usize) -> ChunkDescriptor {
         Self::make_chunk_from_slice(&input_bytes[offset..offset + length], offset)
     }
+}
+
+/// Scans `slice[*cursor.0..bounds.0]` with a 4-way unrolled Gear loop, stopping at the exact
+/// earliest byte where `(fingerprint & bounds.1) == 0`.
+#[inline(always)]
+fn scan_gear_window(slice: &[u8], cursor: (&mut usize, &mut u64), bounds: (usize, u64)) -> bool {
+    let (cut_offset, fingerprint) = cursor;
+    let (limit, mask) = bounds;
+    let mut pos = *cut_offset;
+    let mut fp = *fingerprint;
+
+    while pos + 4 <= limit {
+        let win = &slice[pos..pos + 4];
+        let fp0 = (fp << 1).wrapping_add(GEAR_TABLE[win[0] as usize]);
+        let fp1 = (fp0 << 1).wrapping_add(GEAR_TABLE[win[1] as usize]);
+        let fp2 = (fp1 << 1).wrapping_add(GEAR_TABLE[win[2] as usize]);
+        let fp3 = (fp2 << 1).wrapping_add(GEAR_TABLE[win[3] as usize]);
+        if ((fp0 & mask) == 0) | ((fp1 & mask) == 0) | ((fp2 & mask) == 0) | ((fp3 & mask) == 0) {
+            if (fp0 & mask) == 0 {
+                *cut_offset = pos + 1;
+                *fingerprint = fp0;
+                return true;
+            }
+            if (fp1 & mask) == 0 {
+                *cut_offset = pos + 2;
+                *fingerprint = fp1;
+                return true;
+            }
+            if (fp2 & mask) == 0 {
+                *cut_offset = pos + 3;
+                *fingerprint = fp2;
+                return true;
+            }
+            *cut_offset = pos + 4;
+            *fingerprint = fp3;
+            return true;
+        }
+        fp = fp3;
+        pos += 4;
+    }
+
+    while pos < limit {
+        fp = (fp << 1).wrapping_add(GEAR_TABLE[slice[pos] as usize]);
+        pos += 1;
+        if (fp & mask) == 0 {
+            *cut_offset = pos;
+            *fingerprint = fp;
+            return true;
+        }
+    }
+
+    *cut_offset = pos;
+    *fingerprint = fp;
+    false
 }
 
 /// Zero-allocation streaming iterator over content-defined chunk descriptors.
@@ -302,5 +345,75 @@ mod tests {
 
         let mut iter = chunker.iter(&[]);
         assert_eq!(iter.next(), None);
+    }
+
+    fn scalar_next_boundary(
+        chunker: &FastCdcChunker,
+        input_bytes: &[u8],
+        offset: &mut usize,
+    ) -> (usize, usize) {
+        let len = input_bytes.len();
+        let current_offset = *offset;
+        let remaining = len - current_offset;
+        if remaining <= chunker.min_size {
+            *offset = len;
+            return (current_offset, remaining);
+        }
+        let max_cut = remaining.min(chunker.max_size);
+        let mut cut_offset = chunker.min_size;
+        let midpoint = chunker.min_size + (max_cut - chunker.min_size) / 2;
+        let slice = &input_bytes[current_offset..current_offset + max_cut];
+        let mut fingerprint: u64 = 0;
+        let mut found = false;
+        while cut_offset < midpoint {
+            fingerprint = (fingerprint << 1).wrapping_add(GEAR_TABLE[slice[cut_offset] as usize]);
+            cut_offset += 1;
+            if (fingerprint & chunker.mask_s) == 0 {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            while cut_offset < max_cut {
+                fingerprint =
+                    (fingerprint << 1).wrapping_add(GEAR_TABLE[slice[cut_offset] as usize]);
+                cut_offset += 1;
+                if (fingerprint & chunker.mask_l) == 0 {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if !found {
+            cut_offset = max_cut;
+        }
+        *offset = current_offset + cut_offset;
+        (current_offset, cut_offset)
+    }
+
+    #[test]
+    fn test_unrolled_gear_matches_scalar_bit_for_bit_on_256k_random() {
+        let mut rng = 0x5EED_CAFE_BABE_1337u64;
+        let mut payload = Vec::with_capacity(256 * 1024);
+        for _ in 0..(256 * 1024) {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            payload.push((rng >> 56) as u8);
+        }
+
+        for chunker in [
+            FastCdcChunker::default(),
+            FastCdcChunker::new(64, 256, 1024),
+        ] {
+            let unrolled: Vec<(usize, usize)> = chunker.iter_boundaries(&payload).collect();
+            let mut scalar = Vec::new();
+            let mut cursor = 0usize;
+            while cursor < payload.len() {
+                scalar.push(scalar_next_boundary(&chunker, &payload, &mut cursor));
+            }
+            assert_eq!(unrolled, scalar);
+            assert_eq!(chunker.chunk(&payload).len(), scalar.len());
+        }
     }
 }
