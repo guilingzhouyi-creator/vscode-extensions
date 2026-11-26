@@ -156,21 +156,21 @@ flowchart LR
 
 | 基准项（`taxis bench --simd`） | 迭代次数 | 单次耗时 | 实测吞吐量 | 测量负载与验证结果 |
 | :--- | :---: | :---: | :---: | :--- |
-| **`crc32c_64k_simd`** | `2048` | `2.29 us/op` | `28.64 GB/s` | `65,536 B` 载荷（3 路 PCLMULQDQ + SSE4.2 折叠） |
-| **`text_stats_64k_simd`** | `1024` | `4.40 us/op` | `14.90 GB/s` | `65,536 B` Rust 文本 AVX2 全字类统计 |
-| **`common_prefix_64k_simd`** | `2048` | `1.09 us/op` | `60.32 GB/s` | `65,536 B` 缓冲 `matched_prefix=65535` AVX2 32B 比对 |
-| **`diff_10k_lines_single_edit`** | `64` | `51.32 us/op` | `-` | `10,000` 行单处修改（`lines=10000, hunks=1`） |
-| **`diff_256_lines_bit_parallel_wide`** | `1024` | `3.38 us/op` | `-` | `256` 行 4 字位并行对齐（`lines=256`） |
-| **`diff_moved_150_lines_agent_compact`** | `64` | `50.55 us/op` | `-` | `150` 行含搬移与行内修改（`moved_blocks=1, inner_edits=1`） |
-| **`secrets_scan_clean_1mb_teddy`** | `32` | `1.07 ms/op` | `979.47 MB/s` | `1 MiB` 干净 Rust 文本全量密钥扫描（`findings=0`） |
-| **`flat_indx_5k_zero_copy`** | `256` | `695.23 us/op` | `-` | `5,000` 条 `INDX` 负载（`550 KB`）零拷贝校验 + 全量迭代 |
+| **`crc32c_64k_simd`** | `2048` | `2.43 us/op` | `26.92 GB/s` | `65,536 B` 载荷（3 路 PCLMULQDQ + SSE4.2 折叠） |
+| **`text_stats_64k_simd`** | `1024` | `3.97 us/op` | `16.49 GB/s` | `65,536 B` Rust 文本 AVX2 全字类统计 |
+| **`common_prefix_64k_simd`** | `2048` | `1.39 us/op` | `47.07 GB/s` | `65,536 B` 缓冲 `matched_prefix=65535` AVX2 32B 比对 |
+| **`diff_10k_lines_single_edit`** | `64` | `19.58 us/op` | `-` | `10,000` 行单处修改（SIMD 公共边剪枝 + 按需行表，`lines=10000, hunks=1`） |
+| **`diff_256_lines_bit_parallel_wide`** | `1024` | `3.41 us/op` | `-` | `256` 行 4 字位并行对齐（`lines=256`） |
+| **`diff_moved_150_lines_agent_compact`** | `64` | `50.76 us/op` | `-` | `150` 行含搬移与行内修改（`moved_blocks=1, inner_edits=1`） |
+| **`secrets_scan_clean_1mb_teddy`** | `32` | `1.06 ms/op` | `991.02 MB/s` | `1 MiB` 干净 Rust 文本全量密钥扫描（`findings=0`） |
+| **`flat_indx_5k_zero_copy`** | `256` | `740.26 us/op` | `-` | `5,000` 条 `INDX` 负载（`550 KB`）零拷贝校验 + 全量迭代 |
 
 ### 双轨发行产物与特征体积实测（`scripts/ps1/build-dist.ps1 -Variant all`）
 
 在 `release-compact` 配置下验证双轨打包与发布卫生门禁（`profile=release`、`bench=false`、零基准/测试符号残留）：
 
-- **`taxis-ast.exe`**（`--no-default-features --features dist-ast`）：**`6.86 MiB`**（`7,198,208 bytes`）
-- **`taxis-slim.exe`**（`--no-default-features --features dist-slim`）：**`6.00 MiB`**（`6,295,040 bytes`）
+- **`taxis-ast.exe`**（`--no-default-features --features dist-ast`）：**`6.92 MiB`**（`7,251,968 bytes`）
+- **`taxis-slim.exe`**（`--no-default-features --features dist-slim`）：**`6.06 MiB`**（`6,349,824 bytes`）
 - **可选 `fg-algorithms/wasm` 特性**：由于由 `[features] wasm = []` 严格隔离且未接入根 crate 特性图，对原生双轨发行产物体积贡献为 **`0 bytes`**。
 
 ### 5.1 本次落地新增与关键测试守卫清单

@@ -36,7 +36,7 @@
 - **结构化治理与可观测子命令**：[`policy`](../src/bin/taxis_cmd/policy/mod.rs) 提供二进制 TXPF v4 的 `ext`、`hygiene`、`hook`、`log-gc`、`limits` 全套子命令；[`operation`](../src/bin/taxis_cmd/operation.rs) 与 [`diagnostics`](../src/bin/taxis_cmd/diagnostics_tool.rs) 提供面向 Agent 的 JJ 风格单行紧凑操作时间线（`--anomalies`、`--compact`、`--limit`、`--json`）与 7d/14d 分层磁盘 GC（详细实战配方参见 [`18-developer-and-agent-operations-handbook.md`](18-developer-and-agent-operations-handbook.md)）。
 - **高级差分渲染、`ls-files` 零拷贝快路径与 SIMD 微基准**：
   - `taxis diff`（[`diff.rs`](../src/bin/taxis_cmd/diff.rs)、[`diff_advanced_render.rs`](../src/bin/taxis_cmd/diff_advanced_render.rs)）接入 `fg_algorithms::diff::AdvancedDiffEngine`，新增 `--detect-moves`（输出 `~ MOVE L..-L.. -> L..-L.. (sim=..%, .. inline edits)` 块及 `@L..:` 行内变更）、`--word-diff`（行内词元 `[-...-]{+...+}` 差异）与 `--format agent-compact`（等价 `--format=agent-compact`，输出紧凑头部 `=== <path> (+N/-M, moves=K) ===` 并折叠完整移动块）；
-  - `taxis ls-files`（[`list_files.rs`](../src/bin/taxis_cmd/list_files.rs) `try_stream_primary_flat_indx`）在纯缓存文本模式下对主仓库 `.taxis/repo.txc` `INDX` 节走 [`FlatIndxView`](../crates/fg-native/src/sections/indx_flat.rs) 零 `String` 堆分配流式输出（支持 `-s`/`--stage`、位置路径过滤与 `-z`；链接工作树 `index.txi` 或 `--json`/其他状态标志回退常规路径）；
+  - `taxis ls-files`（[`list_files.rs`](../src/bin/taxis_cmd/list_files.rs) `try_stream_flat_indx`）在纯缓存文本模式下对主仓库 `.taxis/repo.txc` `INDX` 节及原生链接工作树 `index.txi` 走 [`FlatIndxView`](../crates/fg-native/src/sections/indx_flat.rs) 零 `String` 堆分配流式输出（支持 `-s`/`--stage`、位置路径过滤与 `-z`；旧 `.git` 仓或 `--json`/其他状态标志回退常规路径）；
   - `taxis bench --simd`（[`bench_simd.rs`](../src/bin/taxis_cmd/bench_simd.rs)）探测并汇报 `CpuCaps`（结构体与 JSON 字段 `sse2`/`ssse3`/`sse42`/`pclmulqdq`/`avx2`/`neon`，表格头显示 `sse4.2`），运行 `crc32c_64k_simd`、`text_stats_64k_simd`、`common_prefix_64k_simd`、`diff_10k_lines_single_edit`、`diff_256_lines_bit_parallel_wide`、`diff_moved_150_lines_agent_compact`、`secrets_scan_clean_1mb_teddy` 与 `flat_indx_5k_zero_copy` 共 8 项微基准（支持 `--json`）。
 
 ### 1.1 已永久退役并闭环拒绝的 14 项历史命令
@@ -61,7 +61,7 @@
 ### 2.2 双轨编译优化配置与一键产物打包
 - **`release`（默认速度优先）**：内核、存储、加密、压缩、差分与根 CLI 热路径保持 `opt-level = 3` + Fat LTO + `codegen-units = 1` + `strip = "symbols"`；冷治理/IPC/JSON/AST 子 crate（含 `oxc_*`、`syn`、`fg-gate`、`fg-transport`、`fg-topology`）使用 `opt-level = "s"` 控制体积。
 - **`release-compact`（正式发行打包配置）**：根 CLI 切换至 `opt-level = "z"` + `panic = "abort"`（剥离 unwind 展开表），同时对 `fg-core`/`fg-object`/`fg-index`/`fg-algorithms`/`fg-pools`/`fg-native`/`fg-storage`/`zlib-rs`/`flate2`/`mimalloc` 等热路径保留 `opt-level = 3`。
-- 一键输出双发行产物至 `target/dist/`（Windows `release-compact` 实测 `taxis-ast.exe` `6.86 MiB` / `7,198,208` 字节、`taxis-slim.exe` `6.00 MiB` / `6,295,040` 字节）：`pwsh -File scripts/ps1/build-dist.ps1 -Variant all` / `bash scripts/sh/build-dist.sh`。
+- 一键输出双发行产物至 `target/dist/`（Windows `release-compact` 实测 `taxis-ast.exe` `6.92 MiB` / `7,251,968` 字节、`taxis-slim.exe` `6.06 MiB` / `6,349,824` 字节）：`pwsh -File scripts/ps1/build-dist.ps1 -Variant all` / `bash scripts/sh/build-dist.sh`。
 
 ---
 

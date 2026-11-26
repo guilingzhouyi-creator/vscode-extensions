@@ -40,11 +40,11 @@
 > 以下数值均来自对应环境的实际测量，必须结合测试规模与运行口径解读，不代表任意规模下的理论上限。
 
 ### 1. 代码规模、产物与测试覆盖
-- **内核代码规模**：10 个 Rust 子系统 crate + CLI，`crates/` 与 `src/` 下当前实测 `725` 个 `.rs` 文件，`tests/` 下 `125` 个 `.rs` 文件；`taxis audit kernel --topology --boundary` 审计 `10` 个 crate 与 `689` 个 Rust 文件全部通过（0 违规）；`crate-type = ["rlib"]`（无 `gix-*` 依赖、无 C/N-API 动态库）。
-- **原生容器布局**：TAXC v2（`.taxis/repo.txc`），包含 `8` 个必选节（`META`/`HEAD`/`REFS`/`INDX`/`CONF`/`OPLG`/`PROM`/`WKTR`）与 `2` 个按需可选节（`IDMP`/`WKFL`），策略保险箱采用严格 `TXPF v4`（`POLICY_PAYLOAD_SCHEMA_VERSION = 4`，`v2`/`v3` 已退役并 fail-closed；`RepoMode::Normal` 下为可选启用的 opt-in vault）；链接工作树于 `<common_dir>/projections/<wt_id>/` 隔离维护各自私有的 `HEAD`、`index.txi`、`workflow.txw` 与 `cache/worktree.txw`（`TXWC` v2 热侧车）；原生仓库 `.taxis/` 顶层无 `.git`、`HEAD`、`refs/`、`index`、`config`、`hooks/`、`MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`rebase-merge` 文件/目录。
+- **内核代码规模**：10 个 Rust 子系统 crate + CLI，`taxis audit kernel --topology --boundary` 审计 `10` 个 crate 与 `748` 个 Rust 文件全部通过（0 违规）；`crate-type = ["rlib"]`（无 `gix-*` 依赖、无 C/N-API 动态库）。
+- **原生容器布局**：TAXC v2（`.taxis/repo.txc`），包含 `8` 个必选节（`META`/`HEAD`/`REFS`/`INDX`/`CONF`/`OPLG`/`PROM`/`WKTR`）与 `2` 个按需可选节（`IDMP`/`WKFL`），策略保险箱采用严格 `TXPF v4`（外层信封 `TXPF v1` / 内层负载 `POLICY_PAYLOAD_SCHEMA_VERSION = 4`，`v2`/`v3` 已退役并 fail-closed；`RepoMode::Normal` 下为可选启用的 opt-in vault）；链接工作树于 `<common_dir>/projections/<wt_id>/` 隔离维护各自私有的 `HEAD`、`index.txi`、`workflow.txw` 与 `cache/worktree.txw`（`TXWC` v2 热侧车）；原生仓库 `.taxis/` 顶层无 `.git`、`HEAD`、`refs/`、`index`、`config`、`hooks/`、`MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`rebase-merge` 文件/目录。
 - **Windows `release-compact` 双轨发行产物**（`scripts/ps1/build-dist.ps1 -Variant all`，当前实测）：
-  - `taxis-ast.exe`：`6.86 MiB`（`7,198,208` 字节）
-  - `taxis-slim.exe`：`6.00 MiB`（`6,295,040` 字节）
+  - `taxis-ast.exe`：`6.92 MiB`（`7,251,968` 字节）
+  - `taxis-slim.exe`：`6.06 MiB`（`6,349,824` 字节）
 - **Linux x86_64 发行产物体积**（Rust 1.99.0 + `mold`，历史 Linux 参考）：
   - `release`（默认全特性）：`8.2 MiB`（`8,528,264` 字节）
   - `release`（`--no-default-features` 纯本地）：`6.1 MiB`（`6,386,808` 字节）
@@ -95,11 +95,11 @@
 
 | 指标 | 单次延迟 | 吞吐 / 负载说明 |
 | :--- | :---: | :--- |
-| `crc32c_64k_simd` | `2.29 us/op` | `28.64 GB/s`（64 KiB PCLMULQDQ + SSE4.2 折叠校验） |
-| `text_stats_64k_simd` | `4.40 us/op` | `14.90 GB/s`（64 KiB AVX2 文本统计/换行/NUL 扫描） |
-| `common_prefix_64k_simd` | `1.09 us/op` | `60.32 GB/s`（64 KiB AVX2 公共前缀匹配） |
-| `diff_10k_lines_single_edit` | `51.32 us/op` | 10,000 行单处编辑自适应差分 |
-| `diff_256_lines_bit_parallel_wide` | `3.38 us/op` | 256 行宽字位并行 Myers 差分 |
-| `diff_moved_150_lines_agent_compact` | `50.55 us/op` | `moved_blocks=1, inner_edits=1`（150 行移动块检测与内联差分） |
-| `secrets_scan_clean_1mb_teddy` | `1.07 ms/op` | `979.47 MB/s`（1 MiB 干净源码，10 前缀 `TeddyPrefilter`，0 命中） |
-| `flat_indx_5k_zero_copy` | `695.23 us/op` | 5,000 条目、550 KB `INDX` 零拷贝借用视图解析遍历 |
+| `crc32c_64k_simd` | `2.43 us/op` | `26.92 GB/s`（64 KiB PCLMULQDQ + SSE4.2 折叠校验） |
+| `text_stats_64k_simd` | `3.97 us/op` | `16.49 GB/s`（64 KiB AVX2 文本统计/换行/NUL 扫描） |
+| `common_prefix_64k_simd` | `1.39 us/op` | `47.07 GB/s`（64 KiB AVX2 公共前缀匹配） |
+| `diff_10k_lines_single_edit` | `19.58 us/op` | 10,000 行单处编辑自适应差分（SIMD 公共边剪枝 + 按需行表） |
+| `diff_256_lines_bit_parallel_wide` | `3.41 us/op` | 256 行宽字位并行 Myers 差分 |
+| `diff_moved_150_lines_agent_compact` | `50.76 us/op` | `moved_blocks=1, inner_edits=1`（150 行移动块检测与内联差分） |
+| `secrets_scan_clean_1mb_teddy` | `1.06 ms/op` | `991.02 MB/s`（1 MiB 干净源码，10 前缀 `TeddyPrefilter`，0 命中） |
+| `flat_indx_5k_zero_copy` | `740.26 us/op` | 5,000 条目、550 KB `INDX` 零拷贝借用视图解析遍历 |
