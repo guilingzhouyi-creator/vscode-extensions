@@ -120,11 +120,9 @@ impl IgnoreMatcher {
         while let Some((directory, relative)) = pending.pop() {
             matcher.add_file(&directory.join(".gitignore"), &relative)?;
             collect_child_directories(
-                &directory,
-                &relative,
+                (&directory, &relative),
                 &matcher,
-                &mut child_rel_buf,
-                &mut pending,
+                (&mut child_rel_buf, &mut pending),
             )?;
         }
         Ok(matcher)
@@ -715,42 +713,41 @@ pub fn parse_line(raw_line: &str, origin: (&Path, usize), base: &str) -> Option<
 
 /// Collects non-ignored subdirectories of `directory`, skipping metadata and already-excluded subtrees.
 fn collect_child_directories(
-    directory: &Path,
-    parent_rel: &str,
+    scope: (&Path, &str),
     matcher: &IgnoreMatcher,
-    child_rel_buf: &mut String,
-    pending: &mut Vec<(PathBuf, String)>,
+    state: (&mut String, &mut Vec<(PathBuf, String)>),
 ) -> FractalResult<()> {
-    let entries = match fs::read_dir(directory) {
-        Ok(read) => read,
-        Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(io_err) => return Err(FractalError::Io(io_err)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name == ".git" || name == ".taxis" {
-            continue;
+    let (directory, parent_rel) = scope;
+    let (child_rel_buf, pending) = state;
+    let scan = crate::fs_enum::for_each_dir_entry_fast(directory, |entry| {
+        if !entry.is_dir || entry.name == ".git" || entry.name == ".taxis" {
+            return std::ops::ControlFlow::Continue(());
         }
         child_rel_buf.clear();
         if !parent_rel.is_empty() {
             child_rel_buf.push_str(parent_rel);
             child_rel_buf.push('/');
         }
-        child_rel_buf.push_str(&name);
-        if matcher
+        child_rel_buf.push_str(&entry.name);
+        if !matcher
             .direct_match_rule(child_rel_buf, true)
             .is_some_and(|(_, ignored)| ignored)
         {
-            continue;
+            let child_path = directory.join(&entry.name);
+            let child_rel = if parent_rel.is_empty() {
+                entry.name
+            } else {
+                child_rel_buf.clone()
+            };
+            pending.push((child_path, child_rel));
         }
-        pending.push((entry.path(), child_rel_buf.clone()));
+        std::ops::ControlFlow::Continue(())
+    });
+    match scan {
+        Ok(()) => Ok(()),
+        Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(io_err) => Err(FractalError::Io(io_err)),
     }
-    Ok(())
 }
 
 #[cfg(test)]

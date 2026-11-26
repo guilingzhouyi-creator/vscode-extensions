@@ -84,25 +84,36 @@ impl WorktreeSidecarCache {
         let mut hasher = Sm3Hasher::new();
         hasher.update(b"TXWC-INDX-FP-V2\0");
         hasher.update(&(entries.len() as u64).to_le_bytes());
+        // Fixed metadata frame after path: mode (4) + algo_tag (1) + oid (20 or 32) +
+        // size (8) + mtime_secs (8) + mtime_nanos (4) + ctime_secs (8) + ctime_nanos (4) +
+        // dev (8) + ino (8) + flags (1) = 74 bytes (SHA-1) or 86 bytes (SHA-256 / SM3).
+        let mut meta_buf = [0u8; 86];
         for entry in entries {
             hasher.update(&(entry.path.len() as u32).to_le_bytes());
             hasher.update(entry.path.as_bytes());
-            hasher.update(&entry.mode.to_le_bytes());
             let algo_tag: u8 = match entry.oid.algorithm() {
                 HashAlgorithm::Sha1 => 1,
                 HashAlgorithm::Sha256 => 2,
                 HashAlgorithm::Sm3 => 3,
             };
-            hasher.update(&[algo_tag]);
-            hasher.update(entry.oid.as_slice());
-            hasher.update(&entry.size.to_le_bytes());
-            hasher.update(&entry.mtime_secs.to_le_bytes());
-            hasher.update(&entry.mtime_nanos.to_le_bytes());
-            hasher.update(&entry.ctime_secs.to_le_bytes());
-            hasher.update(&entry.ctime_nanos.to_le_bytes());
-            hasher.update(&entry.dev.to_le_bytes());
-            hasher.update(&entry.ino.to_le_bytes());
-            hasher.update(&[entry.flags]);
+            let oid_bytes = entry.oid.as_slice();
+            let tail_start = 5 + oid_bytes.len();
+            meta_buf[0..4].copy_from_slice(&entry.mode.to_le_bytes());
+            meta_buf[4] = algo_tag;
+            meta_buf[5..tail_start].copy_from_slice(oid_bytes);
+            meta_buf[tail_start..tail_start + 8].copy_from_slice(&entry.size.to_le_bytes());
+            meta_buf[tail_start + 8..tail_start + 16]
+                .copy_from_slice(&entry.mtime_secs.to_le_bytes());
+            meta_buf[tail_start + 16..tail_start + 20]
+                .copy_from_slice(&entry.mtime_nanos.to_le_bytes());
+            meta_buf[tail_start + 20..tail_start + 28]
+                .copy_from_slice(&entry.ctime_secs.to_le_bytes());
+            meta_buf[tail_start + 28..tail_start + 32]
+                .copy_from_slice(&entry.ctime_nanos.to_le_bytes());
+            meta_buf[tail_start + 32..tail_start + 40].copy_from_slice(&entry.dev.to_le_bytes());
+            meta_buf[tail_start + 40..tail_start + 48].copy_from_slice(&entry.ino.to_le_bytes());
+            meta_buf[tail_start + 48] = entry.flags;
+            hasher.update(&meta_buf[..tail_start + 49]);
         }
         hasher.finalize()
     }

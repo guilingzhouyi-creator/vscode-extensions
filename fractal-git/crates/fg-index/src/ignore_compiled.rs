@@ -10,19 +10,60 @@
 //!   - Every bucket stores strictly ascending `rule_idx` vectors so reverse scans stop early
 //!     as soon as `idx <= best_idx` or a rule in that bucket matches.
 
-use std::collections::HashMap;
+use fg_core::models::FastFxMap;
 
 use super::{IgnorePattern, PatternSegment};
+
+/// Compact storage for ascending rule indices sharing a literal bucket key.
+#[derive(Debug, Clone)]
+pub(super) enum RuleIndices {
+    /// Single rule index stored inline without heap allocation.
+    One(u32),
+    /// Multiple ascending rule indices.
+    Many(Vec<u32>),
+}
+
+impl RuleIndices {
+    #[inline]
+    fn as_slice(&self) -> &[u32] {
+        match self {
+            Self::One(idx) => std::slice::from_ref(idx),
+            Self::Many(indices) => indices.as_slice(),
+        }
+    }
+
+    fn push(&mut self, rule_idx: u32) {
+        match self {
+            Self::One(first) => {
+                let existing = *first;
+                *self = Self::Many(vec![existing, rule_idx]);
+            }
+            Self::Many(indices) => indices.push(rule_idx),
+        }
+    }
+
+    fn pop_if_last(&mut self, expected_idx: u32) -> bool {
+        match self {
+            Self::One(first) => *first == expected_idx,
+            Self::Many(indices) => {
+                if indices.last().copied() == Some(expected_idx) {
+                    indices.pop();
+                }
+                indices.is_empty()
+            }
+        }
+    }
+}
 
 /// Compiled 4-bucket rule index keyed by original 0-based `rule_idx: u32`.
 #[derive(Debug, Clone, Default)]
 pub struct CompiledIgnoreBucketIndex {
     /// Unanchored rules with no wildcards and no `/`, keyed by literal basename.
-    pub(super) exact_basenames: HashMap<String, Vec<u32>>,
+    pub(super) exact_basenames: FastFxMap<String, RuleIndices>,
     /// Anchored or slash-containing rules with no wildcards, keyed by full repo-relative path.
-    pub(super) exact_rel_paths: HashMap<String, Vec<u32>>,
+    pub(super) exact_rel_paths: FastFxMap<String, RuleIndices>,
     /// Unanchored `*.<literal_ext>` rules with no other wildcards or `.`, keyed by `literal_ext`.
-    pub(super) pure_suffixes: HashMap<String, Vec<u32>>,
+    pub(super) pure_suffixes: FastFxMap<String, RuleIndices>,
     /// Remaining rules requiring segment or glob matching (`rule_idx` indices).
     pub(super) wildcard_rules: Vec<u32>,
 }
@@ -83,23 +124,18 @@ fn write_rel_key(rule: &IgnorePattern, buf: &mut String) {
     }
 }
 
-fn push_bucket_entry(map: &mut HashMap<String, Vec<u32>>, key: &str, rule_idx: u32) {
+fn push_bucket_entry(map: &mut FastFxMap<String, RuleIndices>, key: &str, rule_idx: u32) {
     if let Some(indices) = map.get_mut(key) {
         indices.push(rule_idx);
     } else {
-        map.insert(key.to_owned(), vec![rule_idx]);
+        map.insert(key.to_owned(), RuleIndices::One(rule_idx));
     }
 }
 
-fn pop_bucket_entry(map: &mut HashMap<String, Vec<u32>>, key: &str, expected_idx: u32) {
-    let should_remove = if let Some(indices) = map.get_mut(key) {
-        if indices.last().copied() == Some(expected_idx) {
-            indices.pop();
-        }
-        indices.is_empty()
-    } else {
-        false
-    };
+fn pop_bucket_entry(map: &mut FastFxMap<String, RuleIndices>, key: &str, expected_idx: u32) {
+    let should_remove = map
+        .get_mut(key)
+        .is_some_and(|indices| indices.pop_if_last(expected_idx));
     if should_remove {
         map.remove(key);
     }
@@ -258,14 +294,14 @@ impl CompiledIgnoreBucketIndex {
         let mut best_idx: Option<u32> = None;
 
         if let Some(indices) = self.exact_basenames.get(basename) {
-            best_idx = max_matching_unanchored(rules, indices, target, best_idx);
+            best_idx = max_matching_unanchored(rules, indices.as_slice(), target, best_idx);
         }
         if let Some(indices) = self.exact_rel_paths.get(relative_path) {
-            best_idx = max_matching_exact_rel(rules, indices, is_directory, best_idx);
+            best_idx = max_matching_exact_rel(rules, indices.as_slice(), is_directory, best_idx);
         }
         if let Some((_, ext)) = basename.rsplit_once('.') {
             if let Some(indices) = self.pure_suffixes.get(ext) {
-                best_idx = max_matching_unanchored(rules, indices, target, best_idx);
+                best_idx = max_matching_unanchored(rules, indices.as_slice(), target, best_idx);
             }
         }
         best_idx = max_matching_wildcard(rules, &self.wildcard_rules, target, best_idx);

@@ -217,20 +217,20 @@ impl AttributeSet {
     /// the configuration together, and a caller should not resolve a path against a configuration it
     /// never chose.
     pub fn crlf_action(&self, relative_path: &str, auto_crlf: AutoCrlf) -> CrlfAction {
-        let (mut text, mut eol) = (None, None);
+        let (mut text, mut eol): (Option<&AttributeValue>, Option<&AttributeValue>) = (None, None);
         for rule in &self.rules {
             if !pattern_matches(&rule.segments, rule.anchored, &rule.base, relative_path) {
                 continue;
             }
             for assignment in &rule.assignments {
                 match assignment.name.as_str() {
-                    "text" | "crlf" => text = Some(assignment.value.clone()),
-                    "eol" => eol = Some(assignment.value.clone()),
+                    "text" | "crlf" => text = Some(&assignment.value),
+                    "eol" => eol = Some(&assignment.value),
                     _ => {}
                 }
             }
         }
-        resolve_action(text.as_ref(), eol.as_ref(), auto_crlf)
+        resolve_action(text, eol, auto_crlf)
     }
 }
 
@@ -366,10 +366,9 @@ fn strip_cr(bytes: &[u8], drop_all: bool) -> Vec<u8> {
 /// Reports whether a stored blob already carries a CRLF pair, which the `AUTO` family treats as a
 /// reason not to convert.
 ///
-/// This is `has_crlf_in_index`: a blob with no CR at all answers `false` without the full census, and
-/// one that has CRs only counts when it is text and at least one CR is followed by LF.
+/// Uses the SIMD-accelerated text census to verify the blob is text and contains at least one CRLF.
 pub fn blob_has_crlf(payload: &[u8]) -> bool {
-    if !payload.contains(&b'\r') {
+    if payload.is_empty() {
         return false;
     }
     let stats = TextStats::gather(payload);
@@ -382,35 +381,42 @@ fn collect_attribute_files(
     directory: &Path,
     files: &mut Vec<(PathBuf, String)>,
 ) -> FractalResult<()> {
-    let base = match directory.strip_prefix(work_root) {
-        Ok(found) => found
-            .components()
-            .map(|component| component.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<String>>()
-            .join("/"),
-        Err(_) => String::new(),
-    };
-    let candidate = directory.join(ATTRIBUTE_FILE);
-    if candidate.is_file() {
-        files.push((candidate, base));
-    }
-    let entries = match fs::read_dir(directory) {
-        Ok(read) => read,
+    let mut subdirs: Vec<String> = Vec::new();
+    let mut has_attr_file = false;
+    let scan = crate::fs_enum::for_each_dir_entry_fast(directory, |entry| {
+        if entry.is_dir {
+            // Descending into the repository's own metadata would read a second repository's rules.
+            if entry.name != ".git" && entry.name != ".taxis" {
+                subdirs.push(entry.name);
+            }
+        } else if entry.name == ATTRIBUTE_FILE
+            && (!entry.is_symlink || directory.join(ATTRIBUTE_FILE).is_file())
+        {
+            has_attr_file = true;
+        }
+        std::ops::ControlFlow::Continue(())
+    });
+    match scan {
+        Ok(()) => {}
         Err(io_err) if io_err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(io_err) => return Err(FractalError::Io(io_err)),
-    };
-    for entry in entries {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        // Descending into the repository's own metadata would read a second repository's rules.
-        if name == ".git" || name == ".taxis" {
-            continue;
-        }
-        collect_attribute_files(work_root, &entry.path(), files)?;
+    }
+    if has_attr_file {
+        let base = match directory.strip_prefix(work_root) {
+            Ok(found) => found
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<String>>()
+                .join("/"),
+            Err(_) => String::new(),
+        };
+        files.push((directory.join(ATTRIBUTE_FILE), base));
+    }
+    let mut child_path = directory.to_path_buf();
+    for subdir in &subdirs {
+        child_path.push(subdir);
+        collect_attribute_files(work_root, &child_path, files)?;
+        child_path.pop();
     }
     Ok(())
 }
