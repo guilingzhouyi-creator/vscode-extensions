@@ -20,9 +20,12 @@ use fg_algorithms::{
 };
 
 use super::common::print_json;
-use super::diff::{DiffRequest, DiffScope, FileComparison};
+use super::diff::{DiffRenderMode, DiffRequest, DiffScope, FileComparison};
 use super::repo_view::RepoView;
 use super::tree_view::write_record;
+
+#[path = "diff_advanced_render.rs"]
+mod advanced_render;
 
 /// Label Git prints for a side that does not exist.
 const DEV_NULL: &str = "/dev/null";
@@ -53,6 +56,22 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
     comparisons: &[FileComparison],
     width: usize,
 ) {
+    render_text_with_mode(
+        sink,
+        request,
+        DiffRenderMode::default(),
+        (comparisons, width),
+    );
+}
+
+/// Renders the text patch to an arbitrary writer with optional advanced diff modes.
+pub(crate) fn render_text_with_mode<W: std::io::Write>(
+    sink: &mut W,
+    request: &DiffRequest,
+    mode: DiffRenderMode,
+    target: (&[FileComparison], usize),
+) {
+    let (comparisons, width) = target;
     let layout = measure_stat_layout(comparisons, terminal_columns());
     let mut scratch = String::with_capacity(128);
     for comparison in comparisons {
@@ -80,6 +99,27 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
 
         if request.stat_only {
             write_stat_line(sink, comparison, layout, false);
+            continue;
+        }
+
+        if mode.agent_compact {
+            if comparison.is_binary() {
+                scratch.clear();
+                let _ = write!(scratch, "=== {} (binary) ===", comparison.path());
+                let _ = write_record(sink, &scratch, false);
+                continue;
+            }
+            if comparison.mode_changed()
+                && comparison.old_text == comparison.new_text
+                && comparison.score.is_none()
+            {
+                scratch.clear();
+                let _ = write!(scratch, "=== {} (+0/-0, moves=0) ===", comparison.path());
+                let _ = write_record(sink, &scratch, false);
+                write_mode_only_header(sink, comparison, false);
+                continue;
+            }
+            advanced_render::render_advanced_comparison(sink, (request, mode), (comparison, width));
             continue;
         }
 
@@ -124,6 +164,11 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
             continue;
         }
 
+        if mode.word_diff || mode.detect_moves {
+            advanced_render::render_advanced_comparison(sink, (request, mode), (comparison, width));
+            continue;
+        }
+
         let patch = PatchGenerator::generate_patch_ref_with_context(
             comparison.path(),
             &old_text,
@@ -148,10 +193,14 @@ pub(crate) fn render_text_to_writer<W: std::io::Write>(
     }
 }
 
-/// Renders the text patch to standard output.
-pub(crate) fn report_text(request: &DiffRequest, comparisons: &[FileComparison], width: usize) {
+/// Renders the text patch to standard output with optional advanced diff modes.
+pub(crate) fn report_text_with_mode(
+    request: &DiffRequest,
+    mode: DiffRenderMode,
+    target: (&[FileComparison], usize),
+) {
     let mut sink = std::io::stdout();
-    render_text_to_writer(&mut sink, request, comparisons, width);
+    render_text_with_mode(&mut sink, request, mode, target);
 }
 /// Writes the metadata of a comparison whose only change is the recorded mode.
 fn write_mode_only_header(
@@ -816,5 +865,89 @@ mod tests {
             ),
             ".../references/praxis-client-and-diff-topology.md"
         );
+    }
+
+    #[test]
+    fn agent_compact_reduces_moved_60_line_function_by_at_least_60_percent() {
+        let mut moved_old = String::new();
+        let mut moved_new = String::new();
+        for idx in 0..58usize {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                moved_old,
+                "    let step_{idx} = compute_step(input, {idx});"
+            );
+            let val = match idx {
+                15 => 7777,
+                42 => 8888,
+                _ => idx,
+            };
+            let _ = writeln!(
+                moved_new,
+                "    let step_{idx} = compute_step(input, {val});"
+            );
+        }
+        let anchor = "fn anchor_fn(x: usize) -> usize {\n    x + 1\n} // anchor\n".repeat(25);
+        let old_src = format!("fn big_moved(input: usize) {{\n{moved_old}}}\n{anchor}");
+        let new_src = format!("{anchor}fn big_moved(input: usize) {{\n{moved_new}}}\n");
+        let comparison = super::FileComparison {
+            old_path: "src/lib.rs".to_string(),
+            new_path: "src/lib.rs".to_string(),
+            old_text: Some(old_src.into_bytes()),
+            new_text: Some(new_src.into_bytes()),
+            old_mode: Some(fg_core::models::FileMode::RegularFile),
+            new_mode: Some(fg_core::models::FileMode::RegularFile),
+            score: None,
+        };
+
+        let mut unified_out = Vec::new();
+        super::render_text_to_writer(
+            &mut unified_out,
+            &super::DiffRequest::default(),
+            std::slice::from_ref(&comparison),
+            7,
+        );
+
+        let mut compact_out = Vec::new();
+        let compact_mode = super::DiffRenderMode {
+            agent_compact: true,
+            ..super::DiffRenderMode::default()
+        };
+        super::render_text_with_mode(
+            &mut compact_out,
+            &super::DiffRequest::default(),
+            compact_mode,
+            (std::slice::from_ref(&comparison), 7),
+        );
+        let compact_text = String::from_utf8(compact_out).expect("utf8");
+        assert!(compact_text.contains("=== src/lib.rs ("), "{compact_text}");
+        assert!(compact_text.contains("moves=1) ==="), "{compact_text}");
+        assert!(compact_text.contains("~ MOVE L1-L60 -> "), "{compact_text}");
+        assert!(compact_text.contains("2 inline edits)"), "{compact_text}");
+        assert!(compact_text.contains("[-15-]{+7777+}"), "{compact_text}");
+        assert!(compact_text.contains("[-42-]{+8888+}"), "{compact_text}");
+        assert!(!compact_text.contains("let step_10"), "{compact_text}");
+        assert!(
+            compact_text.len() * 100 <= unified_out.len() * 40,
+            "expected >=60% reduction: compact={} unified={}",
+            compact_text.len(),
+            unified_out.len()
+        );
+
+        let mut word_out = Vec::new();
+        let word_mode = super::DiffRenderMode {
+            word_diff: true,
+            detect_moves: true,
+            ..super::DiffRenderMode::default()
+        };
+        super::render_text_with_mode(
+            &mut word_out,
+            &super::DiffRequest::default(),
+            word_mode,
+            (std::slice::from_ref(&comparison), 7),
+        );
+        let word_text = String::from_utf8(word_out).expect("utf8");
+        assert!(word_text.contains("diff --git a/src/lib.rs b/src/lib.rs"));
+        assert!(word_text.contains("~ MOVE L1-L60 -> "));
     }
 }

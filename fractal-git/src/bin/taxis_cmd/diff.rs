@@ -30,7 +30,7 @@ use fractal_git::constants::cli::CliTag;
 
 use super::checkout::plan_worktree_path;
 use super::common::{fail_fatal, reject, CliContext};
-use super::diff_render::{report_json, report_text};
+use super::diff_render::{report_json, report_text_with_mode};
 use super::diff_tree::{collect_pruned_tree_diff, resolve_optional_tree_oid};
 use super::diff_worktree::{collect_worktree_comparisons, try_quiet_revision_diff};
 use super::native_index::StagingIndex;
@@ -205,6 +205,14 @@ impl Default for DiffRequest {
     }
 }
 
+/// Advanced diff output modes parsed alongside [`DiffRequest`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DiffRenderMode {
+    pub(crate) detect_moves: bool,
+    pub(crate) word_diff: bool,
+    pub(crate) agent_compact: bool,
+}
+
 /// Dispatches `taxis diff`.
 pub fn handle_diff(ctx: &CliContext) {
     // The slice flags are removed from the argument list *before* parsing. Leaving them in place
@@ -214,7 +222,7 @@ pub fn handle_diff(ctx: &CliContext) {
         Ok(parsed) => parsed,
         Err(reason) => reject(CliTag::ERROR, reason),
     };
-    let mut request = match parse_request(&args) {
+    let (mut request, mode) = match parse_request_with_mode(&args) {
         Ok(parsed) => parsed,
         Err(reason) => reject(CliTag::ERROR, reason),
     };
@@ -235,7 +243,7 @@ pub fn handle_diff(ctx: &CliContext) {
         report_json(&view, &request, &comparisons);
     } else if !request.quiet {
         let width = super::abbrev::abbreviation_width(view.approximate_object_count());
-        report_text(&request, &comparisons, width);
+        report_text_with_mode(&request, mode, (&comparisons, width));
     }
 
     if request.exit_code && !comparisons.is_empty() {
@@ -280,36 +288,38 @@ pub fn run_revision_diff_sliced(
     let mut cli_args: Vec<String> = args.to_vec();
     cli_args.push(left.to_string());
     cli_args.push(right.to_string());
-    let mut request = parse_request(&cli_args).map_err(FractalError::ObjectCodec)?;
+    let (mut request, mode) =
+        parse_request_with_mode(&cli_args).map_err(FractalError::ObjectCodec)?;
     request.slice = slice.cloned();
     let comparisons = collect_comparisons(view, &request)?;
     let width = super::abbrev::abbreviation_width(view.approximate_object_count());
-    report_text(&request, &comparisons, width);
+    report_text_with_mode(&request, mode, (&comparisons, width));
     Ok(())
 }
 
 /// Parses flags and revisions.
+#[cfg(test)]
 fn parse_request(args: &[String]) -> Result<DiffRequest, String> {
+    parse_request_with_mode(args).map(|(request, _)| request)
+}
+
+/// Parses flags, advanced render modes, and revisions.
+fn parse_request_with_mode(args: &[String]) -> Result<(DiffRequest, DiffRenderMode), String> {
     let (options, pathspecs) = super::path_filter::split_args_at_dashdash(args);
     let mut request = DiffRequest {
         pathspecs,
         ..DiffRequest::default()
     };
+    let mut mode = DiffRenderMode::default();
     let mut idx = 0;
     while idx < options.len() {
         let arg = options[idx].as_str();
         if arg == "--format" {
-            let Some(val) = options.get(idx + 1) else {
-                return Err("diff option '--format' requires a value (e.g. ast-summary)".to_owned());
-            };
-            if val != "ast-summary" {
-                return Err(format!("diff does not support '--format={val}'"));
-            }
-            request.ast_summary = true;
+            apply_format_option(&mut request, &mut mode, options.get(idx + 1))?;
             idx += 2;
             continue;
         }
-        apply_diff_option_token(&mut request, arg)?;
+        apply_diff_option_token(&mut request, &mut mode, arg)?;
         idx += 1;
     }
     if request.revisions.len() > 2 {
@@ -327,11 +337,34 @@ fn parse_request(args: &[String]) -> Result<DiffRequest, String> {
             DiffScope::CommitToWorktree
         };
     }
-    Ok(request)
+    Ok((request, mode))
 }
 
-/// Applies one option or revision token to [`DiffRequest`].
-fn apply_diff_option_token(request: &mut DiffRequest, argument: &str) -> Result<(), String> {
+/// Applies the value following `--format` to [`DiffRequest`] or [`DiffRenderMode`].
+fn apply_format_option(
+    request: &mut DiffRequest,
+    mode: &mut DiffRenderMode,
+    value: Option<&String>,
+) -> Result<(), String> {
+    let Some(val) = value else {
+        return Err(
+            "diff option '--format' requires a value (e.g. ast-summary, agent-compact)".to_owned(),
+        );
+    };
+    match val.as_str() {
+        "ast-summary" => request.ast_summary = true,
+        "agent-compact" => mode.agent_compact = true,
+        _ => return Err(format!("diff does not support '--format={val}'")),
+    }
+    Ok(())
+}
+
+/// Applies one option or revision token to [`DiffRequest`] and [`DiffRenderMode`].
+fn apply_diff_option_token(
+    request: &mut DiffRequest,
+    mode: &mut DiffRenderMode,
+    argument: &str,
+) -> Result<(), String> {
     match argument {
         "--cached" | "--staged" => request.scope = DiffScope::Staged,
         "-z" => request.nul_terminated = true,
@@ -339,6 +372,9 @@ fn apply_diff_option_token(request: &mut DiffRequest, argument: &str) -> Result<
         "--name-status" => request.name_status = true,
         "--stat" => request.stat_only = true,
         "--ast-summary" | "--format=ast-summary" => request.ast_summary = true,
+        "--format=agent-compact" => mode.agent_compact = true,
+        "--detect-moves" => mode.detect_moves = true,
+        "--word-diff" => mode.word_diff = true,
         "--exit-code" => request.exit_code = true,
         "--quiet" => {
             request.exit_code = true;
@@ -796,7 +832,7 @@ pub(crate) fn object_id_for(payload: Option<&[u8]>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{object_id_for, parse_request, DiffScope};
+    use super::{object_id_for, parse_request, parse_request_with_mode, DiffScope};
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
@@ -861,7 +897,22 @@ mod tests {
 
     #[test]
     fn an_unknown_flag_is_rejected() {
-        assert!(parse_request(&strings(&["--word-diff"])).is_err());
+        assert!(parse_request(&strings(&["--unknown-diff-flag"])).is_err());
+    }
+
+    #[test]
+    fn advanced_diff_flags_are_parsed() {
+        let (_, moves) = parse_request_with_mode(&strings(&["--detect-moves"])).expect("moves");
+        assert!(moves.detect_moves);
+        let (_, word) = parse_request_with_mode(&strings(&["--word-diff"])).expect("word-diff");
+        assert!(word.word_diff);
+        let (_, compact_eq) =
+            parse_request_with_mode(&strings(&["--format=agent-compact"])).expect("compact=");
+        assert!(compact_eq.agent_compact);
+        let (_, compact_sp) =
+            parse_request_with_mode(&strings(&["--format", "agent-compact"])).expect("compact");
+        assert!(compact_sp.agent_compact);
+        assert!(parse_request_with_mode(&strings(&["--format", "invalid-fmt"])).is_err());
     }
 
     #[test]
