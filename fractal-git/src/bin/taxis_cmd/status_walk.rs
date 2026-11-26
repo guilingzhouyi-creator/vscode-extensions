@@ -1,150 +1,113 @@
 //! Module: taxis_cmd::status_walk — Single-Pass Parallel Worktree & Stat Walk Coordinator
 //! File Path: src/bin/taxis_cmd/status_walk.rs
-//! Architecture Role: Scans repository root entries, probes unvisited root-level staged gaps,
-//!   and dispatches top-level subtree tasks to parallel workers so Windows NTFS avoids double
-//!   full-tree filesystem walks.
-//! Dependencies & Triggers: Consumed by `status_collect::collect_status_with_untracked`.
-//! Responsibilities: Root scan coordination, gap fallback, and shared inline stat-probe helpers.
+//! Architecture Role: Coordinates single-pass parallel worktree traversal using `FastDirEntry`
+//!   (`FindFirstFileExW` on Windows), multi-depth work-stealing (`status_walk_subtree`), pathspec
+//!   pruning, `-unormal`/`-uall` semantics, and `UNTR` directory recording.
+//! Dependencies & Triggers: Consumed by `status_collect::collect_status_entries_with_options`.
+//! Responsibilities: Root scan setup, shared `AtomicBool` seen tracking, inline stat checks,
+//!   and unseen staged gap probing.
 
-use std::fs;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use fg_core::error::FractalResult;
 use fg_core::models::FileMode;
-use fg_index::{IgnoreMatcher, IndexEntry};
+use fg_index::{FastDirEntry, IgnoreMatcher, IndexEntry, UntrDirRecord};
 
-use super::repo_view::RepoView;
-use super::status::{StatusEntry, CODE_UNTRACKED};
-use super::status_collect::{
-    classify_stat_metadata, probe_worktree_stat, stat_probe_config, StatProbeConfig,
-    StatProbeOutcome,
-};
-use super::status_untracked::{
-    contains_untracked_file_scoped, read_dir_entries_raw, ScannedDirEntry,
-};
-use super::status_walk_subtree::walk_top_unified;
+use super::status::{StatusEntry, UntrackedMode, CODE_UNTRACKED};
+#[cfg(windows)]
+use super::status_collect::classify_fast_dir_entry;
+use super::status_collect::{probe_worktree_stat, StatProbeConfig, StatProbeOutcome};
+use super::status_untracked::path_matches_pathspecs;
+use super::status_walk_subtree::walk_dirs_parallel;
+
+/// Configuration bundle for one unified single-pass worktree traversal.
+pub(super) struct UnifiedWalkConfig<'a> {
+    pub(super) work_root: &'a Path,
+    pub(super) stage_zero: &'a [&'a IndexEntry],
+    pub(super) root_matcher: &'a Arc<IgnoreMatcher>,
+    pub(super) stat_cfg: StatProbeConfig,
+    pub(super) untracked_mode: UntrackedMode,
+    pub(super) pathspecs: &'a [String],
+    pub(super) record_untr: bool,
+}
 
 /// Combined result of one single-pass worktree traversal.
 pub(super) struct UnifiedWalkOutcome {
     pub(super) stat_candidates: Vec<(usize, StatProbeOutcome)>,
     pub(super) untracked: Vec<StatusEntry>,
+    pub(super) recorded_untr: Option<BTreeMap<String, UntrDirRecord>>,
 }
 
-pub(super) struct TopDirTask {
-    pub(super) path: PathBuf,
-    pub(super) relative: String,
+/// One queued directory traversal unit for the multi-depth work-stealing pool.
+pub(super) struct DirWalkTask {
+    pub(super) abs_path: PathBuf,
+    pub(super) rel_path: String,
     pub(super) start: usize,
     pub(super) end: usize,
+    pub(super) matcher: Arc<IgnoreMatcher>,
 }
 
-struct RootScanOutput {
-    top_dirs: Vec<TopDirTask>,
-    untracked: Vec<String>,
-    stat_candidates: Vec<(usize, StatProbeOutcome)>,
-    matched_root_indices: Vec<usize>,
-}
-
-/// Walks the worktree once in parallel, validating tracked `DirEntry::metadata()` inline while
-/// collecting untracked paths and falling back unvisited entries to `probe_worktree_stat`.
+/// Walks the worktree once via multi-depth work-stealing, validating tracked entries inline
+/// (zero extra `stat` syscalls on Windows) and probing any unseen matching staged entries.
 pub(super) fn walk_worktree_unified(
-    view: &RepoView,
-    stage_zero: &[&IndexEntry],
-    root_matcher: &IgnoreMatcher,
+    cfg: &UnifiedWalkConfig<'_>,
 ) -> FractalResult<UnifiedWalkOutcome> {
-    let stat_cfg = stat_probe_config(view);
-    let mut root_local_matcher = root_matcher.clone();
-    let root_out = scan_root_unified(
-        view.work_root(),
-        stage_zero,
-        &mut root_local_matcher,
-        stat_cfg,
-    )?;
+    let seen: Vec<AtomicBool> = (0..cfg.stage_zero.len())
+        .map(|_| AtomicBool::new(false))
+        .collect();
+    let root_task = DirWalkTask {
+        abs_path: cfg.work_root.to_path_buf(),
+        rel_path: String::new(),
+        start: 0,
+        end: cfg.stage_zero.len(),
+        matcher: Arc::clone(cfg.root_matcher),
+    };
 
-    let mut stat_candidates = root_out.stat_candidates;
-    probe_root_gaps(
-        view.work_root(),
-        stage_zero,
-        &root_out.top_dirs,
-        (
-            &root_out.matched_root_indices,
-            stat_cfg,
-            &mut stat_candidates,
-        ),
-    );
+    let worker_parts = walk_dirs_parallel(root_task, cfg, &seen)?;
 
-    let mut paths = root_out.untracked;
-    for part in walk_top_unified(
-        &root_out.top_dirs,
-        stage_zero,
-        (root_matcher, view.work_root(), stat_cfg),
-    )? {
-        paths.extend(part.untracked);
+    let mut stat_candidates: Vec<(usize, StatProbeOutcome)> = Vec::new();
+    let mut untracked_paths: Vec<String> = Vec::new();
+    let mut recorded_untr = cfg.record_untr.then(BTreeMap::new);
+
+    for part in worker_parts {
         stat_candidates.extend(part.stat_candidates);
+        untracked_paths.extend(part.untracked);
+        if let Some(ref mut map) = recorded_untr {
+            map.extend(part.recorded_untr);
+        }
     }
 
-    let mut untracked: Vec<StatusEntry> = paths
+    probe_unseen_staged(cfg, &seen, &mut stat_candidates);
+
+    let mut untracked: Vec<StatusEntry> = untracked_paths
         .into_iter()
         .map(|path| StatusEntry::new(CODE_UNTRACKED, CODE_UNTRACKED, path))
         .collect();
-    untracked.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    untracked.sort_unstable_by(|left, right| left.path.cmp(&right.path));
 
     Ok(UnifiedWalkOutcome {
         stat_candidates,
         untracked,
+        recorded_untr,
     })
 }
 
-fn probe_root_gaps(
-    work_root: &Path,
-    stage_zero: &[&IndexEntry],
-    top_dirs: &[TopDirTask],
-    ctx: (
-        &[usize],
-        StatProbeConfig,
-        &mut Vec<(usize, StatProbeOutcome)>,
-    ),
-) {
-    let (matched_root_indices, cfg, stat_candidates) = ctx;
-    let mut matched_cursor = 0usize;
-    let mut gap_start = 0usize;
-    for dir_task in top_dirs {
-        probe_gap_range(
-            work_root,
-            stage_zero,
-            (gap_start, dir_task.start),
-            (matched_root_indices, &mut matched_cursor, cfg),
-            stat_candidates,
-        );
-        gap_start = dir_task.end;
-    }
-    probe_gap_range(
-        work_root,
-        stage_zero,
-        (gap_start, stage_zero.len()),
-        (matched_root_indices, &mut matched_cursor, cfg),
-        stat_candidates,
-    );
-}
-
-fn probe_gap_range(
-    work_root: &Path,
-    stage_zero: &[&IndexEntry],
-    range: (usize, usize),
-    ctx: (&[usize], &mut usize, StatProbeConfig),
+fn probe_unseen_staged(
+    cfg: &UnifiedWalkConfig<'_>,
+    seen: &[AtomicBool],
     stat_candidates: &mut Vec<(usize, StatProbeOutcome)>,
 ) {
-    let (start, end) = range;
-    let (matched, matched_cursor, cfg) = ctx;
-    for (offset, staged) in stage_zero[start..end].iter().enumerate() {
-        let idx = start + offset;
-        while *matched_cursor < matched.len() && matched[*matched_cursor] < idx {
-            *matched_cursor += 1;
-        }
-        if *matched_cursor < matched.len() && matched[*matched_cursor] == idx {
-            *matched_cursor += 1;
+    for (idx, staged) in cfg.stage_zero.iter().enumerate() {
+        if seen[idx].load(Ordering::Relaxed) {
             continue;
         }
-        let outcome = probe_worktree_stat(work_root, staged, cfg);
+        if !path_matches_pathspecs(&staged.path, cfg.pathspecs) {
+            continue;
+        }
+        let outcome = probe_worktree_stat(cfg.work_root, staged, cfg.stat_cfg);
         if !matches!(outcome, StatProbeOutcome::Clean) {
             stat_candidates.push((idx, outcome));
         }
@@ -159,9 +122,11 @@ pub(super) fn advance_entries_to(entries: &[&IndexEntry], span: (&mut usize, usi
     }
 }
 
+/// Validates a tracked entry encountered during directory enumeration without extra syscalls on Windows.
 #[inline]
-pub(super) fn check_inline_entry_stat(
-    dir_entry: &fs::DirEntry,
+pub(super) fn check_inline_fast_entry(
+    work_root: &Path,
+    entry: &FastDirEntry,
     staged: &IndexEntry,
     idx: usize,
     stat_cfg: StatProbeConfig,
@@ -170,80 +135,25 @@ pub(super) fn check_inline_entry_stat(
     if staged.mode == FileMode::Gitlink || staged.skip_worktree {
         return true;
     }
-    let Ok(metadata) = dir_entry.metadata() else {
-        return false;
-    };
-    let outcome = classify_stat_metadata(staged, &metadata, stat_cfg);
-    if !matches!(outcome, StatProbeOutcome::Clean) {
-        stat_candidates.push((idx, outcome));
-    }
-    true
-}
-
-fn scan_root_unified(
-    work_root: &Path,
-    stage_zero: &[&IndexEntry],
-    matcher: &mut IgnoreMatcher,
-    stat_cfg: StatProbeConfig,
-) -> FractalResult<RootScanOutput> {
-    let mut out = RootScanOutput {
-        top_dirs: Vec::new(),
-        untracked: Vec::new(),
-        stat_candidates: Vec::new(),
-        matched_root_indices: Vec::new(),
-    };
-    let mut entries: Vec<ScannedDirEntry> = Vec::with_capacity(64);
-    if read_dir_entries_raw(work_root, &mut entries)?.is_none() {
-        return Ok(out);
-    }
-
-    let mut prefix_buf = String::with_capacity(64);
-    let mut cursor = 0usize;
-    let end = stage_zero.len();
-    for item in entries {
-        if item.is_dir {
-            if matcher.is_ignored(&item.file_name, true) {
-                continue;
-            }
-            let path = item.dir_entry.path();
-            prefix_buf.clear();
-            prefix_buf.push_str(&item.file_name);
-            prefix_buf.push('/');
-            advance_entries_to(stage_zero, (&mut cursor, end), &prefix_buf);
-            let sub_end = cursor
-                + stage_zero[cursor..end]
-                    .partition_point(|entry| entry.path.starts_with(&prefix_buf));
-            if cursor < sub_end {
-                out.top_dirs.push(TopDirTask {
-                    path,
-                    relative: item.file_name,
-                    start: cursor,
-                    end: sub_end,
-                });
-                cursor = sub_end;
-            } else if contains_untracked_file_scoped(&path, &item.file_name, matcher)? {
-                out.untracked.push(prefix_buf.clone());
-            }
-        } else {
-            advance_entries_to(stage_zero, (&mut cursor, end), &item.file_name);
-            let is_tracked = cursor < end && stage_zero[cursor].path == item.file_name.as_str();
-            if is_tracked {
-                if !item.is_symlink
-                    && check_inline_entry_stat(
-                        &item.dir_entry,
-                        stage_zero[cursor],
-                        cursor,
-                        stat_cfg,
-                        &mut out.stat_candidates,
-                    )
-                {
-                    out.matched_root_indices.push(cursor);
-                }
-                cursor += 1;
-            } else if !matcher.is_ignored(&item.file_name, false) {
-                out.untracked.push(item.file_name);
-            }
+    #[cfg(windows)]
+    {
+        let _ = work_root;
+        if entry.is_symlink {
+            return false;
         }
+        let outcome = classify_fast_dir_entry(staged, entry, stat_cfg);
+        if !matches!(outcome, StatProbeOutcome::Clean) {
+            stat_candidates.push((idx, outcome));
+        }
+        true
     }
-    Ok(out)
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        let outcome = probe_worktree_stat(work_root, staged, stat_cfg);
+        if !matches!(outcome, StatProbeOutcome::Clean) {
+            stat_candidates.push((idx, outcome));
+        }
+        true
+    }
 }
