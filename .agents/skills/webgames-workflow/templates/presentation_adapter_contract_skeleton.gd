@@ -1,6 +1,6 @@
 # ==============================================================================
 # Module: Progressive Presentation Adapter Base (Extends IVisualPresentationAdapter)
-# File Path: .agents/skills/webgames-evolution-and-canary-ops/templates/presentation_adapter_contract_skeleton.gd
+# File Path: .agents/skills/webgames-workflow/templates/presentation_adapter_contract_skeleton.gd
 # Architecture Role: Unidirectional read-only visual adapter contract (ADV-DEC-002)
 # Dependencies & Triggers: Extends IVisualPresentationAdapter; SimCore -> consume_snapshot_delta() -> render_frame()
 # Responsibilities: Preserve EventBus callbacks while adding pre-allocated slot buffers (ADV-PRF-002) and canary downgrade

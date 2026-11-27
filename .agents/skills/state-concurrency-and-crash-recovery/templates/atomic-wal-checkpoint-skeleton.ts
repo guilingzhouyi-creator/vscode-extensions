@@ -1,6 +1,6 @@
 /**
  * Module: Persistence Template — Append-Only WAL & Atomic Checkpoint Compactor
- * File Path: .agents/skills/tiered-cache-and-wal-persistence/templates/atomic-wal-checkpoint-skeleton.ts
+ * File Path: .agents/skills/state-concurrency-and-crash-recovery/templates/atomic-wal-checkpoint-skeleton.ts
  * Architecture Role: Reference scaffold for crash-safe L1/L2 cache persistence combining
  *   in-memory map state, append-only NDJSON WAL records, and PID-salted atomic rename compaction.
  * Dependencies & Triggers: Loaded on demand (JIT) when implementing or refactoring cache

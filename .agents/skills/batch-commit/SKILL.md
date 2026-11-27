@@ -1,7 +1,7 @@
 ---
 name: batch-commit
 description: >-
-  【触发：commit/stage/fix/reject/block/git/5D/slang】Plan 6-layer atomic commits, strip forbidden prose, enforce 5D diff bounds, and run offline commit-msg gates.
+  【触发：commit/stage/reject/pack/release/vsix】6-layer atomic commits, 5D bounds, VSIX -HotSync, semver & changelogs.
 ---
 
 # batch-commit — Six-Layer Topological Atomic Commit & Pre-Flight Gate Workflow
@@ -11,14 +11,8 @@ Governs bottom-up 6-layer topological commit batching, parallel session isolatio
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[docs-archive-governance](../docs-archive-governance/SKILL.md) → **本技能** → [constraint-driven-development](../constraint-driven-development/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`gate-governance`、`rule-catalog-governance`。
-- **领域**：Parallel Delivery & Meta-Governance（领域入口）；其余 1 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：原型 `workspace-meta`：`workspace-review`、`workspace-refactor`、`workspace-guardian`
-- **何时联动**：Stage atomic commits alongside dirty parallel sessions → `batch-commit` + `subagent-orchestration` + `constraint-driven-development`；Diagnose commit-msg-gate or forbidden-term rejection → `batch-commit` + `rule-catalog-governance` + `gate-governance`
+- **联动**：[test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)、[docs-archive-governance](../docs-archive-governance/SKILL.md) → **本技能** → [constraint-driven-development](../constraint-driven-development/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`gate-governance`、`algorithmic-operator-engineering`；VS Code Timing Extension（链上第 5 步）；余 1 链见 docs/skill-catalog.md）
+- **专员**：原型 `vs-extension`：`wt-construct`、`wt-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Bottom-Up Six-Layer Commit Topology
@@ -53,13 +47,13 @@ Commit production+tests (**Code Beat**) before audit snapshots (**Telemetry Beat
 
    - Enforce `CMG-STY-008` (no `I`/`we`/`my`/`our`; `"disk read/write"`, not `I/O`) and `RCFG-RULE-DRIFT` (`scripts/common/rule-catalog.json`). Run `pwsh -File scripts/ps1/commit-msg-gate.ps1 "$dir\commit_batch_N.txt"`.
 
-### Step 3: Hygiene & Commit (`pre-commit-gate` $\to$ `git commit`)
-Run `pwsh -File scripts/ps1/pre-commit-gate.ps1` headlessly (`GUARD-AST-001`: flatten $\text{CC}>15$ / $\text{Depth}>4$, re-stage, re-run). Commit via `git commit -F "$dir\commit_batch_N.txt"` (never `--no-verify`), then `pwsh -File scripts/ps1/audit-all.ps1`. Keep `CHANGELOG.md`/`README.md` jargon-free.
+### Step 3: Hygiene, Release & Commit (`pre-commit-gate` $\to$ `git commit`)
+Run `pwsh -File scripts/ps1/pre-commit-gate.ps1` headlessly (`GUARD-AST-001`), commit via `git commit -F "$dir\commit_batch_N.txt"` (never `--no-verify`), then `pwsh -File scripts/ps1/audit-all.ps1`. Keep `CHANGELOG.md`/`README.md` jargon-free (`DOC-RD-001`/`DOC-CL-001`); for extension releases run `version-bump.sh` + `package.ps1 -HotSync` (`Repair-ExtensionRegistry`).
 
 ---
 
 ## 3. Templates & Reference Guides
 
-- [commit-template-standard.txt](templates/commit-template-standard.txt): Standard structured commit message template.
+- [commit-template-standard.txt](templates/commit-template-standard.txt) / [package-release-runbook.md](templates/package-release-runbook.md): Structured commit, Keep-a-Changelog & release checklist templates.
 - [forbidden-terms-guide.md](references/forbidden-terms-guide.md): Forbidden vocabulary & qualitative assertion guide.
-- [5d-eloc-differential-clamping-guide.md](references/5d-eloc-differential-clamping-guide.md): Weighted ELOC differential clamping & module deconstruction guide.
+- [5d-eloc-differential-clamping-guide.md](references/5d-eloc-differential-clamping-guide.md) / [extension-registry-repair.md](references/extension-registry-repair.md): Weighted ELOC clamping, ghost-entry repair & jargon translation.

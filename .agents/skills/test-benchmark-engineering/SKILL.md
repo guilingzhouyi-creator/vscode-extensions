@@ -1,7 +1,7 @@
 ---
 name: test-benchmark-engineering
 description: >-
-  【触发：test/bench/flaky/orphan/TDD/clock/seed/OnceLock】Enforce red-green TDD, deterministic clocks/seeds, suite-manifest closure, and monotonic benchmark ratchets.
+  【触发：test/bench/flaky/debug/TDD/SSCCE】Red-green TDD, deterministic clocks/PRNG, SSCCE repro, stop-after-2 & ratchets.
 ---
 
 # test-benchmark-engineering — TDD, Deterministic Isolation & Ratchets
@@ -11,14 +11,8 @@ Enforces **Red-Green-Refactor**, **clock/PRNG/sandbox isolation**, **suite regis
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)、[telemetry-statistical-modeling](../telemetry-statistical-modeling/SKILL.md)、[interaction-design-physics](../interaction-design-physics/SKILL.md)、[coding-craft](../coding-craft/SKILL.md) → **本技能** → [release-package-workflow](../release-package-workflow/SKILL.md)；并行支援 `constraint-driven-development`、`debugging-and-error-recovery`、`complexity-budget`、`spec-driven-development`。
-- **领域**：Fractal-Git Kernel（链上第 6 步）；另 1 个领域支援；其余 4 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：原型 `git-kernel`：`fg-construct`、`fg-review`、`fg-refactor`、`fg-explore`
-- **何时联动**：Add or update taxis CLI subcommands and plumbing → `fractal-git-dev` + `rust-engineering` + `test-benchmark-engineering`；Persistent daemon IPC, blackboard leases, or quarantine replay → `taxis-daemon-and-agent-control` + `state-concurrency-and-crash-recovery` + `test-benchmark-engineering`
+- **联动**：[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)、[telemetry-statistical-modeling](../telemetry-statistical-modeling/SKILL.md)、[interaction-design-physics](../interaction-design-physics/SKILL.md) → **本技能** → [batch-commit](../batch-commit/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`spec-driven-development`；Fractal-Git Kernel（链上第 6 步）；另 1 个领域支援；余 3 链见 docs/skill-catalog.md）
+- **专员**：原型 `git-kernel`：`fg-construct`、`fg-explore`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Red-Green-Refactor & Deterministic Isolation
@@ -45,6 +39,7 @@ Enforces **Red-Green-Refactor**, **clock/PRNG/sandbox isolation**, **suite regis
 | `fractal-git` | Kernel & E2E suites in `Cargo.toml` & `audit-taxis.ps1` |
 
 - **Latency Ratchet (`TB-REGRESSION`)**: $\le 10\text{ms}$/unit; suite $\le 1.15 \times \text{Baseline}$; dump last 50 log lines on timeout.
+- **SSCCE & Rule-of-Two**: Isolate crashes with a $\le 30$-line SSCCE; after **2 consecutive failed fixes** (or state cycle $k \le 16$), stop guessing, revert speculative edits, and emit an RCA.
 
 ---
 
@@ -56,5 +51,5 @@ cd workspace-timing && npm run test:fast
 pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 ```
 
-- [deterministic-test-isolation.md](references/deterministic-test-isolation.md): Clock/PRNG stubs & `TB-REGRESSION` guide.
-- [deterministic-unit-test.ts](templates/deterministic-unit-test.ts) / [benchmark-suite-skeleton.ts](templates/benchmark-suite-skeleton.ts): Test & micro-benchmark templates.
+- [deterministic-test-isolation.md](references/deterministic-test-isolation.md) / [software-failure-modes.md](references/software-failure-modes.md): Clock/PRNG stubs, `TB-REGRESSION` & failure/SSCCE patterns.
+- [deterministic-unit-test.ts](templates/deterministic-unit-test.ts) / [benchmark-suite-skeleton.ts](templates/benchmark-suite-skeleton.ts) / [root-cause-analysis-template.md](templates/root-cause-analysis-template.md): Test, benchmark & RCA templates.

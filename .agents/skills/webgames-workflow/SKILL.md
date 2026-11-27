@@ -1,7 +1,7 @@
 ---
 name: webgames-workflow
 description: >-
-  【触发：fix/spawn/lag/alloc/Godot/GDScript/WebGames/config】Enforce GameConfig-driven logic, zero view-layer math, apply_snapshot decoupling, and zero loop alloc (ADV-PRF-002).
+  【触发：fix/spawn/lag/alloc/Godot/GDScript/config】GameConfig SSOT, apply_snapshot decoupling, zero loop alloc, adapters & canary.
 ---
 
 # webgames-workflow — Godot 4.7 Headless Domain Decoupling & `GameConfig`
@@ -12,21 +12,15 @@ Governs `WebGames/` headless simulation, `GameConfig` SSOT, `apply_snapshot` vie
 > **Non-Web Native Godot Boundary**: `WebGames/` is a **standalone Godot 4.7 & GDScript engine** — never introduce DOM, HTML, CSS, browser APIs, or JS/TS.
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：— → **本技能** → [webgames-evolution-and-canary-ops](../webgames-evolution-and-canary-ops/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：Godot Game Engine（领域入口）
-- **协作专员**：原型 `game-engine`：`wg-construct`、`wg-review`、`wg-refactor`、`wg-explore`
-- **何时联动**：Draft 4-stage spec before building new gameplay → `spec-driven-development` + `webgames-workflow` + `test-benchmark-engineering`；Eliminate per-frame object allocation in gameplay loops → `webgames-workflow` + `algorithmic-operator-engineering` + `complexity-budget`
+- **联动**：— → **本技能** → [algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`interaction-design-physics`；Godot Game Engine（领域入口））
+- **专员**：原型 `game-engine`：`wg-construct`、`wg-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Two-Round Delivery & Four-Stage Dossier (`WebGames/docs/路线图/`)
 
 1. **Short-Term Zone (`01_短期施工区/`) — Round 1 (Blueprint Only)**: Check sequence continuity, author the 4 files (`001_数据契约与实体定义.md`, `002_业务逻辑实现与状态机流转.md`, `003_全域配置驱动与泛化路由接入.md`, `004_全量回归验收与防复发门禁测试矩阵.md` per [four-stage-blueprint-template.md](templates/four-stage-blueprint-template.md); no extra `README.md`/scratch), await user approval before GDScript.
 2. **Short-Term Zone — Round 2 (Build & Archive)**: Implement stages 1–4, pass static AST & Godot tests, update [路线图总索引.md](../../../WebGames/docs/路线图/路线图总索引.md), archive every 10 dossiers into `03_短期施工档案卷/`.
-3. **Long-Term Evolution Zone (`02_长期演进区/`) — Explicit Authorization**: Never touch or create `演进_NN_*` volumes without explicit user authorization; when authorized, split into `阶段1`–`阶段4` specs and register alongside [webgames-evolution-and-canary-ops](../webgames-evolution-and-canary-ops/SKILL.md).
+3. **Long-Term Evolution Zone (`02_长期演进区/`) — Explicit Authorization**: Never touch `演进_NN_*` without explicit authorization; gate progressive adapters (`ADV-DEC-002`, `ADV-SIM-002`), dual-mode canary switches (`ADV-CAN-001`), chronicle scrubbers, and `.kmod` sandboxes (`ADV-MOD-001`) per [progressive-adapters-and-canary-ops.md](references/progressive-adapters-and-canary-ops.md).
 
 ## 2. `GameConfig`, Snapshots, Pool Zero-Alloc (`ADV-PRF-002`) & MOD SDK
 
@@ -47,6 +41,6 @@ python WebGames/scripts/py/audit_arch_static.py && python WebGames/scripts/py/au
 pwsh -File WebGames/scripts/ps1/check-gdscript.ps1 && pwsh -File WebGames/scripts/ps1/test-run.ps1 && pwsh -File WebGames/scripts/ps1/audit-all.ps1
 ```
 
-- [godot-architecture-non-web.md](references/godot-architecture-non-web.md): 3-layer decoupling, `IVisualPresentationAdapter` boundary (`ADV-DEC-002`), non-Web boundary & `ADV-PRF-002` `reset_state()` pools.
-- [webgames-evolution-and-canary-ops](../webgames-evolution-and-canary-ops/SKILL.md): Progressive presentation tiers, hybrid render bridge ABI, dual-mode canary switches (`ADV-CAN-001`), chronicle DLC scrubbing, and signed `.kmod` isolation (`ADV-MOD-001`).
-- [tab_view_controller_skeleton.gd](templates/tab_view_controller_skeleton.gd) / [test_case_skeleton.gd](templates/test_case_skeleton.gd): Typed view & headless `TestCase` scaffolds ([GD老练风格硬性规范标准.md](../../../WebGames/docs/模板/GD老练风格硬性规范标准.md)).
+- [godot-architecture-non-web.md](references/godot-architecture-non-web.md): 3-layer decoupling, `IVisualPresentationAdapter` (`ADV-DEC-002`), non-Web boundary & `ADV-PRF-002` `reset_state()` pools.
+- [progressive-adapters-and-canary-ops.md](references/progressive-adapters-and-canary-ops.md): 4-stage visual adapters, hybrid bridge, `ADV-CAN-001` canary gates, chronicle scrubbers & `.kmod` sandboxes.
+- [tab_view_controller_skeleton.gd](templates/tab_view_controller_skeleton.gd) / [test_case_skeleton.gd](templates/test_case_skeleton.gd) / [presentation_adapter_contract_skeleton.gd](templates/presentation_adapter_contract_skeleton.gd): Typed view, `TestCase` & adapter scaffolds ([GD老练风格硬性规范标准.md](../../../WebGames/docs/模板/GD老练风格硬性规范标准.md)).

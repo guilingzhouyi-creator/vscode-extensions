@@ -1,6 +1,6 @@
 # WAL Journal, Worker Checkpointing & Atomic Persistence Specification
 
-> **Parent Skill**: [tiered-cache-and-wal-persistence](../SKILL.md)  
+> **Parent Skill**: [state-concurrency-and-crash-recovery](../SKILL.md)  
 > **Source of Truth**: `auto-refactor/src/core/cache-l1-wal.ts`, `auto-refactor/src/core/cache-l1-journal.ts`, `auto-refactor/src/core/cache-l1-checkpoint-worker.ts`, `auto-refactor/src/core/cache-persistence.ts`
 
 ---

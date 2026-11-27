@@ -1,6 +1,6 @@
 /**
  * Module: Defensive Security — Taint-Guarded Sandbox Directory Cleanup Template
- * File Path: .agents/skills/defensive-security-and-taint-safety/templates/safe-sandbox-cleanup.ts
+ * File Path: .agents/skills/gate-governance/templates/safe-sandbox-cleanup.ts
  * Architecture Role: Reference implementation of three-step taint verification before recursive deletion.
  * Dependencies & Triggers: Node.js standard libraries (fs, os, path, url); invoked by skill validation or test cleanup.
  * Responsibilities:

@@ -1,7 +1,7 @@
 ---
 name: gate-governance
 description: >-
-  【触发：lint/audit/fail/drift/pwsh/bash/CI/sandbox】Enforce Tier 1/1.5/2 gates, single-pass pre-commit streaming, pwsh/bash cwd isolation, and step-registry closure.
+  【触发：lint/fail/drift/pwsh/bash/rm/taint】Tier 1/1.5/2 gates, pwsh/bash cwd parity & taint-guarded delete safety.
 ---
 
 # gate-governance — Three-Tier Isomorphic Gates & Cross-Platform Script Engineering
@@ -11,14 +11,8 @@ Defines the 3-tier gate architecture (Tier 1 Local Shift-Left $\to$ Tier 1.5 Rem
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：— → **本技能** → [defensive-security-and-taint-safety](../defensive-security-and-taint-safety/SKILL.md)；并行支援 `coding-craft`、`constraint-driven-development`、`complexity-budget`、`debugging-and-error-recovery`。
-- **领域**：Gate & Shell Infrastructure（领域入口）；另 3 个领域支援
-- **协作专员**：原型 `infra-tool`：`infra-construct`、`infra-review`、`infra-refactor`、`infra-explore`、`infra-guardian`
-- **何时联动**：Add gate step and register step/rule IDs → `gate-governance` + `rule-catalog-governance` + `test-benchmark-engineering`；PowerShell and Bash gate semantics diverge → `gate-governance` + `coding-craft` + `debugging-and-error-recovery`
+- **联动**：— → **本技能** → [skill-governance](../skill-governance/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`test-benchmark-engineering`；Workspace Gates, Skills & Delivery（领域入口）；另 2 个领域支援）
+- **专员**：原型 `workspace-meta`：`workspace-guardian`、`workspace-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Three-Tier Isomorphic Gate Architecture
@@ -49,7 +43,7 @@ Defines the 3-tier gate architecture (Tier 1 Local Shift-Left $\to$ Tier 1.5 Rem
 
 1. **Runtime Isolation & Timeouts (`GUARD-SHELL-001`)**: Load `scripts/ps1/lib/gate-runtime.ps1` (`Initialize-GateGitIsolation`, `Resolve-GateRuntimeTools`, `Get-GateStepTimeout`, `Write-GateFailureEnvelope`) and `scripts/sh/lib/gate-runtime.sh` (`gate_init_git_isolation`, `gate_resolve_runtime_bins`, `get_step_timeout`, `gate_write_failure_envelope`); PowerShell binds GNU/fallback commands via `scripts/ps1/lib/linux-parity.ps1` ([linux-command-surface.md](references/linux-command-surface.md)), strict mode, UTF-8, `CRLF`. Isolate cwd with `-WorkingDirectory` / `(cd "<dir>" && ...)` (never rely solely on `npm --prefix`).
 2. **Bash & Quoting (`GUARD-CHAIN-001`, `GUARD-ORD-001`)**: `#!/usr/bin/env bash`, `set -euo pipefail`, functions before call, flat exit capture (`STATUS=0; cmd || STATUS=$?`), verified binaries (`Test-Path -PathType Leaf` / `[ -x "$BIN" ]`), double-quoted path args.
-3. **Rename Closure & Taint (`validate-destructive-ops.js`)**: Script renames must close CI workflows, `.agents/subagents/archetypes/*.json`, `rule-catalog.json`, `AGENTS.md`/`docs/`, and `audit-all`/`scripts/README.md`. `GUARD-DESTR-001` blocks recursive delete on root/workspace/home-derived paths; `GUARD-VAR-001` blocks writes to read-only automatic vars.
+3. **Rename Closure & Taint (`validate-destructive-ops.js`)**: Script renames must close CI workflows, `.agents/subagents/archetypes/*.json`, `rule-catalog.json`, `AGENTS.md`/`docs/`, and `audit-all`/`scripts/README.md`. Enforce 3-step destination taint proofs (`GUARD-DESTR-001`/`EXT-DIR-001`), read-only auto-var guards (`GUARD-VAR-001`), zero `eval`/`iex` (`SEC-VUL-001`/`PS-SEC-001`/`SH-SEC-001`), and zero secret/debug bundle leaks (`SEC-EXP-*`/`SEC-LEAK-001`/`PROD-HYG-*`/`HC-SECRET`).
 4. **Universal Root CLI Flags**: Root gates (`pre-commit-gate`, `commit-msg-gate`, `pre-push-gate`, `audit-all`) expose consistent `-Help`/`--help`, `-Agent`/`--agent`, `-Json`/`--json`, and `-ViewLog`/`--view-log` across PowerShell and Bash.
 
 ---
@@ -68,4 +62,5 @@ pwsh -File scripts/ps1/audit-all.ps1 -Fast
 
 - [cross-platform-subprocesses.md](references/cross-platform-subprocesses.md): Subprocess cwd isolation, flat exit-code capture & environment hardening.
 - [linux-command-surface.md](references/linux-command-surface.md): Alias precedence, GNU sentinel probe, selective fallback & wrapper rules.
-- [gate-script-skeleton.ps1](templates/gate-script-skeleton.ps1) / [gate-script-skeleton.sh](templates/gate-script-skeleton.sh): Isomorphic templates (`scripts/common/gate-step-registry.json`, `GUARD-STEP-001`).
+- [taint-dataflow-and-exposure-boundaries.md](references/taint-dataflow-and-exposure-boundaries.md): Recursive delete taint proofs, sandbox boundaries & bundle exposure checklist.
+- [gate-script-skeleton.ps1](templates/gate-script-skeleton.ps1) / [gate-script-skeleton.sh](templates/gate-script-skeleton.sh) / [safe-sandbox-cleanup.ts](templates/safe-sandbox-cleanup.ts): Isomorphic gate & taint-verified cleanup scaffolds (`GUARD-STEP-001`).

@@ -1,6 +1,6 @@
 # Multi-Tier Cache Key, `l2LoadLevel` Shedding & DAG Invalidation Specification
 
-> **Parent Skill**: [tiered-cache-and-wal-persistence](../SKILL.md)  
+> **Parent Skill**: [state-concurrency-and-crash-recovery](../SKILL.md)  
 > **Source of Truth**: `auto-refactor/src/core/cache.ts`, `auto-refactor/src/core/cache-key.ts`, `auto-refactor/src/core/scheduler/topology-cache-manager.ts`, `auto-refactor/src/core/reporting/reportFinalizer.ts`
 
 ---
