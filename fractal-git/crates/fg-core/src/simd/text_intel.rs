@@ -18,6 +18,9 @@ use super::{scan_text_stats_tail, SimdTextChunkStats};
 ///
 /// # Safety
 /// Caller must verify `avx2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: caller verified `avx2` CPU support;
+/// Invariants: 32-byte loads stay within `chunk` slice bounds;
+/// Postconditions: returns exact NUL/CR/LF/control-byte counts for `chunk`.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn scan_text_stats_avx2(chunk: &[u8], prev_cr: bool) -> SimdTextChunkStats {
     let mut stats = SimdTextChunkStats::default();
@@ -89,6 +92,9 @@ pub(super) unsafe fn scan_text_stats_avx2(chunk: &[u8], prev_cr: bool) -> SimdTe
 ///
 /// # Safety
 /// Caller must verify `sse2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: caller verified `sse2` CPU support;
+/// Invariants: 16-byte loads stay within `chunk` slice bounds;
+/// Postconditions: returns exact NUL/CR/LF/control-byte counts for `chunk`.
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn scan_text_stats_sse2(chunk: &[u8], prev_cr: bool) -> SimdTextChunkStats {
     let mut stats = SimdTextChunkStats::default();

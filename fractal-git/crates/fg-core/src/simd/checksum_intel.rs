@@ -51,6 +51,9 @@ const K_2BLOCK: u32 = gf2_pow_t(STREAM_BLOCK_BYTES * 2 * 8 - 33);
 ///
 /// # Safety
 /// Caller must verify `sse4.2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: caller verified `sse4.2` CPU support;
+/// Invariants: `payload` slice is valid for the duration of the call;
+/// Postconditions: returns raw un-inverted CRC32C without out-of-bounds reads.
 #[target_feature(enable = "sse4.2")]
 pub(super) unsafe fn crc32c_sse42_raw(init_raw: u32, payload: &[u8]) -> u32 {
     let mut crc = u64::from(init_raw);
@@ -86,6 +89,9 @@ pub(super) unsafe fn crc32c_sse42_raw(init_raw: u32, payload: &[u8]) -> u32 {
 ///
 /// # Safety
 /// Caller must verify both `sse4.2` and `pclmulqdq` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: caller verified `sse4.2` and `pclmulqdq` CPU support;
+/// Invariants: 3-way 256-byte lanes stay strictly within `payload` bounds;
+/// Postconditions: returns raw un-inverted CRC32C across `payload`.
 #[target_feature(enable = "sse4.2,pclmulqdq")]
 pub(super) unsafe fn crc32c_pclmul_raw(init_raw: u32, payload: &[u8]) -> u32 {
     let mut crc0 = u64::from(init_raw);

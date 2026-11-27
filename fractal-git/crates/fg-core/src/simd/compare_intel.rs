@@ -14,6 +14,8 @@ use super::{common_prefix_swar, common_suffix_swar};
 ///
 /// # Safety
 /// Caller must verify `avx2` CPU feature support at runtime and ensure `limit <= a.len().min(b.len())`.
+/// SAFETY: Preconditions: `avx2` verified & `limit <= min`. Invariants: 32B loads stay in bounds;
+/// Postconditions: returns exact longest common prefix length up to `limit`.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn common_prefix_avx2(a: &[u8], b: &[u8], limit: usize) -> usize {
     let mut offset = 0usize;
@@ -40,6 +42,8 @@ pub(super) unsafe fn common_prefix_avx2(a: &[u8], b: &[u8], limit: usize) -> usi
 ///
 /// # Safety
 /// Caller must verify `sse2` CPU feature support at runtime and ensure `limit <= a.len().min(b.len())`.
+/// SAFETY: Preconditions: `sse2` verified & `limit <= min`. Invariants: 16B loads stay in bounds;
+/// Postconditions: returns exact longest common prefix length up to `limit`.
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn common_prefix_sse2(a: &[u8], b: &[u8], limit: usize) -> usize {
     let mut offset = 0usize;
@@ -66,6 +70,8 @@ pub(super) unsafe fn common_prefix_sse2(a: &[u8], b: &[u8], limit: usize) -> usi
 ///
 /// # Safety
 /// Caller must verify `avx2` CPU feature support at runtime and ensure `limit <= a.len().min(b.len())`.
+/// SAFETY: Preconditions: `avx2` verified & `limit <= min`. Invariants: rev loads stay in bounds;
+/// Postconditions: returns exact longest common suffix length up to `limit`.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn common_suffix_avx2(a: &[u8], b: &[u8], limit: usize) -> usize {
     let mut matched = 0usize;
@@ -100,6 +106,8 @@ pub(super) unsafe fn common_suffix_avx2(a: &[u8], b: &[u8], limit: usize) -> usi
 ///
 /// # Safety
 /// Caller must verify `sse2` CPU feature support at runtime and ensure `limit <= a.len().min(b.len())`.
+/// SAFETY: Preconditions: `sse2` verified & `limit <= min`. Invariants: rev loads stay in bounds;
+/// Postconditions: returns exact longest common suffix length up to `limit`.
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn common_suffix_sse2(a: &[u8], b: &[u8], limit: usize) -> usize {
     let mut matched = 0usize;

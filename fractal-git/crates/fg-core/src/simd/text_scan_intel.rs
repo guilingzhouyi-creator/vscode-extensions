@@ -15,6 +15,8 @@ use super::{contains_zero_swar, find_newlines_scalar, push_newline_mask};
 ///
 /// # Safety
 /// Caller must verify `avx2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: `avx2` verified. Invariants: 32-byte loads stay within `bytes`;
+/// Postconditions: appends exact byte offsets of every `b'\n'` in `bytes`.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn find_newlines_avx2(bytes: &[u8], out_offsets: &mut Vec<u32>) {
     let mut offset = 0usize;
@@ -39,6 +41,8 @@ pub(super) unsafe fn find_newlines_avx2(bytes: &[u8], out_offsets: &mut Vec<u32>
 ///
 /// # Safety
 /// Caller must verify `sse2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: `sse2` verified. Invariants: 16-byte loads stay within `bytes`;
+/// Postconditions: appends exact byte offsets of every `b'\n'` in `bytes`.
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn find_newlines_sse2(bytes: &[u8], out_offsets: &mut Vec<u32>) {
     let mut offset = 0usize;
@@ -63,6 +67,8 @@ pub(super) unsafe fn find_newlines_sse2(bytes: &[u8], out_offsets: &mut Vec<u32>
 ///
 /// # Safety
 /// Caller must verify `avx2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: `avx2` verified. Invariants: 32-byte loads stay within `bytes`;
+/// Postconditions: returns `true` iff `bytes` contains `0x00`.
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn contains_zero_avx2(bytes: &[u8]) -> bool {
     let mut offset = 0usize;
@@ -89,6 +95,8 @@ pub(super) unsafe fn contains_zero_avx2(bytes: &[u8]) -> bool {
 ///
 /// # Safety
 /// Caller must verify `sse2` CPU feature support at runtime before calling.
+/// SAFETY: Preconditions: `sse2` verified. Invariants: 16-byte loads stay within `bytes`;
+/// Postconditions: returns `true` iff `bytes` contains `0x00`.
 #[target_feature(enable = "sse2")]
 pub(super) unsafe fn contains_zero_sse2(bytes: &[u8]) -> bool {
     let mut offset = 0usize;
