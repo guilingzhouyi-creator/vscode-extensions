@@ -23,8 +23,10 @@ const SUBAGENTS_AGENTS = path.join(REPO_ROOT, '.agents/subagents/agents');
 const MANIFEST_SOURCE = path.join(REPO_ROOT, '.agents/plugin-manifest');
 const BUNDLE_ROOT = path.join(REPO_ROOT, '.agents/plugins/workspace-governance');
 const BUNDLE_AGENTS = path.join(BUNDLE_ROOT, 'agents');
+const EXPORT_ROOT = path.join(REPO_ROOT, '.agents/plugin-packages/workspace-governance');
+const EXPORT_AGENTS = path.join(EXPORT_ROOT, 'agents');
 const ROOT_RULEBOOK = path.join(REPO_ROOT, 'AGENTS.md');
-const BUNDLE_RULEBOOK = path.join(BUNDLE_ROOT, 'rules/AGENTS.md');
+const EXPORT_RULEBOOK = path.join(EXPORT_ROOT, 'rules/AGENTS.md');
 const CATALOG_FILE = path.join(REPO_ROOT, 'scripts/common/rule-catalog.json');
 
 /** Figures that make a mirrored definition self-contradicting once the catalog moves. */
@@ -70,15 +72,16 @@ function liveRuleFigures(catalog) {
 function mirrorPairs() {
   return [
     { label: 'agents/', source: SUBAGENTS_AGENTS, target: BUNDLE_AGENTS, sourceIsDir: true },
-    { label: 'rules/AGENTS.md', source: ROOT_RULEBOOK, target: BUNDLE_RULEBOOK, sourceIsDir: false },
-    // The bundle's manifest, README, MCP wiring and logo were hand-written into a gitignored
-    // directory, so a rebuilt bundle silently lost them and nothing could notice: `.agents/plugins`
-    // is skipped by every document scanner. Keeping the source under a tracked path is what makes
-    // them regenerable.
+    { label: 'export/agents/', source: SUBAGENTS_AGENTS, target: EXPORT_AGENTS, sourceIsDir: true },
+    { label: 'export/rules/AGENTS.md', source: ROOT_RULEBOOK, target: EXPORT_RULEBOOK, sourceIsDir: false },
     { label: 'plugin.json', source: path.join(MANIFEST_SOURCE, 'plugin.json'), target: path.join(BUNDLE_ROOT, 'plugin.json'), sourceIsDir: false },
     { label: 'README.md', source: path.join(MANIFEST_SOURCE, 'README.md'), target: path.join(BUNDLE_ROOT, 'README.md'), sourceIsDir: false },
     { label: 'mcp_config.json', source: path.join(MANIFEST_SOURCE, 'mcp_config.json'), target: path.join(BUNDLE_ROOT, 'mcp_config.json'), sourceIsDir: false },
     { label: 'assets/logo.svg', source: path.join(MANIFEST_SOURCE, 'assets/logo.svg'), target: path.join(BUNDLE_ROOT, 'assets/logo.svg'), sourceIsDir: false },
+    { label: 'export/plugin.json', source: path.join(MANIFEST_SOURCE, 'plugin.json'), target: path.join(EXPORT_ROOT, 'plugin.json'), sourceIsDir: false },
+    { label: 'export/README.md', source: path.join(MANIFEST_SOURCE, 'README.md'), target: path.join(EXPORT_ROOT, 'README.md'), sourceIsDir: false },
+    { label: 'export/mcp_config.json', source: path.join(MANIFEST_SOURCE, 'mcp_config.json'), target: path.join(EXPORT_ROOT, 'mcp_config.json'), sourceIsDir: false },
+    { label: 'export/assets/logo.svg', source: path.join(MANIFEST_SOURCE, 'assets/logo.svg'), target: path.join(EXPORT_ROOT, 'assets/logo.svg'), sourceIsDir: false },
   ];
 }
 
@@ -138,6 +141,9 @@ function detectMirrorDrift() {
     return { drift: [], missingBundle: true };
   }
   const drift = [];
+  if (fs.existsSync(path.join(BUNDLE_ROOT, 'rules'))) {
+    drift.push('runtime rules/: duplicate rules directory must be pruned from .agents/plugins/workspace-governance');
+  }
   for (const pair of mirrorPairs()) {
     if (!fs.existsSync(pair.target)) {
       drift.push(`${pair.label}: mirror target missing`);
@@ -169,22 +175,36 @@ function detectMirrorDrift() {
  *
  * @returns {number} Number of files written.
  */
-function syncMirror() {
+function syncAgentDir(sourceDir, targetDir) {
   let written = 0;
-  fs.mkdirSync(BUNDLE_AGENTS, { recursive: true });
-  fs.mkdirSync(path.dirname(BUNDLE_RULEBOOK), { recursive: true });
-
-  const sourceFiles = fs.readdirSync(SUBAGENTS_AGENTS).filter((f) => f.endsWith('.md'));
+  fs.mkdirSync(targetDir, { recursive: true });
+  const sourceFiles = fs.readdirSync(sourceDir).filter((f) => f.endsWith('.md'));
   const sourceSet = new Set(sourceFiles);
-  for (const file of fs.readdirSync(BUNDLE_AGENTS).filter((f) => f.endsWith('.md'))) {
-    if (!sourceSet.has(file)) fs.unlinkSync(path.join(BUNDLE_AGENTS, file));
+  for (const file of fs.readdirSync(targetDir).filter((f) => f.endsWith('.md'))) {
+    if (!sourceSet.has(file)) fs.unlinkSync(path.join(targetDir, file));
   }
   for (const file of sourceFiles) {
-    fs.copyFileSync(path.join(SUBAGENTS_AGENTS, file), path.join(BUNDLE_AGENTS, file));
+    fs.copyFileSync(path.join(sourceDir, file), path.join(targetDir, file));
     written += 1;
   }
-  fs.copyFileSync(ROOT_RULEBOOK, BUNDLE_RULEBOOK);
-  written += 1;
+  return written;
+}
+
+/**
+ * Copies every mirror pair from source to target, pruning orphans and runtime duplicate rules.
+ *
+ * @returns {number} Number of files written.
+ */
+function syncMirror() {
+  let written = syncAgentDir(SUBAGENTS_AGENTS, BUNDLE_AGENTS);
+  written += syncAgentDir(SUBAGENTS_AGENTS, EXPORT_AGENTS);
+
+  // Prune runtime rules/ inside .agents/plugins/workspace-governance/ so root AGENTS.md is never double-injected.
+  const runtimeRulesDir = path.join(BUNDLE_ROOT, 'rules');
+  if (fs.existsSync(runtimeRulesDir)) {
+    fs.rmSync(runtimeRulesDir, { recursive: true, force: true });
+  }
+
   for (const pair of mirrorPairs().filter((p) => !p.sourceIsDir)) {
     const parent = path.dirname(pair.target);
     if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true });
