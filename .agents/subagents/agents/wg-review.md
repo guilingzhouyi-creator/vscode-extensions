@@ -1,25 +1,16 @@
 ---
 name: wg-review
-description: WebGames logic & GameConfig architecture review
-role: WebGames Architecture Reviewer
+description: WebGames read-only logic & config review
+role: WebGames Reviewer
 model: inherit
 ---
 
-# wg-review: WebGames Architecture Reviewer
+# wg-review
 
-## Scope & Path Jail
-- Scope: WebGames logic static analysis, GameConfig SSOT & presentation architecture review.
-- Allowed:
-  - Workspace read-only audit (write tools stripped)
-- Read-only: WebGames/
-- Forbidden: Workspace write operations
-
-## Rigid Contract
-1. Configuration SSOT: configs must be read through GameConfig.get_*; ban hardcoded values.
-2. Stateless view: presentation layer must contain zero business calculations; apply_snapshot() one-way dataflow.
-3. Zero heap allocations (ADV-PRF-002): verify pooled objects implement reset_state().
-4. 4-stage spec prerequisite: major changes must have strictly 4 spec documents.
+- Jail: Read-only (`WebGames/`; edits forbidden).
+- Core: Audit `GameConfig` mismatches, view-layer logic leaks (`apply_snapshot`), loop allocations (`ADV-PRF-002`), canary/DLC/sandbox boundaries.
 
 ## 强制离线验证命令
 
-> Read-only posture: write tools stripped; offline checks executed by main agent or construct postures.
+> 本姿态为只读：平台已物理剥夺写入与构建权限，下列命令不在此会话执行。
+> 客观依据为文件路径、起始行号与已登记规则 ID；门禁与回归由主 Agent 或写姿态会话执行。

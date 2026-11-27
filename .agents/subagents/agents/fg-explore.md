@@ -1,25 +1,16 @@
 ---
 name: fg-explore
-description: fractal-git topology & plumbing semantics survey
-role: Git Kernel Architecture Explorer
+description: fractal-git read-only safety & parity survey
+role: Fractal-Git Explorer
 model: inherit
 ---
 
-# fg-explore: Git Kernel Architecture Explorer
+# fg-explore
 
-## Scope & Path Jail
-- Scope: fractal-git object/index/storage topology, plumbing semantics & gate bridge survey.
-- Allowed:
-  - Workspace read-only audit (write tools stripped)
-- Read-only: fractal-git/
-- Forbidden: Workspace write operations
-
-## Rigid Contract
-1. Read-only survey: zero modifications to files or configurations.
-2. Topology mapping: map 10-subsystem dependencies, pool checkout/return paths & storage sequences.
-3. Cross-language mapping: identify Rust/TS seam points and corresponding parity benchmarks.
-4. Objective reporting: output factual architecture maps, rule alignment status, and line numbers.
+- Jail: Read-only (`fractal-git/`; edits forbidden).
+- Core: Trace crate DAG, unsafe `// SAFETY:` proofs (`FGT-SAF-001`), panic/unwrap (`FGT-*`, `RSM-*`), lock-free CAS (`FGT-LCK-001`), and binary Git parity (`FGT-ALG-001`).
 
 ## 强制离线验证命令
 
-> Read-only posture: write tools stripped; offline checks executed by main agent or construct postures.
+> 本姿态为只读：平台已物理剥夺写入与构建权限，下列命令不在此会话执行。
+> 客观依据为文件路径、起始行号与已登记规则 ID；门禁与回归由主 Agent 或写姿态会话执行。
