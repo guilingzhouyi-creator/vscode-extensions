@@ -171,9 +171,9 @@ fi
 
 FG_CARGO="${CARGO_BIN:-cargo}"
 if [[ "$FAST_MODE" -eq 1 ]]; then
-    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --quality-report --fast --project-root fractal-git) >"$LOG_FG" 2>&1 &
+    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- --git-dir fractal-git/.taxis audit kernel --quality-report --fast --project-root fractal-git) >"$LOG_FG" 2>&1 &
 else
-    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --quality-report --project-root fractal-git) >"$LOG_FG" 2>&1 &
+    ("$FG_CARGO" run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- --git-dir fractal-git/.taxis audit kernel --quality-report --project-root fractal-git) >"$LOG_FG" 2>&1 &
 fi
 PID_FG=$!
 

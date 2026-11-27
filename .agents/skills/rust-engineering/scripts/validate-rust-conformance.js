@@ -85,9 +85,25 @@ function collectRustFiles(dir) {
 
 function braceDelta(line) {
   let delta = 0;
+  let inString = false;
   for (let i = 0; i < line.length; i++) {
-    if (line[i] === '{') delta++;
-    else if (line[i] === '}') delta--;
+    const ch = line[i];
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/') break;
+    if (ch === "'") {
+      const charLit = /^'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\])'/.exec(line.slice(i));
+      if (charLit) {
+        i += charLit[0].length - 1;
+        continue;
+      }
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') delta++;
+    else if (ch === '}') delta--;
   }
   return delta;
 }
@@ -235,6 +251,7 @@ function runSelfProbes(registeredRules) {
     'mod tests {',
     '    #[test]',
     '    fn allow_unwrap_in_test() {',
+    '        let _braces = ("}\\"{\\u{7d}", \'}\', \'\\"\'); // } trailing brace',
     '        assert_eq!(Some(1).unwrap(), 1);',
     '    }',
     '}',
@@ -242,6 +259,12 @@ function runSelfProbes(registeredRules) {
   const goodErrors = validateRustSourceText(goodSample, 'probe_good.rs', registeredRules);
   if (goodErrors.length !== 0) {
     throw new Error(`Self-probe false positive on clean sample: ${goodErrors.join('; ')}`);
+  }
+
+  const postTestSample = `${goodSample}\npub fn post_test_leak() { let _ = Some(1).unwrap(); }\n`;
+  const postTestErrors = validateRustSourceText(postTestSample, 'probe_post_test.rs', registeredRules);
+  if (postTestErrors.length !== 1 || !postTestErrors[0].includes('probe_post_test.rs:')) {
+    throw new Error(`Self-probe failed to exit #[cfg(test)] scope cleanly: ${postTestErrors.join('; ')}`);
   }
 }
 
