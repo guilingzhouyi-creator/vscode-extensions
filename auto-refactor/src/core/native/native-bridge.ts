@@ -3,15 +3,14 @@
  * File Path: src/core/native/native-bridge.ts
  * Architecture Role: Mandatory fail-closed execution bridge binding INativeCore directly
  *   to the compiled Rust N-API addon (crates/auto-refactor-core/index.node).
- * Dependencies & Triggers: Consumes native-types.ts, edit-diff, and histogram-diff;
- *   invoked by execution schedulers, diff stream processors, and dependency graph analyzers.
+ * Dependencies & Triggers: Consumes native-types.ts; invoked by execution schedulers,
+ *   diff stream processors, secret scanners, and dependency graph analyzers.
  * Responsibilities:
- *   1. Dynamically probe and load optional compiled Rust native bindings;
- *   2. Supply complete, byte-equivalent pure JS implementations for histogram diff,
- *      Tarjan SCC cycle detection, topological sorting, and fast pattern matching;
+ *   1. Dynamically probe and load the required compiled Rust N-API native addon fail-closed;
+ *   2. Verify every required N-API binding field and version contract before admission;
  *   3. Deliver zero-overhead singleton interface nativeCore and convenience helpers.
- * Exit Semantics & Design Rationale: Never throws during initialization or execution;
- *   guarantees 100% algorithmic parity and platform neutrality across all Node environments.
+ * Exit Semantics & Design Rationale: Fails closed by throwing an explicit build instruction
+ *   error if index.node is missing, incomplete, or mismatched; zero JS fallback shims.
  */
 
 import type {
@@ -35,25 +34,6 @@ import type {
     NativeTemporalCouplingPair,
 } from './native-types';
 
-export const HASH_COEFFS: Array<[number, number]> = [
-    [1103515245, 12345], [1664525, 1013904223], [22695477, 1], [69069, 5],
-    [134775813, 1], [214013, 2531011], [16807, 0], [48271, 0],
-    [65539, 0], [314159269, 271828183], [271828183, 314159269], [1234567891, 987654321],
-    [987654321, 1234567891], [362436069, 521288629], [521288629, 362436069], [1588635695, 1111111111],
-    [1111111111, 1588635695], [17711, 28657], [28657, 17711], [46368, 75025],
-    [75025, 46368], [121393, 196418], [196418, 121393], [317811, 514229],
-    [514229, 317811], [832040, 1346269], [1346269, 832040], [2178309, 3524578],
-    [3524578, 2178309], [5702887, 9227465], [9227465, 5702887], [14930352, 24157817],
-    [24157817, 14930352], [39088169, 63245986], [63245986, 39088169], [102334155, 165580141],
-    [165580141, 102334155], [267914296, 433494437], [433494437, 267914296], [701408733, 1134903170],
-    [1134903170, 701408733], [1836311903, 1969814873], [1969814873, 1836311903], [2042071191, 1374719261],
-    [1374719261, 2042071191], [3416790453, 2748779069], [2748779069, 3416790453], [1867169421, 3928172901],
-    [3928172901, 1867169421], [2491823901, 1928374191], [1928374191, 2491823901], [3918274191, 1029384751],
-    [1029384751, 3918274191], [2938471921, 4019283741], [4019283741, 2938471921], [1938472911, 2039481721],
-    [2039481721, 1938472911], [3049581921, 1928374651], [1928374651, 3049581921], [2938471021, 3928174651],
-    [3928174651, 2938471021], [1827364519, 2938475619], [2938475619, 1827364519], [3847562911, 1928374653],
-];
-
 const DEFAULT_MINHASH_PERMUTATIONS = 64;
 
 const NATIVE_BINDING_PATH = '../../../crates/auto-refactor-core/index.node';
@@ -68,19 +48,36 @@ const NATIVE_BINDING_PATH = '../../../crates/auto-refactor-core/index.node';
  * discovered later as a `TypeError` on a specific operator.
  */
 const REQUIRED_BINDING_FIELDS = [
-    'computeHistogramDiff', 'analyzeDependencyGraph', 'fastPatternMatch', 'hasAnyPattern',
-    'countDuplicateLines', 'detectCloneBlocks', 'computeMinHash', 'findClonePairs',
-    'computeDominatorTree', 'solveDataflow', 'computeBitParallelDistance', 'computeSimHash64',
-    'calculateSimHashHammingSimilarity', 'calculateTrigramCosineSimilarity', 'computeTemporalCoupling',
-    'evaluateBumpyRoad', 'batchProbeTriggers', 'scanBuiltinPreflight', 'computeShannonEntropy', 'computeStatisticalMoments',
-    'calculatePopoviciuDispersionPenalty', 'countBracesDetailed', 'computeWarshallTransitiveClosure',
+    'computeHistogramDiff',
+    'analyzeDependencyGraph',
+    'fastPatternMatch',
+    'hasAnyPattern',
+    'countDuplicateLines',
+    'detectCloneBlocks',
+    'computeMinHash',
+    'findClonePairs',
+    'computeDominatorTree',
+    'solveDataflow',
+    'computeBitParallelDistance',
+    'computeSimHash64',
+    'calculateSimHashHammingSimilarity',
+    'calculateTrigramCosineSimilarity',
+    'computeTemporalCoupling',
+    'evaluateBumpyRoad',
+    'batchProbeTriggers',
+    'scanBuiltinPreflight',
+    'computeShannonEntropy',
+    'computeStatisticalMoments',
+    'calculatePopoviciuDispersionPenalty',
+    'countBracesDetailed',
+    'computeWarshallTransitiveClosure',
     'scanSecretsNative',
 ] as const;
 
 const ENGINE_RUST_NATIVE: NativeCoreEngineType = 'rust-native';
 const VERSION_NATIVE_FALLBACK = '0.4.0-native';
 
-// Capability names state what the 5-crate native kernel and shim actually perform.
+// Capability names state what the 6-crate native kernel actually performs.
 
 const NATIVE_CORE_CAPABILITIES: readonly string[] = Object.freeze([
     'histogram-diff',
@@ -104,13 +101,10 @@ const NATIVE_CORE_CAPABILITIES: readonly string[] = Object.freeze([
     'brace-scan',
     'warshall-closure',
     'fused-preflight',
+    'secret-scan',
 ]);
 
-/**
- * Pure JavaScript fallback implementation of INativeCore.
- * Provides Git-grade histogram diff, Tarjan strongly connected components,
- * deterministic topological sorting, and MinHash clone detection without native dependencies.
- */
+/** Raw N-API export surface expected from compiled `crates/auto-refactor-core/index.node`. */
 
 interface RawNativeBinding {
     readonly computeHistogramDiff: (oldContent: string, newContent: string) => NativeDiffHunk[];
@@ -121,7 +115,11 @@ interface RawNativeBinding {
     readonly detectCloneBlocks: (content: string, minCloneLines: number) => NativeCloneBlock[];
     readonly computeMinHash: (content: string, numPermutations?: number) => number[];
     readonly findClonePairs: (signatures: number[][], threshold: number) => NativeClonePair[];
-    readonly computeDominatorTree: (entry: string, nodes: string[], edges: Array<[string, string]>) => NativeDominatorTreeResult;
+    readonly computeDominatorTree: (
+        entry: string,
+        nodes: string[],
+        edges: Array<[string, string]>,
+    ) => NativeDominatorTreeResult;
     readonly solveDataflow: (
         entry: string,
         nodes: string[],
@@ -133,18 +131,38 @@ interface RawNativeBinding {
     readonly computeBitParallelDistance: (pattern: Uint32Array, text: Uint32Array) => number;
     readonly computeSimHash64: (tokens: readonly string[]) => string;
     readonly calculateSimHashHammingSimilarity: (hashA: string, hashB: string) => number;
-    readonly calculateTrigramCosineSimilarity: (tokensA: readonly string[], tokensB: readonly string[]) => number;
-    readonly computeTemporalCoupling: (changesets: number[][], minShared: number, minJaccard: number) => NativeTemporalCouplingPair[];
-    readonly evaluateBumpyRoad: (lines: readonly string[], startLine: number, endLine: number) => NativeBumpyRoadResult;
-    readonly batchProbeTriggers: (content: string, triggerGroups: readonly (readonly string[])[]) => boolean[];
+    readonly calculateTrigramCosineSimilarity: (
+        tokensA: readonly string[],
+        tokensB: readonly string[],
+    ) => number;
+    readonly computeTemporalCoupling: (
+        changesets: number[][],
+        minShared: number,
+        minJaccard: number,
+    ) => NativeTemporalCouplingPair[];
+    readonly evaluateBumpyRoad: (
+        lines: readonly string[],
+        startLine: number,
+        endLine: number,
+    ) => NativeBumpyRoadResult;
+    readonly batchProbeTriggers: (
+        content: string,
+        triggerGroups: readonly (readonly string[])[],
+    ) => boolean[];
     readonly scanBuiltinPreflight: (content: string) => NativePreflightSummary;
     readonly computeShannonEntropy: (text: string) => number;
     readonly computeStatisticalMoments: (values: readonly number[]) => NativeStatisticalMoments;
-    readonly calculatePopoviciuDispersionPenalty: (standardDeviation: number, maxSigma?: number, gamma?: number) => number;
+    readonly calculatePopoviciuDispersionPenalty: (
+        standardDeviation: number,
+        maxSigma?: number,
+        gamma?: number,
+    ) => number;
     readonly countBracesDetailed: (line: string) => NativeBraceBalance;
     readonly computeWarshallTransitiveClosure: (matrix: Uint8Array, size: number) => Uint8Array;
-    readonly scanSecretsNative: (sourceText: string, options?: NativeSecretScanOptions) => NativeSecretFinding[];
-    readonly computeMinhash?: (content: string, numPermutations?: number) => number[];
+    readonly scanSecretsNative: (
+        sourceText: string,
+        options?: NativeSecretScanOptions,
+    ) => NativeSecretFinding[];
     readonly version?: string;
     readonly VERSION?: string;
 }
@@ -152,20 +170,32 @@ interface RawNativeBinding {
 function assembleNativeBindingCore(binding: RawNativeBinding): INativeCore {
     const version = binding.version || binding.VERSION || VERSION_NATIVE_FALLBACK;
     return {
-        computeHistogramDiff: (oldContent, newContent) => binding.computeHistogramDiff(oldContent, newContent),
+        computeHistogramDiff: (oldContent, newContent) =>
+            binding.computeHistogramDiff(oldContent, newContent),
         analyzeDependencyGraph: (edges) =>
             !edges || edges.length === 0
-                ? { cycles: [], topologicalOrder: [], stronglyConnectedComponents: [], isAcyclic: true }
+                ? {
+                      cycles: [],
+                      topologicalOrder: [],
+                      stronglyConnectedComponents: [],
+                      isAcyclic: true,
+                  }
                 : binding.analyzeDependencyGraph(edges),
         fastPatternMatch: (sourceText, patterns) =>
-            !sourceText || !patterns || patterns.length === 0 ? [] : binding.fastPatternMatch(sourceText, patterns),
+            !sourceText || !patterns || patterns.length === 0
+                ? []
+                : binding.fastPatternMatch(sourceText, patterns),
         hasAnyPattern: (sourceText, patterns) =>
-            !sourceText || !patterns || patterns.length === 0 ? false : binding.hasAnyPattern(sourceText, patterns),
+            !sourceText || !patterns || patterns.length === 0
+                ? false
+                : binding.hasAnyPattern(sourceText, patterns),
         countDuplicateLines: (content) => (!content ? 0 : binding.countDuplicateLines(content)),
         detectCloneBlocks: (content, minCloneLines) =>
             !content || minCloneLines <= 0 ? [] : binding.detectCloneBlocks(content, minCloneLines),
         computeMinHash: (content, numPermutations = DEFAULT_MINHASH_PERMUTATIONS) =>
-            !content || numPermutations <= 0 ? [] : binding.computeMinHash(content, numPermutations),
+            !content || numPermutations <= 0
+                ? []
+                : binding.computeMinHash(content, numPermutations),
         findClonePairs: (signatures, threshold) =>
             !signatures || signatures.length === 0 || threshold < 0
                 ? []
@@ -176,14 +206,15 @@ function assembleNativeBindingCore(binding: RawNativeBinding): INativeCore {
             !params || !params.entry
                 ? { inSets: {}, outSets: {}, iterations: 0 }
                 : binding.solveDataflow(
-                    params.entry,
-                    params.nodes ?? [],
-                    params.edges ?? [],
-                    params.forward ?? true,
-                    params.gen ?? {},
-                    params.kill ?? {},
-                ),
-        computeBitParallelDistance: (pattern, text) => binding.computeBitParallelDistance(pattern, text),
+                      params.entry,
+                      params.nodes ?? [],
+                      params.edges ?? [],
+                      params.forward ?? true,
+                      params.gen ?? {},
+                      params.kill ?? {},
+                  ),
+        computeBitParallelDistance: (pattern, text) =>
+            binding.computeBitParallelDistance(pattern, text),
         computeSimHash64: (tokens) => binding.computeSimHash64(tokens),
         calculateSimHashHammingSimilarity: (hashA, hashB) =>
             binding.calculateSimHashHammingSimilarity(hashA, hashB),
@@ -195,7 +226,8 @@ function assembleNativeBindingCore(binding: RawNativeBinding): INativeCore {
                 : binding.computeTemporalCoupling(changesets, Math.max(0, minShared), minJaccard),
         evaluateBumpyRoad: (lines, startLine, endLine) =>
             binding.evaluateBumpyRoad(lines, Math.max(0, startLine), Math.max(0, endLine)),
-        batchProbeTriggers: (content, triggerGroups) => binding.batchProbeTriggers(content, triggerGroups),
+        batchProbeTriggers: (content, triggerGroups) =>
+            binding.batchProbeTriggers(content, triggerGroups),
         scanBuiltinPreflight: (content) =>
             !content
                 ? { lines: 1, nonBlankLines: 0, triggerBits: 0 }
@@ -220,18 +252,9 @@ function assembleNativeBindingCore(binding: RawNativeBinding): INativeCore {
 }
 
 /**
- * Exposes the raw underlying compiled native binding for differential diagnostics.
- *
- * @returns Raw native binding module handle, or null when not yet initialized.
- */
-
-/**
- * Records why the last compiled binding was rejected, so a degraded run can be distinguished from
- * an absent addon.
- *
- * Falls back to the pure JS shim in both cases, and `isNativeAvailable: false` alone cannot tell
- * the two apart: an operator that quietly runs slower looks identical to a deployment mistake.
- * Keeping the rejected member names lets the status surface name them.
+ * Records why the last compiled binding candidate was rejected during fail-closed admission.
+ * Keeping the rejected member names or load error lets requireNativeBinding() report exact
+ * remediation diagnostics instead of an opaque failure.
  */
 let rejectedBindingReason: string | null = null;
 
@@ -274,7 +297,8 @@ function loadNativeBindingModule(): RawNativeBinding | null {
         }
         const declaredVersion = binding.version || binding.VERSION;
         if (typeof declaredVersion === 'string' && !declaredVersion.startsWith('0.4.0')) {
-            rejectedBindingReason = `addon version mismatch: expected 0.4.0*, got ${declaredVersion}`;
+            const detail = `expected 0.4.0*, got ${declaredVersion}`;
+            rejectedBindingReason = `addon version mismatch: ${detail}`;
             return null;
         }
         loadedRawBinding = binding;
@@ -297,28 +321,22 @@ export function getRawNativeBinding(): RawNativeBinding | null {
     return loadedRawBinding;
 }
 
-/**
- * Global singleton native acceleration instance bound to the compiled Rust N-API kernel.
- */
 function requireNativeBinding(): INativeCore {
     const binding = loadNativeBindingModule();
     const core = binding ? assembleNativeBindingCore(binding) : null;
     if (!core) {
-        throw new Error(
-            `Rust native addon failed to load (${rejectedBindingReason ?? 'missing'}). Build via: pwsh -File auto-refactor/scripts/ps1/build-native.ps1`,
-        );
+        const reason = rejectedBindingReason ?? 'missing';
+        const hint = 'pwsh -File auto-refactor/scripts/ps1/build-native.ps1';
+        throw new Error(`Rust native addon failed to load (${reason}). Build via: ${hint}`);
     }
     return core;
 }
 
+/** Global singleton native acceleration instance bound fail-closed to the Rust N-API kernel. */
 export const nativeCore: INativeCore = requireNativeBinding();
 
 /**
- * Retrieves the status and capabilities of the active acceleration engine with immutable defense.
- *
- * The rejection reason is carried through only when the shim is active, so a caller can separate
- * "no compiled addon was shipped" from "an addon was shipped but refused". Both report
- * `isNativeAvailable: false`; without the reason they are indistinguishable from the outside.
+ * Retrieves the status and capabilities of the active Rust N-API acceleration engine.
  *
  * @returns Active native core engine status descriptor.
  */
@@ -364,7 +382,10 @@ export function nativeAnalyzeDependencyGraph(edges: [string, string][]): NativeG
  * @param patterns - Pattern strings to match against source.
  * @returns Array of pattern matches with offsets and line numbers.
  */
-export function nativeFastPatternMatch(sourceText: string, patterns: string[]): NativePatternMatch[] {
+export function nativeFastPatternMatch(
+    sourceText: string,
+    patterns: string[],
+): NativePatternMatch[] {
     return nativeCore.fastPatternMatch(sourceText, patterns);
 }
 

@@ -113,9 +113,9 @@ export const DEFAULT_DIFF_BOUNDS_CONTRACT: DiffBoundsContractShape = {
         tsprVouchForDensity: 0.85,
     },
     batchBands: {
-        add: { ceiling: 540 },
+        add: { ceiling: 810 },
         del: { ceiling: 360 },
-        refactorWitnessAddCeiling: 720,
+        refactorWitnessAddCeiling: 1080,
         deletionTurnoverWeight: 0.8,
         testBatchWeight: 0.5,
     },

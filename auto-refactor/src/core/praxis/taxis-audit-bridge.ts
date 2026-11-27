@@ -79,6 +79,7 @@ export interface TaxisIngestOptions {
     evidence: TaxisAnalysisEvidence;
     targetRef?: string;
     sourceCommit?: string;
+    authorityToken?: string;
     taxisBinary?: string;
     timeoutMs?: number;
     execRunner?: TaxisIngestRunner;
@@ -95,10 +96,73 @@ export interface TaxisIngestReceiptResult {
     composite_score: number;
 }
 
+const VALID_INGEST_DECISIONS = new Set(['approved', 'blocked', 'needs-review', 'unavailable']);
 const sm3Hex = (payload: string): string => createHash('sm3').update(payload, 'utf8').digest('hex');
 const roundTwo = (val: number): number => Math.round(val * 100) / 100;
 const gradeFor = (s: number): string =>
     s >= 90 ? 'A' : s >= 80 ? 'B' : s >= 70 ? 'C' : s >= 60 ? 'D' : 'F';
+const isNonEmptyString = (val: unknown): val is string => typeof val === 'string' && val.length > 0;
+const isHexOid40 = (val: unknown): val is string => typeof val === 'string' && HEX_40_RE.test(val);
+
+function clampScore(val: number, label = 'score'): number {
+    if (!Number.isFinite(val)) {
+        throw new Error(`Invalid non-finite ${label} rejected by Taxis audit bridge: ${val}`);
+    }
+    return roundTwo(Math.min(100, Math.max(0, val)));
+}
+
+function clampDiagnosticSpan(issue: Issue): {
+    startLine: number;
+    startColumn: number;
+    endLine: number;
+    endColumn: number;
+} {
+    const startLine = Math.max(
+        1,
+        Number.isFinite(issue.location.start.line) ? Math.trunc(issue.location.start.line) : 1,
+    );
+    const startColumn = Math.max(
+        1,
+        Number.isFinite(issue.location.start.column) ? Math.trunc(issue.location.start.column) : 1,
+    );
+    const endLine = Math.max(
+        startLine,
+        Number.isFinite(issue.location.end.line) ? Math.trunc(issue.location.end.line) : startLine,
+    );
+    const endColumn = Math.max(
+        1,
+        Number.isFinite(issue.location.end.column) ? Math.trunc(issue.location.end.column) : 1,
+    );
+    return { startLine, startColumn, endLine, endColumn };
+}
+
+function assertValidIngestReceipt(parsed: unknown): TaxisIngestReceiptResult {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Invalid taxis audit ingest receipt: expected JSON object');
+    }
+    const rec = parsed as Record<string, unknown>;
+    if (typeof rec.ok !== 'boolean') {
+        throw new Error('Invalid taxis audit ingest receipt: ok must be boolean');
+    }
+    if (!isNonEmptyString(rec.audit_ref)) {
+        throw new Error('Invalid taxis audit ingest receipt: audit_ref must be non-empty string');
+    }
+    if (!isHexOid40(rec.audit_commit_oid) || !isHexOid40(rec.tree_oid)) {
+        throw new Error('Invalid taxis audit ingest receipt: invalid audit_commit_oid or tree_oid');
+    }
+    if (!isNonEmptyString(rec.evidence_digest)) {
+        throw new Error(
+            'Invalid taxis audit ingest receipt: evidence_digest must be non-empty string',
+        );
+    }
+    if (typeof rec.decision !== 'string' || !VALID_INGEST_DECISIONS.has(rec.decision)) {
+        throw new Error(`Invalid taxis audit ingest receipt: decision=${String(rec.decision)}`);
+    }
+    if (typeof rec.composite_score !== 'number' || !Number.isFinite(rec.composite_score)) {
+        throw new Error('Invalid taxis audit ingest receipt: composite_score must be finite');
+    }
+    return parsed as TaxisIngestReceiptResult;
+}
 
 function assertHexOid(label: string, value: string): string {
     if (!HEX_40_RE.test(value)) {
@@ -115,10 +179,15 @@ function assertSafeCliValue(label: string, value: string): string {
 }
 
 function buildBaseline(parentOids: readonly string[]): Record<string, unknown> {
-    const parents = parentOids.slice(0, 64).map((oid) => ({
-        algorithm: 'git-sha1',
-        value: assertHexOid('parentOid', oid),
-    }));
+    const seen = new Set<string>();
+    const parents: Array<{ algorithm: 'git-sha1'; value: string }> = [];
+    for (const oid of parentOids) {
+        const validated = assertHexOid('parentOid', oid);
+        if (seen.has(validated)) continue;
+        seen.add(validated);
+        parents.push({ algorithm: 'git-sha1', value: validated });
+        if (parents.length >= 64) break;
+    }
     const strategy = parents.length === 0 ? 'initial' : parents.length === 1 ? 'parent' : 'merge';
     return { strategy, parents };
 }
@@ -131,9 +200,12 @@ function buildBaseline(parentOids: readonly string[]): Record<string, unknown> {
  */
 export function buildAnalysisEvidenceFromPraxis(input: PraxisEvidenceInput): TaxisAnalysisEvidence {
     const treeOid = assertHexOid('treeOid', input.treeOid);
-    const score = roundTwo(input.compositeScore);
+    const score = clampScore(input.compositeScore, 'compositeScore');
+    if (!Number.isFinite(input.elapsedMs)) {
+        throw new Error(`Invalid non-finite elapsedMs: ${input.elapsedMs}`);
+    }
     const elapsedMs = roundTwo(Math.max(0, input.elapsedMs));
-    const genScore = roundTwo(input.generalizationScore ?? score);
+    const genScore = clampScore(input.generalizationScore ?? score, 'generalizationScore');
     const provenance = { source: 'analysis', sampleIds: [input.reviewId] };
     const configDigest = { algorithm: 'sm3', value: sm3Hex(`auto-refactor-praxis:${treeOid}`) };
     const d = input.tenDimensions ?? {};
@@ -144,10 +216,7 @@ export function buildAnalysisEvidenceFromPraxis(input: PraxisEvidenceInput): Tax
         file: issue.location.file.replace(/\\/g, '/'),
         severity: issue.severity,
         message: issue.message,
-        startLine: issue.location.start.line,
-        startColumn: issue.location.start.column,
-        endLine: issue.location.end.line,
-        endColumn: issue.location.end.column,
+        ...clampDiagnosticSpan(issue),
     }));
 
     return {
@@ -200,16 +269,34 @@ export function buildAnalysisEvidenceFromPraxis(input: PraxisEvidenceInput): Tax
             },
             performanceMs: { status: 'measured', value: elapsedMs, provenance },
             tenDimensions: {
-                architectureConsistency: roundTwo(d.architectureConsistency ?? score),
-                semanticPurity: roundTwo(d.semanticPurity ?? score),
-                codeSecurity: roundTwo(d.codeSecurity ?? score),
-                performanceEfficiency: roundTwo(d.performanceEfficiency ?? score),
-                standardization: roundTwo(d.standardization ?? score),
-                modernity: roundTwo(d.modernity ?? score),
-                maintainability: roundTwo(d.maintainability ?? score),
-                commentQuality: roundTwo(d.commentQuality ?? score),
-                duplication: roundTwo(d.duplication ?? score),
-                techDebtRisk: roundTwo(d.techDebtRisk ?? score),
+                architectureConsistency: clampScore(
+                    d.architectureConsistency ?? score,
+                    'tenDimensions.architectureConsistency',
+                ),
+                semanticPurity: clampScore(
+                    d.semanticPurity ?? score,
+                    'tenDimensions.semanticPurity',
+                ),
+                codeSecurity: clampScore(d.codeSecurity ?? score, 'tenDimensions.codeSecurity'),
+                performanceEfficiency: clampScore(
+                    d.performanceEfficiency ?? score,
+                    'tenDimensions.performanceEfficiency',
+                ),
+                standardization: clampScore(
+                    d.standardization ?? score,
+                    'tenDimensions.standardization',
+                ),
+                modernity: clampScore(d.modernity ?? score, 'tenDimensions.modernity'),
+                maintainability: clampScore(
+                    d.maintainability ?? score,
+                    'tenDimensions.maintainability',
+                ),
+                commentQuality: clampScore(
+                    d.commentQuality ?? score,
+                    'tenDimensions.commentQuality',
+                ),
+                duplication: clampScore(d.duplication ?? score, 'tenDimensions.duplication'),
+                techDebtRisk: clampScore(d.techDebtRisk ?? score, 'tenDimensions.techDebtRisk'),
                 compositeScore: score,
                 grade: gradeFor(score),
             },
@@ -252,9 +339,15 @@ export async function ingestEvidenceToTaxis(
     const runner = options.execRunner ?? defaultIngestRunner;
     const tmpFile = path.join(os.tmpdir(), `ar-taxis-evidence-${randomUUID()}.json`);
     const args = ['audit', 'ingest', '--evidence', tmpFile];
-    if (options.targetRef) args.push('--ref', assertSafeCliValue('targetRef', options.targetRef));
-    if (options.sourceCommit)
+    if (options.targetRef !== undefined) {
+        args.push('--ref', assertSafeCliValue('targetRef', options.targetRef));
+    }
+    if (options.sourceCommit !== undefined) {
         args.push('--source-commit', assertHexOid('sourceCommit', options.sourceCommit));
+    }
+    if (options.authorityToken !== undefined) {
+        args.push('--token', assertSafeCliValue('authorityToken', options.authorityToken));
+    }
     args.push('--json');
 
     await fs.promises.writeFile(tmpFile, JSON.stringify(options.evidence), 'utf8');
@@ -270,7 +363,7 @@ export async function ingestEvidenceToTaxis(
                 `taxis audit ingest failed (${res.exitCode}): ${res.stderr || res.stdout}`,
             );
         }
-        return JSON.parse(res.stdout) as TaxisIngestReceiptResult;
+        return assertValidIngestReceipt(JSON.parse(res.stdout));
     } finally {
         await fs.promises.rm(tmpFile, { force: true });
     }
