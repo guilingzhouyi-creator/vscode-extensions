@@ -16,7 +16,7 @@ use fg_topology::audit_tree::AuditTreeMaterializer;
 use fg_topology::refs::FractalRef;
 use fractal_git::constants::refs::REF_AUDIT_PREFIX;
 use fractal_git::server::IpcMessage;
-use fractal_git::LooseOdb;
+use fractal_git::OdbRouter;
 
 const TELEMETRY_REF_PREFIX: &str = "refs/fractal/telemetry/";
 
@@ -54,7 +54,7 @@ pub fn query_latest_audit_report(
     git_dir: &Path,
     source_ref: Option<&str>,
 ) -> FractalResult<IpcMessage> {
-    let odb = LooseOdb::new(git_dir);
+    let odb = OdbRouter::open_for_repo(git_dir)?;
     let audit_ref = resolve_audit_target_ref(source_ref);
     let ref_name = audit_ref.to_git_ref();
     let commit_oid = audit_ref.read_oid(git_dir)?;
@@ -82,7 +82,7 @@ pub fn query_latest_audit_report(
 }
 
 fn read_utf8_artifact(
-    odb: &LooseOdb,
+    odb: &OdbRouter,
     git_dir: &Path,
     audit_ref: &FractalRef,
     rel_path: &str,

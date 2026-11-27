@@ -16,6 +16,8 @@ pub(super) struct AstSummary {
     pub(super) cai_index: Option<f64>,
     pub(super) credible_lower_bound: Option<f64>,
     pub(super) anti_gaming_passed: Option<bool>,
+    pub(super) error_count: usize,
+    pub(super) blocked: bool,
     pub(super) ast_issues: Value,
     pub(super) failure_reason: Option<String>,
 }
@@ -23,6 +25,7 @@ pub(super) struct AstSummary {
 #[cfg(feature = "ast-gate")]
 pub(super) fn evaluate_native_ast_quality(ctx: &CliContext, project_root: &Path) -> AstSummary {
     use fg_algorithms::scoring::ProjectArchetype;
+    use fg_core::models::quality_contracts::ReceiptPayloadDecision;
     use fg_core::models::{FileArtifactKind, FileTaxonomyPolicy};
     use fg_gate::audit_engine::SnapshotFileSlice;
     use fractal_git::audit_runner::{evaluate_and_seal_snapshot, SnapshotAuditRequest};
@@ -115,6 +118,11 @@ pub(super) fn evaluate_native_ast_quality(ctx: &CliContext, project_root: &Path)
         cai_index: cai,
         credible_lower_bound: ci_lower,
         anti_gaming_passed: Some(outcome.anti_gaming_passed),
+        error_count: outcome.error_count,
+        blocked: matches!(
+            outcome.receipt.payload.decision,
+            ReceiptPayloadDecision::Blocked
+        ),
         ast_issues: json!({
             "issuesTotal": outcome.error_count + outcome.warning_count,
             "bySeverity": {

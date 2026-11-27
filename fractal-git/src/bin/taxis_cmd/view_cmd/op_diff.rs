@@ -82,7 +82,10 @@ pub(super) fn handle_view_op_diff(ctx: &CliContext, args: &[String]) {
             let to_op = resolve_op_prefix(&graph, &args[1]);
             (Some(from_op), to_op)
         }
-        _ => unreachable!(),
+        _ => reject(
+            CliTag::ERROR,
+            "usage: taxis view op-diff [<op_a> [<op_b>]] [--json]",
+        ),
     };
 
     let head_before = before_opt.and_then(|op| op.view.head_oid);

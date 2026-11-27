@@ -573,5 +573,15 @@ fn uncovered_pack_is_resolved_alongside_midx() {
             .payload,
         b"uncovered"
     );
+
+    use fg_core::traits::OdbStore;
+    assert!(router.has_object(&covered_oid));
+    assert!(!router.has_object(&missing_oid));
+    let framed = router.read_object(&covered_oid).expect("odb_store read");
+    let (kind, payload) = fg_core::models::parse_loose_header(&framed).expect("loose header");
+    assert_eq!(kind, ObjectKind::Blob);
+    assert_eq!(payload, b"covered");
+    assert!(router.write_object("blob", b"nope").is_err());
+
     let _ = fs::remove_dir_all(&dir);
 }

@@ -17,13 +17,13 @@ use fg_core::models::quality_encoding::{
     canonical_review_json, canonical_review_sm3, MAX_REVIEW_JSON_BYTES,
 };
 use fg_core::models::quality_evidence::parse_quality_document;
-use fg_core::models::{parse_commit_header, parse_loose_header, GitSignature, ObjectKind, Oid};
-use fg_core::traits::{OdbStore, RefStore};
+use fg_core::models::{parse_commit_header, GitSignature, ObjectKind, Oid};
+use fg_core::traits::RefStore;
 use fg_gate::authority::verify_human_authority;
 use fg_gate::resolve_authority_secret;
 use fg_topology::audit_tree::{AuditArtifactEntry, AuditCommitSpec, AuditTreeMaterializer};
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{DiskRefStore, LooseOdb};
+use fractal_git::{DiskRefStore, LooseOdb, OdbRouter};
 
 use crate::taxis_cmd::common::{find_arg_value, print_json, reject, CliContext};
 use crate::taxis_cmd::daemon::daemon_scheduler::{
@@ -60,7 +60,9 @@ pub(super) fn handle_audit_ingest(ctx: &CliContext) {
     let tree_oid = unwrap_verify(Oid::from_hex(&evidence.binding.snapshot.tree.value));
     let target_ref_arg = find_arg_value(&ctx.args, &["--ref"]);
     let odb = LooseOdb::new(&ctx.git_dir);
-    let source_commit = resolve_and_verify_source_commit(ctx, &odb, (&tree_oid, target_ref_arg));
+    let read_odb = unwrap_verify(OdbRouter::open_for_repo(&ctx.git_dir));
+    let source_commit =
+        resolve_and_verify_source_commit(ctx, &read_odb, (&tree_oid, target_ref_arg));
 
     let digest_raw = unwrap_verify(canonical_review_sm3(&evidence_canonical));
     let evidence_digest_hex = bytes_to_lower_hex(&digest_raw);
@@ -172,7 +174,7 @@ fn load_and_validate_evidence(
 
 fn resolve_and_verify_source_commit(
     ctx: &CliContext,
-    odb: &LooseOdb,
+    odb: &OdbRouter,
     target: (&Oid, Option<&str>),
 ) -> Option<Oid> {
     let (expected_tree_oid, target_ref_arg) = target;
@@ -191,12 +193,11 @@ fn resolve_and_verify_source_commit(
     };
 
     let commit_oid = candidate_oid?;
-    let raw_obj = unwrap_verify(odb.read_object(&commit_oid));
-    let (kind, payload) = unwrap_verify(parse_loose_header(&raw_obj));
-    if kind != ObjectKind::Commit {
+    let commit_obj = unwrap_verify(odb.read_required(&commit_oid));
+    if commit_obj.kind != ObjectKind::Commit {
         fail_verify("source commit OID is not a commit object");
     }
-    let header = unwrap_verify(parse_commit_header(payload));
+    let header = unwrap_verify(parse_commit_header(&commit_obj.payload));
     if header.tree != *expected_tree_oid {
         fail_verify(format!(
             "evidence tree OID '{}' does not match source commit '{}' tree '{}'",

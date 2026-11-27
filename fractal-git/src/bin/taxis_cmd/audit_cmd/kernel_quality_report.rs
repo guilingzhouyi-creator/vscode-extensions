@@ -47,13 +47,26 @@ pub(super) fn execute_quality_report_mode(
                 .clone()
                 .unwrap_or_else(|| "Native AST scanner unavailable (Fail-Closed)".to_owned()),
         );
-    } else if ast.anti_gaming_passed == Some(false) {
-        violations.push("Native AST anti-gaming conjunction rejected candidate".to_owned());
+    } else {
+        if ast.anti_gaming_passed == Some(false) {
+            violations.push("Native AST anti-gaming conjunction rejected candidate".to_owned());
+        }
+        if ast.error_count > 0 || ast.blocked {
+            violations.push(format!(
+                "Native AST audit reported {} blocking error finding(s) (blocked={})",
+                ast.error_count, ast.blocked
+            ));
+        }
     }
 
     let static_total = 2usize;
     let static_pass = usize::from(topology.passed) + usize::from(boundary.passed);
-    let ast_pass = usize::from(ast.available && ast.anti_gaming_passed != Some(false));
+    let ast_pass = usize::from(
+        ast.available
+            && ast.anti_gaming_passed != Some(false)
+            && ast.error_count == 0
+            && !ast.blocked,
+    );
     let total_checks = static_total + cargo_summary.total_tests + 1;
     let pass_checks = static_pass + cargo_summary.passed_tests + ast_pass;
     let overall_pass = violations.is_empty() && cargo_summary.is_clean;

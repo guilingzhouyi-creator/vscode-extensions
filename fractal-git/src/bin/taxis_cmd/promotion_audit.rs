@@ -13,7 +13,7 @@ use fg_topology::audit_tree::AuditTreeMaterializer;
 use fg_topology::refs::FractalRef;
 use fractal_git::audit_runner::verify_sealed_receipt_for_promotion;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{AutoQualityScoreEnvelope, DiskRefStore, LooseOdb, Oid};
+use fractal_git::{AutoQualityScoreEnvelope, DiskRefStore, OdbRouter, Oid};
 
 use super::promotion_audit_odb::{
     load_and_verify_evidence_envelope, read_candidate_commit_tree_oid,
@@ -89,7 +89,8 @@ pub(super) fn resolve_and_verify_audit_tree_receipt(
         return None;
     }
 
-    let odb = LooseOdb::new(&ctx.git_dir);
+    let odb = OdbRouter::open_for_repo(&ctx.git_dir)
+        .unwrap_or_else(|err| reject(CliTag::PROMOTION_REJECTED, err.to_string()));
     let receipt_bytes = AuditTreeMaterializer::read_audit_artifact(
         &odb,
         &ctx.git_dir,

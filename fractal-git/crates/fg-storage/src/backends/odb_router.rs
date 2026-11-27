@@ -98,6 +98,16 @@ impl OdbRouter {
         Self::with_cache_budget(objects_dir, DEFAULT_ROUTER_CACHE_BYTES)
     }
 
+    /// Opens the object store for `git_dir` (resolving linked worktree `commondir` to `objects/`).
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Self::open`] directory and pack-index loading errors.
+    pub fn open_for_repo(git_dir: impl AsRef<Path>) -> FractalResult<Self> {
+        let common_dir = fg_native::PolicyVaultStore::resolve_common_repo_dir(git_dir.as_ref());
+        Self::open(common_dir.join("objects"))
+    }
+
     /// Opens the object store with an explicit cache budget; zero disables caching.
     ///
     /// # Errors
@@ -710,6 +720,32 @@ impl DeltaBaseSource for OdbRouter {
     ) -> FractalResult<(ObjectKind, Vec<u8>)> {
         let object = self.read_required_with_depth(oid, remaining_depth)?;
         Ok((object.kind, object.payload))
+    }
+}
+
+impl fg_core::traits::OdbStore for OdbRouter {
+    fn read_object(&self, oid: &Oid) -> FractalResult<Vec<u8>> {
+        use std::io::Write as _;
+        let object = self.read_required(oid)?;
+        let mut framed = Vec::with_capacity(32 + object.payload.len());
+        let _ = write!(
+            framed,
+            "{} {}\0",
+            object.kind.as_str(),
+            object.payload.len()
+        );
+        framed.extend_from_slice(&object.payload);
+        Ok(framed)
+    }
+
+    fn write_object(&self, _object_type: &str, _payload: &[u8]) -> FractalResult<Oid> {
+        Err(FractalError::AccessDenied(String::from(
+            "OdbRouter is read-only; use LooseOdb for writes",
+        )))
+    }
+
+    fn has_object(&self, oid: &Oid) -> bool {
+        self.contains(oid)
     }
 }
 

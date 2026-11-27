@@ -63,6 +63,36 @@ mod tests {
     }
 
     #[test]
+    fn oxc_exempts_test_fixtures_from_sec_vul_001_while_enforcing_prod_new_function() {
+        let ev = concat!("ev", "al(\"1+1\")");
+        let fixture_code = format!(
+            "export function fixtureSample(x: any) {{\n  const a = {ev};\n  return new Function('return ' + x) + a;\n}}\n"
+        );
+        let fixture_slice = SnapshotFileSlice {
+            rel_path: "tests/fixtures/parity-mixed/unsafe-sample.ts",
+            content: fixture_code.as_bytes(),
+        };
+        let fixture_analysis = analyze_typescript_ast(&fixture_slice).expect("fixture audit");
+        assert!(
+            !fixture_analysis
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "SEC-VUL-001"),
+            "test fixture must be exempt from SEC-VUL-001"
+        );
+
+        let prod_slice = SnapshotFileSlice {
+            rel_path: "src/dynamic_fn.ts",
+            content: b"/** doc */\nexport const fnRef = new Function('return 1');\n",
+        };
+        let prod_analysis = analyze_typescript_ast(&prod_slice).expect("prod audit");
+        assert!(prod_analysis
+            .findings
+            .iter()
+            .any(|f| f.rule_id == "SEC-VUL-001"));
+    }
+
+    #[test]
     fn oxc_accepts_js_dialects_and_catches_member_exec_and_reexport_cycles() {
         for ok_path in [
             "src/a.js",

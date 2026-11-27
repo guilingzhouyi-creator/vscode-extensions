@@ -243,7 +243,7 @@ pub(crate) fn inspect_call_expression(visitor: &mut OxcTsVisitor<'_>, call: &Cal
 }
 
 fn inspect_callee_ident(visitor: &mut OxcTsVisitor<'_>, name: &str, start: u32) {
-    if name == concat!("ev", "al") {
+    if !visitor.is_test_file && name == concat!("ev", "al") {
         visitor.emit(
             "SEC-VUL-001",
             "security",

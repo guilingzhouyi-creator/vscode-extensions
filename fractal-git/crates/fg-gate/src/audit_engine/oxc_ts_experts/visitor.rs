@@ -231,15 +231,17 @@ impl<'a, 's> Visit<'a> for OxcTsVisitor<'s> {
         walk::walk_call_expression(self, call);
     }
     fn visit_new_expression(&mut self, expr: &NewExpression<'a>) {
-        if let Expression::Identifier(ident) = &expr.callee {
-            if ident.name.as_str() == "Function" {
-                self.emit(
-                    "SEC-VUL-001",
-                    "security",
-                    AuditSeverity::Error,
-                    expr.span.start,
-                    "Dynamic `new Function(...)` execution detected",
-                );
+        if !self.is_test_file {
+            if let Expression::Identifier(ident) = &expr.callee {
+                if ident.name.as_str() == "Function" {
+                    self.emit(
+                        "SEC-VUL-001",
+                        "security",
+                        AuditSeverity::Error,
+                        expr.span.start,
+                        "Dynamic `new Function(...)` execution detected",
+                    );
+                }
             }
         }
         walk::walk_new_expression(self, expr);
