@@ -1,7 +1,7 @@
 ---
 name: constraint-driven-development
 description: >-
-  【触发：verify/merge/bypass/partial/Doubt/Floor/ratchet/gate】Run Floor Guard ratchets and adversarial Doubt loops before delivery; forbid baseline weakening or partial hacks.
+  【触发：verify/merge/bypass/partial/Doubt/Floor】Floor Guard ratchets and adversarial Doubt loops; ban baseline weakening.
 ---
 
 # constraint-driven-development — Floor Guard, Ratchet & Doubt Cycle
@@ -11,14 +11,8 @@ Enforces pre-coding **Floor Guard & Monotonic Ratchet** and pre-delivery **5-Ste
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[batch-commit](../batch-commit/SKILL.md) → **本技能** → [docs-archive-governance](../docs-archive-governance/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`debugging-and-error-recovery`、`test-benchmark-engineering`。
-- **领域**：Parallel Delivery & Meta-Governance（链上第 2 步）；另 6 个领域支援
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：Stage atomic commits alongside dirty parallel sessions → `batch-commit` + `subagent-orchestration` + `constraint-driven-development`；Detect score padding, gaming, or telemetry boundary failures → `telemetry-statistical-modeling` + `constraint-driven-development` + `auto-refactor-dev`
+- **联动**：[batch-commit](../batch-commit/SKILL.md) → **本技能** → —（并行 `coding-craft`、`complexity-budget`、`test-benchmark-engineering`、`algorithmic-operator-engineering`；Workspace Gates, Skills & Delivery（链上第 6 步）；另 4 个领域支援）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Six Floor Guards & Monotonic Ratchet

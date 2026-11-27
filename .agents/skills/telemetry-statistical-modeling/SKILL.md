@@ -1,7 +1,7 @@
 ---
 name: telemetry-statistical-modeling
 description: >-
-  【触发：score/model/gaming/skew/Bayes/CAI/Beta/QED】Enforce zero-padded telemetry, Jeffreys Beta(0.5,0.5) posteriors, CAI 2.0, and BLOCK_GAMING_DETECTED circuit breaking.
+  【触发：score/model/gaming/Bayes/CAI/Beta】Zero-padded telemetry, Jeffreys Beta posteriors & BLOCK_GAMING_DETECTED.
 ---
 
 # telemetry-statistical-modeling — Objective Telemetry, Bayesian Posteriors & Anti-Gaming
@@ -11,14 +11,8 @@ Enforces zero-base quality scoring, CAI 2.0, Jeffreys $\text{Beta}(0.5, 0.5)$ in
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`debugging-and-error-recovery`。
-- **领域**：Auto-Refactor Engine（链上第 6 步）
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：Detect score padding, gaming, or telemetry boundary failures → `telemetry-statistical-modeling` + `constraint-driven-development` + `auto-refactor-dev`
+- **联动**：[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`facade-discipline`；Auto-Refactor Engine（链上第 6 步））
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Zero-Base Telemetry & Mathematical Models

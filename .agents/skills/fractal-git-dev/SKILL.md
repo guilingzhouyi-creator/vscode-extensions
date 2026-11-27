@@ -1,7 +1,7 @@
 ---
 name: fractal-git-dev
 description: >-
-  【触发：build/hash/skew/panic/taxis/CAS/Oid/Pack】Govern fractal-git 10-crate topology, multi-hash Oid, PackWindowReader, CCD v2 poset merge, and taxis subcommands.
+  【触发：build/hash/skew/taxis/CAS/Oid】fractal-git 10-crate DAG, multi-hash Oid, PackWindowReader & taxis CLI.
 ---
 
 # fractal-git-dev — Taxis (`fractal-git`) 10-Crate Kernel & Plumbing
@@ -11,14 +11,8 @@ Governs `fractal-git/` 10-crate topology, multi-hash `Oid` (`Sha1`/`Sha256`/`Sm3
 > See [rust-engineering](../rust-engineering/SKILL.md) for Rust invariants and [taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md) for daemon IPC, N-API, leases, quarantine, `FGT-MSG-*`, and TS UI.
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：— → **本技能** → [taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：Fractal-Git Kernel（领域入口）
-- **协作专员**：原型 `git-kernel`：`fg-construct`、`fg-review`、`fg-refactor`、`fg-explore`
-- **何时联动**：Add or update taxis CLI subcommands and plumbing → `fractal-git-dev` + `rust-engineering` + `test-benchmark-engineering`；taxis binary output differs byte-for-byte from git → `fractal-git-dev` + `taxis-daemon-and-agent-control` + `algorithmic-operator-engineering`
+- **联动**：— → **本技能** → [taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md)（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；Fractal-Git Kernel（领域入口））
+- **专员**：原型 `git-kernel`：`fg-construct`、`fg-explore`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Ten-Crate Unidirectional Topology (`FGT-TOP-001` / `FGT-DEP-001`)

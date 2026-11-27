@@ -1,7 +1,7 @@
 ---
 name: algorithmic-operator-engineering
 description: >-
-  【触发：bench/route/slow/jank/SoA/LUT/SWAR/SIMD】Apply 5-step SoA/LUT complexity reduction and differential parity verification on hot-loop bottlenecks.
+  【触发：bench/route/slow/SoA/LUT/SIMD】SoA/LUT complexity reduction and differential parity on hot loops.
 ---
 
 # algorithmic-operator-engineering — First-Principles Operator & Hot-Path Engineering
@@ -9,14 +9,8 @@ description: >-
 Guides high-throughput operators across `auto-refactor` (Rust/TS lexical/AST/graph/diff), `WebGames` (headless solvers/pools), and `workspace-timing` (streaming aggregators).
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[rust-engineering](../rust-engineering/SKILL.md)、[webgames-evolution-and-canary-ops](../webgames-evolution-and-canary-ops/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)、[telemetry-statistical-modeling](../telemetry-statistical-modeling/SKILL.md)、[interaction-design-physics](../interaction-design-physics/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`debugging-and-error-recovery`。
-- **领域**：Fractal-Git Kernel（链上第 5 步）；另 1 个领域支援；其余 2 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：taxis binary output differs byte-for-byte from git → `fractal-git-dev` + `taxis-daemon-and-agent-control` + `algorithmic-operator-engineering`；Optimize 5-tier Sparse MoE routing and lazy AST projection → `sparse-moe-and-ast-routing` + `algorithmic-operator-engineering` + `tiered-cache-and-wal-persistence`
+- **联动**：[state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[rust-engineering](../rust-engineering/SKILL.md)、[webgames-workflow](../webgames-workflow/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)、[telemetry-statistical-modeling](../telemetry-statistical-modeling/SKILL.md)、[interaction-design-physics](../interaction-design-physics/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`spec-driven-development`；Fractal-Git Kernel（链上第 5 步）；另 1 个领域支援；余 2 链见 docs/skill-catalog.md）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Five-Step Dimensional Reduction Protocol

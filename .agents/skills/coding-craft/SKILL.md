@@ -1,7 +1,7 @@
 ---
 name: coding-craft
 description: >-
-  【触发：write/design/review/broken/cycle/SSOT/types/export】Enforce contract naming, explicit errors, exhaustive types, minimal exports, and unidirectional dependencies.
+  【触发：write/design/cycle/types/export/SSOT】Contract naming, typed errors, exhaustive types, minimal exports & DAG deps.
 ---
 
 # coding-craft — Universal Coding Craft, Multi-Language Idioms & Normative Thinking
@@ -11,14 +11,8 @@ Defines function-level engineering craft invariants and 6 metacognitive constrai
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[defensive-security-and-taint-safety](../defensive-security-and-taint-safety/SKILL.md) → **本技能** → [test-benchmark-engineering](../test-benchmark-engineering/SKILL.md)；并行支援 `constraint-driven-development`、`complexity-budget`、`debugging-and-error-recovery`、`algorithmic-operator-engineering`。
-- **领域**：Gate & Shell Infrastructure（链上第 3 步）；另 6 个领域支援
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：PowerShell and Bash gate semantics diverge → `gate-governance` + `coding-craft` + `debugging-and-error-recovery`；Audit recursive delete or path-traversal taint risks → `defensive-security-and-taint-safety` + `gate-governance` + `coding-craft`
+- **联动**：通用 → **本技能** → 通用（并行 `complexity-budget`、`constraint-driven-development`、`test-benchmark-engineering`、`algorithmic-operator-engineering`；另 5 个领域支援）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Seven-Domain Coding Craft Matrix
@@ -54,7 +48,7 @@ Derivations in [normative-thinking-constraints.md](references/normative-thinking
 1. **Closed State**: Discriminated unions / Type-State; pair entry flags with exit resets.
 2. **SSOT Closure**: Single SSOT; enforce $A \setminus B = \varnothing \land B \setminus A = \varnothing$.
 3. **Anti-Gaming**: Reduce CC via guards/tables/splits; never strip comments (`CMT-VMD-001`) or add $\le 3$-line trampolines (`ARCH-ABS-001`).
-4. **Negative-Space First**: Empty/size/timeout/taint guards ([defensive-security-and-taint-safety](../defensive-security-and-taint-safety/SKILL.md)) before happy path.
+4. **Negative-Space First**: Empty/size/timeout/taint guards ([gate-governance](../gate-governance/SKILL.md)) before happy path.
 5. **Flat Memory & Lifecycle**: SoA/TypedArrays and symmetric acquire/release ([state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)).
 6. **Self-Probing Guards**: Ship `runSelfProbes()` proving positive pass and negative catch.
 

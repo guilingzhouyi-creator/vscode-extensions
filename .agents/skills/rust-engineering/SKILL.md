@@ -1,7 +1,7 @@
 ---
 name: rust-engineering
 description: >-
-  【触发：unwrap/build/panic/leak/Rust/Cargo/Clippy/unsafe】Enforce Type-State, thiserror errors, zero panics/loop alloc, 3-part // SAFETY: proofs, and Clippy -D warnings.
+  【触发：unwrap/panic/leak/Rust/Cargo/unsafe】Type-State, thiserror, zero prod panic/loop alloc, // SAFETY: & Clippy.
 ---
 
 # rust-engineering — Production Rust Systems Engineering & Zero-Cost Abstraction Contract
@@ -9,14 +9,8 @@ description: >-
 Governs `fractal-git` (10 crates) and `auto-refactor/crates` native crates across 8 pillars (`FGT-*`, `RSM-*`, `STDLIB-*`).
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md)、[praxis-vfs-and-trajectory-learning](../praxis-vfs-and-trajectory-learning/SKILL.md) → **本技能** → [state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)；并行支援 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`debugging-and-error-recovery`。
-- **领域**：Fractal-Git Kernel（链上第 3 步）；其余 1 条领域链见 `docs/skill-catalog.md`
-- **协作专员**：原型 `git-kernel`：`fg-construct`、`fg-review`、`fg-refactor`、`fg-explore`
-- **何时联动**：Add or update taxis CLI subcommands and plumbing → `fractal-git-dev` + `rust-engineering` + `test-benchmark-engineering`；Enrich thin crate facades and eliminate trampolines → `fractal-git-dev` + `facade-discipline` + `rust-engineering`
+- **联动**：[taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md)、[praxis-vfs-and-trajectory-learning](../praxis-vfs-and-trajectory-learning/SKILL.md) → **本技能** → [state-concurrency-and-crash-recovery](../state-concurrency-and-crash-recovery/SKILL.md)、[algorithmic-operator-engineering](../algorithmic-operator-engineering/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`facade-discipline`；Fractal-Git Kernel（链上第 3 步）；余 1 链见 docs/skill-catalog.md）
+- **专员**：原型 `git-kernel`：`fg-construct`、`fg-explore`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Eight Pillars of Production Rust Engineering

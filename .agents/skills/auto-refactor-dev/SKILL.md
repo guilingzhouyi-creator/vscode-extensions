@@ -1,7 +1,7 @@
 ---
 name: auto-refactor-dev
 description: >-
-  【触发：refactor/audit/broken/skew/Praxis/Oxc/Stage0】Govern auto-refactor 6-layer engine, Rust/TS byte parity, Stage 0-3 analyzers, Praxis SDK, and telemetry guards.
+  【触发：audit/refactor/skew/Praxis/Oxc】auto-refactor 6-layer engine, Rust/TS parity, MoE analyzers & telemetry.
 ---
 
 # auto-refactor-dev — Static Refactoring Engine, Dual-Track Operators & Praxis SDK Contract
@@ -11,14 +11,8 @@ Governs the `auto-refactor/` 6-layer architecture, Rust+TS 100% byte parity, <!-
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：— → **本技能** → [sparse-moe-and-ast-routing](../sparse-moe-and-ast-routing/SKILL.md)；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：Auto-Refactor Engine（领域入口）
-- **协作专员**：原型 `cli-engine`：`ar-construct`、`ar-review`、`ar-refactor`、`ar-explore`
-- **何时联动**：Add analyzer or rule and register SSOT metadata → `auto-refactor-dev` + `sparse-moe-and-ast-routing` + `rule-catalog-governance` + `test-benchmark-engineering`；Debug LayerVFS forks, 3-ply MCTS, or preset recipe plugins → `praxis-vfs-and-trajectory-learning` + `auto-refactor-dev` + `test-benchmark-engineering`
+- **联动**：— → **本技能** → [sparse-moe-and-ast-routing](../sparse-moe-and-ast-routing/SKILL.md)（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；Auto-Refactor Engine（领域入口））
+- **专员**：原型 `cli-engine`：`ar-construct`、`ar-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Six-Layer Architecture, Rust+TS Parity & Neutrality

@@ -1,7 +1,7 @@
 ---
 name: facade-discipline
 description: >-
-  【触发：prune/refactor/bloat/dead/ARCH/facade/wrap/argobj】Dissolve <=3-line pure trampolines (ARCH-ABS-001), pack >=4 args, and enforce substantive frozen facades (>=15 ELOC).
+  【触发：prune/bloat/dead/ARCH/facade/argobj】Dissolve <=3-line trampolines, pack >=4 args & enforce >=15 ELOC facades.
 ---
 
 # facade-discipline — Substantive Facades & Trampoline Ablation
@@ -11,14 +11,8 @@ Enforces **Substantive Facades (`ARCH-FAC-001`)**, **$\le 3$-line Trampoline Abl
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：无（通用方法论） → **本技能** → 无（通用方法论）；并行支援 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`。
-- **领域**：另 3 个领域支援
-- **协作专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
-- **何时联动**：Enrich thin crate facades and eliminate trampolines → `fractal-git-dev` + `facade-discipline` + `rust-engineering`；Split bloated modules and dissolve pass-through trampolines → `auto-refactor-dev` + `facade-discipline` + `complexity-budget`
+- **联动**：通用 → **本技能** → 通用（并行 `algorithmic-operator-engineering`、`coding-craft`、`complexity-budget`、`constraint-driven-development`；另 3 个领域支援）
+- **专员**：不委派（主循环内加载；仅上下文污染/真并行/工具面过载时按准入判据委派）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Substantive Facade Pillars (`ARCH-FAC-001`)

@@ -1,7 +1,7 @@
 ---
 name: rule-catalog-governance
 description: >-
-  【触发：sync/audit/drift/ghost/SSOT/rules/family/metrics】Maintain single-source rule-catalog.json (536 rules), 3-3-3 IDs, family taxonomy, and RCFG-RULE-DRIFT closure.
+  【触发：sync/audit/drift/ghost/rules/metrics】SSOT rule-catalog.json, 3-3-3 rule IDs, doc metrics & RCFG-RULE-DRIFT.
 ---
 
 # rule-catalog-governance — Single-Source Rule Catalog (SSOT) & Meta-Governance
@@ -11,14 +11,8 @@ Governs `scripts/common/rule-catalog.json` (SSOT), the 3-3-3 naming topology, th
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：[skill-governance](../skill-governance/SKILL.md) → **本技能** → [docs-archive-governance](../docs-archive-governance/SKILL.md)；并行支援 `coding-craft`、`constraint-driven-development`、`complexity-budget`、`debugging-and-error-recovery`。
-- **领域**：Skill & Rule Meta-Governance（链上第 2 步）；另 3 个领域支援
-- **协作专员**：原型 `skill-governance`：`skill-construct`、`skill-review`、`skill-refactor`
-- **何时联动**：Register rule IDs and verify bidirectional SSOT closure → `rule-catalog-governance` + `skill-governance` + `gate-governance`；Add analyzer or rule and register SSOT metadata → `auto-refactor-dev` + `sparse-moe-and-ast-routing` + `rule-catalog-governance` + `test-benchmark-engineering`
+- **联动**：[skill-governance](../skill-governance/SKILL.md) → **本技能** → [docs-archive-governance](../docs-archive-governance/SKILL.md)（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`test-benchmark-engineering`；Workspace Gates, Skills & Delivery（链上第 3 步）；另 1 个领域支援）
+- **专员**：原型 `workspace-meta`：`workspace-guardian`、`workspace-review`
 <!-- SKILL-LINKS:END -->
 
 ## 1. Single-Source Rule Catalog (`scripts/common/rule-catalog.json`)
