@@ -13,22 +13,38 @@ extends BaseScreen
 const KBadgeClass = preload("res://frontend/components/k_badge.gd")
 const KCurrencyBarClass = preload("res://frontend/components/k_currency_bar.gd")
 const KStatusBarClass = preload("res://frontend/components/k_status_bar.gd")
-const KEscMenuModalClass = preload("res://frontend/presentation/modals/k_esc_menu_modal.gd")
 const QuickInventoryDrawerClass = preload("res://frontend/views/main_hud/quick_inventory_drawer.gd")
+const MainHudEscActionsClass = preload("res://frontend/views/main_hud/main_hud_esc_actions.gd")
 
 var currency_bar: KCurrencyBar = null
 var health_status_bar: KStatusBar = null
 var _view: MainHUDView = null
 var _quick_inventory_drawer: QuickInventoryDrawer = null
+var _esc_actions: MainHudEscActionsClass = null
 
 func _exit_tree() -> void:
 	if _quick_inventory_drawer != null and is_instance_valid(_quick_inventory_drawer) and not _quick_inventory_drawer.is_inside_tree():
 		_quick_inventory_drawer.queue_free()
 	_quick_inventory_drawer = null
+	if _esc_actions != null and is_instance_valid(_esc_actions):
+		_esc_actions.cleanup()
+
+func _on_predelete_cleanup() -> void:
+	if _esc_actions != null and is_instance_valid(_esc_actions):
+		_esc_actions.cleanup()
+	_esc_actions = null
 
 ## 绑定宿主主界面 HUD 视图实例。
 func setup(host_view: MainHUDView) -> void:
 	_view = host_view
+	if _esc_actions != null and is_instance_valid(_esc_actions):
+		_esc_actions.setup(self, _view)
+
+func _get_esc_actions() -> MainHudEscActionsClass:
+	if _esc_actions == null or not is_instance_valid(_esc_actions):
+		_esc_actions = _register_owned_subcontroller(MainHudEscActionsClass.new()) as MainHudEscActionsClass
+		_esc_actions.setup(self, _view)
+	return _esc_actions
 
 ## 创建或复用货币栏组件。
 func create_currency_bar() -> KCurrencyBar:
@@ -243,90 +259,10 @@ func set_quest_entry(quest_entry: VBoxContainer, title_key: String, description_
 # ==============================================================================
 
 ## 切换 ESC 主菜单面板可见性并同步打开权威 ESC 暂停模态框（兼容旧面板可见性属性）。
-func toggle_main_menu() -> void:
-	if _view == null:
-		return
-	_view.main_menu_visible = not _view.main_menu_visible
-	_view._main_menu_panel.visible = _view.main_menu_visible
-	if _view.main_menu_visible:
-		append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.menu_opened"))
-		if ModalManager.get_instance().has_bound_layer():
-			open_esc_menu_modal()
-	else:
-		append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.menu_closed"))
+func toggle_main_menu() -> void: _get_esc_actions().toggle_main_menu()
 
 ## 打开后端驱动的 KEscMenuModal 暂停弹窗，并同步拉取菜单就绪态与当前状态
-func open_esc_menu_modal() -> KEscMenuModal:
-	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
-	var lifecycle_service: ILifecycleService = ServiceLocator.get_instance().lifecycle()
-	var context_map: Dictionary = _resolve_session_context()
-	var modal := KEscMenuModalClass.new()
-	if esc_service != null:
-		esc_service.query_readiness_async(func(_readiness_reply: Dictionary) -> void:
-			pass
-		)
-		esc_service.get_menu_state_async(func(state_reply: Dictionary) -> void:
-			if is_instance_valid(modal):
-				var payload: Dictionary = state_reply.get("data", state_reply) as Dictionary
-				modal.apply_snapshot(payload)
-		)
-		esc_service.pause_game_async(func(_pause_reply: Dictionary) -> void:
-			pass
-		)
-	if lifecycle_service != null:
-		lifecycle_service.pause_game_async(
-			str(context_map.get("account_id", "")),
-			str(context_map.get("token", "")),
-			"ESC_MENU"
-		)
-	modal.esc_action_requested.connect(_on_esc_modal_action_requested.bind(modal))
-	if ModalManager.get_instance().has_bound_layer():
-		ModalManager.get_instance().open_modal(modal, false)
-	return modal
-
-func _on_esc_modal_action_requested(action_name: String, modal: KEscMenuModal) -> void:
-	if action_name == "save":
-		_handle_esc_save_action()
-		return
-	if ModalManager.get_instance().has_bound_layer():
-		ModalManager.get_instance().close_modal(modal)
-	if action_name == "resume":
-		_handle_esc_resume_action()
-		return
-	var route_callables: Dictionary = {
-		"settings": Callable(self, "on_menu_settings_pressed"),
-		"exit_gateway": Callable(self, "on_menu_exit_to_gateway_pressed"),
-		"logout_account": Callable(self, "on_menu_logout_to_account_home_pressed"),
-		"quit_game": Callable(self, "on_menu_quit_game_pressed")
-	}
-	if route_callables.has(action_name):
-		(route_callables[action_name] as Callable).call()
-
-func _handle_esc_save_action() -> void:
-	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
-	if esc_service == null:
-		return
-	var context_map: Dictionary = _resolve_session_context()
-	var target_slot: String = str(context_map.get("slot_id", "SLOT_01"))
-	esc_service.request_save_async(target_slot, true, func(save_reply: Dictionary) -> void:
-		var toast_key := "ui.fe02.battle_log.save_ok" if bool(save_reply.get("success", false)) else "ERR_SAVE_FAILED"
-		NavManager.get_instance().show_toast(toast_key, NavTypes.ToastLevel.INFO)
-	)
-
-func _handle_esc_resume_action() -> void:
-	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
-	var lifecycle_service: ILifecycleService = ServiceLocator.get_instance().lifecycle()
-	var context_map: Dictionary = _resolve_session_context()
-	if esc_service != null:
-		esc_service.resume_game_async(func(_reply: Dictionary) -> void:
-			pass
-		)
-	if lifecycle_service != null:
-		lifecycle_service.resume_game_async(str(context_map.get("account_id", "")), str(context_map.get("token", "")))
-	if _view != null:
-		_view.main_menu_visible = false
-		if _view._main_menu_panel != null:
-			_view._main_menu_panel.visible = false
+func open_esc_menu_modal() -> KEscMenuModal: return _get_esc_actions().open_esc_menu_modal()
 
 ## 同步拉取常驻 HUD 权威快照至主界面显示
 func sync_resident_hud_state() -> void:
@@ -364,31 +300,10 @@ func advance_world_clock_tick(clock_hours_delta: int = 1) -> void:
 	)
 
 ## 经 ESC 服务提交快捷画质/性能设置补丁
-func apply_esc_quick_settings(settings_patch: Dictionary) -> void:
-	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
-	if esc_service == null:
-		return
-	esc_service.apply_settings_async(settings_patch, func(_reply: Dictionary) -> void:
-		pass
-	)
+func apply_esc_quick_settings(settings_patch: Dictionary) -> void: _get_esc_actions().apply_esc_quick_settings(settings_patch)
 
 ## 经 ILifecycleService 安全登出当前账号并返回账号首页
-func on_menu_logout_to_account_home_pressed() -> void:
-	var context_map: Dictionary = _resolve_session_context()
-	var lifecycle_service: ILifecycleService = ServiceLocator.get_instance().lifecycle()
-	if lifecycle_service == null:
-		NavManager.get_instance().pop_to_root("account_home")
-		return
-	lifecycle_service.logout_to_menu_async(
-		str(context_map.get("account_id", "")),
-		str(context_map.get("token", "")),
-		str(context_map.get("slot_id", "SLOT_01")),
-		true,
-		func(_reply: Dictionary) -> void:
-			HudEventBridge.get_instance().detach_hud()
-			AppLifecycleFSM.get_instance().transition_to(AppLifecycleFSM.AppState.MAIN_MENU)
-			NavManager.get_instance().pop_to_root("account_home")
-	)
+func on_menu_logout_to_account_home_pressed() -> void: _get_esc_actions().on_menu_logout_to_account_home_pressed()
 
 ## 在右侧抽屉打开快捷装备与背包面板
 func open_quick_inventory_drawer() -> QuickInventoryDrawer:
@@ -430,14 +345,7 @@ func open_codex_encyclopedia() -> Control: return open_feature_screen("codex_enc
 ## 快捷打开联机大厅页
 func open_multiplayer_lobby() -> Control: return open_feature_screen("multiplayer_lobby")
 
-func _resolve_session_context() -> Dictionary:
-	var nav_context := NavManager.get_instance().get_active_session_context()
-	if _view != null:
-		if not _view.current_account_id.is_empty():
-			nav_context["account_id"] = _view.current_account_id
-		if not _view.current_session_token.is_empty():
-			nav_context["token"] = _view.current_session_token
-	return nav_context
+func _resolve_session_context() -> Dictionary: return _get_esc_actions().resolve_session_context()
 
 ## 向邮件菜单按钮右上角挂载层级红点徽章。
 func attach_mail_red_dot_badge() -> void:
@@ -450,96 +358,33 @@ func attach_mail_red_dot_badge() -> void:
 	badge.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
 	_view.menu_mail_button.add_child(badge)
 
+func _navigate_menu_screen(log_key: String, target_screen_id: String) -> void:
+	append_battle_log("SYSTEM", UIIntermediary.text(log_key))
+	NavManager.get_instance().push_screen(target_screen_id)
+
 ## 导航打开角色成长界面。
-func on_menu_character_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_character"))
-	NavManager.get_instance().push_screen("character_progression")
-
+func on_menu_character_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_character", "character_progression")
 ## 导航打开生产工坊界面。
-func on_menu_inventory_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_inventory"))
-	NavManager.get_instance().push_screen("crafting_workshop")
-
+func on_menu_inventory_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_inventory", "crafting_workshop")
 ## 导航打开魔法书编纂工坊界面。
-func on_menu_skills_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_skills"))
-	NavManager.get_instance().push_screen("grimoire_authoring")
-
+func on_menu_skills_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_skills", "grimoire_authoring")
 ## 导航打开世界地图界面。
-func on_menu_map_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_map"))
-	NavManager.get_instance().push_screen("world_map")
-
+func on_menu_map_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_map", "world_map")
 ## 导航打开任务因果链界面。
-func on_menu_quests_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_quests"))
-	NavManager.get_instance().push_screen("quest_causality")
-
+func on_menu_quests_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_quests", "quest_causality")
 ## 导航打开邮件系统界面。
-func on_menu_mail_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_mail"))
-	NavManager.get_instance().push_screen("mail_system")
-
+func on_menu_mail_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_mail", "mail_system")
 ## 导航打开设置中心界面。
-func on_menu_settings_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.open_settings"))
-	NavManager.get_instance().push_screen("settings_center")
+func on_menu_settings_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_settings", "settings_center")
 
 ## 弹出退出选择对话框（返回账号网关或退出游戏）。
-func on_menu_exit_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.exit_game"))
-	var title := UIIntermediary.text("ui.fe02.menu.exit_dialog_title")
-	var dialog_message := UIIntermediary.text("ui.fe02.menu.exit_dialog_msg")
-	DialogManager.get_instance().show_exit_choice(
-		title, dialog_message,
-		Callable(self, "on_menu_exit_to_gateway_pressed"),
-		Callable(self, "on_menu_quit_game_pressed")
-	)
+func on_menu_exit_pressed() -> void: _get_esc_actions().on_menu_exit_pressed()
 
 ## 执行退回世界网关：经 IEscMenuService 异步保存/归档后，仅当成功时解绑 HUD 并切换页面。
-func on_menu_exit_to_gateway_pressed(_gateway: RefCounted = null) -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.exiting_to_archive"))
-	var account_id: String = _view.current_account_id if _view != null else ""
-	var session_token: String = _view.current_session_token if _view != null else ""
-	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
-	if esc_service == null:
-		NavManager.get_instance().show_toast("ERR_SERVICE_UNAVAILABLE", NavTypes.ToastLevel.ERROR)
-		return
-	esc_service.exit_to_gateway_async(
-		func(reply_payload: Dictionary) -> void:
-			if bool(reply_payload.get("success", false)):
-				HudEventBridge.get_instance().detach_hud()
-				NavManager.get_instance().pop_to_root("world_gateway", {
-					"account_id": account_id,
-					"token": session_token
-				})
-			else:
-				var error_message := str(reply_payload.get("message", reply_payload.get("error_code", "ERR_EXIT_GATEWAY_FAILED")))
-				NavManager.get_instance().show_toast(error_message, NavTypes.ToastLevel.ERROR),
-		true,
-		false
-	)
+func on_menu_exit_to_gateway_pressed(_gateway: RefCounted = null) -> void: _get_esc_actions().on_menu_exit_to_gateway_pressed(_gateway)
 
 ## 执行保存并退出游戏：经 IEscMenuService 提交停机请求，仅成功且非无头环境时退出场景树。
-func on_menu_quit_game_pressed() -> void:
-	append_battle_log("SYSTEM", UIIntermediary.text("ui.fe02.battle_log.saving_and_quitting"))
-	var esc_service: IEscMenuService = ServiceLocator.get_instance().esc_menu()
-	if esc_service == null:
-		NavManager.get_instance().show_toast("ERR_SERVICE_UNAVAILABLE", NavTypes.ToastLevel.ERROR)
-		return
-	esc_service.quit_game_async(
-		func(reply_payload: Dictionary) -> void:
-			if bool(reply_payload.get("success", false)):
-				HudEventBridge.get_instance().detach_hud()
-				if _view != null and is_instance_valid(_view) and _view.get_tree() != null and DisplayServer.get_name() != "headless":
-					_view.get_tree().quit()
-			else:
-				var error_message := str(reply_payload.get("message", reply_payload.get("error_code", "ERR_QUIT_GAME_FAILED")))
-				NavManager.get_instance().show_toast(error_message, NavTypes.ToastLevel.ERROR),
-		true,
-		false,
-		false
-	)
+func on_menu_quit_game_pressed() -> void: _get_esc_actions().on_menu_quit_game_pressed()
 
 # ==============================================================================
 # 补全面板 UI 辅助

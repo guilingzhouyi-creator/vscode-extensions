@@ -131,7 +131,7 @@ func _acquire_bag_slot() -> KItemSlot:
 func _recycle_bag_slots() -> void:
 	for slot_control in _bag_slots:
 		if slot_control != null and is_instance_valid(slot_control):
-			if _bag_grid != null and slot_control.get_parent() == _bag_grid:
+			if _bag_grid != null and _bag_grid.is_ancestor_of(slot_control):
 				_bag_grid.remove_child(slot_control)
 			slot_control.reset_state()
 			_bag_slot_pool.append(slot_control)

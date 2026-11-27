@@ -383,41 +383,23 @@ func on_apply_language_pressed() -> void:
 	if selected_index >= 0 and selected_index < SUPPORTED_LOCALES.size():
 		_view.switch_locale(SUPPORTED_LOCALES[selected_index])
 
+func _apply_toggle(prop_name: String, is_enabled: bool) -> void:
+	if _view != null:
+		_view.set(prop_name, is_enabled)
+		_dispatch_settings_patch({prop_name: is_enabled})
+
 ## 切换战斗伤害数字显示开关
-func on_toggle_combat_numbers(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_combat_numbers = is_enabled
-		_dispatch_settings_patch({"toggle_combat_numbers": is_enabled})
-
+func on_toggle_combat_numbers(is_enabled: bool) -> void: _apply_toggle("toggle_combat_numbers", is_enabled)
 ## 切换飘字提示显示开关
-func on_toggle_floating_text(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_floating_text = is_enabled
-		_dispatch_settings_patch({"toggle_floating_text": is_enabled})
-
+func on_toggle_floating_text(is_enabled: bool) -> void: _apply_toggle("toggle_floating_text", is_enabled)
 ## 切换手柄震动反馈开关
-func on_toggle_vibration(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_vibration = is_enabled
-		_dispatch_settings_patch({"toggle_vibration": is_enabled})
-
+func on_toggle_vibration(is_enabled: bool) -> void: _apply_toggle("toggle_vibration", is_enabled)
 ## 切换自动存档功能开关
-func on_toggle_auto_save(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_auto_save = is_enabled
-		_dispatch_settings_patch({"toggle_auto_save": is_enabled})
-
+func on_toggle_auto_save(is_enabled: bool) -> void: _apply_toggle("toggle_auto_save", is_enabled)
 ## 切换泛光后处理开关
-func on_toggle_bloom(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_bloom = is_enabled
-		_dispatch_settings_patch({"toggle_bloom": is_enabled})
-
+func on_toggle_bloom(is_enabled: bool) -> void: _apply_toggle("toggle_bloom", is_enabled)
 ## 切换动态模糊开关
-func on_toggle_motion_blur(is_enabled: bool) -> void:
-	if _view != null:
-		_view.toggle_motion_blur = is_enabled
-		_dispatch_settings_patch({"toggle_motion_blur": is_enabled})
+func on_toggle_motion_blur(is_enabled: bool) -> void: _apply_toggle("toggle_motion_blur", is_enabled)
 
 ## 绑定各 Tab 信号
 func connect_signals() -> void:
