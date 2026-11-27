@@ -12,6 +12,7 @@
  *   2. Reject unexpected non-source subtrees leaked into published `dist/`
  *      (for example `scripts/` or `tests/`).
  *   3. Report exact stale artifact paths so incremental builds never mask renames or deletions.
+ *   4. Verify `crates/auto-refactor-core/index.node` exists and is no older than Rust sources.
  * Exit Semantics & Design Rationale: Exits 0 when every build output root is absent or a faithful
  *   projection of its owning source root; exits 1 when any stale artifact or published leak exists.
  */
@@ -46,6 +47,9 @@ const FORBIDDEN_PUBLISHED_TOP_DIRS = new Set(['scripts', 'tests', 'samples']);
 const MAX_ORPHAN_PREVIEW = 20;
 const MAX_ROOT_ASCENT_STEPS = 5;
 const PACKAGE_JSON_NAME = 'package.json';
+const NATIVE_ADDON_REL = 'crates/auto-refactor-core/index.node';
+const CRATES_DIR_REL = 'crates';
+const NATIVE_SKIP_DIRS = new Set(['target', '.git', 'node_modules']);
 
 const BUILD_PROJECTIONS: readonly BuildProjectionPair[] = [
     {
@@ -184,30 +188,90 @@ function auditBuildProjection(rootDir: string, pair: BuildProjectionPair): strin
     return orphans.map((rel) => `${pair.outRel}/${rel}`);
 }
 
+function findNewestRustSource(cratesDir: string): { relativePath: string; mtimeMs: number } | null {
+    let newest: { relativePath: string; mtimeMs: number } | null = null;
+    const walk = (current: string): void => {
+        for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+            if (entry.isDirectory()) {
+                if (!NATIVE_SKIP_DIRS.has(entry.name)) {
+                    walk(path.join(current, entry.name));
+                }
+                continue;
+            }
+            if (entry.name !== 'Cargo.toml' && !entry.name.endsWith('.rs')) {
+                continue;
+            }
+            const full = path.join(current, entry.name);
+            const mtimeMs = fs.statSync(full).mtimeMs;
+            if (!newest || mtimeMs > newest.mtimeMs) {
+                newest = {
+                    relativePath: path.relative(cratesDir, full).replace(/\\/g, '/'),
+                    mtimeMs,
+                };
+            }
+        }
+    };
+    walk(cratesDir);
+    return newest;
+}
+
+function auditNativeAddonFreshness(rootDir: string): string | null {
+    const addonPath = path.join(rootDir, NATIVE_ADDON_REL);
+    if (!fs.existsSync(addonPath)) {
+        return `Missing compiled native addon (${NATIVE_ADDON_REL}). Run 'npm run build:native'.`;
+    }
+    const addonMtimeMs = fs.statSync(addonPath).mtimeMs;
+    const cratesDir = path.join(rootDir, CRATES_DIR_REL);
+    if (!fs.existsSync(cratesDir)) {
+        console.log(`\n  [native] ✔ ${NATIVE_ADDON_REL} present.`);
+        return null;
+    }
+    const newestSource = findNewestRustSource(cratesDir);
+    if (newestSource && addonMtimeMs < newestSource.mtimeMs) {
+        const addonTime = new Date(addonMtimeMs).toISOString();
+        const srcTime = new Date(newestSource.mtimeMs).toISOString();
+        return (
+            `Stale native addon (${NATIVE_ADDON_REL}, mtime=${addonTime}) ` +
+            `is older than ${CRATES_DIR_REL}/${newestSource.relativePath} ` +
+            `(${srcTime}). Run 'npm run build:native'.`
+        );
+    }
+    console.log(
+        `\n  [native] ✔ ${NATIVE_ADDON_REL} is fresh against ${CRATES_DIR_REL}/ Rust sources.`,
+    );
+    return null;
+}
+
 function main(): void {
     console.log('=== Stale Build Artifact Guard ===');
     const rootDir = resolvePackageRoot(__dirname);
     const allOrphans = BUILD_PROJECTIONS.flatMap((pair) => auditBuildProjection(rootDir, pair));
+    const nativeError = auditNativeAddonFreshness(rootDir);
 
-    if (allOrphans.length > 0) {
-        console.error(
-            `\n✖ ${allOrphans.length} build artifact(s) have no owning source — ` +
-                'validators would load stale code:',
-        );
-        for (const orphan of allOrphans.slice(0, MAX_ORPHAN_PREVIEW)) {
-            console.error(`    ${orphan}`);
+    if (allOrphans.length > 0 || nativeError !== null) {
+        if (allOrphans.length > 0) {
+            console.error(
+                `\n✖ ${allOrphans.length} build artifact(s) have no owning source — ` +
+                    'validators would load stale code:',
+            );
+            for (const orphan of allOrphans.slice(0, MAX_ORPHAN_PREVIEW)) {
+                console.error(`    ${orphan}`);
+            }
+            if (allOrphans.length > MAX_ORPHAN_PREVIEW) {
+                console.error(`    ... and ${allOrphans.length - MAX_ORPHAN_PREVIEW} more`);
+            }
+            console.error(
+                '\nFix: delete the listed files (or run a clean build). A rename without a clean',
+            );
+            console.error('build leaves the previous output behind because tsc never deletes.');
         }
-        if (allOrphans.length > MAX_ORPHAN_PREVIEW) {
-            console.error(`    ... and ${allOrphans.length - MAX_ORPHAN_PREVIEW} more`);
+        if (nativeError !== null) {
+            console.error(`\n✖ ${nativeError}`);
         }
-        console.error(
-            '\nFix: delete the listed files (or run a clean build). A rename without a clean',
-        );
-        console.error('build leaves the previous output behind because tsc never deletes.');
         process.exit(1);
     }
 
-    console.log('\nConclusion: all build outputs faithfully project their sources ✔');
+    console.log('\nConclusion: all build outputs and native addon are fresh ✔');
 }
 
 try {
