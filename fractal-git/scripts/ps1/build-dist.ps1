@@ -83,8 +83,10 @@ if ($Variant -eq "all" -or $Variant -eq "slim") {
     Build-TaxisDistVariant -FeatureBundle "dist-slim" -OutputName "taxis-slim.exe"
 }
 if ($Variant -eq "all") {
-    $legacyDistBin = Join-Path $DistDir "taxis.exe"
-    if (Test-Path -LiteralPath $legacyDistBin) {
-        Remove-Item -LiteralPath $legacyDistBin -Force
+    foreach ($legacyName in @("taxis.exe", "taxis.d")) {
+        $legacyDistPath = Join-Path $DistDir $legacyName
+        if (Test-Path -LiteralPath $legacyDistPath) {
+            Remove-Item -LiteralPath $legacyDistPath -Force
+        }
     }
 }

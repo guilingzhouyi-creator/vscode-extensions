@@ -689,12 +689,18 @@ export function resolveTaxisBinaryPath(explicitPath?: string): string | null {
     if (process.env.TAXIS_BIN !== undefined) {
         return process.env.TAXIS_BIN.trim().length > 0 && statKindMatches(process.env.TAXIS_BIN, 'file') ? process.env.TAXIS_BIN : null;
     }
-    const exe = process.platform === 'win32' ? 'taxis.exe' : 'taxis';
+    const suffix = process.platform === 'win32' ? '.exe' : '';
+    const exe = `taxis${suffix}`;
+    const distBins = [`taxis-ast${suffix}`, `taxis-slim${suffix}`];
     const roots = [process.env.CARGO_TARGET_DIR, path.join(os.tmpdir(), 'taxis-cargo-target'), path.resolve(__dirname, '..', 'target'), path.resolve(__dirname, '..', '..', 'target'), path.resolve(__dirname, '..', '..', '..', 'target')];
     for (const root of roots) {
         if (!root) continue;
-        for (const profile of ['release', 'debug']) {
+        for (const profile of ['release', 'release-compact', 'debug']) {
             const candidate = path.join(root, profile, exe);
+            if (statKindMatches(candidate, 'file')) return candidate;
+        }
+        for (const distBin of distBins) {
+            const candidate = path.join(root, 'dist', distBin);
             if (statKindMatches(candidate, 'file')) return candidate;
         }
     }

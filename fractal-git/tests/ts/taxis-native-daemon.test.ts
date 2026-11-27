@@ -9,6 +9,7 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { createFractalGitEngine } from '../../ts/index';
 import { PraxisGitClient } from '../../ts/client/praxis-client';
 import { GIT_FILE_MODE } from '../../ts/constants';
 import type { MaterializeCommitRequest } from '../../ts/contracts';
@@ -19,6 +20,7 @@ import {
     readTaxcHeadAndRefs,
     readTaxisDaemonMeta,
     resolveRepositoryLocation,
+    resolveTaxisBinaryPath,
     resolveTaxcRefOid,
 } from '../../ts/native-binding';
 
@@ -197,6 +199,19 @@ test('readTaxcHeadAndRefs and PraxisGitClient decode TAXC v2 refs and fail close
         wt.stageFile('src/lib.rs', 'pub fn ok() {}\n');
         assert.throws(() => wt.submitForPreReview(), /\[FGT-TRN-001\]/);
 
+        const prevTaxisBin = process.env.TAXIS_BIN;
+        process.env.TAXIS_BIN = '';
+        try {
+            const nativeEngine = createFractalGitEngine(tmp);
+            assert.throws(() => nativeEngine.materializeCommit(req), /\[FGT-TRN-001\]/);
+        } finally {
+            if (prevTaxisBin === undefined) {
+                delete process.env.TAXIS_BIN;
+            } else {
+                process.env.TAXIS_BIN = prevTaxisBin;
+            }
+        }
+
         fs.writeFileSync(containerPath, Buffer.from('BADMAGIC'));
         assert.throws(() => readTaxcHeadAndRefs(containerPath), /\[FGT-STO-001\]/);
     } finally {
@@ -214,7 +229,11 @@ test('probeTaxisDaemonBridge and PraxisGitClient.forwardDaemonRequest speak Hell
             const decoded = decodeLengthPrefixedFrames(acc);
             if (decoded.length >= 2) {
                 receivedFrames.push(...decoded);
-                const reply = Buffer.from(JSON.stringify({ ok: true, command: 'status', cache_hit: true }), 'utf8');
+                const reqType = decoded[1]?.type;
+                const envelope = reqType === 'QueryAuditStatus'
+                    ? { type: 'AuditStatus', payload: { active: true, paused: false, queued_jobs: 0 } }
+                    : { type: 'DaemonReceipt', payload: { receipt: { ok: true, command: 'status', cache_hit: true } } };
+                const reply = Buffer.from(JSON.stringify(envelope), 'utf8');
                 const frame = Buffer.alloc(4 + reply.length);
                 frame.writeUInt32BE(reply.length, 0);
                 reply.copy(frame, 4);
@@ -253,12 +272,60 @@ test('probeTaxisDaemonBridge and PraxisGitClient.forwardDaemonRequest speak Hell
 
         const receipt = await client.forwardDaemonRequest({ type: 'Status' });
         assert.deepStrictEqual(receipt, { ok: true, command: 'status', cache_hit: true });
-        assert.strictEqual(receivedFrames.length, 2);
+
+        const auditStatus = await client.forwardDaemonRequest({ type: 'QueryAuditStatus' });
+        assert.deepStrictEqual(auditStatus, {
+            type: 'AuditStatus',
+            payload: { active: true, paused: false, queued_jobs: 0 },
+        });
+        assert.strictEqual(receivedFrames.length, 4);
         assert.deepStrictEqual(receivedFrames[0], { type: 'HelloAuth', payload: { token: 'deadbeefcafebabe' } });
         assert.deepStrictEqual(receivedFrames[1], { type: 'Status' });
+        assert.deepStrictEqual(receivedFrames[2], { type: 'HelloAuth', payload: { token: 'deadbeefcafebabe' } });
+        assert.deepStrictEqual(receivedFrames[3], { type: 'QueryAuditStatus' });
     } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
         fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('resolveTaxisBinaryPath searches release, release-compact, debug, and dist/ fallbacks', () => {
+    const tmpTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'fgt-ts-bin-'));
+    const prevTarget = process.env.CARGO_TARGET_DIR;
+    const prevBin = process.env.TAXIS_BIN;
+    delete process.env.TAXIS_BIN;
+    process.env.CARGO_TARGET_DIR = tmpTarget;
+    try {
+        const suffix = process.platform === 'win32' ? '.exe' : '';
+        const slimPath = path.join(tmpTarget, 'dist', `taxis-slim${suffix}`);
+        fs.mkdirSync(path.dirname(slimPath), { recursive: true });
+        fs.writeFileSync(slimPath, '');
+        assert.strictEqual(resolveTaxisBinaryPath(), slimPath);
+
+        const astPath = path.join(tmpTarget, 'dist', `taxis-ast${suffix}`);
+        fs.writeFileSync(astPath, '');
+        assert.strictEqual(resolveTaxisBinaryPath(), astPath);
+
+        const debugPath = path.join(tmpTarget, 'debug', `taxis${suffix}`);
+        fs.mkdirSync(path.dirname(debugPath), { recursive: true });
+        fs.writeFileSync(debugPath, '');
+        assert.strictEqual(resolveTaxisBinaryPath(), debugPath);
+
+        const compactPath = path.join(tmpTarget, 'release-compact', `taxis${suffix}`);
+        fs.mkdirSync(path.dirname(compactPath), { recursive: true });
+        fs.writeFileSync(compactPath, '');
+        assert.strictEqual(resolveTaxisBinaryPath(), compactPath);
+
+        const releasePath = path.join(tmpTarget, 'release', `taxis${suffix}`);
+        fs.mkdirSync(path.dirname(releasePath), { recursive: true });
+        fs.writeFileSync(releasePath, '');
+        assert.strictEqual(resolveTaxisBinaryPath(), releasePath);
+    } finally {
+        if (prevTarget === undefined) delete process.env.CARGO_TARGET_DIR;
+        else process.env.CARGO_TARGET_DIR = prevTarget;
+        if (prevBin === undefined) delete process.env.TAXIS_BIN;
+        else process.env.TAXIS_BIN = prevBin;
+        fs.rmSync(tmpTarget, { recursive: true, force: true });
     }
 });
 

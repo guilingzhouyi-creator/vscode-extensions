@@ -33,6 +33,20 @@ import { hasForbiddenBranchPrefix, isValidKebabSegment, normalizeCellId } from '
 
 const RE_HEX_OID = /^[0-9a-fA-F]{40}$/;
 
+function unwrapDaemonReceipt(response: Record<string, unknown>): Record<string, unknown> {
+    if (response.type !== 'DaemonReceipt') {
+        return response;
+    }
+    const payload = response.payload;
+    if (payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+        const receipt = (payload as Record<string, unknown>).receipt;
+        if (receipt !== null && typeof receipt === 'object' && !Array.isArray(receipt)) {
+            return receipt as Record<string, unknown>;
+        }
+    }
+    return response;
+}
+
 function assertCanonicalCoordinate(role: string, raw: string): string {
     const trimmed = typeof raw === 'string' ? raw.trim() : '';
     if (!isValidKebabSegment(trimmed)) {
@@ -173,7 +187,7 @@ export class PraxisGitClient {
             timeoutMs ?? this.bridgeOptions.timeoutMs,
         );
         if (persistent !== null) {
-            return persistent;
+            return unwrapDaemonReceipt(persistent);
         }
         return invokeTaxisDaemonRequest(this.gitDir, payload, {
             ...this.bridgeOptions,

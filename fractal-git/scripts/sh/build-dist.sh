@@ -70,3 +70,11 @@ fi
 if [[ "${VARIANT}" == "all" || "${VARIANT}" == "slim" ]]; then
     build_variant "dist-slim" "taxis-slim"
 fi
+if [[ "${VARIANT}" == "all" ]]; then
+    for legacy_name in taxis taxis.d; do
+        legacy_dist_path="${DIST_DIR}/${legacy_name}"
+        if [[ -e "${legacy_dist_path}" ]]; then
+            rm -f "${legacy_dist_path}"
+        fi
+    done
+fi

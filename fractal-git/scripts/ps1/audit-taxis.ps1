@@ -341,7 +341,7 @@ if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 性能基线文件缺失"
     $failures.Add("CRATE-BENCHMARK-03")
 } else {
-    $benchArgs = @("run", "--release", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "-m", "5", "--verify-baseline", "auto")
+    $benchArgs = @("run", "--release", "--features", "bench", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "-m", "5", "--verify-baseline", "auto")
     $procBench = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $benchArgs -Label "bench"
     if ($procBench.ExitCode -ne 0) {
         Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准超出容差包络"

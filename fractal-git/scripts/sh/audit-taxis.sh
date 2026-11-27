@@ -216,9 +216,9 @@ if [[ ! -f "${RELEASE_BASELINE}" || ! -f "${DEBUG_BASELINE}" ]]; then
     exit 1
 fi
 if [[ "${JSON_MODE}" -eq 1 ]]; then
-    "${CARGO_CMD}" run --release --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto >/dev/null 2>&1 || BENCH_STATUS=$?
+    "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto >/dev/null 2>&1 || BENCH_STATUS=$?
 else
-    "${CARGO_CMD}" run --release --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto || BENCH_STATUS=$?
+    "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto || BENCH_STATUS=$?
 fi
 if [[ "${BENCH_STATUS}" -ne 0 ]]; then
     write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 微基准超出容差包络"
