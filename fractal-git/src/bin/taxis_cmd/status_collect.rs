@@ -48,8 +48,8 @@ pub(super) use stat::classify_fast_dir_entry;
 #[cfg(test)]
 use stat::stat_matches;
 pub(super) use stat::{
-    entry_is_racy_nanos, has_symlink_ancestor, is_missing_or_not_dir, stat_cache_matches_nanos,
-    StatProbeConfig, StatProbeOutcome,
+    entry_is_racy_nanos, has_symlink_ancestor, has_symlink_ancestor_memoized,
+    is_missing_or_not_dir, stat_cache_matches_nanos, StatProbeConfig, StatProbeOutcome,
 };
 
 const STAGE_BASE: u8 = 1;

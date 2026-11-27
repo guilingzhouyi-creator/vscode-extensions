@@ -6,6 +6,7 @@
 //!   `status_walk_subtree`, `diff_worktree`, and `stage`.
 //! Responsibilities: Stat metadata classification, mode/mtime/ctime/inode matching, and missing/symlink guards.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -204,6 +205,45 @@ pub(in super::super) fn has_symlink_ancestor(work_root: &Path, rel_path: &str) -
         match fs::symlink_metadata(&cursor) {
             Ok(meta) if meta.file_type().is_symlink() => return true,
             Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Memoized variant of [`has_symlink_ancestor`] caching verified non-symlink directory prefixes per pass.
+pub(in super::super) fn has_symlink_ancestor_memoized<'a>(
+    work_root: &Path,
+    rel_path: &'a str,
+    verified_non_symlink_dirs: &mut HashSet<&'a str>,
+    cursor: &mut PathBuf,
+) -> bool {
+    let Some(last_slash) = rel_path.rfind('/') else {
+        return false;
+    };
+    let parent_prefix = &rel_path[..last_slash];
+    if verified_non_symlink_dirs.contains(parent_prefix) {
+        return false;
+    }
+    cursor.clear();
+    cursor.push(work_root);
+    let mut byte_pos = 0usize;
+    for segment in parent_prefix.split('/') {
+        let seg_end = byte_pos + segment.len();
+        byte_pos = seg_end + 1;
+        if segment.is_empty() {
+            continue;
+        }
+        cursor.push(segment);
+        let prefix = &rel_path[..seg_end];
+        if verified_non_symlink_dirs.contains(prefix) {
+            continue;
+        }
+        match fs::symlink_metadata(&*cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {
+                verified_non_symlink_dirs.insert(prefix);
+            }
             Err(_) => return false,
         }
     }

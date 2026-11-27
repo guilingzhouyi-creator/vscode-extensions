@@ -19,10 +19,12 @@ use fg_algorithms::traverse::DagWalker;
 use fg_algorithms::{bit_parallel_diff, encode_fossil_git_delta, FastCdcChunker, RoaringBitmap};
 use fg_core::constants::metrics::*;
 use fg_core::models::{
-    AutoQualityScoreEnvelope, CorrectedCommitDate, FileMode, Oid, PathBloomFilter, TaxisPolicy,
+    AutoQualityScoreEnvelope, CorrectedCommitDate, FastOidMap, FileMode, Oid, PathBloomFilter,
+    TaxisPolicy,
 };
 use fg_index::InMemoryIndexTree;
 use fg_object::tree::{GitTree, GitTreeEntry};
+use fg_object::SmallParentList;
 use fg_pools::buffer_pool::{BufferSizeClass, PageBufferPool};
 use fg_pools::lru_cache::ByteLruCache;
 use fg_topology::PromotionStagingLedger;
@@ -425,15 +427,22 @@ impl TaxisBenchmarkSuite {
 
     /// Benchmarks Generation-Number cutoff fast path in DAG ancestor evaluation.
     pub fn bench_dag_generation_cutoff(iterations: usize) -> BenchmarkMetric {
-        let ancestor = Oid::from_bytes([1u8; 20]);
-        let descendant = Oid::from_bytes([2u8; 20]);
+        let ancestor = std::hint::black_box(Oid::from_bytes([1u8; 20]));
+        let descendant = std::hint::black_box(Oid::from_bytes([2u8; 20]));
+        let anc_gen = std::hint::black_box(500u64);
+        let desc_gen = std::hint::black_box(300u64);
 
         let start = Instant::now();
         for _ in 0..iterations {
             // Generation 500 >= 300: O(1) cutoff invariant
-            let is_anc =
-                DagWalker::is_ancestor_with_generation(&ancestor, &descendant, 500, 300, |_| None);
-            assert!(!is_anc);
+            let is_anc = DagWalker::is_ancestor_with_generation(
+                std::hint::black_box(&ancestor),
+                std::hint::black_box(&descendant),
+                std::hint::black_box(anc_gen),
+                std::hint::black_box(desc_gen),
+                |_| None,
+            );
+            assert!(!std::hint::black_box(is_anc));
         }
         let elapsed = start.elapsed();
 
@@ -442,18 +451,21 @@ impl TaxisBenchmarkSuite {
 
     /// Benchmarks Corrected Commit Date (CCD v2) O(1) cutoff invariant and max-heap pruning.
     pub fn bench_corrected_commit_date_cutoff(iterations: usize) -> BenchmarkMetric {
-        let ancestor = Oid::from_bytes([1u8; 20]);
-        let descendant = Oid::from_bytes([2u8; 20]);
-        let anc_ccd = CorrectedCommitDate(500);
-        let desc_ccd = CorrectedCommitDate(300);
+        let ancestor = std::hint::black_box(Oid::from_bytes([1u8; 20]));
+        let descendant = std::hint::black_box(Oid::from_bytes([2u8; 20]));
+        let anc_ccd = std::hint::black_box(CorrectedCommitDate(500));
+        let desc_ccd = std::hint::black_box(CorrectedCommitDate(300));
 
         let start = Instant::now();
         for _ in 0..iterations {
-            let is_anc =
-                DagWalker::is_ancestor_with_ccd(&ancestor, &descendant, anc_ccd, desc_ccd, |_| {
-                    None
-                });
-            assert!(!is_anc);
+            let is_anc = DagWalker::is_ancestor_with_ccd(
+                std::hint::black_box(&ancestor),
+                std::hint::black_box(&descendant),
+                std::hint::black_box(anc_ccd),
+                std::hint::black_box(desc_ccd),
+                |_| None,
+            );
+            assert!(!std::hint::black_box(is_anc));
         }
         let elapsed = start.elapsed();
 
@@ -621,16 +633,22 @@ impl TaxisBenchmarkSuite {
             .unwrap_or(CorrectedCommitDate(u64::MAX));
         let non_anc_ccd = CorrectedCommitDate(u64::MAX);
 
+        let small_parents_map: FastOidMap<SmallParentList> = dag
+            .parents_map
+            .iter()
+            .map(|(oid, parents)| (*oid, SmallParentList::from_slice(parents.as_slice())))
+            .collect();
+
         let start = Instant::now();
-        let get_node = |oid: &Oid| -> Option<(CorrectedCommitDate, Vec<Oid>)> {
+        let get_node = |oid: &Oid| -> Option<(CorrectedCommitDate, SmallParentList)> {
             let ccd = dag.ccd_map.get(oid).copied()?;
-            let parent_oids = dag.parents_map.get(oid).cloned().unwrap_or_default();
+            let parent_oids = small_parents_map.get(oid).cloned().unwrap_or_default();
             Some((ccd, parent_oids))
         };
 
         for i in 0..iterations {
             if i % 2 == 0 {
-                let is_anc = DagWalker::is_ancestor_with_ccd(
+                let is_anc = DagWalker::is_ancestor_with_ccd_small(
                     &dag.disconnected_oid,
                     &dag.leaf_oid,
                     non_anc_ccd,
@@ -639,7 +657,7 @@ impl TaxisBenchmarkSuite {
                 );
                 assert!(!is_anc);
             } else {
-                let is_anc = DagWalker::is_ancestor_with_ccd(
+                let is_anc = DagWalker::is_ancestor_with_ccd_small(
                     &dag.midway_ancestor_oid,
                     &dag.leaf_oid,
                     anc_ccd,

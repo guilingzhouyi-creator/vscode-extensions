@@ -13,8 +13,8 @@ use std::sync::{Arc, OnceLock};
 use fg_core::error::FractalResult;
 use fg_core::models::{compute_object_oid, ObjectKind, Oid};
 use fg_gate::audit_engine::{
-    analyze_dependency_cycles, audit_snapshot_slices, group_cross_language_imports,
-    FileAuditOutcome, SnapshotAuditBundle, SnapshotFileSlice,
+    analyze_dependency_cycles, audit_single_slice, group_cross_language_imports, FileAuditOutcome,
+    SnapshotAuditBundle, SnapshotFileSlice,
 };
 use fg_pools::{SieveCacheStats, SieveRingCache};
 
@@ -82,20 +82,18 @@ impl OidAuditCache {
                 1
             };
             let computed = fg_pools::map_morsel_parallel(&misses, 2, workers, |&(idx, key)| {
-                let mut single = audit_snapshot_slices(std::slice::from_ref(&slices[idx]))?;
-                FractalResult::Ok((idx, key, single.file_outcomes.pop()))
+                let outcome = audit_single_slice(&slices[idx])?;
+                FractalResult::Ok((idx, key, outcome))
             })
             .map_err(|msg| fg_core::error::FractalError::CorruptStore(msg.to_owned()))?;
 
             for entry in computed {
-                let (idx, cache_key, maybe_outcome) = entry?;
-                if let Some(outcome) = maybe_outcome {
-                    let approx_bytes = estimate_outcome_bytes(&outcome);
-                    let arc_outcome = Arc::new(outcome);
-                    self.ring
-                        .insert(cache_key, Arc::clone(&arc_outcome), approx_bytes);
-                    slots[idx] = Some((*arc_outcome).clone());
-                }
+                let (idx, cache_key, outcome) = entry?;
+                let approx_bytes = estimate_outcome_bytes(&outcome);
+                let arc_outcome = Arc::new(outcome);
+                self.ring
+                    .insert(cache_key, Arc::clone(&arc_outcome), approx_bytes);
+                slots[idx] = Some((*arc_outcome).clone());
             }
         }
 

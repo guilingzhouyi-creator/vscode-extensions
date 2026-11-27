@@ -16,8 +16,8 @@
 use fg_core::models::Oid;
 use serde::{Deserialize, Serialize};
 
-use crate::diff::compute_xdiff_change_flags;
 use crate::diff::patch::split_lines;
+use crate::diff::{common_line_edges, compute_xdiff_change_flags};
 
 /// Line attribution metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,31 +60,64 @@ impl BlameEngine {
     /// Returns a vector of length `child_lines.len()` where `mapping[i]` is `Some(old_line_idx)`
     /// (0-based) if line `i` in child existed in parent, or `None` if it was added in child.
     pub fn compute_line_mapping(parent_content: &str, child_content: &str) -> Vec<Option<usize>> {
-        let old_lines: Vec<&str> = split_lines(parent_content);
-        let new_lines: Vec<&str> = split_lines(child_content);
-        let child_len = new_lines.len();
-
         if parent_content == child_content {
+            if child_content.is_empty() {
+                return Vec::new();
+            }
+            let child_len = count_lines_simd(child_content);
             return (0..child_len).map(Some).collect();
         }
 
-        let (old_changed, new_changed) =
-            compute_xdiff_change_flags(parent_content, child_content, &old_lines, &new_lines);
+        let (prefix_bytes, suffix_bytes) =
+            common_line_edges(parent_content.as_bytes(), child_content.as_bytes());
+        let old_core_end = parent_content.len() - suffix_bytes;
+        let new_core_end = child_content.len() - suffix_bytes;
+        let prefix_lines = if prefix_bytes == 0 {
+            0
+        } else {
+            fg_core::simd::scan_text_stats_simd(&parent_content.as_bytes()[..prefix_bytes], false)
+                .lf as usize
+        };
+        let suffix_lines = if suffix_bytes == 0 {
+            0
+        } else {
+            count_lines_simd(&parent_content[old_core_end..])
+        };
 
+        let old_core = &parent_content[prefix_bytes..old_core_end];
+        let new_core = &child_content[prefix_bytes..new_core_end];
+        let old_core_lines = split_lines(old_core);
+        let new_core_lines = split_lines(new_core);
+        let child_len = prefix_lines + new_core_lines.len() + suffix_lines;
         let mut mapping = vec![None; child_len];
-        let mut old_cursor = 0usize;
-        let mut new_cursor = 0usize;
 
-        while old_cursor < old_lines.len() || new_cursor < new_lines.len() {
-            step_line_cursor(
-                &mut old_cursor,
-                &mut new_cursor,
-                &old_changed,
-                &new_changed,
-                old_lines.len(),
-                child_len,
-                &mut mapping,
-            );
+        for (idx, slot) in mapping.iter_mut().take(prefix_lines).enumerate() {
+            *slot = Some(idx);
+        }
+        let suffix_new_start = prefix_lines + new_core_lines.len();
+        let suffix_old_start = prefix_lines + old_core_lines.len();
+        for (offset, slot) in mapping[suffix_new_start..].iter_mut().enumerate() {
+            *slot = Some(suffix_old_start + offset);
+        }
+
+        if !old_core_lines.is_empty() && !new_core_lines.is_empty() {
+            let (old_changed, new_changed) =
+                compute_xdiff_change_flags(old_core, new_core, &old_core_lines, &new_core_lines);
+            let mut old_cursor = 0usize;
+            let mut new_cursor = 0usize;
+            let core_mapping = &mut mapping[prefix_lines..suffix_new_start];
+            while old_cursor < old_core_lines.len() || new_cursor < new_core_lines.len() {
+                step_line_cursor(
+                    &mut old_cursor,
+                    &mut new_cursor,
+                    &old_changed,
+                    &new_changed,
+                    old_core_lines.len(),
+                    new_core_lines.len(),
+                    prefix_lines,
+                    core_mapping,
+                );
+            }
         }
 
         mapping
@@ -125,6 +158,16 @@ impl BlameEngine {
     }
 }
 
+fn count_lines_simd(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let bytes = text.as_bytes();
+    fg_core::simd::scan_text_stats_simd(bytes, false).lf as usize
+        + usize::from(bytes[bytes.len() - 1] != b'\n')
+}
+
+#[allow(clippy::too_many_arguments)]
 fn step_line_cursor(
     old_cursor: &mut usize,
     new_cursor: &mut usize,
@@ -132,6 +175,7 @@ fn step_line_cursor(
     new_changed: &[bool],
     old_len: usize,
     child_len: usize,
+    old_offset: usize,
     mapping: &mut [Option<usize>],
 ) {
     let takes_old = *old_cursor < old_len && old_changed[*old_cursor];
@@ -143,7 +187,7 @@ fn step_line_cursor(
         *new_cursor += 1;
     } else {
         if *new_cursor < child_len {
-            mapping[*new_cursor] = Some(*old_cursor);
+            mapping[*new_cursor] = Some(old_offset + *old_cursor);
         }
         *old_cursor += 1;
         *new_cursor += 1;
@@ -188,6 +232,22 @@ mod tests {
     fn test_deleted_line_shifts_subsequent_mappings() {
         let mapping = BlameEngine::compute_line_mapping(TEXT_ALPHA_BETA_GAMMA, TEXT_ALPHA_GAMMA);
         assert_eq!(mapping, vec![Some(0), Some(2)]);
+    }
+
+    #[test]
+    fn test_common_edges_and_empty_short_circuit() {
+        assert_eq!(
+            BlameEngine::compute_line_mapping("", ""),
+            Vec::<Option<usize>>::new()
+        );
+        assert_eq!(
+            BlameEngine::compute_line_mapping("h1\nh2\na\nb\nt1\nt2\n", "h1\nh2\nx\nt1\nt2\n"),
+            vec![Some(0), Some(1), None, Some(4), Some(5)]
+        );
+        assert_eq!(
+            BlameEngine::compute_line_mapping("a\nb\nc", "a\nx\nc"),
+            vec![Some(0), None, Some(2)]
+        );
     }
 
     #[test]

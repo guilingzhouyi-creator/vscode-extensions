@@ -231,10 +231,17 @@ fn invalid_utf8_error(field: &'static str, parse_err: std::str::Utf8Error) -> Na
     }
 }
 
+fn read_validated_path<'a>(reader: &mut FieldReader<'a>) -> Option<&'a str> {
+    let path_len = reader.read_u16("entry_path").ok()? as usize;
+    let path_bytes = reader.take("entry_path", path_len).ok()?;
+    // SAFETY: Preconditions: `reader` wraps a `FlatIndxView::parse`-validated buffer at record offset;
+    // Invariants: `validate_next_record` verified `path_bytes` is UTF-8; Postconditions: valid `&str`.
+    Some(unsafe { std::str::from_utf8_unchecked(path_bytes) })
+}
+
 fn decode_key_at(raw: &[u8], offset: usize) -> Option<(&str, IndexStage)> {
     let mut reader = FieldReader::new(raw.get(offset..)?);
-    let path_len = reader.read_u16("entry_path").ok()? as usize;
-    let path = std::str::from_utf8(reader.take("entry_path", path_len).ok()?).ok()?;
+    let path = read_validated_path(&mut reader)?;
     let _ = reader.take("tail_prefix", 24).ok()?;
     let stage = IndexStage::from_u8(reader.read_u8("entry_stage").ok()?).ok()?;
     Some((path, stage))
@@ -242,8 +249,7 @@ fn decode_key_at(raw: &[u8], offset: usize) -> Option<(&str, IndexStage)> {
 
 fn decode_entry_at(raw: &[u8], offset: usize) -> Option<FlatIndxEntryRef<'_>> {
     let mut reader = FieldReader::new(raw.get(offset..)?);
-    let path_len = reader.read_u16("entry_path").ok()? as usize;
-    let path = std::str::from_utf8(reader.take("entry_path", path_len).ok()?).ok()?;
+    let path = read_validated_path(&mut reader)?;
     let mode = FileMode::from_u32(reader.read_u32("entry_mode").ok()?).ok()?;
     let oid: &[u8; 20] = reader.take("entry_oid", 20).ok()?.try_into().ok()?;
     let stage = IndexStage::from_u8(reader.read_u8("entry_stage").ok()?).ok()?;

@@ -94,9 +94,11 @@ impl DagWalker {
             return false;
         }
 
-        let mut visited: FastOidSet = FastOidSet::default();
-        let mut heap: BinaryHeap<QueueItem> = BinaryHeap::new();
-        let mut node_cache: FastOidMap<SmallParentList> = FastOidMap::default();
+        let mut visited: FastOidSet =
+            FastOidSet::with_capacity_and_hasher(64, std::hash::BuildHasherDefault::default());
+        let mut heap: BinaryHeap<QueueItem> = BinaryHeap::with_capacity(64);
+        let mut node_cache: FastOidMap<SmallParentList> =
+            FastOidMap::with_capacity_and_hasher(64, std::hash::BuildHasherDefault::default());
 
         heap.push(QueueItem {
             gen: descendant_cutoff,

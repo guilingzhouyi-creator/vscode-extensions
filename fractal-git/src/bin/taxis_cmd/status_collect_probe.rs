@@ -7,8 +7,9 @@
 //! Responsibilities: `core.trustctime`/attribute config lookup, single-entry `lstat` probing,
 //!   and parallel pathspec-filtered chunk collection.
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fg_core::error::{FractalError, FractalResult};
@@ -26,7 +27,10 @@ use super::super::status_walk::{walk_worktree_unified, UnifiedWalkConfig};
 use super::fsmon::WorktreePassOutcome;
 use super::hash::resolve_stat_candidates_with_refresh;
 use super::stat::classify_stat_metadata;
-use super::{has_symlink_ancestor, is_missing_or_not_dir, StatProbeConfig, StatProbeOutcome};
+use super::{
+    has_symlink_ancestor, has_symlink_ancestor_memoized, is_missing_or_not_dir, StatProbeConfig,
+    StatProbeOutcome,
+};
 
 const PARALLEL_STAT_THRESHOLD: usize = 128;
 const MAX_STAT_WORKERS: usize = 8;
@@ -36,10 +40,25 @@ pub(in super::super) fn probe_worktree_stat(
     staged: &IndexEntry,
     cfg: StatProbeConfig,
 ) -> StatProbeOutcome {
+    probe_worktree_stat_inner(work_root, staged, cfg, None)
+}
+
+fn probe_worktree_stat_inner<'a>(
+    work_root: &Path,
+    staged: &'a IndexEntry,
+    cfg: StatProbeConfig,
+    symlink_cache: Option<(&mut HashSet<&'a str>, &mut PathBuf)>,
+) -> StatProbeOutcome {
     if staged.mode == FileMode::Gitlink || staged.skip_worktree {
         return StatProbeOutcome::Clean;
     }
-    if has_symlink_ancestor(work_root, &staged.path) {
+    let has_symlink = match symlink_cache {
+        Some((verified_dirs, cursor)) => {
+            has_symlink_ancestor_memoized(work_root, &staged.path, verified_dirs, cursor)
+        }
+        None => has_symlink_ancestor(work_root, &staged.path),
+    };
+    if has_symlink {
         return StatProbeOutcome::Missing;
     }
     let absolute = work_root.join(&staged.path);
@@ -88,8 +107,15 @@ fn probe_indexed_chunk(
     cfg: StatProbeConfig,
 ) -> Vec<(usize, StatProbeOutcome)> {
     let mut candidates = Vec::new();
+    let mut verified_dirs: HashSet<&str> = HashSet::with_capacity(indices.len().min(64));
+    let mut dir_cursor = PathBuf::with_capacity(work_root.as_os_str().len() + 128);
     for &idx in indices {
-        let outcome = probe_worktree_stat(work_root, stage_zero[idx], cfg);
+        let outcome = probe_worktree_stat_inner(
+            work_root,
+            stage_zero[idx],
+            cfg,
+            Some((&mut verified_dirs, &mut dir_cursor)),
+        );
         if !matches!(outcome, StatProbeOutcome::Clean) {
             candidates.push((idx, outcome));
         }

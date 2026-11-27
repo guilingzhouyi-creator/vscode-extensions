@@ -116,7 +116,12 @@ fn audit_slices_parallel(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<
     Ok(file_outcomes)
 }
 
-fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAuditOutcome> {
+/// Runs all pure-Rust snapshot experts on a single immutable candidate slice without cross-file cycle aggregation.
+///
+/// # Errors
+///
+/// Propagates [`fg_core::error::FractalError`] if auditing or rule registry closure fails.
+pub fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAuditOutcome> {
     let language = SourceLanguage::detect(slice.rel_path);
     let mut findings = Vec::with_capacity(8);
     let source_text = std::str::from_utf8(slice.content).ok();
