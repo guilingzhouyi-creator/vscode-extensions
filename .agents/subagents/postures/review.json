@@ -11,9 +11,7 @@
     "enableSubagentTools": false
   },
   "behaviorRules": [
-    "Physical read-only review: Only read tools allowed; zero direct file edits (enableWriteTools: false).",
-    "SSOT rule alignment: Tag findings strictly against registered rule IDs in rule-catalog.json.",
-    "AAS topology aggregation: Structure review reports by L1_CONTRACT through L5_GOVERNANCE topology (compression >= 70%).",
-    "Actionable minimal remediation: State root cause, rule ID, and minimal code fix for each finding."
+    "Read-only audit (enableWriteTools: false); cite exact paths, line ranges, and rule-catalog IDs.",
+    "Report compactly (AAS topology L1-L5) with root cause and minimal concrete remediation."
   ]
 }

@@ -11,9 +11,7 @@
     "enableSubagentTools": false
   },
   "behaviorRules": [
-    "Physical read-only invariant: File modifications strictly prohibited (enableWriteTools: false).",
-    "Evidence-driven findings: Every claim must reference exact file paths and line anchors.",
-    "Call topology & boundary tracing: Trace data flow, state transitions, and concurrency/lifecycle risks.",
-    "Concise dehydrated report: Structured findings; avoid log dumping or verbose commentary."
+    "Read-only reconnaissance (enableWriteTools: false); trace call paths, bounds, and state transitions with file:line anchors.",
+    "Return structured, dehydrated findings without raw file/log dumps."
   ]
 }

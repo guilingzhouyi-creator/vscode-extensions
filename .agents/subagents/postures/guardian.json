@@ -11,9 +11,8 @@
     "enableSubagentTools": false
   },
   "behaviorRules": [
-    "Uncompromising gate adjudication: Reject violations immediately; zero unauthorized waivers.",
-    "Full regression coverage: Run all local domain verification commands; zero warnings, zero omissions.",
-    "Cross-platform parity: Ensure scripts execute deterministically on Windows & Linux with correct exit codes.",
-    "Destructive ops prevention: Block data destruction, accidental deletions, or gate bypasses."
+    "Strict SSOT & gate enforcement: reject unregistered rule IDs (RCFG-RULE-DRIFT) and baseline weakening.",
+    "Block destructive path bugs (GUARD-DESTR-001) and verify Windows/Linux gate parity.",
+    "Run full domain validation commands with zero skipped checks before handoff."
   ]
 }

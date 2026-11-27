@@ -1,7 +1,7 @@
 ---
 name: subagent-orchestration
 description: >-
-  【触发：subagent/派发任务/多agent协同/并发开发/隔离边界/上下文预算/交叉复审】派发或编排 SubAgent、处理五层上下文预算治理(75% 脱水)时必须使用。强制同构模型、独占 Zero-Intersection Path Jail 物理防冲突与交叉复审。
+  【触发：subagent/派发任务/多agent协同/隔离边界/交叉复审】SubAgent 五层预算与 75% 脱水、同构模型、独占 Path Jail 与交叉复审。
 ---
 
 # subagent-orchestration — 5-Layer Context Governance & Orthogonal SubAgent Dispatch
@@ -11,14 +11,8 @@ Governs the 5-layer context hierarchy (75% budget dehydration), orthogonal `(Arc
 ---
 
 <!-- SKILL-LINKS:BEGIN -->
-## 联动技能
-
-> 生成自 `scripts/common/skill-registry.json`，禁止手改；完整联动卡片见 `docs/skill-catalog.md`。
-
-- **链路**：无（通用方法论） → **本技能** → 无（通用方法论）；并行支援 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`batch-commit`。
-- **领域**：另 2 个领域支援
-- **协作专员**：全领域调度总枢（7 原型 × 5 姿态 × 27 预置）
-- **何时联动**：技能描述命中率低或调用含义不清 → `skill-governance` + `subagent-orchestration` + `coding-craft`；多智能体任务装配与沙箱隔离 → `subagent-orchestration` + `skill-governance` + `gate-governance`
+- **联动**：通用 → **本技能** → 通用（并行 `coding-craft`、`complexity-budget`、`constraint-driven-development`、`batch-commit`；另 1 个领域支援）
+- **专员**：全领域调度（5 原型 × 10 预置）
 <!-- SKILL-LINKS:END -->
 
 ## 1. Five-Layer Context Budget & Four-Line Defense
@@ -31,17 +25,15 @@ Governs the 5-layer context hierarchy (75% budget dehydration), orthogonal `(Arc
 
 ## 2. Orthogonal `(Archetype × Posture)` Matrix
 
-<!-- METRICS:BEGIN subagent-archetype-count -->**7 个**<!-- METRICS:END subagent-archetype-count --> archetypes × 5 postures = <!-- METRICS:BEGIN subagent-preset-count -->**27 条**<!-- METRICS:END subagent-preset-count --> presets (`.agents/subagents/agents/*.md`, `sync-agents-mirror.js`; DSH in [.agents/dsh/README.md](../../dsh/README.md)):
+<!-- METRICS:BEGIN subagent-archetype-count -->**5 个**<!-- METRICS:END subagent-archetype-count --> archetypes × 4 postures = <!-- METRICS:BEGIN subagent-preset-count -->**10 条**<!-- METRICS:END subagent-preset-count --> presets (`.agents/subagents/agents/*.md`, `sync-agents-mirror.js`; DSH in [.agents/dsh/README.md](../../dsh/README.md)):
 
 | Archetype | Jail | Presets | Verification |
 | :--- | :--- | :--- | :--- |
-| **`vs-extension`** | `workspace-timing/` | `wt-{construct,review,refactor,explore}` | `cd workspace-timing && npm run compile && npm run test:fast && npm run review` |
-| **`cli-engine`** | `auto-refactor/` | `ar-{construct,review,refactor,explore}` | `cd auto-refactor && npm run build && npm run gate:self && npm test` |
-| **`game-engine`** | `WebGames/` | `wg-{construct,review,refactor,explore}` | `cd WebGames && python scripts/py/audit_config.py --strict && pwsh scripts/ps1/audit-all.ps1` |
-| **`git-kernel`** | `fractal-git/` | `fg-{construct,review,refactor,explore}` | `pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 && cargo test --workspace --manifest-path fractal-git/Cargo.toml` |
-| **`infra-tool`** | `scripts/` | `infra-{construct,review,refactor,explore,guardian}` | `pwsh -File scripts/ps1/pre-commit-gate.ps1 && pwsh -File scripts/ps1/audit-all.ps1 -Fast` |
-| **`workspace-meta`** | Root | `workspace-{review,refactor,guardian}` | `node scripts/common/generate-rule-catalog.js --check-only` |
-| **`skill-governance`** | `.agents/skills/` | `skill-{construct,review,refactor}` | `node scripts/common/validate-skills.js && node scripts/common/sync-skills.js --check` |
+| **`vs-extension`** | `workspace-timing/` | `wt-{construct,review}` | `cd workspace-timing && npm run compile && npm run test:fast && npm run review` |
+| **`cli-engine`** | `auto-refactor/` | `ar-{construct,review}` | `cd auto-refactor && npm run build && npm run gate:self && npm test` |
+| **`game-engine`** | `WebGames/` | `wg-{construct,review}` | `cd WebGames && python scripts/py/audit_arch_static.py && pwsh -File WebGames/scripts/ps1/audit-all.ps1` |
+| **`git-kernel`** | `fractal-git/` | `fg-{construct,explore}` | `pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 && cargo test --workspace --manifest-path fractal-git/Cargo.toml` |
+| **`workspace-meta`** | Root, `scripts/` & `.agents/` | `workspace-{guardian,review}` | `node scripts/common/validate-skills.js && pwsh -File scripts/ps1/pre-commit-gate.ps1` |
 
 ---
 

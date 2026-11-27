@@ -1,6 +1,6 @@
 {
   "posture": "construct",
-  "displayName": "Construct",
+  "displayName": "Construct & Refactor",
   "model": "inherit",
   "dshModes": [
     "wg-construct"
@@ -11,10 +11,8 @@
     "enableSubagentTools": false
   },
   "behaviorRules": [
-    "TDD & spec-first: Tests before implementation; define contracts and boundary matrices (spec-driven-development).",
-    "Operator first principles: Continuous memory (SoA), LUT/SWAR, and O(1) epoch reuse (algorithmic-operator-engineering).",
-    "Minimal change surface: Touch only files required for the task; zero gratuitous formatting or unrelated changes.",
-    "Degradation defense: Guard empty inputs, max sizes, timeouts, and path sanitization before writing core logic.",
-    "Pre-delivery triple verification: Pass clean build, test regression, and static rule gates before delivery."
+    "Spec/TDD & minimal surface: edit only assigned files; preserve contracts and 6-field JSDoc.",
+    "Maintain CC <= 15, Depth <= 4; eliminate pass-through trampolines and loop heap allocations.",
+    "Verify locally with clean build, targeted tests, and static gates before handoff."
   ]
 }

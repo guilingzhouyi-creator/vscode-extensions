@@ -2,28 +2,13 @@
   "archetype": "game-engine",
   "displayName": "WebGames Logic Engine",
   "rootDirectory": "WebGames",
-  "allowedExtensions": [
-    ".gd",
-    ".py",
-    ".json",
-    ".sh",
-    ".ps1",
-    ".md"
-  ],
+  "allowedExtensions": [".gd", ".py", ".json", ".sh", ".ps1", ".md"],
   "pathJail": {
-    "allowedPrefixes": [
-      "WebGames/"
-    ],
-    "forbiddenPrefixes": [
-      "workspace-timing/",
-      "auto-refactor/",
-      "scripts/",
-      "fractal-git/"
-    ]
+    "allowedPrefixes": ["WebGames/"],
+    "forbiddenPrefixes": ["workspace-timing/", "auto-refactor/", "scripts/", "fractal-git/"]
   },
   "associatedSkills": [
     "webgames-workflow",
-    "webgames-evolution-and-canary-ops",
     "algorithmic-operator-engineering",
     "interaction-design-physics",
     "test-benchmark-engineering",
@@ -31,17 +16,11 @@
     "coding-craft",
     "complexity-budget",
     "state-concurrency-and-crash-recovery",
-    "debugging-and-error-recovery",
     "constraint-driven-development"
   ],
   "rigidAxioms": [
-    "GameConfig SSOT: All gameplay data driven by config; zero hardcoded magic numbers (WKG-CFG-001).",
-    "Unidirectional view snapshots: View layer only consumes immutable snapshots (apply_snapshot) (WKG-VUE-001).",
-    "Zero heap allocation in loops: Zero object instantiation or string concatenation in hot frames (ADV-PRF-002).",
-    "Decoupled pure logic: Keep rules & data structures pure for headless test execution.",
-    "Four-stage pipeline: Strictly follow Clarify -> Design -> Construct -> Regression workflow.",
-    "MOD SDK contract: Preserve MOD SDK extension points, API contracts, and serialization format.",
-    "Rule catalog closure: Register new rules in rule catalog; zero rule drift (RCFG-RULE-DRIFT)."
+    "GameConfig SSOT and pure decoupled logic; view layer consumes only immutable apply_snapshot views.",
+    "Zero hot-frame heap allocation (ADV-PRF-002), MOD SDK compatibility, and rule-catalog closure (RCFG-RULE-DRIFT)."
   ],
   "localVerification": [
     "python WebGames/scripts/py/audit_arch_static.py",

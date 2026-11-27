@@ -2,23 +2,10 @@
   "archetype": "cli-engine",
   "displayName": "Auto-Refactor Engine",
   "rootDirectory": "auto-refactor",
-  "allowedExtensions": [
-    ".ts",
-    ".js",
-    ".rs",
-    ".json",
-    ".md"
-  ],
+  "allowedExtensions": [".ts", ".js", ".rs", ".json", ".md"],
   "pathJail": {
-    "allowedPrefixes": [
-      "auto-refactor/"
-    ],
-    "forbiddenPrefixes": [
-      "workspace-timing/",
-      "WebGames/",
-      "scripts/",
-      "fractal-git/"
-    ]
+    "allowedPrefixes": ["auto-refactor/"],
+    "forbiddenPrefixes": ["workspace-timing/", "WebGames/", "scripts/", "fractal-git/"]
   },
   "associatedSkills": [
     "auto-refactor-dev",
@@ -32,20 +19,14 @@
     "coding-craft",
     "complexity-budget",
     "facade-discipline",
-    "debugging-and-error-recovery",
     "constraint-driven-development",
     "rule-catalog-governance",
-    "state-concurrency-and-crash-recovery",
-    "tiered-cache-and-wal-persistence"
+    "state-concurrency-and-crash-recovery"
   ],
   "rigidAxioms": [
-    "Dual-track parity: Rust native engine & TS facade must match 100% byte-for-byte; zero panic (RSM-PNC-001).",
-    "Zero network & physical sandbox: Analyzer logic strictly forbids undeclared network requests (DEF-NET-001).",
-    "Zero transient heap allocation in loops: Eliminate GC jitter on hot paths (ADV-PRF-002 / CPX-SPACE-001).",
-    "Deterministic AST traversal: Enforce deterministic ordering across runs (DET-AST-001).",
-    "Anti-gaming circuit breaker: Zero shell facades or pass-through trampolines (RCFG-RULE-DRIFT / ARCH-ABS-001).",
-    "Strongly-typed error semantics: Propagate typed errors; zero swallowed exceptions (RSM-PNC-001).",
-    "Benchmark protection: Mandatory positive/negative tests; zero regression in benchmark timings."
+    "100% byte-for-byte Rust/TS dual-track parity with zero panic (RSM-PNC-001) and zero undeclared network I/O (DEF-NET-001).",
+    "Deterministic AST ordering, zero loop heap alloc (ADV-PRF-002 / CPX-SPACE-001), and no hollow trampolines (ARCH-ABS-001).",
+    "Zero telemetry padding (RCFG-RULE-DRIFT) and strict PathClassifier project neutrality."
   ],
   "localVerification": [
     "node .agents/skills/rust-engineering/scripts/validate-rust-conformance.js",
