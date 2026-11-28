@@ -26,8 +26,11 @@ const { readJsonSafe } = require('./lib/fs-json-utils');
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const AUTO_REFACTOR_ROOT = path.join(REPO_ROOT, 'auto-refactor');
 const AR_API_PATH = path.join(AUTO_REFACTOR_ROOT, 'dist/api.js');
+const LIVE_AR_BASELINE_PATH = path.join(REPO_ROOT, '.audit-logs/auto-refactor-latest.json');
+const LIVE_AR_AAS_PATH = path.join(REPO_ROOT, '.audit-logs/auto-refactor-latest.aas.json');
 const BASELINE_PATH = path.join(AUTO_REFACTOR_ROOT, 'reports/self-audit-baseline.json');
 const AAS_BASELINE_PATH = path.join(AUTO_REFACTOR_ROOT, 'reports/self-audit-baseline.aas.json');
+const POLYGLOT_CACHE_PATH = path.join(REPO_ROOT, '.audit-logs/polyglot-cache.json');
 const SHELL_ISOMORPHISM_FLOOR = 15.0;
 const SHELL_ISOMORPHISM_PENALTY = 30.0;
 
@@ -67,10 +70,11 @@ const LANG_CONFIG = Object.freeze({
 });
 
 const EXCLUDED_DIRS = createIgnoredDirSet([
-  'build',
   '.agents',
+  'fixtures',
+  'baseline',
+  'reports',
   '.refactor-trajectory',
-  'coverage',
 ]);
 
 /**
@@ -153,25 +157,54 @@ function readLegacyAuditPolyglotScore(langKey) {
   return clampMeasuredScore(data?.polyglotBreakdown?.[langKey]?.score);
 }
 
+function writePolyglotSliceCache(langKey, score, vol) {
+  if (typeof score !== 'number' || !Number.isFinite(score) || !vol) return;
+  try {
+    const dir = path.dirname(POLYGLOT_CACHE_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const existing = readJsonSafe(POLYGLOT_CACHE_PATH) || {};
+    existing[langKey] = {
+      score,
+      files: vol.files,
+      loc: vol.loc,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(POLYGLOT_CACHE_PATH, JSON.stringify(existing, null, 2) + '\n', 'utf8');
+  } catch {
+    // Non-fatal cache write error
+  }
+}
+
+function readPolyglotSliceCache(langKey, vol) {
+  const cache = readJsonSafe(POLYGLOT_CACHE_PATH);
+  const entry = cache?.[langKey];
+  if (!entry || typeof entry.score !== 'number') return null;
+  if (vol && (entry.files !== vol.files || entry.loc !== vol.loc)) return null;
+  return clampMeasuredScore(entry.score);
+}
+
 /**
- * Reads TypeScript/JS quality score from fresh subproject reports first, without fake fallbacks.
+ * Reads TypeScript/JS quality score from fresh untracked/subproject reports weighted by real file scale.
  *
- * @param {boolean} [fastMode=false] - Allow historical workspace snapshot fallback if needed.
+ * @param {boolean} [fastMode=false] - Unused legacy signature preserved for compatibility.
  * @returns {number|null} Score in [0, 100] or null when unmeasured.
  */
 function sampleTypescriptScore(fastMode = false) {
-  const baselineData = readJsonSafe(BASELINE_PATH);
+  void fastMode;
+  const liveBase = readJsonSafe(LIVE_AR_BASELINE_PATH);
+  const liveAas = readJsonSafe(LIVE_AR_AAS_PATH);
+  const baselineData = liveBase || readJsonSafe(BASELINE_PATH);
+  const aasData = liveAas || readJsonSafe(AAS_BASELINE_PATH);
+
   let arScore = clampMeasuredScore(
-    baselineData?.metrics?.compositeScore ?? baselineData?.compositeScore,
+    aasData?.health?.score ?? baselineData?.metrics?.compositeScore ?? baselineData?.compositeScore,
   );
-  if (arScore === null) {
-    const aasData = readJsonSafe(AAS_BASELINE_PATH);
-    arScore = clampMeasuredScore(aasData?.health?.score);
-  }
+  const arFiles = Number(aasData?.health?.counts?.files ?? baselineData?.scope?.filesScanned ?? 0);
 
   const wtLatestPath = path.join(REPO_ROOT, 'workspace-timing/reports/auto-refactor-latest.json');
   const wtLatestData = readJsonSafe(wtLatestPath);
   let wtScore = clampMeasuredScore(wtLatestData?.qualityScore?.compositeScore);
+  let wtFiles = Number(wtLatestData?.summary?.filesScanned ?? 0);
   if (wtScore === null) {
     const wtCachePath = path.join(
       REPO_ROOT,
@@ -179,23 +212,27 @@ function sampleTypescriptScore(fastMode = false) {
     );
     const wtCacheData = readJsonSafe(wtCachePath);
     wtScore = clampMeasuredScore(wtCacheData?.qualityScore?.compositeScore);
+    wtFiles = Number(wtCacheData?.summary?.filesScanned ?? 0);
   }
 
   if (arScore !== null && wtScore !== null) {
-    return Math.round((arScore * 0.75 + wtScore * 0.25) * 100) / 100;
+    const wAr = Math.max(1, arFiles || 750);
+    const wWt = Math.max(1, wtFiles || 50);
+    return Math.round(((arScore * wAr + wtScore * wWt) / (wAr + wWt)) * 100) / 100;
   }
   if (arScore !== null) return arScore;
   if (wtScore !== null) return wtScore;
-  return fastMode ? readLegacyAuditPolyglotScore('typescript') : null;
+  return null;
 }
 
 /**
- * Samples Rust quality score from fractal-git's fresh audit report first, without fake fallbacks.
+ * Samples Rust quality score from fractal-git's fresh audit report without fake fallbacks.
  *
- * @param {boolean} [fastMode=false] - Allow historical workspace snapshot fallback if needed.
+ * @param {boolean} [fastMode=false] - Unused legacy signature preserved for compatibility.
  * @returns {number|null} Score in [0, 100] or null when unmeasured.
  */
 function sampleRustScore(fastMode = false) {
+  void fastMode;
   const fgReportPath = path.join(REPO_ROOT, 'fractal-git/reports/audit-latest.json');
   const data = readJsonSafe(fgReportPath);
   if (data) {
@@ -206,24 +243,25 @@ function sampleRustScore(fastMode = false) {
     const credible = clampMeasuredScore(data.summary?.bayesianConfidence?.credibleScore);
     if (credible !== null) return credible;
   }
-  return fastMode ? readLegacyAuditPolyglotScore('rust') : null;
+  return null;
 }
 
 /**
- * Reads cached language quality score, strictly prioritizing fresh subproject reports emitted in
- * the current audit cycle before consulting `.audit-logs/audit-latest.json`.
+ * Reads cached language quality score, strictly mapping each language only to its genuine domain
+ * artifacts or validated per-language volume cache (never cross-substituting GDScript for Python).
  *
  * @param {string} langKey - Language key.
+ * @param {{ files: number, loc: number }|null} [expectedVolume=null] - Live volume fingerprint.
  * @returns {number|null} Measured score or null.
  */
-function readCachedPolyglotScore(langKey) {
+function readCachedPolyglotScore(langKey, expectedVolume = null) {
   if (langKey === 'typescript') {
     return sampleTypescriptScore(true);
   }
   if (langKey === 'rust') {
     return sampleRustScore(true);
   }
-  if (langKey === 'gdscript' || langKey === 'python') {
+  if (langKey === 'gdscript') {
     const wgRefactorLatest = path.join(REPO_ROOT, 'WebGames/reports/auto-refactor-latest.json');
     const wgRefactorData = readJsonSafe(wgRefactorLatest);
     const wgRefactorScore = clampMeasuredScore(wgRefactorData?.qualityScore?.compositeScore);
@@ -233,6 +271,10 @@ function readCachedPolyglotScore(langKey) {
     const wgAuditData = readJsonSafe(wgAuditLatest);
     const wgAuditScore = clampMeasuredScore(wgAuditData?.summary?.compositeScore);
     if (wgAuditScore !== null) return wgAuditScore;
+    return null;
+  }
+  if (langKey === 'python' || langKey === 'shell') {
+    return readPolyglotSliceCache(langKey, expectedVolume);
   }
   return readLegacyAuditPolyglotScore(langKey);
 }
@@ -262,17 +304,24 @@ async function runLanguageSliceScan(includePatterns) {
 }
 
 /**
- * Samples Python quality score from fresh WebGames report or live AST slice scan.
+ * Samples Python quality score from actual Python AST slices with volume-keyed caching.
  *
- * @param {boolean} [fastMode=false] - Prefer fresh cached subproject report when available.
+ * @param {boolean} [fastMode=false] - Reuse validated Python slice cache when file/LOC unchanged.
+ * @param {{ files: number, loc: number }|null} [pyVolume=null] - Measured Python volume.
  * @returns {Promise<number|null>} Score in [0, 100] or null when unmeasured.
  */
-async function samplePythonScore(fastMode = false) {
+async function samplePythonScore(fastMode = false, pyVolume = null) {
   if (fastMode) {
-    const cached = readCachedPolyglotScore('python');
+    const cached = readCachedPolyglotScore('python', pyVolume);
     if (cached !== null) return cached;
   }
-  return runLanguageSliceScan(['WebGames/scripts/py/**/*.py']);
+  const score = await runLanguageSliceScan([
+    'WebGames/scripts/py/**/*.py',
+    'scripts/**/*.py',
+    'docs/research/experiments/**/*.py',
+  ]);
+  writePolyglotSliceCache('python', score, pyVolume);
+  return score;
 }
 
 /**
@@ -291,14 +340,15 @@ async function sampleGdscriptScore(fastMode = false) {
 
 /**
  * Samples Shell quality score by executing auto-refactor scan on active ps1/sh scripts
- * combined with cross-platform isomorphism gate verification.
+ * combined with cross-platform isomorphism gate verification and volume-keyed caching.
  *
- * @param {boolean} [fastMode=false] - Prefer cached score when available.
+ * @param {boolean} [fastMode=false] - Reuse validated Shell slice cache when file/LOC unchanged.
+ * @param {{ files: number, loc: number }|null} [shVolume=null] - Measured Shell volume.
  * @returns {Promise<number|null>} Score in [0, 100] or null when unmeasured.
  */
-async function sampleShellScore(fastMode = false) {
+async function sampleShellScore(fastMode = false, shVolume = null) {
   if (fastMode) {
-    const cached = readCachedPolyglotScore('shell');
+    const cached = readCachedPolyglotScore('shell', shVolume);
     if (cached !== null) return cached;
   }
 
@@ -327,6 +377,7 @@ async function sampleShellScore(fastMode = false) {
     }
   }
 
+  writePolyglotSliceCache('shell', baseScore, shVolume);
   return baseScore;
 }
 
@@ -385,8 +436,8 @@ async function evaluateWorkspacePolyglotBalance(options = {}) {
       explicit.typescript !== undefined ? explicit.typescript : sampleTypescriptScore(fast),
     gdscript:
       explicit.gdscript !== undefined ? explicit.gdscript : await sampleGdscriptScore(fast),
-    python: explicit.python !== undefined ? explicit.python : await samplePythonScore(fast),
-    shell: explicit.shell !== undefined ? explicit.shell : await sampleShellScore(fast),
+    python: explicit.python !== undefined ? explicit.python : await samplePythonScore(fast, volume.python),
+    shell: explicit.shell !== undefined ? explicit.shell : await sampleShellScore(fast, volume.shell),
     rust: explicit.rust !== undefined ? explicit.rust : sampleRustScore(fast),
   };
 

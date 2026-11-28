@@ -173,7 +173,11 @@ function main() {
   console.log(' 📊 Ten-Dimensional Rule Allocation Breakdown:');
   for (const [dim, count] of Object.entries(result.dimCounts)) {
     const pct = ((count / result.totalRules) * 100).toFixed(1);
-    console.log(`   - ${dim.padEnd(25)}: ${String(count).padStart(3)} rules (${pct.padStart(5)}%)`);
+    const note =
+      dim === 'techDebtRisk' && count === 0
+        ? '  [cross-axis synthesis: Tier-1/2 penetration]'
+        : '';
+    console.log(`   - ${dim.padEnd(25)}: ${String(count).padStart(3)} rules (${pct.padStart(5)}%)${note}`);
   }
   console.log('---------------------------------------------------------------');
 

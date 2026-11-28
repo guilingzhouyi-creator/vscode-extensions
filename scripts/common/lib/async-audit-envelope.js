@@ -21,18 +21,8 @@ const auditIo = require('./async-audit-io');
 
 const SCORE_DECIMALS = 2;
 const PERCENT_MULTIPLIER = 100;
-const TEN_DIM_ORDER = Object.freeze([
-  'architectureConsistency',
-  'semanticPurity',
-  'codeSecurity',
-  'performanceEfficiency',
-  'standardization',
-  'modernity',
-  'maintainability',
-  'commentQuality',
-  'duplication',
-  'techDebtRisk',
-]);
+const TEN_DIMENSIONS_CONTRACT = require('../ten-dimensions-contract.json');
+const TEN_DIM_ORDER = Object.freeze(TEN_DIMENSIONS_CONTRACT.dimensions.map((d) => d.key));
 
 function formatScore(val) {
   return typeof val === 'number' && Number.isFinite(val) ? val.toFixed(SCORE_DECIMALS) : 'N/A';

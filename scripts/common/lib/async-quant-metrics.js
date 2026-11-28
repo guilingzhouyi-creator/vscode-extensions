@@ -17,18 +17,8 @@
 const { evaluateWorkspaceQuant } = require('../evaluate-workspace-quant');
 const { evaluateWorkspacePolyglotBalance } = require('../evaluate-polyglot-balance');
 
-const TEN_DIM_KEYS = Object.freeze([
-  'architectureConsistency',
-  'semanticPurity',
-  'codeSecurity',
-  'performanceEfficiency',
-  'standardization',
-  'modernity',
-  'maintainability',
-  'commentQuality',
-  'duplication',
-  'techDebtRisk',
-]);
+const TEN_DIMENSIONS_CONTRACT = require('../ten-dimensions-contract.json');
+const TEN_DIM_KEYS = Object.freeze(TEN_DIMENSIONS_CONTRACT.dimensions.map((d) => d.key));
 
 const DEFAULT_DIMENSION_SCORE = 100;
 const DEFAULT_CONFIDENCE = 0.8;
