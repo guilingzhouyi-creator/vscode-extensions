@@ -53,7 +53,9 @@ user/
 **/.bench-corpus/
 **/.*-corpus/
 **/.corpus/
-auto-refactor/bench/
+auto-refactor/bench/*
+!auto-refactor/bench/hot-paths-baseline.json
+!auto-refactor/bench/operators-baseline.json
 **/.corpus-*.actual.json
 **/*.actual.json
 **/.*.actual.json
