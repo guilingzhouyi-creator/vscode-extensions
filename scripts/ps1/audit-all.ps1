@@ -100,18 +100,74 @@ $pillar2LogDir = Join-Path $transientDir "audit-pillar2-$randSuffix"
 $guardsJsonOut = Join-Path $transientDir "audit-pillar2-$randSuffix.json"
 $guardsErrOut = Join-Path $transientDir "audit-pillar2-$randSuffix.err.log"
 
-# 1. 物理卫生八维刚性公理与全域巡检
-Write-StepBanner -StepId "WORKSPACE-AUDIT-01"
-$res = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/validate-physical-hygiene.js", "--json") -WorkingDirectory $repoRoot -RedirectStandardOutput $logHygieneOut -NoNewWindow -PassThru -Wait
-$resIso = Start-Process -FilePath $nodeCmd -ArgumentList "scripts/common/validate-script-isomorphism.js" -WorkingDirectory $repoRoot -RedirectStandardOutput $logIsoOut -NoNewWindow -PassThru -Wait
-$resGi = Start-Process -FilePath $nodeCmd -ArgumentList "scripts/common/validate-gitignore-governance.js" -WorkingDirectory $repoRoot -RedirectStandardOutput $logGiOut -NoNewWindow -PassThru -Wait
-$resDensity = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/validate-code-density.js", "--all") -WorkingDirectory $repoRoot -RedirectStandardOutput $logDensityOut -NoNewWindow -PassThru -Wait
-$resEloc = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/evaluate-eloc-budget.js", "--all") -WorkingDirectory $repoRoot -RedirectStandardOutput $logElocOut -NoNewWindow -PassThru -Wait
-$codeHygiene = $res.ExitCode
-$codeIso = $resIso.ExitCode
-$codeGi = $resGi.ExitCode
-$codeDensity = $resDensity.ExitCode
-$codeEloc = $resEloc.ExitCode
+# 1~6. 并发 DAG 调度：物理卫生(5检查)、规则守卫(Pillar-2) 与四大项目同时并行拉起
+if (-not $Json -and -not $Agent) {
+    Write-StepBanner -StepId "WORKSPACE-AUDIT-01"
+    Write-StepBanner -StepId "RULE-AUDIT-02"
+    Write-StepBanner -StepId "EXTENSION-AUDIT-03"
+    Write-StepBanner -StepId "DOMAIN-AUDIT-04"
+    Write-StepBanner -StepId "ENGINE-AUDIT-05"
+    Write-StepBanner -StepId "RUST-AUDIT-06"
+}
+
+$workspaceTimingDir = Join-Path $repoRoot "workspace-timing"
+$autoRefactorDir = Join-Path $repoRoot "auto-refactor"
+$liveArBaseOut = Join-Path $repoRoot ".audit-logs\auto-refactor-latest.json"
+$liveArAasOut = Join-Path $repoRoot ".audit-logs\auto-refactor-latest.aas.json"
+
+$logWtOut = Join-Path $transientDir "audit-wt-$randSuffix.out.log"
+$logWtErr = Join-Path $transientDir "audit-wt-$randSuffix.err.log"
+$logWgOut = Join-Path $transientDir "audit-wg-$randSuffix.out.log"
+$logWgErr = Join-Path $transientDir "audit-wg-$randSuffix.err.log"
+$logArOut = Join-Path $transientDir "audit-ar-$randSuffix.out.log"
+$logArErr = Join-Path $transientDir "audit-ar-$randSuffix.err.log"
+$logArLiveOut = Join-Path $transientDir "audit-ar-live-$randSuffix.out.log"
+$logArLiveErr = Join-Path $transientDir "audit-ar-live-$randSuffix.err.log"
+$logArSelfOut = Join-Path $transientDir "audit-ar-self-$randSuffix.out.log"
+$logArSelfErr = Join-Path $transientDir "audit-ar-self-$randSuffix.err.log"
+$logFgOut = Join-Path $transientDir "audit-fg-$randSuffix.out.log"
+$logFgErr = Join-Path $transientDir "audit-fg-$randSuffix.err.log"
+
+$res = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/validate-physical-hygiene.js", "--json") -WorkingDirectory $repoRoot -RedirectStandardOutput $logHygieneOut -NoNewWindow -PassThru
+$resIso = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/validate-script-isomorphism.js") -WorkingDirectory $repoRoot -RedirectStandardOutput $logIsoOut -NoNewWindow -PassThru
+$resGi = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/validate-gitignore-governance.js") -WorkingDirectory $repoRoot -RedirectStandardOutput $logGiOut -NoNewWindow -PassThru
+$resDensity = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/validate-code-density.js", "--all") -WorkingDirectory $repoRoot -RedirectStandardOutput $logDensityOut -NoNewWindow -PassThru
+$resEloc = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/evaluate-eloc-budget.js", "--all") -WorkingDirectory $repoRoot -RedirectStandardOutput $logElocOut -NoNewWindow -PassThru
+
+$procGuards = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/run-workspace-guards.js", "--group", "pillar2", "--log-dir", $pillar2LogDir, "--json") -WorkingDirectory $repoRoot -RedirectStandardOutput $guardsJsonOut -RedirectStandardError $guardsErrOut -NoNewWindow -PassThru
+
+$procWt = Start-Process -FilePath $npmCmd -ArgumentList @("run", "review:strict") -WorkingDirectory $workspaceTimingDir -RedirectStandardOutput $logWtOut -RedirectStandardError $logWtErr -PassThru
+$procWg = if ($Fast) {
+    Start-Process -FilePath $pythonCmd -ArgumentList @("WebGames/scripts/py/audit_runner.py", "--diff") -WorkingDirectory $repoRoot -RedirectStandardOutput $logWgOut -RedirectStandardError $logWgErr -PassThru
+} else {
+    Start-Process -FilePath $pythonCmd -ArgumentList @("WebGames/scripts/py/audit_runner.py") -WorkingDirectory $repoRoot -RedirectStandardOutput $logWgOut -RedirectStandardError $logWgErr -PassThru
+}
+$procAr = if ($Fast) {
+    Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/dist/validate-self-multidimensional-audit.js") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
+} else {
+    Start-Process -FilePath $npmCmd -ArgumentList @("test") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
+}
+$procArLive = Start-Process -FilePath $nodeCmd -ArgumentList @("dist/cli/run-self-audit.js", "--check", "--reports-only", "--baseline-out", $liveArBaseOut, "--aas-out", $liveArAasOut) -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArLiveOut -RedirectStandardError $logArLiveErr -PassThru
+
+$fgExe = if ($cargoCmd) { $cargoCmd } else { "cargo" }
+$fgReportArgs = if ($Fast) {
+    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--fast", "--project-root", "fractal-git")
+} else {
+    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--project-root", "fractal-git")
+}
+$procFg = Start-Process -FilePath $fgExe -ArgumentList $fgReportArgs -WorkingDirectory $repoRoot -RedirectStandardOutput $logFgOut -RedirectStandardError $logFgErr -PassThru
+
+$hygClean = Wait-ProcessWithTimeout -Process $res -TimeoutSeconds 60 -ProcessName "physical-hygiene" -LogFiles @($logHygieneOut)
+$isoClean = Wait-ProcessWithTimeout -Process $resIso -TimeoutSeconds 45 -ProcessName "script-isomorphism" -LogFiles @($logIsoOut)
+$giClean = Wait-ProcessWithTimeout -Process $resGi -TimeoutSeconds 45 -ProcessName "gitignore-governance" -LogFiles @($logGiOut)
+$densityClean = Wait-ProcessWithTimeout -Process $resDensity -TimeoutSeconds 60 -ProcessName "code-density" -LogFiles @($logDensityOut)
+$elocClean = Wait-ProcessWithTimeout -Process $resEloc -TimeoutSeconds 60 -ProcessName "eloc-budget" -LogFiles @($logElocOut)
+
+$codeHygiene = if ($hygClean) { [int]$res.ExitCode } else { 1 }
+$codeIso = if ($isoClean) { [int]$resIso.ExitCode } else { 1 }
+$codeGi = if ($giClean) { [int]$resGi.ExitCode } else { 1 }
+$codeDensity = if ($densityClean) { [int]$resDensity.ExitCode } else { 1 }
+$codeEloc = if ($elocClean) { [int]$resEloc.ExitCode } else { 1 }
 
 $rawHygieneScore = $null
 try {
@@ -133,15 +189,13 @@ if ($codeHygiene -ne 0 -or $codeIso -ne 0 -or $codeGi -ne 0 -or $codeDensity -ne
     $statusHygiene = "PASS"
 }
 
-# 2. 单源规则注册表与目录一致性及技能集规范 (有界并发调度 Pillar-2 守卫)
-Write-StepBanner -StepId "RULE-AUDIT-02"
-$procGuards = Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/common/run-workspace-guards.js", "--group", "pillar2", "--log-dir", $pillar2LogDir, "--json") -WorkingDirectory $repoRoot -RedirectStandardOutput $guardsJsonOut -RedirectStandardError $guardsErrOut -NoNewWindow -PassThru -Wait
+$guardsClean = Wait-ProcessWithTimeout -Process $procGuards -TimeoutSeconds 60 -ProcessName "pillar2-guards" -LogFiles @($guardsJsonOut, $guardsErrOut)
 $ruleStepCodes = @()
 $ruleLogs = @()
 $guardsPayload = $null
 $guardsParsed = $false
 try {
-    if (Test-Path $guardsJsonOut) {
+    if ($guardsClean -and (Test-Path $guardsJsonOut)) {
         $guardsPayload = Get-Content -Path $guardsJsonOut -Raw -Encoding utf8 | ConvertFrom-Json
         if ($null -ne $guardsPayload -and $null -ne $guardsPayload.codes) {
             $ruleStepCodes = @($guardsPayload.codes | ForEach-Object { [int]$_ })
@@ -154,13 +208,13 @@ try {
     $guardsParsed = $false
 }
 if (-not $guardsParsed) {
-    $fallbackExit = if ($procGuards.ExitCode -ne 0) { [int]$procGuards.ExitCode } else { 1 }
+    $fallbackExit = if ($guardsClean -and $procGuards.ExitCode -ne 0) { [int]$procGuards.ExitCode } else { 1 }
     $ruleStepCodes = @(for ($idx = 0; $idx -lt 23; $idx++) { $fallbackExit })
     $ruleLogs = @(for ($idx = 0; $idx -lt 23; $idx++) { $guardsErrOut })
 }
 $codeCatalog = $ruleStepCodes[0]
 $failingRuleSteps = @($ruleStepCodes | Where-Object { $_ -ne 0 })
-if ($procGuards.ExitCode -ne 0 -or -not $guardsParsed -or $failingRuleSteps.Count -gt 0) {
+if (-not $guardsClean -or $procGuards.ExitCode -ne 0 -or -not $guardsParsed -or $failingRuleSteps.Count -gt 0) {
     $statusRules = "BLOCK"
     $failed = $true
     if ($guardsParsed -and $null -ne $guardsPayload.results -and @($guardsPayload.results).Count -gt 0) {
@@ -172,49 +226,6 @@ if ($procGuards.ExitCode -ne 0 -or -not $guardsParsed -or $failingRuleSteps.Coun
     $statusRules = "PASS"
 }
 
-# 3~6. 并行并发调度 workspace-timing、WebGames、auto-refactor 与 fractal-git 四大项目审查
-$workspaceTimingDir = Join-Path $repoRoot "workspace-timing"
-$autoRefactorDir = Join-Path $repoRoot "auto-refactor"
-$fractalGitDir = Join-Path $repoRoot "fractal-git"
-
-if (-not $Json -and -not $Agent) {
-    Write-StepBanner -StepId "EXTENSION-AUDIT-03"
-    Write-StepBanner -StepId "DOMAIN-AUDIT-04"
-    Write-StepBanner -StepId "ENGINE-AUDIT-05"
-    Write-StepBanner -StepId "RUST-AUDIT-06"
-}
-
-$logWtOut = Join-Path $transientDir "audit-wt-$randSuffix.out.log"
-$logWtErr = Join-Path $transientDir "audit-wt-$randSuffix.err.log"
-$logWgOut = Join-Path $transientDir "audit-wg-$randSuffix.out.log"
-$logWgErr = Join-Path $transientDir "audit-wg-$randSuffix.err.log"
-$logArOut = Join-Path $transientDir "audit-ar-$randSuffix.out.log"
-$logArErr = Join-Path $transientDir "audit-ar-$randSuffix.err.log"
-$logArSelfOut = Join-Path $transientDir "audit-ar-self-$randSuffix.out.log"
-$logArSelfErr = Join-Path $transientDir "audit-ar-self-$randSuffix.err.log"
-$logFgOut = Join-Path $transientDir "audit-fg-$randSuffix.out.log"
-$logFgErr = Join-Path $transientDir "audit-fg-$randSuffix.err.log"
-
-
-$procWt = Start-Process -FilePath $npmCmd -ArgumentList @("run", "review:strict") -WorkingDirectory $workspaceTimingDir -RedirectStandardOutput $logWtOut -RedirectStandardError $logWtErr -PassThru
-$procWg = if ($Fast) {
-    Start-Process -FilePath $pythonCmd -ArgumentList @("WebGames/scripts/py/audit_runner.py", "--diff") -WorkingDirectory $repoRoot -RedirectStandardOutput $logWgOut -RedirectStandardError $logWgErr -PassThru
-} else {
-    Start-Process -FilePath $pythonCmd -ArgumentList @("WebGames/scripts/py/audit_runner.py") -WorkingDirectory $repoRoot -RedirectStandardOutput $logWgOut -RedirectStandardError $logWgErr -PassThru
-}
-$procAr = if ($Fast) {
-    Start-Process -FilePath $nodeCmd -ArgumentList @("scripts/dist/validate-self-multidimensional-audit.js") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
-} else {
-    Start-Process -FilePath $npmCmd -ArgumentList @("test") -WorkingDirectory $autoRefactorDir -RedirectStandardOutput $logArOut -RedirectStandardError $logArErr -PassThru
-}
-$fgExe = if ($cargoCmd) { $cargoCmd } else { "cargo" }
-$fgReportArgs = if ($Fast) {
-    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--fast", "--project-root", "fractal-git")
-} else {
-    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--project-root", "fractal-git")
-}
-$procFg = Start-Process -FilePath $fgExe -ArgumentList $fgReportArgs -WorkingDirectory $repoRoot -RedirectStandardOutput $logFgOut -RedirectStandardError $logFgErr -PassThru
-
 $timeoutWt = if ($Fast) { 90 } else { 180 }
 $timeoutWg = if ($Fast) { 60 } else { 120 }
 $timeoutAr = if ($Fast) { 90 } else { 240 }
@@ -223,11 +234,12 @@ $timeoutFg = if ($Fast) { 120 } else { 360 }
 $wtClean = Wait-ProcessWithTimeout -Process $procWt -TimeoutSeconds $timeoutWt -ProcessName "workspace-timing" -LogFiles @($logWtOut, $logWtErr)
 $wgClean = Wait-ProcessWithTimeout -Process $procWg -TimeoutSeconds $timeoutWg -ProcessName "WebGames" -LogFiles @($logWgOut, $logWgErr)
 $arClean = Wait-ProcessWithTimeout -Process $procAr -TimeoutSeconds $timeoutAr -ProcessName "auto-refactor" -LogFiles @($logArOut, $logArErr)
+$arLiveClean = Wait-ProcessWithTimeout -Process $procArLive -TimeoutSeconds $timeoutAr -ProcessName "auto-refactor-live" -LogFiles @($logArLiveOut, $logArLiveErr)
 $fgClean = Wait-ProcessWithTimeout -Process $procFg -TimeoutSeconds $timeoutFg -ProcessName "fractal-git" -LogFiles @($logFgOut, $logFgErr)
 
 $statusWt = if ($wtClean -and $procWt.ExitCode -eq 0) { "PASS" } else { "BLOCK" }
 $statusWg = if ($wgClean -and $procWg.ExitCode -eq 0) { "PASS" } else { "BLOCK" }
-$statusAr = if ($arClean -and $procAr.ExitCode -eq 0) { "PASS" } else { "BLOCK" }
+$statusAr = if ($arClean -and $procAr.ExitCode -eq 0 -and $arLiveClean -and $procArLive.ExitCode -eq 0) { "PASS" } else { "BLOCK" }
 $statusFg = if ($fgClean -and $procFg.ExitCode -eq 0) { "PASS" } else { "BLOCK" }
 if (-not $Json -and -not $Agent -and (Test-Path $logFgOut) -and $statusFg -eq "PASS") {
     Get-Content $logFgOut -Encoding utf8 | Write-GateHost
@@ -260,7 +272,7 @@ if ($null -eq $rawHygieneScore) {
     $statusHygiene = "BLOCK"
     $failed = $true
 }
-if (-not (Test-Path (Join-Path $repoRoot "auto-refactor\reports\self-audit-baseline.json")) -and -not (Test-Path (Join-Path $repoRoot "auto-refactor\reports\self-audit-baseline.aas.json"))) {
+if (-not (Test-Path $liveArBaseOut) -and -not (Test-Path (Join-Path $repoRoot "auto-refactor\reports\self-audit-baseline.json")) -and -not (Test-Path (Join-Path $repoRoot "auto-refactor\reports\self-audit-baseline.aas.json"))) {
     $statusAr = "BLOCK"
 }
 if (-not (Test-Path (Join-Path $repoRoot "workspace-timing\reports\auto-refactor-latest.json")) -and -not (Test-Path (Join-Path $repoRoot "workspace-timing\reports\.refactor-cache\report.json")) -and -not (Test-Path (Join-Path $repoRoot "workspace-timing\reports\review\report-latest.json"))) {
@@ -299,7 +311,7 @@ if ($statusAr -ne "PASS") {
     $failed = $true
     if (-not $Json -and -not $Agent) {
         Write-GateHost "✖ BLOCK  auto-refactor 审查未通过:" -ForegroundColor Red
-        foreach ($logFile in @($logArOut, $logArErr, $logArSelfOut, $logArSelfErr)) {
+        foreach ($logFile in @($logArOut, $logArErr, $logArLiveOut, $logArLiveErr, $logArSelfOut, $logArSelfErr)) {
             if (Test-Path $logFile) {
                 Get-Content $logFile -Encoding utf8 | Select-Object -Last 15 | ForEach-Object { Write-GateHost "   $_" -ForegroundColor DarkRed }
             }

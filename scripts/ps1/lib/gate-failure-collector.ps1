@@ -65,23 +65,47 @@ function Save-AuditStepFailure {
     $destFileName = "fail-${PillarId}-${StepId}-${timestamp}.err.log"
     $destFilePath = Join-Path $script:auditFailuresDir $destFileName
 
-    $rawOutput = ""
-    if ($LogFile -and (Test-Path $LogFile)) {
-        $rawOutput = Get-Content -Path $LogFile -Raw -Encoding utf8 -ErrorAction SilentlyContinue
+    $rawLogArg = if ($LogFile -and (Test-Path $LogFile)) { $LogFile } else { "" }
+    $effectiveRoot = if ($RepoRoot) { $RepoRoot } elseif ($script:auditFailuresDir) { Split-Path -Parent (Split-Path -Parent $script:auditFailuresDir) } else { (Get-Location).Path }
+
+    $errorSummary = ""
+    $stackSnippet = ""
+    $targetFiles = @()
+    $violationRules = @()
+    $parserScript = Join-Path $effectiveRoot "scripts\common\lib\audit-failure-parser.js"
+    if (Test-Path -LiteralPath $parserScript) {
+        $prevNativePref = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+        try {
+            $parserArgs = @($parserScript, "--step", $StepId, "--exit-code", "$ExitCode", "--root", $effectiveRoot)
+            if ($rawLogArg) { $parserArgs += @("--log", $rawLogArg) }
+            $parsedRaw = (& $NodeCmd @parserArgs 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $parsedRaw) {
+                $parsedObj = $parsedRaw | ConvertFrom-Json
+                if ($parsedObj.errorSummary) { $errorSummary = [string]$parsedObj.errorSummary }
+                if ($parsedObj.stackSnippet) { $stackSnippet = [string]$parsedObj.stackSnippet }
+                if ($parsedObj.targetFiles) { $targetFiles = @($parsedObj.targetFiles | ForEach-Object { [string]$_ }) }
+                if ($parsedObj.violationRules) { $violationRules = @($parsedObj.violationRules | ForEach-Object { [string]$_ }) }
+            }
+        } catch {
+            $errorSummary = ""
+        } finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNativePref
+        }
     }
 
-    $rawSplit = if ($rawOutput) { $rawOutput -split "`r?`n" } else { @() }
-    $lines = @($rawSplit | Where-Object { $_.Trim().Length -gt 0 })
-    $meaningfulLines = @($lines | Where-Object {
-        $t = $_.Trim()
-        $t -ne "}" -and $t -ne "{" -and $t -ne "]" -and $t -ne "[" -and $t -ne "}," -and $t -ne "]," -and ($t -notmatch '^Node\.js v\d+')
-    })
-    $diagnosticLines = @($meaningfulLines | Where-Object {
-        $_.Trim() -match '(^|[ \t])(✖|❌|AssertionError|Error:|FAIL|FAILED|BLOCK\b|mismatch)'
-    })
-    $errorSummary = if ($diagnosticLines.Count -gt 0) { $diagnosticLines[-1].Trim() } elseif ($meaningfulLines.Count -gt 0) { $meaningfulLines[-1].Trim() } elseif ($lines.Count -gt 0) { $lines[-1].Trim() } else { "命令执行返回非零退出码 ($ExitCode)" }
-    $tailLines = if ($lines.Count -gt 30) { @($lines[-30..-1]) } else { $lines }
-    $stackSnippet = ($tailLines -join "`n")
+    if (-not $errorSummary -or -not $stackSnippet) {
+        $rawOutput = if ($rawLogArg) { Get-Content -Path $rawLogArg -Raw -Encoding utf8 -ErrorAction SilentlyContinue } else { "" }
+        $rawSplit = if ($rawOutput) { $rawOutput -split "`r?`n" } else { @() }
+        $lines = @($rawSplit | Where-Object { $_.Trim().Length -gt 0 })
+        if (-not $errorSummary) {
+            $errorSummary = if ($lines.Count -gt 0) { $lines[-1].Trim() } else { "命令执行返回非零退出码 ($ExitCode)" }
+        }
+        if (-not $stackSnippet) {
+            $tailLines = if ($lines.Count -gt 30) { @($lines[-30..-1]) } else { $lines }
+            $stackSnippet = ($tailLines -join "`n")
+        }
+    }
 
     $gitRev = (git rev-parse --short HEAD 2>$null)
     $headerParams = [ordered]@{
@@ -96,7 +120,6 @@ function Save-AuditStepFailure {
         stream = "err"
     }
     $headerJson = $headerParams | ConvertTo-Json -Compress
-    $rawLogArg = if ($LogFile -and (Test-Path $LogFile)) { $LogFile } else { "" }
     & $NodeCmd "scripts/common/gate-failure-contract.js" --write-log $destFilePath $headerJson $rawLogArg 2>$null
 
     $relLogPath = ".audit-logs/failures/$destFileName"
@@ -109,8 +132,8 @@ function Save-AuditStepFailure {
         logFilePath = $relLogPath
         errorSummary = $errorSummary
         errorStackSnippet = $stackSnippet
-        targetFiles = @()
-        violationRules = @()
+        targetFiles = @($targetFiles)
+        violationRules = @($violationRules)
         aasLayer = $AasLayer
         actionableFix = if ($ActionableFix) { $ActionableFix } else { "请根据错误输出排查并执行验证命令" }
         verificationCommand = if ($VerificationCommand) { $VerificationCommand } else { $Command }
