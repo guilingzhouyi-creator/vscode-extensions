@@ -5,7 +5,8 @@
 #[cfg(test)]
 mod tests {
     use super::super::secrets::{
-        detect_line_secret, scan_content_secrets, scan_content_secrets_unfiltered,
+        detect_high_entropy_assignment, detect_line_secret, scan_content_secrets,
+        scan_content_secrets_unfiltered,
     };
 
     #[test]
@@ -188,5 +189,21 @@ mod tests {
         assert_eq!(actual, expected);
         assert_eq!(actual.len(), 1);
         assert_eq!(actual[0].0, 5);
+    }
+
+    #[test]
+    fn high_entropy_assignment_fast_path_preserves_detection_and_skips_plain_lines() {
+        assert!(detect_high_entropy_assignment("let value = plain_identifier;").is_none());
+        assert!(detect_high_entropy_assignment("secret = \"short\"").is_none());
+        assert!(detect_high_entropy_assignment(concat!(
+            "api_key = \"Zx9Qv7Lm2Np4",
+            "Kr8Wt3Yb6Hc5Jd\""
+        ))
+        .is_some());
+        assert!(detect_high_entropy_assignment(concat!(
+            "\"auth_token\": 'Qm8Rz3Wp5Kv2",
+            "Nx7Yc9Bt4Hf6Lg'"
+        ))
+        .is_some());
     }
 }

@@ -31,23 +31,41 @@ pub(crate) struct ResolvedVaultHookBundle {
     pub(crate) log_retention: LogRetentionPolicy,
 }
 
-/// Loads `HygieneCapabilities`, `FileTaxonomyPolicy`, `CustomHookRegistry`, and `LogRetentionPolicy`
-/// from `.taxis-policy.txp` (supporting opt-in vaults in `RepoMode::Normal`).
-#[must_use]
-pub(crate) fn load_vault_hook_bundle(git_dir: &Path) -> ResolvedVaultHookBundle {
-    match PolicyVaultStore::load_state(git_dir) {
-        PolicyVaultState::Sealed(loaded) => ResolvedVaultHookBundle {
+fn resolve_vault_hook_bundle_from_state(
+    state: PolicyVaultState,
+) -> Result<ResolvedVaultHookBundle, String> {
+    match state {
+        PolicyVaultState::Sealed(loaded) => Ok(ResolvedVaultHookBundle {
             hygiene: Some(loaded.payload.hygiene_policy.effective_capabilities()),
             taxonomy: loaded.payload.file_taxonomy,
             custom_hooks: loaded.payload.custom_hooks,
             log_retention: loaded.payload.log_retention,
-        },
-        _ => ResolvedVaultHookBundle {
+        }),
+        PolicyVaultState::UninitializedExternal => Ok(ResolvedVaultHookBundle {
             hygiene: None,
             taxonomy: FileTaxonomyPolicy::default(),
             custom_hooks: CustomHookRegistry::default(),
             log_retention: LogRetentionPolicy::default(),
-        },
+        }),
+        PolicyVaultState::MissingAfterInit { expected_path, .. } => Err(format!(
+            "FGT-POL-001: policy vault missing after repository initialization ('{}'); run 'taxis policy init' with verified authority to rebuild",
+            expected_path.display()
+        )),
+        PolicyVaultState::TamperedOrCorrupt { path, reason } => Err(format!(
+            "FGT-POL-001: policy vault integrity failure at '{}': {reason}",
+            path.display()
+        )),
+    }
+}
+
+/// Loads `HygieneCapabilities`, `FileTaxonomyPolicy`, `CustomHookRegistry`, and `LogRetentionPolicy`
+/// from `.taxis-policy.txp` (allowing uninitialized external repos while failing closed on missing
+/// or tampered vaults).
+#[must_use]
+pub(crate) fn load_vault_hook_bundle(git_dir: &Path) -> ResolvedVaultHookBundle {
+    match resolve_vault_hook_bundle_from_state(PolicyVaultStore::load_state(git_dir)) {
+        Ok(bundle) => bundle,
+        Err(msg) => reject(CliTag::ERROR, msg),
     }
 }
 
@@ -282,4 +300,42 @@ fn reject_lifecycle_path_jail(
             phase.as_str()
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_vault_hook_bundle_from_state;
+    use fg_topology::PolicyVaultState;
+    use std::path::PathBuf;
+
+    #[test]
+    fn uninitialized_external_vault_returns_default_bundle() {
+        let bundle = resolve_vault_hook_bundle_from_state(PolicyVaultState::UninitializedExternal)
+            .expect("external repo without vault should succeed");
+        assert!(bundle.hygiene.is_none());
+    }
+
+    #[test]
+    fn missing_or_tampered_vault_fails_closed() {
+        let missing = PolicyVaultState::MissingAfterInit {
+            common_dir: PathBuf::from(".taxis"),
+            expected_path: PathBuf::from(".taxis/.taxis-policy.txp"),
+        };
+        let err_missing = match resolve_vault_hook_bundle_from_state(missing) {
+            Ok(_) => panic!("missing vault must fail closed"),
+            Err(err) => err,
+        };
+        assert!(err_missing.contains("FGT-POL-001"));
+
+        let tampered = PolicyVaultState::TamperedOrCorrupt {
+            path: PathBuf::from(".taxis/.taxis-policy.txp"),
+            reason: "HMAC mismatch".to_owned(),
+        };
+        let err_tampered = match resolve_vault_hook_bundle_from_state(tampered) {
+            Ok(_) => panic!("tampered vault must fail closed"),
+            Err(err) => err,
+        };
+        assert!(err_tampered.contains("FGT-POL-001"));
+        assert!(err_tampered.contains("HMAC mismatch"));
+    }
 }

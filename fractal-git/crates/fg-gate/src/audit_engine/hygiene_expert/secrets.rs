@@ -159,13 +159,30 @@ fn has_jwt_token_at(trimmed: &str, match_end: usize) -> bool {
     token.len() >= 24 && token.bytes().filter(|&b| b == b'.').count() == 2
 }
 
-fn detect_high_entropy_assignment(trimmed: &str) -> Option<&'static str> {
-    const MAX_ENTROPY_LINE_BYTES: usize = 8192;
-    const MAX_LHS_SUFFIX_BYTES: usize = 64;
-    if trimmed.len() > MAX_ENTROPY_LINE_BYTES {
+fn find_assignment_sep_with_quotes(trimmed: &str) -> Option<usize> {
+    let mut first_eq = None;
+    let mut first_colon = None;
+    let mut has_quote = false;
+    for (idx, &b) in trimmed.as_bytes().iter().enumerate() {
+        match b {
+            b'=' if first_eq.is_none() => first_eq = Some(idx),
+            b':' if first_colon.is_none() => first_colon = Some(idx),
+            b'"' | b'\'' => has_quote = true,
+            _ => {}
+        }
+    }
+    if !has_quote {
         return None;
     }
-    let sep_idx = trimmed.find('=').or_else(|| trimmed.find(':'))?;
+    first_eq.or(first_colon)
+}
+
+pub(super) fn detect_high_entropy_assignment(trimmed: &str) -> Option<&'static str> {
+    const MAX_ENTROPY_LINE_BYTES: usize = 8192;
+    if trimmed.len() < MIN_ENTROPY_LITERAL_LEN + 4 || trimmed.len() > MAX_ENTROPY_LINE_BYTES {
+        return None;
+    }
+    let sep_idx = find_assignment_sep_with_quotes(trimmed)?;
     let rhs = trimmed[sep_idx + 1..].trim();
     if rhs.len() < MIN_ENTROPY_LITERAL_LEN + 2 {
         return None;
@@ -174,6 +191,7 @@ fn detect_high_entropy_assignment(trimmed: &str) -> Option<&'static str> {
     if literal.len() < MIN_ENTROPY_LITERAL_LEN {
         return None;
     }
+    const MAX_LHS_SUFFIX_BYTES: usize = 64;
     let raw_lhs = trimmed[..sep_idx].trim();
     let mut lhs_start = raw_lhs.len().saturating_sub(MAX_LHS_SUFFIX_BYTES);
     while lhs_start < raw_lhs.len() && !raw_lhs.is_char_boundary(lhs_start) {

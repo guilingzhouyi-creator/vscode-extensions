@@ -43,6 +43,23 @@ pub(super) fn load_precomputed_cargo_summary(
     })
 }
 
+fn build_native_cargo_command(cargo_bin: &str, project_root: &Path, fast_mode: bool) -> Command {
+    let mut cmd = Command::new(cargo_bin);
+    cmd.current_dir(project_root);
+    if fast_mode {
+        cmd.args([
+            "check",
+            "--workspace",
+            "--manifest-path",
+            "Cargo.toml",
+            "--all-targets",
+        ]);
+    } else {
+        cmd.args(["test", "--workspace", "--manifest-path", "Cargo.toml"]);
+    }
+    cmd
+}
+
 pub(super) fn run_native_cargo_check_or_test(
     project_root: &Path,
     fast_mode: bool,
@@ -51,17 +68,7 @@ pub(super) fn run_native_cargo_check_or_test(
         .ok()
         .filter(|val| !val.trim().is_empty())
         .unwrap_or_else(|| "cargo".to_owned());
-    let manifest = project_root.join("Cargo.toml");
-    let mut cmd = Command::new(cargo_bin);
-    cmd.current_dir(project_root);
-    if fast_mode {
-        cmd.args(["check", "--workspace", "--manifest-path"]);
-        cmd.arg(&manifest);
-        cmd.arg("--all-targets");
-    } else {
-        cmd.args(["test", "--workspace", "--manifest-path"]);
-        cmd.arg(&manifest);
-    }
+    let mut cmd = build_native_cargo_command(&cargo_bin, project_root, fast_mode);
 
     let Ok(output) = cmd.output() else {
         return CargoTestSummary {
@@ -168,4 +175,52 @@ pub(super) fn compute_jeffreys_metrics(passed: usize, total: usize) -> (f64, f64
         (mean * 10_000.0).round() / 100.0,
         (lower * 10_000.0).round() / 100.0,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_native_cargo_command, compute_jeffreys_metrics, parse_cargo_test_totals};
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    #[test]
+    fn fast_command_uses_relative_manifest_in_project_root() {
+        let cmd = build_native_cargo_command("cargo", Path::new("fractal-git"), true);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("fractal-git")));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                OsStr::new("check"),
+                OsStr::new("--workspace"),
+                OsStr::new("--manifest-path"),
+                OsStr::new("Cargo.toml"),
+                OsStr::new("--all-targets"),
+            ]
+        );
+    }
+
+    #[test]
+    fn full_command_uses_relative_manifest_in_project_root() {
+        let cmd = build_native_cargo_command("cargo", Path::new("fractal-git"), false);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("fractal-git")));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                OsStr::new("test"),
+                OsStr::new("--workspace"),
+                OsStr::new("--manifest-path"),
+                OsStr::new("Cargo.toml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn cargo_summary_parsers_aggregate_totals_and_jeffreys_bounds() {
+        let output = "test result: ok. 120 passed; 0 failed; 2 ignored;\ntest result: FAILED. 10 passed; 2 failed; 0 ignored;\n";
+        assert_eq!(parse_cargo_test_totals(output), (130, 2));
+        let (mean, pass_pct, ci_low) = compute_jeffreys_metrics(100, 100);
+        assert!(mean > 0.99 && pass_pct > 99.0 && ci_low > 97.0);
+    }
 }
