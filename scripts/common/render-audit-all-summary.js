@@ -1,18 +1,18 @@
 /**
  * Module: Unified Workspace Audit Summary & Dashboard Renderer
  * File Path: scripts/common/render-audit-all-summary.js
- * Architecture Role: Aggregates 6-pillar gate verdicts, live subproject audit telemetry,
- *   10-dimensional quality vectors, and polyglot balance indices for audit-all.sh and audit-all.ps1.
- * Dependencies & Triggers: Consumes Node.js standard libraries (fs, path, child_process) and
- *   scripts/common/{evaluate-polyglot-balance,evaluate-workspace-quant,record-workspace-audit,record-workspace-trajectory}.js;
- *   invoked at the conclusion of scripts/sh/audit-all.sh and scripts/ps1/audit-all.ps1.
+ * Architecture Role: Orchestrates post-runner v2 aggregation across 6 pillars, live 4-project
+ *   telemetry collectors, ELOC-weighted 10-dimensional scoring, polyglot balance, ADR-Q quant
+ *   risk analysis, audit/trajectory persistence, and console/JSON/AAS output.
+ * Dependencies & Triggers: Consumes `./lib/audit-subproject-collectors`, `./lib/audit-scoring-engine`,
+ *   `./lib/audit-summary-renderers`, `./lib/workspace-eloc-rollup`, `./record-workspace-audit`,
+ *   `./evaluate-polyglot-balance`, `./evaluate-workspace-quant`, and `./record-workspace-trajectory`;
+ *   invoked at the end of `scripts/ps1/audit-all.ps1` and `scripts/sh/audit-all.sh`.
  * Responsibilities:
- *   1. Ingest live subproject reports (auto-refactor, workspace-timing, WebGames, fractal-git) with zero fabricated fallback scores.
- *   2. Fuse cross-project CAI autonomy rates and compute damped 6-pillar workspace health scores.
- *   3. Project 10-dimensional quality vectors and persist audit history + trajectory records.
- *   4. Render JSON, AAS v1.0 agent envelope, or terminal Unicode box dashboard + GitHub Step Summary.
- * Exit Semantics & Design Rationale: Exits 0 when all 6 pillars pass and all required telemetry reports
- *   are present; exits 1 (Fail-Closed) on any pillar failure or missing subproject report.
+ *   1. Parse structured `--input` JSON handoff payloads (and legacy positional args);
+ *   2. Collect live subproject reports and compute dual-track quality and workspace health scores;
+ *   3. Persist v2 snapshots and render dashboard, JSON, or AAS agent envelopes.
+ * Exit Semantics & Design Rationale: Exits 0 when all 6 pillars pass with valid telemetry, 1 otherwise.
  */
 'use strict';
 
@@ -22,12 +22,23 @@ const { execFileSync, execSync } = require('child_process');
 const { buildEloc5dSummary } = require('./lib/workspace-eloc-rollup');
 const { readJsonSafe } = require('./lib/fs-json-utils');
 const { PILLAR2_GUARDS } = require('./run-workspace-guards');
+const { collectSubprojectTelemetry } = require('./lib/audit-subproject-collectors');
 const {
-  getGradeTag, strWidth, makeBar, renderConsoleDashboard, appendGithubStepSummary, buildAgentEnvelope,
+  getGradeTag,
+  applyGatePenalties,
+  computeWeightedGeometricScore,
+  computeRawPillarScores,
+  computeWorkspaceTenDimensions,
+  computeWeightedCaiRate,
+} = require('./lib/audit-scoring-engine');
+const {
+  strWidth,
+  makeBar,
+  renderConsoleDashboard,
+  appendGithubStepSummary,
+  buildAgentEnvelope,
 } = require('./lib/audit-summary-renderers');
-
-const SCORE_FLOOR = 15.0;
-const THEORETICAL_SCORE_CEILING = 99.75;
+const { recordAuditRun, resolveAuditFailures } = require('./record-workspace-audit');
 
 const TEN_DIM_SPECS = Object.freeze([
   { num: ' 1.', name: '架构一致', key: 'architectureConsistency', desc: '分层边界解耦', labelEn: '架构一致 (Architecture Consistency)' },
@@ -42,29 +53,17 @@ const TEN_DIM_SPECS = Object.freeze([
   { num: '10.', name: '技术债风险', key: 'techDebtRisk', desc: '零高危债务防线', labelEn: '技术债风险 (Tech Debt Risk)' },
 ]);
 
-/**
- * Formats a dimension ordinal string into fixed 3-character box prefix (e.g. ' 1.' or '10.').
- *
- * @param {string|number} rawNum - Ordinal number or label.
- * @param {number} idx - Zero-based dimension index.
- * @returns {string} Padded ordinal string.
- */
 function normalizeDimNum(rawNum, idx) {
   const base = String(rawNum != null ? rawNum : `${idx + 1}.`).trim();
   const withDot = base.endsWith('.') ? base : `${base}.`;
   return withDot.length < 3 ? ` ${withDot}` : withDot;
 }
 
-/**
- * Loads the 10-dimension specification from `ten-dimensions-contract.json` with safe fallback.
- *
- * @returns {ReadonlyArray<object>} Frozen 10-dimension descriptor list.
- */
 function loadDimDefinitions() {
   let contract = null;
   try {
     contract = require('./ten-dimensions-contract.json');
-  } catch (_) {
+  } catch {
     contract = null;
   }
   if (!contract || !Array.isArray(contract.dimensions) || contract.dimensions.length !== 10) {
@@ -86,18 +85,10 @@ function loadDimDefinitions() {
 }
 
 const DIM_DEFINITIONS = loadDimDefinitions();
-
 const RULE_CODE_INDICES = Object.freeze([
   12, 19, 26, 13, 20, 40, 21, 27, 22, 23, 28, 41, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
 ]);
 
-/**
- * Parses an integer argument at a given index with a zero default.
- *
- * @param {string[]} argv - Argument vector.
- * @param {number} idx - Positional index.
- * @returns {number} Parsed integer.
- */
 function argInt(argv, idx) {
   return Number(argv[idx]) || 0;
 }
@@ -119,12 +110,6 @@ const CODE_FIELD_MAP = Object.freeze([
   ['codeEloc', 'eloc'],
 ]);
 
-/**
- * Resolves ordered Pillar-2 exit codes from structured `--input` JSON payload.
- *
- * @param {object} payload - Parsed JSON payload from `--input`.
- * @returns {number[]} Ordered guard exit codes.
- */
 function resolveRuleCodesFromPayload(payload) {
   if (Array.isArray(payload.ruleCodes) && payload.ruleCodes.length > 0) {
     return payload.ruleCodes.map((c) => Number(c) || 0);
@@ -142,12 +127,6 @@ function resolveRuleCodesFromPayload(payload) {
     .map((key) => Number(codes[key]) || 0);
 }
 
-/**
- * Normalizes pillar status verdicts from `--input` JSON payload.
- *
- * @param {object} payload - Parsed JSON payload.
- * @returns {object} Legacy status fields.
- */
 function resolveStatusesFromPayload(payload) {
   const src = payload.statuses || {};
   const out = {};
@@ -157,13 +136,6 @@ function resolveStatusesFromPayload(payload) {
   return out;
 }
 
-/**
- * Normalizes Pillar-1 and catalog exit codes from `--input` JSON payload.
- *
- * @param {object} payload - Parsed JSON payload.
- * @param {number[]} ruleCodes - Resolved Pillar-2 exit codes.
- * @returns {object} Normalized numeric exit codes.
- */
 function resolveCodesFromPayload(payload, ruleCodes) {
   const src = payload.codes || {};
   const out = {};
@@ -171,17 +143,12 @@ function resolveCodesFromPayload(payload, ruleCodes) {
     const raw = src[key] !== undefined ? src[key] : payload[legacyKey];
     out[legacyKey] = Number(raw) || 0;
   }
-  const catalogRaw = src.catalog !== undefined ? src.catalog : (payload.codeCatalog !== undefined ? payload.codeCatalog : ruleCodes[0]);
+  const catalogRaw =
+    src.catalog !== undefined ? src.catalog : payload.codeCatalog !== undefined ? payload.codeCatalog : ruleCodes[0];
   out.codeCatalog = Number(catalogRaw) || 0;
   return out;
 }
 
-/**
- * Parses structured `--input` JSON payload into internal runner state.
- *
- * @param {object} payload - Parsed JSON payload from audit-all runner.
- * @returns {object} Structured audit runner state and step exit codes.
- */
 function parseInputJsonPayload(payload) {
   const ruleCodes = resolveRuleCodesFromPayload(payload);
   return {
@@ -200,35 +167,6 @@ function parseInputJsonPayload(payload) {
   };
 }
 
-/**
- * Loads runner state from `--input <jsonFile>` or falls back to legacy positional arguments.
- *
- * @param {string[]} cliArgs - Raw CLI arguments excluding node executable and script path.
- * @returns {object} Structured audit runner state and step exit codes.
- */
-function loadRunnerState(cliArgs) {
-  const inputIdx = cliArgs.indexOf('--input');
-  if (inputIdx === -1) {
-    return parseCliInputs([process.argv[0], ...cliArgs]);
-  }
-  const inputPath = cliArgs[inputIdx + 1];
-  if (!inputPath || inputPath.startsWith('--')) {
-    throw new Error('--input requires a JSON file path');
-  }
-  const absPath = path.resolve(inputPath);
-  const parsed = JSON.parse(fs.readFileSync(absPath, 'utf8'));
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`Invalid JSON object in --input file: ${inputPath}`);
-  }
-  return parseInputJsonPayload(parsed);
-}
-
-/**
- * Parses positional CLI arguments forwarded from scripts/sh/audit-all.sh.
- *
- * @param {string[]} argv - Normalized 1-indexed argument array matching `node -e` layout.
- * @returns {object} Structured audit runner state and step exit codes.
- */
 function parseCliInputs(argv) {
   return {
     startTime: Number(argv[1]) || Date.now(),
@@ -256,13 +194,191 @@ function parseCliInputs(argv) {
   };
 }
 
-/**
- * Applies AAS baseline health fields into the mutable baseline accumulator.
- *
- * @param {object|null} aas - Parsed self-audit-baseline.aas.json object.
- * @param {object} acc - Mutable baseline accumulator.
- * @returns {void}
- */
+function loadRunnerState(cliArgs) {
+  const inputIdx = cliArgs.indexOf('--input');
+  if (inputIdx === -1) return parseCliInputs([process.argv[0], ...cliArgs]);
+  const inputPath = cliArgs[inputIdx + 1];
+  if (!inputPath || inputPath.startsWith('--')) throw new Error('--input requires a JSON file path');
+  const parsed = JSON.parse(fs.readFileSync(path.resolve(inputPath), 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid JSON object in --input file: ${inputPath}`);
+  }
+  return parseInputJsonPayload(parsed);
+}
+
+function computeDynamicDimensions(baseDims, scores) {
+  const projectTenDimensions = scores?.projectTenDimensions || {
+    autoRefactor: baseDims || null,
+  };
+  return computeWorkspaceTenDimensions({
+    dimDefs: DIM_DEFINITIONS,
+    projectTenDimensions,
+    elocByProject: scores?.elocByProject || null,
+    fallbackBaseDims: baseDims || null,
+  });
+}
+
+function samplePolyglotMetrics(rootDir, fastMode) {
+  const polyScript = path.join(rootDir, 'scripts', 'common', 'evaluate-polyglot-balance.js');
+  if (!fs.existsSync(polyScript)) return { polyglotIndex: null, polyglotBreakdown: null };
+  try {
+    const pArgs = [polyScript, '--json'];
+    if (fastMode) pArgs.push('--fast');
+    const pJson = JSON.parse(execFileSync(process.execPath, pArgs, { cwd: rootDir, encoding: 'utf8' }));
+    if (pJson && pJson.polyglotIndex != null) {
+      return { polyglotIndex: Number(pJson.polyglotIndex), polyglotBreakdown: pJson.breakdown || null };
+    }
+  } catch (err) {
+    if (err && err.code !== 'ENOENT') {
+      process.stderr.write(`[audit-all-summary] polyglot sample fallback: ${err.message || String(err)}\n`);
+    }
+  }
+  return { polyglotIndex: null, polyglotBreakdown: null };
+}
+
+function resolveGitRevision(rootDir) {
+  try {
+    return execSync('git rev-parse --short HEAD', { cwd: rootDir, encoding: 'utf8' }).trim().slice(0, 8);
+  } catch {
+    return '00000000';
+  }
+}
+
+function enrichAndPersistAuditSummary(rootDir, summary, commitLedger) {
+  const failed = summary.status === 'BLOCK';
+  const quantScript = path.join(rootDir, 'scripts', 'common', 'evaluate-workspace-quant.js');
+  if (fs.existsSync(quantScript)) {
+    try {
+      const quantArgs = [quantScript, '--json'];
+      if (failed) quantArgs.push('--blocked');
+      const quantOut = execFileSync(process.execPath, quantArgs, { cwd: rootDir, encoding: 'utf8' });
+      if (quantOut && quantOut.trim()) summary.quant = JSON.parse(quantOut);
+    } catch {
+      summary.quant = null;
+    }
+  }
+  try {
+    recordAuditRun(summary);
+  } catch (err) {
+    if (err && err.code !== 'MODULE_NOT_FOUND') {
+      process.stderr.write(`[audit-all-summary] audit persistence skipped: ${err.message || String(err)}\n`);
+    }
+  }
+  const trajScript = path.join(rootDir, 'scripts', 'common', 'record-workspace-trajectory.js');
+  if (fs.existsSync(trajScript)) {
+    try {
+      const trajArgs = [trajScript];
+      if (failed) trajArgs.push('--failed');
+      if (commitLedger) trajArgs.push('--commit-ledger');
+      execFileSync(process.execPath, trajArgs, { cwd: rootDir, stdio: 'ignore' });
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') {
+        process.stderr.write(`[audit-all-summary] trajectory skipped: ${err.message || String(err)}\n`);
+      }
+    }
+  }
+}
+
+function emitAuditOutput(state, summary, elapsedSec) {
+  const exitCode = state.failed ? 1 : 0;
+  if (state.jsonMode) {
+    console.log(JSON.stringify(summary, null, 2));
+    process.exit(exitCode);
+  }
+  if (state.agentMode) {
+    console.log(JSON.stringify(buildAgentEnvelope(summary, state.runner), null, 2));
+    process.exit(exitCode);
+  }
+  renderConsoleDashboard(summary, elapsedSec, DIM_DEFINITIONS);
+  appendGithubStepSummary(process.env.GITHUB_STEP_SUMMARY, summary, elapsedSec, DIM_DEFINITIONS);
+  process.exit(exitCode);
+}
+
+function main() {
+  let state;
+  try {
+    state = loadRunnerState(process.argv.slice(2));
+  } catch (err) {
+    console.error(`✖ BLOCK render-audit-all-summary: ${err?.message || String(err)}`);
+    process.exit(1);
+  }
+
+  const elapsedSec = ((Date.now() - state.startTime) / 1000).toFixed(2);
+  const telemetry = collectSubprojectTelemetry(state.rootDir);
+  const hygieneData = readJsonSafe(state.hygieneReportFile);
+  const catalogObj = readJsonSafe(path.join(state.rootDir, 'scripts', 'common', 'rule-catalog.json'));
+  const catalogRuleCount = Number(catalogObj?.totalRules || 0);
+  const eloc5dSummary = buildEloc5dSummary(state.rootDir);
+  const { polyglotIndex, polyglotBreakdown } = samplePolyglotMetrics(state.rootDir, state.fastMode);
+
+  const { rawScores, statuses, missingTelemetry } = computeRawPillarScores({
+    state,
+    hygieneData,
+    catalogRuleCount,
+    telemetry,
+    polyglotBreakdown,
+  });
+  if (missingTelemetry.length > 0) state.failed = true;
+
+  const projectScores = applyGatePenalties(rawScores, statuses);
+  const codeQualityScore = computeWeightedGeometricScore(rawScores);
+  const workspaceHealthScore = computeWeightedGeometricScore(projectScores);
+  const wsGrade = getGradeTag(workspaceHealthScore).replace('[', '').replace(']', '').trim();
+  const passedPillars = Object.values(statuses).filter((s) => s === 'PASS').length;
+
+  const elocByProject = eloc5dSummary?.liveCodebase?.byProject || null;
+  const tenDimensions = computeWorkspaceTenDimensions({
+    dimDefs: DIM_DEFINITIONS,
+    projectTenDimensions: telemetry.projectTenDimensions,
+    elocByProject,
+    fallbackBaseDims: telemetry.projects.autoRefactor.tenDimensions,
+  });
+  const autonomyRate = computeWeightedCaiRate(telemetry.projects, elocByProject);
+  const overallStatus = state.failed ? 'BLOCK' : 'PASS';
+  const failures = resolveAuditFailures({}, overallStatus);
+
+  const summary = {
+    protocolVersion: '2.0.0',
+    timestamp: new Date().toISOString(),
+    gitRevision: resolveGitRevision(state.rootDir),
+    fastMode: state.fastMode,
+    status: overallStatus,
+    exitCode: state.failed ? 1 : 0,
+    elapsedSeconds: Number(elapsedSec),
+    workspaceHealthScore,
+    codeQualityScore,
+    compositeScore: workspaceHealthScore,
+    grade: wsGrade,
+    gateSummary: {
+      passedPillars,
+      totalPillars: 6,
+      status: overallStatus,
+    },
+    autonomyRate,
+    polyglotIndex: polyglotIndex != null ? Number(polyglotIndex) : null,
+    polyglotBreakdown,
+    totalDebt: telemetry.debtSummary.total,
+    debtSummary: telemetry.debtSummary,
+    catalogRuleCount: catalogRuleCount || null,
+    catalogCountConsistent: state.codeCatalog === 0,
+    projects: statuses,
+    rawProjectScores: rawScores,
+    projectScores,
+    freshness: telemetry.freshness,
+    arCompositeScore: telemetry.projects.autoRefactor.compositeScore,
+    rawTenDimensions: telemetry.projects.autoRefactor.tenDimensions || null,
+    projectTenDimensions: telemetry.projectTenDimensions,
+    tenDimensions,
+    qualityVector: tenDimensions,
+    eloc5dSummary,
+    quant: null,
+    failures,
+  };
+
+  enrichAndPersistAuditSummary(state.rootDir, summary, state.commitLedger);
+  emitAuditOutput(state, summary, elapsedSec);
+}
+
 function applyAasBaseline(aas, acc) {
   if (!aas || aas.schema !== 'aas-v1' || !aas.health) return;
   const h = aas.health;
@@ -369,36 +485,7 @@ function evaluateHygieneScore(state) {
  * @param {boolean} fastMode - Whether fast mode is active.
  * @returns {{ polyglotIndex: number|null, polyglotBreakdown: object|null }} Polyglot telemetry.
  */
-function samplePolyglotMetrics(rootDir, fastMode) {
-  const polyScript = path.join(rootDir, 'scripts', 'common', 'evaluate-polyglot-balance.js');
-  if (!fs.existsSync(polyScript)) {
-    return { polyglotIndex: null, polyglotBreakdown: null };
-  }
-  try {
-    const pArgs = [polyScript, '--json'];
-    if (fastMode) pArgs.push('--fast');
-    const pOut = execFileSync(process.execPath, pArgs, { cwd: rootDir, encoding: 'utf8' });
-    const pJson = JSON.parse(pOut);
-    if (pJson && pJson.polyglotIndex != null) {
-      return {
-        polyglotIndex: Number(pJson.polyglotIndex),
-        polyglotBreakdown: pJson.breakdown || null,
-      };
-    }
-  } catch (err) {
-    if (err && err.code !== 'ENOENT') {
-      process.stderr.write(`[audit-all-summary] polyglot sample fallback: ${err.message || String(err)}\n`);
-    }
-  }
-  return { polyglotIndex: null, polyglotBreakdown: null };
-}
 
-/**
- * Evaluates Pillar 4 (workspace-timing) score from live reports.
- *
- * @param {object} state - Mutable runner state.
- * @returns {number} Clamped workspace-timing pillar score.
- */
 function evaluateWorkspaceTimingScore(state) {
   let baseWt = null;
   const candidates = [
@@ -542,234 +629,6 @@ function computeBlendedDimScore(dimKey, scores) {
  * @param {object} scores - Pillar scores and failure state.
  * @returns {object} Normalized 10-dimension score map.
  */
-function computeDynamicDimensions(baseDims, scores) {
-  const dynamicDimensions = {};
-  for (const d of DIM_DEFINITIONS) {
-    const rawVal = baseDims ? baseDims[d.key] : null;
-    const baseVal = typeof rawVal === 'number' && !Number.isNaN(rawVal) && rawVal > 0 ? Number(rawVal) : null;
-    let dimScore = computeBlendedDimScore(d.key, scores);
-    if (baseVal !== null) {
-      dimScore = scores.failed ? Math.min(baseVal, dimScore) : baseVal;
-    }
-    dynamicDimensions[d.key] = Math.max(SCORE_FLOOR, Math.min(THEORETICAL_SCORE_CEILING, dimScore));
-  }
-  return dynamicDimensions;
-}
-
-/**
- * Samples quantitative telemetry metrics and records audit + trajectory runs.
- *
- * @param {string} rootDir - Workspace repository root.
- * @param {object} summary - Mutable workspace summary object.
- * @param {boolean} commitLedger - Whether to commit trajectory ledger.
- * @returns {void}
- */
-function enrichAndPersistAuditSummary(rootDir, summary, commitLedger) {
-  const failed = summary.status === 'BLOCK';
-  const quantScript = path.join(rootDir, 'scripts', 'common', 'evaluate-workspace-quant.js');
-  if (fs.existsSync(quantScript)) {
-    try {
-      const quantArgs = [quantScript, '--json'];
-      if (failed) quantArgs.push('--blocked');
-      const quantOut = execFileSync(process.execPath, quantArgs, { cwd: rootDir, encoding: 'utf8' });
-      if (quantOut && quantOut.trim()) {
-        summary.quant = JSON.parse(quantOut);
-      }
-    } catch (_) {
-      summary.quant = null;
-    }
-  }
-
-  try {
-    const { recordAuditRun } = require(path.join(rootDir, 'scripts', 'common', 'record-workspace-audit.js'));
-    recordAuditRun(summary);
-  } catch (err) {
-    if (err && err.code !== 'MODULE_NOT_FOUND') {
-      process.stderr.write(`[audit-all-summary] audit persistence skipped: ${err.message || String(err)}\n`);
-    }
-  }
-
-  const trajScript = path.join(rootDir, 'scripts', 'common', 'record-workspace-trajectory.js');
-  if (fs.existsSync(trajScript)) {
-    try {
-      const trajArgs = [trajScript];
-      if (failed) trajArgs.push('--failed');
-      if (commitLedger) trajArgs.push('--commit-ledger');
-      execFileSync(process.execPath, trajArgs, { cwd: rootDir, stdio: 'ignore' });
-    } catch (err) {
-      if (err && err.code !== 'ENOENT') {
-        process.stderr.write(`[audit-all-summary] trajectory persistence skipped: ${err.message || String(err)}\n`);
-      }
-    }
-  }
-}
-
-/**
- * Computes damped Pillar-2 rules and catalog consistency score.
- *
- * @param {object} state - Normalized runner state.
- * @param {number} catalogRuleCount - Observed rule catalog count.
- * @param {boolean} catalogCountConsistent - Whether catalog matches rule-sources.
- * @returns {number} Bounded rules score.
- */
-function computeRulesCatalogScore(state, catalogRuleCount, catalogCountConsistent) {
-  const rulesPassedCount = state.ruleCodes.filter((c) => c === 0).length;
-  const ruleStepTotal = Math.max(1, state.ruleCodes.length);
-  const stepPosterior = (rulesPassedCount + 0.5) / (ruleStepTotal + 1.0);
-  const catalogPosterior = catalogCountConsistent && catalogRuleCount > 0
-    ? (catalogRuleCount + 0.5) / (catalogRuleCount + 1.0) : 0.5;
-  const rawRulesScore = THEORETICAL_SCORE_CEILING * (0.7 * stepPosterior + 0.3 * catalogPosterior);
-  return state.statusRules === 'PASS' && catalogCountConsistent
-    ? Math.max(SCORE_FLOOR, Math.min(THEORETICAL_SCORE_CEILING, Number(rawRulesScore.toFixed(1))))
-    : Math.max(SCORE_FLOOR, Number((rawRulesScore - 60.0).toFixed(1)));
-}
-
-/**
- * Resolves the short HEAD revision hash with a zeroed fallback.
- *
- * @param {string} rootDir - Repository root directory.
- * @returns {string} 8-char short commit hash.
- */
-function resolveGitRevision(rootDir) {
-  try {
-    return execSync('git rev-parse --short HEAD', { cwd: rootDir, encoding: 'utf8' }).trim().slice(0, 8);
-  } catch (_) {
-    return '00000000';
-  }
-}
-
-/**
- * Emits final JSON, AAS agent envelope, or terminal dashboard output and exits.
- *
- * @param {object} state - Normalized runner state.
- * @param {object} summary - Aggregated audit summary object.
- * @param {string} elapsedSec - Elapsed wall-clock seconds string.
- */
-function emitAuditOutput(state, summary, elapsedSec) {
-  const exitCode = state.failed ? 1 : 0;
-  if (state.jsonMode) {
-    console.log(JSON.stringify(summary, null, 2));
-    process.exit(exitCode);
-  }
-  if (state.agentMode) {
-    console.log(JSON.stringify(buildAgentEnvelope(summary, state.runner), null, 2));
-    process.exit(exitCode);
-  }
-  renderConsoleDashboard(summary, elapsedSec, DIM_DEFINITIONS);
-  appendGithubStepSummary(process.env.GITHUB_STEP_SUMMARY, summary, elapsedSec, DIM_DEFINITIONS);
-  process.exit(exitCode);
-}
-
-function resolveAutoRefactorPillarScore(state, arBase) {
-  let baseAr = arBase.compositeScore !== null ? Number(arBase.compositeScore) : null;
-  if (baseAr === null) {
-    state.statusAr = 'BLOCK';
-    state.failed = true;
-    baseAr = SCORE_FLOOR;
-  }
-  return state.statusAr === 'PASS'
-    ? Math.min(THEORETICAL_SCORE_CEILING, baseAr)
-    : Math.max(SCORE_FLOOR, Number((baseAr - 60.0).toFixed(1)));
-}
-
-function computeWorkspaceHealthComposite(pillarScores) {
-  const weightedLogSum =
-    0.1 * Math.log(Math.max(SCORE_FLOOR, pillarScores.hygiene)) +
-    0.1 * Math.log(Math.max(SCORE_FLOOR, pillarScores.rulesCatalog)) +
-    0.25 * Math.log(Math.max(SCORE_FLOOR, pillarScores.autoRefactor)) +
-    0.2 * Math.log(Math.max(SCORE_FLOOR, pillarScores.workspaceTiming)) +
-    0.2 * Math.log(Math.max(SCORE_FLOOR, pillarScores.webGames)) +
-    0.15 * Math.log(Math.max(SCORE_FLOOR, pillarScores.fractalGit));
-  const rawGeometric = Math.exp(weightedLogSum);
-  const minCorner = Math.min(...Object.values(pillarScores));
-  const damping = minCorner < 70.0 ? Math.max(0.5, minCorner / 70.0) : 1.0;
-  return Math.min(THEORETICAL_SCORE_CEILING, Number((rawGeometric * damping).toFixed(2)));
-}
-
-/**
- * Entry point orchestrating 6-pillar scoring, persistence, and dashboard rendering.
- *
- * @returns {void}
- */
-function main() {
-  let state;
-  try {
-    state = loadRunnerState(process.argv.slice(2));
-  } catch (err) {
-    console.error(`✖ BLOCK render-audit-all-summary: ${err && err.message ? err.message : String(err)}`);
-    process.exit(1);
-  }
-  const elapsedSec = ((Date.now() - state.startTime) / 1000).toFixed(2);
-
-  const arBase = loadAutoRefactorBaseline(state.rootDir);
-  const scoreHygiene = evaluateHygieneScore(state);
-
-  const catalogObj = readJsonSafe(path.join(state.rootDir, 'scripts', 'common', 'rule-catalog.json'));
-  const catalogRuleCount = Number(catalogObj?.totalRules || 0);
-  const { polyglotIndex, polyglotBreakdown } = samplePolyglotMetrics(state.rootDir, state.fastMode);
-
-  const scoreRules = computeRulesCatalogScore(state, catalogRuleCount, state.codeCatalog === 0);
-  const scoreAr = resolveAutoRefactorPillarScore(state, arBase);
-  const projectScores = {
-    hygiene: scoreHygiene,
-    rulesCatalog: scoreRules,
-    autoRefactor: scoreAr,
-    workspaceTiming: Math.min(THEORETICAL_SCORE_CEILING, evaluateWorkspaceTimingScore(state)),
-    webGames: Math.min(THEORETICAL_SCORE_CEILING, evaluateWebGamesScore(state, polyglotBreakdown)),
-    fractalGit: Math.min(THEORETICAL_SCORE_CEILING, evaluateFractalGitScore(state)),
-  };
-
-  const workspaceHealthScore = computeWorkspaceHealthComposite(projectScores);
-  const wsGrade = getGradeTag(workspaceHealthScore).replace('[', '').replace(']', '').trim();
-
-  const tenDimensions = computeDynamicDimensions(arBase.tenDimensions, {
-    scoreHygiene,
-    scoreRules,
-    scoreAr,
-    scoreWt: projectScores.workspaceTiming,
-    scoreWg: projectScores.webGames,
-    scoreFg: projectScores.fractalGit,
-    polyglotIndex,
-    failed: state.failed,
-  });
-
-  const summary = {
-    protocolVersion: '1.0.0',
-    timestamp: new Date().toISOString(),
-    gitRevision: resolveGitRevision(state.rootDir),
-    fastMode: state.fastMode,
-    status: state.failed ? 'BLOCK' : 'PASS',
-    exitCode: state.failed ? 1 : 0,
-    elapsedSeconds: Number(elapsedSec),
-    workspaceHealthScore,
-    compositeScore: workspaceHealthScore,
-    grade: wsGrade,
-    autonomyRate: arBase.autonomyRate != null ? Number(arBase.autonomyRate) : null,
-    polyglotIndex: polyglotIndex != null ? Number(polyglotIndex) : null,
-    polyglotBreakdown,
-    totalDebt: arBase.totalDebt != null ? Number(arBase.totalDebt) : null,
-    catalogRuleCount: catalogRuleCount || null,
-    catalogCountConsistent: state.codeCatalog === 0,
-    projects: {
-      hygiene: state.statusHygiene,
-      rulesCatalog: state.statusRules,
-      autoRefactor: state.statusAr,
-      workspaceTiming: state.statusWt,
-      webGames: state.statusWg,
-      fractalGit: state.statusFg,
-    },
-    projectScores,
-    arCompositeScore: arBase.compositeScore,
-    rawTenDimensions: arBase.tenDimensions || null,
-    tenDimensions,
-    qualityVector: tenDimensions,
-    eloc5dSummary: buildEloc5dSummary(state.rootDir),
-    quant: null,
-  };
-
-  enrichAndPersistAuditSummary(state.rootDir, summary, state.commitLedger);
-  emitAuditOutput(state, summary, elapsedSec);
-}
 
 if (require.main === module) {
   main();
