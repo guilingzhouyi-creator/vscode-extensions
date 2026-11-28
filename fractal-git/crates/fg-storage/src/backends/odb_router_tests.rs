@@ -264,8 +264,9 @@ fn pack_lookup_precedes_loose_and_falls_back_when_absent() {
         b"only loose"
     );
 
-    // Absent shard stays skipped on cold miss even if a file appears post-open.
+    // Absent shard stays skipped on subsequent misses once probed on cold miss.
     let unsharded = Oid::from_bytes([packed_oid.as_bytes()[0].wrapping_add(1); 20]);
+    assert!(matches!(router.read(&unsharded), Ok(None)));
     write_loose_blob(&dir, &unsharded, b"corrupt");
     assert!(matches!(router.read(&unsharded), Ok(None)));
     let _ = fs::remove_dir_all(&dir);
@@ -472,13 +473,20 @@ fn read_object_size_covers_packed_deltas_loose_and_lazy_shard_mask() {
         Some(loose_payload.len() as u64)
     );
 
-    // Subsequent shards created after the lazy scan remain ignored by the cached shard mask.
+    // Once a shard is probed as absent, subsequent files written to that shard remain skipped
+    // by the per-shard atomic cache without inhibiting lazy discovery of untouched shards.
     let later_shard_oid = Oid::from_bytes([loose_oid.as_bytes()[0].wrapping_add(1); 20]);
+    assert_eq!(
+        router
+            .read_object_size(&later_shard_oid)
+            .expect("initial probe miss"),
+        None
+    );
     write_loose_blob(&dir, &later_shard_oid, &compress_zlib(b"blob 4\0post"));
     assert_eq!(
         router
             .read_object_size(&later_shard_oid)
-            .expect("post-scan miss"),
+            .expect("post-probe miss"),
         None
     );
 

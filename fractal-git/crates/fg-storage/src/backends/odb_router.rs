@@ -25,7 +25,8 @@ use std::fmt;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use flate2::{Decompress, FlushDecompress, Status};
 
@@ -57,6 +58,11 @@ thread_local! {
     static LOOSE_DECOMPRESSOR: RefCell<Decompress> = RefCell::new(Decompress::new(true));
 }
 
+/// Tri-state cache entries for lazy per-shard loose object directory probing.
+const SHARD_UNKNOWN: u8 = 0;
+const SHARD_ABSENT: u8 = 1;
+const SHARD_PRESENT: u8 = 2;
+
 /// Reads Git objects from a repository's object store.
 pub struct OdbRouter {
     objects_dir: PathBuf,
@@ -65,7 +71,7 @@ pub struct OdbRouter {
     packs: Vec<LoadedPack>,
     uncovered_packs: Vec<usize>,
     cache: Option<ShardedSieveCache<Oid, CachedObject>>,
-    loose_shard_mask: OnceLock<[u64; 4]>,
+    loose_shards: [AtomicU8; 256],
     pool: PageBufferPool,
 }
 
@@ -180,43 +186,42 @@ impl OdbRouter {
             } else {
                 None
             },
-            loose_shard_mask: OnceLock::new(),
+            loose_shards: [const { AtomicU8::new(SHARD_UNKNOWN) }; 256],
             pool: PageBufferPool::default(),
         })
     }
 
-    /// Scans `objects_dir` once at open time to build a 256-bit presence mask of non-empty loose shards.
-    fn scan_loose_shards(objects_dir: &Path) -> [u64; 4] {
-        let mut mask = [0u64; 4];
-        let Ok(entries) = fs::read_dir(objects_dir) else {
-            return mask;
+    /// Probes a single loose object fanout directory `objects/{xx}` using a stack hex buffer.
+    fn probe_loose_shard(objects_dir: &Path, first_byte: u8) -> bool {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let hex = [
+            DIGITS[usize::from(first_byte >> 4)],
+            DIGITS[usize::from(first_byte & 0x0f)],
+        ];
+        let Ok(shard_name) = std::str::from_utf8(&hex) else {
+            return false;
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let raw = name.as_encoded_bytes();
-            if raw.len() != 2 {
-                continue;
-            }
-            let Some(byte) = parse_two_hex(raw[0], raw[1]) else {
-                continue;
-            };
-            let is_non_empty_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false)
-                && fs::read_dir(entry.path())
-                    .map(|mut it| it.next().is_some())
-                    .unwrap_or(false);
-            if is_non_empty_dir {
-                mask[(byte >> 6) as usize] |= 1u64 << (byte & 63);
-            }
-        }
-        mask
+        let shard_dir = objects_dir.join(shard_name);
+        fs::read_dir(&shard_dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
     }
 
+    /// Lazily probes and caches whether `objects/{first_byte:02x}` contains any entries.
     #[inline]
     fn has_loose_shard(&self, first_byte: u8) -> bool {
-        let mask = self
-            .loose_shard_mask
-            .get_or_init(|| Self::scan_loose_shards(&self.objects_dir));
-        (mask[(first_byte >> 6) as usize] & (1u64 << (first_byte & 63))) != 0
+        let slot = &self.loose_shards[usize::from(first_byte)];
+        match slot.load(Ordering::Acquire) {
+            SHARD_PRESENT => return true,
+            SHARD_ABSENT => return false,
+            _ => {}
+        }
+        let present = Self::probe_loose_shard(&self.objects_dir, first_byte);
+        let next = if present { SHARD_PRESENT } else { SHARD_ABSENT };
+        match slot.compare_exchange(SHARD_UNKNOWN, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => present,
+            Err(existing) => existing == SHARD_PRESENT,
+        }
     }
 
     /// Loads every `*.idx` that has a matching `*.pack`.
@@ -756,22 +761,6 @@ fn pack_stem(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn parse_two_hex(hi: u8, lo: u8) -> Option<u8> {
-    let hi_nib = match hi {
-        b'0'..=b'9' => hi - b'0',
-        b'a'..=b'f' => hi - b'a' + 10,
-        b'A'..=b'F' => hi - b'A' + 10,
-        _ => return None,
-    };
-    let lo_nib = match lo {
-        b'0'..=b'9' => lo - b'0',
-        b'a'..=b'f' => lo - b'a' + 10,
-        b'A'..=b'F' => lo - b'A' + 10,
-        _ => return None,
-    };
-    Some((hi_nib << 4) | lo_nib)
-}
-
 fn inflate_loose_into(raw: &[u8], out: &mut Vec<u8>, path: &Path) -> FractalResult<()> {
     LOOSE_DECOMPRESSOR.with(|cell| {
         if let Ok(mut decomp) = cell.try_borrow_mut() {
@@ -938,3 +927,116 @@ fn split_object_header(raw: &[u8], oid: &Oid) -> FractalResult<(ObjectKind, Vec<
 #[cfg(test)]
 #[path = "odb_router_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lazy_shard_tests {
+    use std::fs;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+
+    use fg_core::models::{compute_object_oid, ObjectKind, Oid};
+
+    use super::{OdbRouter, SHARD_ABSENT, SHARD_PRESENT, SHARD_UNKNOWN};
+
+    fn scratch_dir(label: &str) -> PathBuf {
+        let base = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("target")
+            .join("test_tmp")
+            .join("fg-odb-router-lazy");
+        let _ = fs::create_dir_all(&base);
+        let path = base.join(format!("{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create scratch");
+        path
+    }
+
+    fn write_valid_loose(objects_dir: &std::path::Path, content: &[u8]) -> Oid {
+        let oid = compute_object_oid(ObjectKind::Blob, content);
+        let hex = oid.to_hex();
+        let shard = objects_dir.join(&hex[..2]);
+        fs::create_dir_all(&shard).expect("create shard");
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        write!(enc, "blob {}\0", content.len()).expect("hdr");
+        enc.write_all(content).expect("body");
+        let compressed = enc.finish().expect("finish");
+        fs::write(shard.join(&hex[2..]), compressed).expect("write loose");
+        oid
+    }
+
+    #[test]
+    fn odb_router_is_send_and_sync_and_caches_per_shard_lazily() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<OdbRouter>();
+
+        let dir = scratch_dir("lazy_per_shard");
+        let present_a = write_valid_loose(&dir, b"shard-present-a");
+        let present_b = write_valid_loose(&dir, b"shard-present-b");
+        let absent_byte = present_a.as_bytes()[0].wrapping_add(1);
+        let absent_byte = if absent_byte == present_b.as_bytes()[0] {
+            absent_byte.wrapping_add(1)
+        } else {
+            absent_byte
+        };
+        let absent_oid = Oid::from_bytes([absent_byte; 20]);
+
+        let router = Arc::new(OdbRouter::with_cache_budget(&dir, 0).expect("open"));
+
+        // Initially all 256 slots are unknown (0); no upfront 257-read_dir scan occurred.
+        assert_eq!(
+            router.loose_shards[usize::from(present_a.as_bytes()[0])].load(Ordering::Acquire),
+            SHARD_UNKNOWN
+        );
+        assert_eq!(
+            router.loose_shards[usize::from(absent_byte)].load(Ordering::Acquire),
+            SHARD_UNKNOWN
+        );
+
+        // Absent shard lookup caches SHARD_ABSENT (1) without touching other shards.
+        assert!(!router.contains(&absent_oid));
+        assert!(matches!(router.read(&absent_oid), Ok(None)));
+        assert_eq!(
+            router.loose_shards[usize::from(absent_byte)].load(Ordering::Acquire),
+            SHARD_ABSENT
+        );
+        assert_eq!(
+            router.loose_shards[usize::from(present_a.as_bytes()[0])].load(Ordering::Acquire),
+            SHARD_UNKNOWN
+        );
+
+        // Present shard lookup caches SHARD_PRESENT (2) and reads object cleanly.
+        assert_eq!(
+            router.read_required(&present_a).expect("read a").payload,
+            b"shard-present-a"
+        );
+        assert_eq!(
+            router.loose_shards[usize::from(present_a.as_bytes()[0])].load(Ordering::Acquire),
+            SHARD_PRESENT
+        );
+
+        // Concurrent multi-shard reads across threads exercise CAS transition safely.
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let r = Arc::clone(&router);
+                scope.spawn(move || {
+                    assert!(!r.contains(&absent_oid));
+                    assert_eq!(
+                        r.read_required(&present_b).expect("read b").payload,
+                        b"shard-present-b"
+                    );
+                });
+            }
+        });
+        assert_eq!(
+            router.loose_shards[usize::from(present_b.as_bytes()[0])].load(Ordering::Acquire),
+            SHARD_PRESENT
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

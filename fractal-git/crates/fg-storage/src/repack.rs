@@ -16,6 +16,7 @@
 use flate2::{Decompress, FlushDecompress, Status};
 use sha1::{Digest, Sha1};
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Instant;
@@ -369,25 +370,27 @@ fn inflate_with_reused_decomp(
     }
 }
 
-/// Inflates one loose object from disk, draining its `<type> <len>\0` header in-place.
+/// Inflates one loose object from disk reusing caller buffers without `Vec::drain` shifts.
 fn inflate_loose_file(
     decompressor: &mut Decompress,
+    compressed_buf: &mut Vec<u8>,
+    inflate_buf: &mut Vec<u8>,
     meta: &LooseMeta,
-) -> Option<(Oid, ObjectKind, Vec<u8>)> {
-    let compressed = fs::read(&meta.path).ok()?;
-    let mut decompressed = Vec::with_capacity(
-        (meta.compressed_len as usize)
-            .saturating_mul(2)
-            .clamp(256, 64 * 1024),
-    );
-    inflate_with_reused_decomp(decompressor, &compressed, &mut decompressed)?;
-    let (kind, payload_len) = {
-        let (kind, payload) = parse_loose_header(&decompressed).ok()?;
-        (kind, payload.len())
-    };
-    let header_len = decompressed.len() - payload_len;
-    decompressed.drain(..header_len);
-    Some((meta.oid, kind, decompressed))
+) -> FractalResult<(Oid, ObjectKind, Vec<u8>)> {
+    compressed_buf.clear();
+    let mut file = File::open(&meta.path)?;
+    if let Ok(len) = usize::try_from(meta.compressed_len) {
+        compressed_buf.reserve(len);
+    }
+    file.read_to_end(compressed_buf)?;
+    inflate_with_reused_decomp(decompressor, compressed_buf, inflate_buf).ok_or_else(|| {
+        FractalError::CorruptStore(format!(
+            "loose object '{}' failed zlib inflation",
+            meta.path.display()
+        ))
+    })?;
+    let (kind, payload) = parse_loose_header(inflate_buf)?;
+    Ok((meta.oid, kind, payload.to_vec()))
 }
 
 /// Scans loose object metadata `(Oid, PathBuf, compressed_len)` lazily without inflating payloads.
@@ -438,15 +441,60 @@ fn scan_loose_metadata(git_dir: &Path) -> FractalResult<Vec<LooseMeta>> {
     Ok(found)
 }
 
+/// Entry count threshold at or above which `scan_loose_objects` fans out across worker threads.
+const PARALLEL_SCAN_THRESHOLD: usize = 64;
+
+/// Inflates a slice of loose object metadata sequentially while reusing one zlib state and buffers.
+fn inflate_loose_chunk(entries: &[LooseMeta]) -> FractalResult<Vec<(Oid, ObjectKind, Vec<u8>)>> {
+    let mut decompressor = Decompress::new(true);
+    let mut compressed_buf = Vec::new();
+    let mut inflate_buf = Vec::new();
+    let mut found = Vec::with_capacity(entries.len());
+    for meta in entries {
+        found.push(inflate_loose_file(
+            &mut decompressor,
+            &mut compressed_buf,
+            &mut inflate_buf,
+            meta,
+        )?);
+    }
+    Ok(found)
+}
+
 /// Scans and loads loose objects from `.git/objects/??/*`.
 pub fn scan_loose_objects(git_dir: &Path) -> FractalResult<Vec<(Oid, ObjectKind, Vec<u8>)>> {
     let entries = scan_loose_metadata(git_dir)?;
-    let mut decompressor = Decompress::new(true);
-    let mut found = Vec::with_capacity(entries.len());
-    for meta in &entries {
-        if let Some(record) = inflate_loose_file(&mut decompressor, meta) {
-            found.push(record);
+    if entries.len() < PARALLEL_SCAN_THRESHOLD {
+        return inflate_loose_chunk(&entries);
+    }
+
+    let worker_count = thread::available_parallelism()
+        .map_or(1, |n| n.get().saturating_sub(1))
+        .clamp(1, 8)
+        .min(entries.len());
+    if worker_count <= 1 {
+        return inflate_loose_chunk(&entries);
+    }
+
+    let chunk_size = entries.len().div_ceil(worker_count);
+    let chunk_results = thread::scope(|scope| -> FractalResult<Vec<_>> {
+        let mut handles = Vec::with_capacity(worker_count);
+        for chunk in entries.chunks(chunk_size) {
+            handles.push(scope.spawn(move || inflate_loose_chunk(chunk)));
         }
+        let mut collected = Vec::with_capacity(handles.len());
+        for handle in handles {
+            let chunk_out = handle.join().map_err(|_| {
+                FractalError::CorruptStore("loose object inflate worker panicked".to_owned())
+            })??;
+            collected.push(chunk_out);
+        }
+        Ok(collected)
+    })?;
+    let total: usize = chunk_results.iter().map(Vec::len).sum();
+    let mut found = Vec::with_capacity(total);
+    for chunk_out in chunk_results {
+        found.extend(chunk_out);
     }
     Ok(found)
 }
@@ -600,6 +648,8 @@ impl RepackEngine {
         let mut total_pruned = 0;
         let mut artifacts: Vec<RepackArtifact> = Vec::new();
         let mut decompressor = Decompress::new(true);
+        let mut compressed_buf = Vec::new();
+        let mut inflate_buf = Vec::new();
         let mut delta_items: Vec<PackDeltaItem> = Vec::new();
         let mut current_slice_bytes: u64 = 0;
         let mut slice_idx = 0usize;
@@ -609,9 +659,12 @@ impl RepackEngine {
         let mut replay_ctx = String::with_capacity(64);
 
         for meta in &loose_meta {
-            let Some((oid, kind, payload)) = inflate_loose_file(&mut decompressor, meta) else {
-                continue;
-            };
+            let (oid, kind, payload) = inflate_loose_file(
+                &mut decompressor,
+                &mut compressed_buf,
+                &mut inflate_buf,
+                meta,
+            )?;
             let item_len = payload.len() as u64;
             if current_slice_bytes.saturating_add(item_len) > slice_limit && !delta_items.is_empty()
             {
@@ -872,5 +925,41 @@ mod tests {
             "scalar pack fields describe the first published pack"
         );
         assert_eq!(scan_loose_objects(&git_dir).expect("scan after").len(), 0);
+    }
+
+    #[test]
+    fn test_parallel_scan_loose_objects_matches_expected_payloads() {
+        let dir = test_temp_dir("repack_parallel_scan_");
+        let git_dir = dir.path().join("test_repo.git");
+        fs::create_dir_all(git_dir.join("objects")).expect("create objects");
+
+        let mut expected = std::collections::BTreeMap::new();
+        for idx in 0..80usize {
+            let payload = format!(
+                "parallel-loose-object-payload-{idx:03}-{}",
+                "x".repeat(idx * 17)
+            )
+            .into_bytes();
+            let oid = write_test_loose(&git_dir, &payload);
+            expected.insert(oid, payload);
+        }
+
+        let scanned = scan_loose_objects(&git_dir).expect("parallel scan loose");
+        assert_eq!(scanned.len(), 80);
+        for (oid, kind, payload) in &scanned {
+            assert_eq!(*kind, ObjectKind::Blob);
+            assert_eq!(
+                expected.get(oid).map(Vec::as_slice),
+                Some(payload.as_slice())
+            );
+        }
+
+        let report = RepackEngine::repack_repository(&git_dir, &RepackOptions::default())
+            .expect("repack")
+            .expect("report");
+        assert_eq!(report.objects_packed, 80);
+        assert_eq!(report.objects_verified, 80);
+        assert_eq!(report.loose_pruned, 80);
+        assert!(scan_loose_objects(&git_dir).expect("scan after").is_empty());
     }
 }
