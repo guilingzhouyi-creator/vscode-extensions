@@ -9,6 +9,7 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
+use fg_core::constants::runtime::BINARY_SNIFF_LIMIT;
 use fg_core::models::{FileArtifactKind, FileMode, IndexStage, Oid, ProjectionTier};
 use fg_gate::diff_bounds::{
     CommitBatchTotals, DiffBoundsVerdict, DocBackfillMetrics, SingleFile5dBounds,
@@ -22,9 +23,6 @@ use super::gate_slice_ledger::{evaluate_tiered_slice_verdict, StagedArtifactMeta
 use super::gate_slice_retirement::mark_verified_whole_file_retirements;
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
-
-/// Binary sniff boundary aligned with Git (`xdiff-interface.c`).
-const BINARY_SNIFF_LIMIT: usize = 8000;
 
 /// Evaluated differential delta paired with normalized path and deletion state.
 pub(super) struct EvaluatedSliceEntry {

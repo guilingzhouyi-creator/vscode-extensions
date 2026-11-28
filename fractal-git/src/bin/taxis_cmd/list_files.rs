@@ -20,9 +20,9 @@ use std::io::{BufWriter, ErrorKind, Write};
 use std::path::Path;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, IndexStage, ObjectKind};
+use fg_core::models::{compute_object_oid, IndexStage, ObjectKind, Oid};
 use fg_index::{IgnoreMatcher, IndexEntry};
-use fg_native::{ContainerView, FlatIndxView, NativeError, SectionTag};
+use fg_native::{ContainerReader, FlatIndxView, SectionTag};
 use fractal_git::constants::cli::CliTag;
 
 use super::common::{fail_fatal, print_json, reject, CliContext};
@@ -217,18 +217,18 @@ fn try_stream_flat_indx(git_dir_arg: &Path, opts: &LsFilesOptions) -> bool {
     if !source_path.is_file() {
         return is_linked;
     }
-    let bytes = match fs::read(&source_path) {
-        Ok(raw) => raw,
-        Err(io_err) => reject(CliTag::ERROR, FractalError::Io(io_err)),
-    };
     let stdout = std::io::stdout();
     let mut sink = BufWriter::with_capacity(64 * 1024, stdout.lock());
     let stream_outcome = if is_linked {
+        let bytes = match fs::read(&source_path) {
+            Ok(raw) => raw,
+            Err(io_err) => reject(CliTag::ERROR, FractalError::Io(io_err)),
+        };
         FlatIndxView::parse(&bytes)
             .map_err(map_native_err)
             .and_then(|flat| stream_flat_view_to_writer(&flat, opts, &mut sink))
     } else {
-        stream_flat_indx_to_writer(&bytes, opts, &mut sink)
+        stream_flat_indx_from_container(&source_path, opts, &mut sink)
     };
     if let Err(err) = stream_outcome {
         reject(CliTag::ERROR, err);
@@ -236,19 +236,20 @@ fn try_stream_flat_indx(git_dir_arg: &Path, opts: &LsFilesOptions) -> bool {
     true
 }
 
-/// Streams validated `INDX` entries directly from `repo.txc` bytes without allocating path `String`s.
-fn stream_flat_indx_to_writer<W: Write>(
-    bytes: &[u8],
+/// Streams validated `INDX` entries directly from `.taxis/repo.txc` via selective seek-read.
+fn stream_flat_indx_from_container<W: Write>(
+    container_path: &Path,
     opts: &LsFilesOptions,
     sink: &mut W,
 ) -> FractalResult<()> {
-    let container = ContainerView::parse(bytes).map_err(map_native_err)?;
-    let indx_bytes = match container.payload(SectionTag::Indx) {
-        Ok(payload) => payload,
-        Err(NativeError::MissingSection { .. }) => return Ok(()),
-        Err(err) => return Err(map_native_err(err)),
+    let mut reader = ContainerReader::open_fast(container_path).map_err(map_native_err)?;
+    let Some(indx_bytes) = reader
+        .read_optional_section(SectionTag::Indx)
+        .map_err(map_native_err)?
+    else {
+        return Ok(());
     };
-    let flat = FlatIndxView::parse(indx_bytes).map_err(map_native_err)?;
+    let flat = FlatIndxView::parse(&indx_bytes).map_err(map_native_err)?;
     stream_flat_view_to_writer(&flat, opts, sink)
 }
 
@@ -259,16 +260,16 @@ fn stream_flat_view_to_writer<W: Write>(
     sink: &mut W,
 ) -> FractalResult<()> {
     let terminator: &[u8] = if opts.nul_terminated { b"\0" } else { b"\n" };
-    let mut hex_buf = [0u8; 40];
+    let mut hex_buf = [0u8; 64];
     let write_outcome: std::io::Result<()> = (|| {
         for entry in flat {
             if !matches_filters(entry.path, &opts.path_filters) {
                 continue;
             }
             if opts.show_stage {
-                encode_hex_40(entry.oid, &mut hex_buf);
+                let oid_hex = Oid::from_bytes(*entry.oid).to_hex_buf(&mut hex_buf);
                 write!(sink, "{:06o} ", entry.mode.to_u32())?;
-                sink.write_all(&hex_buf)?;
+                sink.write_all(oid_hex.as_bytes())?;
                 write!(sink, " {}\t", entry.stage.to_u8())?;
             }
             sink.write_all(entry.path.as_bytes())?;
@@ -280,14 +281,6 @@ fn stream_flat_view_to_writer<W: Write>(
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
         Err(err) => Err(FractalError::Io(err)),
-    }
-}
-
-fn encode_hex_40(oid: &[u8; 20], out: &mut [u8; 40]) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (idx, &byte) in oid.iter().enumerate() {
-        out[idx * 2] = HEX[(byte >> 4) as usize];
-        out[idx * 2 + 1] = HEX[(byte & 0x0F) as usize];
     }
 }
 
@@ -531,12 +524,29 @@ fn collect_others(
 
 #[cfg(test)]
 mod tests {
-    use super::{stream_flat_indx_to_writer, LsFilesOptions};
+    use super::{map_native_err, stream_flat_view_to_writer, LsFilesOptions};
+    use fg_core::error::FractalResult;
     use fg_core::models::{FileMode, Oid};
     use fg_native::{
-        ConfSection, ContainerBuilder, HeadState, IndexEntry as NativeIndexEntry, IndxSection,
-        LayoutMode, MetaSection, OpLogSection, PromSection, RefsSection, SectionTag, WktrSection,
+        ConfSection, ContainerBuilder, ContainerView, FlatIndxView, HeadState,
+        IndexEntry as NativeIndexEntry, IndxSection, LayoutMode, MetaSection, NativeError,
+        OpLogSection, PromSection, RefsSection, SectionTag, WktrSection,
     };
+
+    fn stream_flat_indx_to_writer<W: std::io::Write>(
+        bytes: &[u8],
+        opts: &LsFilesOptions,
+        sink: &mut W,
+    ) -> FractalResult<()> {
+        let container = ContainerView::parse(bytes).map_err(map_native_err)?;
+        let indx_bytes = match container.payload(SectionTag::Indx) {
+            Ok(payload) => payload,
+            Err(NativeError::MissingSection { .. }) => return Ok(()),
+            Err(err) => return Err(map_native_err(err)),
+        };
+        let flat = FlatIndxView::parse(indx_bytes).map_err(map_native_err)?;
+        stream_flat_view_to_writer(&flat, opts, sink)
+    }
 
     fn build_container_with_indx(indx: IndxSection) -> Vec<u8> {
         let mut b = ContainerBuilder::new();

@@ -215,7 +215,7 @@ fn try_open_self_contained_graph(graph_path: &Path) -> Option<CommitGraphReader>
     if !graph_path.is_file() {
         return None;
     }
-    match CommitGraphReader::open(graph_path) {
+    match CommitGraphReader::open_fast(graph_path) {
         Ok(reader) if reader.base_graph_count() == 0 => Some(reader),
         Ok(reader) => {
             fg_core::diag_debug!(

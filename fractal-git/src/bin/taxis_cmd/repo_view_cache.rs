@@ -7,17 +7,15 @@
 //! Exit Semantics & Design Rationale: Maps corrupt container errors to `FractalError::CorruptStore`.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_index::config::ConfigKey;
 use fg_native::{
-    ConfSection, ContainerView, FlatIndxView, HeadState as NativeHeadState, IndxSection,
+    ConfSection, ContainerReader, FlatIndxView, HeadState as NativeHeadState, IndxSection,
     NativeError, RefsSection, SectionTag, WktrSection,
 };
 use fg_topology::HeadState;
@@ -28,20 +26,22 @@ use super::native_index::{map_native_err, StagingIndex};
 const MAX_NATIVE_SYMREF_DEPTH: usize = 8;
 static EMPTY_INDX_BYTES: [u8; 4] = [0; 4];
 
-struct ContainerBlob {
-    bytes: Vec<u8>,
+struct SectionCache {
     mtime: Option<(u64, u32)>,
     head_and_refs: OnceLock<Result<(NativeHeadState, RefsSection), String>>,
     conf: OnceLock<Result<ConfSection, String>>,
+    indx_raw: OnceLock<Result<Vec<u8>, String>>,
     indx: OnceLock<Result<StagingIndex, String>>,
     wktr: OnceLock<Result<WktrSection, String>>,
 }
 
-/// Session-level lazy cache over `<common_dir>/repo.txc` eliminating repeated disk reads per CLI call.
+/// Session-level selective seek-and-read cache over `<common_dir>/repo.txc` reading only accessed sections.
 pub(super) struct CachedTaxcState {
     git_dir: PathBuf,
     container_path: PathBuf,
-    blob: OnceLock<Result<Option<ContainerBlob>, (bool, String)>>,
+    reader_init: OnceLock<Result<Option<()>, (bool, String)>>,
+    reader: Mutex<Option<ContainerReader>>,
+    sections: OnceLock<SectionCache>,
     linked_index_bytes: OnceLock<Result<Option<Vec<u8>>, String>>,
 }
 
@@ -79,27 +79,29 @@ impl CachedTaxcState {
         Self {
             git_dir: git_dir.to_path_buf(),
             container_path: fg_native::container_path(&common_dir),
-            blob: OnceLock::new(),
+            reader_init: OnceLock::new(),
+            reader: Mutex::new(None),
+            sections: OnceLock::new(),
             linked_index_bytes: OnceLock::new(),
         }
     }
 
     pub(super) fn has_container(&self) -> bool {
-        self.load_blob().is_ok_and(|opt| opt.is_some())
+        self.sections().is_ok_and(|opt| opt.is_some())
     }
 
     pub(super) fn timestamp_nanos(&self) -> Option<(u64, u32)> {
         if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
             return file_mtime_nanos(&self.git_dir.join("index.txi"));
         }
-        self.load_blob().ok().flatten().and_then(|b| b.mtime)
+        self.sections().ok().flatten().and_then(|s| s.mtime)
     }
 
     pub(super) fn head_state(&self) -> FractalResult<Option<HeadState>> {
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        let (_, refs) = blob.head_and_refs()?;
+        let (_, refs) = sections.head_and_refs(self)?;
         if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
             let Some(linked_head) = read_linked_head_state(&self.git_dir)? else {
                 return Ok(None);
@@ -112,7 +114,7 @@ impl CachedTaxcState {
                 },
             }));
         }
-        let (head, _) = blob.head_and_refs()?;
+        let (head, _) = sections.head_and_refs(self)?;
         Ok(Some(match head {
             NativeHeadState::Detached { oid } => HeadState::Detached(*oid),
             NativeHeadState::Symbolic { target } => HeadState::Symbolic {
@@ -127,19 +129,19 @@ impl CachedTaxcState {
             return Ok(read_linked_head_state(&self.git_dir)?
                 .and_then(|head| head.symbolic_target().map(str::to_owned)));
         }
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        let (head, _) = blob.head_and_refs()?;
+        let (head, _) = sections.head_and_refs(self)?;
         Ok(head.symbolic_target().map(str::to_owned))
     }
 
     pub(super) fn list_all_refs(&self) -> FractalResult<Option<Vec<(String, Oid)>>> {
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        let (_, refs) = blob.head_and_refs()?;
-        let conf = blob.conf()?;
+        let (_, refs) = sections.head_and_refs(self)?;
+        let conf = sections.conf(self)?;
         let mut table: BTreeMap<String, Oid> = refs
             .records()
             .iter()
@@ -161,10 +163,10 @@ impl CachedTaxcState {
     }
 
     pub(super) fn resolve_ref(&self, ref_name: &str) -> FractalResult<Option<Option<Oid>>> {
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        let (head, refs) = blob.head_and_refs()?;
+        let (head, refs) = sections.head_and_refs(self)?;
         if ref_name == "HEAD" {
             if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
                 return Ok(Some(match read_linked_head_state(&self.git_dir)? {
@@ -183,17 +185,17 @@ impl CachedTaxcState {
         if let Some(rec) = refs.get(ref_name) {
             return Ok(Some(Some(rec.oid)));
         }
-        let conf = blob.conf()?;
+        let conf = sections.conf(self)?;
         Ok(Some(resolve_in_tables(ref_name, refs, conf, 0)?))
     }
 
     pub(super) fn load_config(&self, git_dir: &Path) -> RepoConfig {
         let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
-        let Ok(Some(blob)) = self.load_blob() else {
+        let Ok(Some(sections)) = self.sections() else {
             return RepoConfig::load(&common_dir);
         };
         let mut cfg = RepoConfig::load_global_only(&common_dir);
-        if let Ok(conf) = blob.conf() {
+        if let Ok(conf) = sections.conf(self) {
             for entry in conf.entries() {
                 if entry.section == "symref"
                     || entry.section == super::container_transaction::OPHEAD_CONF_SECTION
@@ -214,24 +216,24 @@ impl CachedTaxcState {
         if super::repo_view_locate::is_linked_worktree(&self.git_dir) {
             return StagingIndex::load(&self.git_dir);
         }
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        blob.indx().map(|idx| Some(idx.clone()))
+        sections.indx(self).map(|idx| Some(idx.clone()))
     }
 
     pub(super) fn common_index(&self) -> FractalResult<Option<&StagingIndex>> {
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        blob.indx().map(Some)
+        sections.indx(self).map(Some)
     }
 
     pub(super) fn conf(&self) -> FractalResult<Option<&ConfSection>> {
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        blob.conf().map(Some)
+        sections.conf(self).map(Some)
     }
 
     pub(super) fn flat_indx(&self) -> FractalResult<Option<FlatIndxView<'_>>> {
@@ -255,110 +257,141 @@ impl CachedTaxcState {
                 Err(msg) => Err(FractalError::Io(std::io::Error::other(msg.clone()))),
             };
         }
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        let container = ContainerView::parse(&blob.bytes).map_err(map_native_err)?;
-        let indx_bytes = match container.payload(SectionTag::Indx) {
-            Ok(payload) => payload,
-            Err(NativeError::MissingSection { .. }) => &EMPTY_INDX_BYTES,
-            Err(other) => return Err(map_native_err(other)),
+        let raw = sections.indx_raw(self)?;
+        let slice = if raw.is_empty() {
+            &EMPTY_INDX_BYTES
+        } else {
+            raw.as_slice()
         };
-        FlatIndxView::parse(indx_bytes)
-            .map_err(map_native_err)
-            .map(Some)
+        FlatIndxView::parse(slice).map_err(map_native_err).map(Some)
     }
 
     pub(super) fn wktr_section(&self) -> FractalResult<Option<&WktrSection>> {
-        let Some(blob) = self.load_blob()? else {
+        let Some(sections) = self.sections()? else {
             return Ok(None);
         };
-        blob.wktr().map(Some)
+        sections.wktr(self).map(Some)
     }
 
-    fn load_blob(&self) -> FractalResult<Option<&ContainerBlob>> {
-        let cached = self.blob.get_or_init(|| {
-            if !self.container_path.is_file() {
-                return Ok(None);
+    fn sections(&self) -> FractalResult<Option<&SectionCache>> {
+        let init = self.reader_init.get_or_init(|| {
+            match ContainerReader::open_fast(&self.container_path) {
+                Ok(reader) => {
+                    let mtime = reader.file_mtime_nanos();
+                    if let Ok(mut guard) = self.reader.lock() {
+                        *guard = Some(reader);
+                    }
+                    let _ = self.sections.set(SectionCache {
+                        mtime,
+                        head_and_refs: OnceLock::new(),
+                        conf: OnceLock::new(),
+                        indx_raw: OnceLock::new(),
+                        indx: OnceLock::new(),
+                        wktr: OnceLock::new(),
+                    });
+                    Ok(Some(()))
+                }
+                Err(NativeError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(None)
+                }
+                Err(NativeError::Io(io_err)) => Err((true, io_err.to_string())),
+                Err(native_err) => Err((false, native_err.to_string())),
             }
-            let mut file = File::open(&self.container_path).map_err(|e| (true, e.to_string()))?;
-            let mtime = file
-                .metadata()
-                .ok()
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| (d.as_secs(), d.subsec_nanos()));
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|e| (true, e.to_string()))?;
-            Ok(Some(ContainerBlob {
-                bytes,
-                mtime,
-                head_and_refs: OnceLock::new(),
-                conf: OnceLock::new(),
-                indx: OnceLock::new(),
-                wktr: OnceLock::new(),
-            }))
         });
-        match cached {
-            Ok(opt) => Ok(opt.as_ref()),
+        match init {
+            Ok(Some(())) => Ok(self.sections.get()),
+            Ok(None) => Ok(None),
             Err((true, msg)) => Err(FractalError::Io(std::io::Error::other(msg.clone()))),
             Err((false, msg)) => Err(FractalError::CorruptStore(msg.clone())),
         }
     }
+
+    fn read_from_container<T>(
+        &self,
+        op: impl FnOnce(&mut ContainerReader) -> Result<T, NativeError>,
+    ) -> Result<T, String> {
+        let mut guard = self
+            .reader
+            .lock()
+            .map_err(|_| String::from("container reader mutex poisoned"))?;
+        let reader = guard
+            .as_mut()
+            .ok_or_else(|| String::from("container reader is not open"))?;
+        op(reader).map_err(|err| err.to_string())
+    }
 }
 
-impl ContainerBlob {
+impl SectionCache {
     fn decode_cached<'a, T>(
         &self,
         slot: &'a OnceLock<Result<T, String>>,
-        build: impl FnOnce(&ContainerView<'_>) -> Result<T, NativeError>,
+        owner: &CachedTaxcState,
+        build: impl FnOnce(&mut ContainerReader) -> Result<T, NativeError>,
     ) -> FractalResult<&'a T> {
-        let decoded = slot.get_or_init(|| {
-            let view = ContainerView::parse(&self.bytes).map_err(|e| e.to_string())?;
-            build(&view).map_err(|e| e.to_string())
+        let decoded = slot.get_or_init(|| owner.read_from_container(build));
+        decoded
+            .as_ref()
+            .map_err(|msg| FractalError::CorruptStore(msg.clone()))
+    }
+
+    fn head_and_refs(
+        &self,
+        owner: &CachedTaxcState,
+    ) -> FractalResult<&(NativeHeadState, RefsSection)> {
+        self.decode_cached(&self.head_and_refs, owner, |reader| {
+            let head = NativeHeadState::decode(&reader.read_section(SectionTag::Head)?)?;
+            let refs = decode_opt_section(reader, SectionTag::Refs, RefsSection::decode)?;
+            Ok((head, refs))
+        })
+    }
+
+    fn conf(&self, owner: &CachedTaxcState) -> FractalResult<&ConfSection> {
+        self.decode_cached(&self.conf, owner, |reader| {
+            decode_opt_section(reader, SectionTag::Conf, ConfSection::decode)
+        })
+    }
+
+    fn indx_raw(&self, owner: &CachedTaxcState) -> FractalResult<&Vec<u8>> {
+        self.decode_cached(&self.indx_raw, owner, |reader| {
+            Ok(reader
+                .read_optional_section(SectionTag::Indx)?
+                .unwrap_or_default())
+        })
+    }
+
+    fn indx(&self, owner: &CachedTaxcState) -> FractalResult<&StagingIndex> {
+        let raw = self.indx_raw(owner)?;
+        let decoded = self.indx.get_or_init(|| {
+            let sec = if raw.is_empty() {
+                IndxSection::default()
+            } else {
+                IndxSection::decode(raw).map_err(|err| err.to_string())?
+            };
+            Ok(StagingIndex::from_native_section_owned(sec))
         });
         decoded
             .as_ref()
             .map_err(|msg| FractalError::CorruptStore(msg.clone()))
     }
 
-    fn head_and_refs(&self) -> FractalResult<&(NativeHeadState, RefsSection)> {
-        self.decode_cached(&self.head_and_refs, |view| {
-            let head = NativeHeadState::decode(view.payload(SectionTag::Head)?)?;
-            let refs = decode_opt_section(view.payload(SectionTag::Refs), RefsSection::decode)?;
-            Ok((head, refs))
-        })
-    }
-
-    fn conf(&self) -> FractalResult<&ConfSection> {
-        self.decode_cached(&self.conf, |view| {
-            decode_opt_section(view.payload(SectionTag::Conf), ConfSection::decode)
-        })
-    }
-
-    fn indx(&self) -> FractalResult<&StagingIndex> {
-        self.decode_cached(&self.indx, |view| {
-            let sec = decode_opt_section(view.payload(SectionTag::Indx), IndxSection::decode)?;
-            Ok(StagingIndex::from_native_section_owned(sec))
-        })
-    }
-
-    fn wktr(&self) -> FractalResult<&WktrSection> {
-        self.decode_cached(&self.wktr, |view| {
-            decode_opt_section(view.payload(SectionTag::Wktr), WktrSection::decode)
+    fn wktr(&self, owner: &CachedTaxcState) -> FractalResult<&WktrSection> {
+        self.decode_cached(&self.wktr, owner, |reader| {
+            decode_opt_section(reader, SectionTag::Wktr, WktrSection::decode)
         })
     }
 }
 
 fn decode_opt_section<T: Default>(
-    payload: Result<&[u8], NativeError>,
+    reader: &mut ContainerReader,
+    tag: SectionTag,
     decode: fn(&[u8]) -> Result<T, NativeError>,
 ) -> Result<T, NativeError> {
-    match payload {
-        Ok(bytes) => decode(bytes),
-        Err(NativeError::MissingSection { .. }) => Ok(T::default()),
-        Err(other) => Err(other),
+    match reader.read_optional_section(tag)? {
+        Some(bytes) => decode(&bytes),
+        None => Ok(T::default()),
     }
 }
 

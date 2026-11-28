@@ -264,7 +264,8 @@ impl DaemonHotCore {
         let odb = LooseOdb::new(&self.git_dir);
         let tree_oid = self.stage_and_persist_tree(&odb, entries)?;
         let payload = format_commit_payload(&tree_oid, parent_oids, message, author_meta)?;
-        let commit_oid = odb.write_object(OBJ_COMMIT, payload.as_bytes())?;
+        let commit_oid = odb.write_object_nosync(OBJ_COMMIT, payload.as_bytes())?;
+        odb.sync_batch();
         let txc_path = fg_native::container_path(&self.git_dir);
         if txc_path.is_file() {
             let next_indx = self.cached_indx.clone();
@@ -348,8 +349,13 @@ impl DaemonHotCore {
         for entry in entries {
             stage_one_entry(odb, &mut self.index_tree, &mut self.cached_indx, entry)?;
         }
-        self.index_tree
-            .write_tree_with_payload_persister(|payload| odb.write_object(OBJ_TREE, payload))
+        let oid = self
+            .index_tree
+            .write_tree_with_payload_persister(|payload| {
+                odb.write_object_nosync(OBJ_TREE, payload)
+            })?;
+        odb.sync_batch();
+        Ok(oid)
     }
 
     fn flush_indx_atomic(&mut self) {
@@ -892,7 +898,7 @@ fn stage_one_entry(
     let oid = match (&entry.oid, &entry.content, mode) {
         (Some(hex), _, _) => Oid::from_hex(hex)?,
         (None, Some(text), FileMode::Gitlink) => Oid::from_hex(text.trim())?,
-        (None, Some(text), _) => odb.write_object(OBJ_BLOB, text.as_bytes())?,
+        (None, Some(text), _) => odb.write_object_nosync(OBJ_BLOB, text.as_bytes())?,
         (None, None, _) => return Err(FractalError::ObjectCodec("Missing IPC oid".to_owned())),
     };
     tree.stage_oid(&entry.path, mode, oid)?;

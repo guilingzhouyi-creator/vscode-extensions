@@ -12,7 +12,11 @@ use std::time::Instant;
 
 use fg_algorithms::pack::{DeltaResolution, PackDeltaChain};
 use fg_algorithms::traverse::DagWalker;
-use fg_core::constants::metrics::{METRIC_ELIAS_FANO_ACCESS, METRIC_IGNORE_GLOB_ADVERSARIAL};
+use fg_core::constants::metrics::{
+    METRIC_DAG_MERGE_BASE_DEEP, METRIC_ELIAS_FANO_ACCESS, METRIC_IGNORE_GLOB_ADVERSARIAL,
+    METRIC_IGNORE_MATCHER_REVERSE, METRIC_ODB_ROUTER_PACKED_COLD, METRIC_PACK_WINDOW_LRU,
+    METRIC_REPO_PATH_VALIDATE,
+};
 use fg_core::models::{compute_object_oid, CorrectedCommitDate, ObjectKind, Oid};
 use fg_core::{validate_repo_relative_path, FractalResult};
 use fg_index::{parse_line, IgnoreMatcher};
@@ -20,12 +24,6 @@ use fg_storage::backends::pack_window::PackWindowReader;
 use fg_storage::{IdxWriter, OdbRouter, PackWriter};
 
 use super::{e2e, BenchmarkMetric, TaxisBenchmarkSuite};
-
-const METRIC_PACK_WINDOW_LRU: &str = "pack_window_reader_64k_lru";
-const METRIC_ODB_ROUTER_PACKED_COLD: &str = "odb_router_packed_cold_read";
-const METRIC_DAG_MERGE_BASE_DEEP: &str = "dag_walker_merge_base_deep_history";
-const METRIC_IGNORE_MATCHER_REVERSE: &str = "ignore_matcher_reverse_eval";
-const METRIC_REPO_PATH_VALIDATE: &str = "repo_path_validate_batch";
 
 fn empty_metric(name: &str) -> BenchmarkMetric {
     BenchmarkMetric {

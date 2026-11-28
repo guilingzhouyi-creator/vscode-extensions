@@ -96,7 +96,7 @@ pub(super) fn resolve_coords(view: &RepoView, args: &[String]) -> CheckpointCoor
     let agent = explicit_agent
         .map(str::to_owned)
         .or(h_agent)
-        .or_else(|| std::env::var("TAXIS_AGENT_ID").ok())
+        .or_else(|| std::env::var(fg_core::constants::env::ENV_AGENT_ID).ok())
         .unwrap_or_else(|| "agent-primary".to_owned());
     CheckpointCoords { cell, card, agent }
 }

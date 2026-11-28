@@ -32,8 +32,7 @@ use crate::taxis_cmd::daemon::daemon_scheduler::{
 use crate::taxis_cmd::repo_view::RepoView;
 
 use super::ingest_seal::{
-    bytes_to_lower_hex, current_unix_ms, decision_label, derive_ingest_decision,
-    seal_ingested_receipt,
+    bytes_to_lower_hex, decision_label, derive_ingest_decision, seal_ingested_receipt,
 };
 
 #[cold]
@@ -69,7 +68,7 @@ pub(super) fn handle_audit_ingest(ctx: &CliContext) {
     let secret = unwrap_verify(resolve_authority_secret(&ctx.git_dir));
     let decision = derive_ingest_decision(&evidence);
     let telemetry = bootstrap_scheduler_telemetry(&ctx.git_dir);
-    let now_ms = current_unix_ms();
+    let now_ms = fg_core::models::current_unix_millis_u64();
     let (receipt_canonical, reason) = seal_ingested_receipt(
         &evidence,
         (

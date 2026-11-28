@@ -43,10 +43,10 @@ pub(crate) fn resolve_head_short_branch(git_dir: &Path) -> Option<String> {
         return Some(strip_branch_prefixes(&name));
     }
     let container_path = fg_native::container_path(git_dir);
-    if let Ok(doc) = RepoDocument::load(&container_path) {
-        if let fg_native::HeadState::Symbolic { target } = doc.head {
-            return Some(strip_branch_prefixes(&target));
-        }
+    if let Ok(fg_native::HeadState::Symbolic { target }) =
+        RepoDocument::load_head_section(&container_path)
+    {
+        return Some(strip_branch_prefixes(&target));
     }
     None
 }

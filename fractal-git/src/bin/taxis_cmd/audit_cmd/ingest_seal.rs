@@ -5,8 +5,6 @@
 //! Dependencies & Triggers: Invoked by `ingest_cmd`.
 //! Responsibilities: Decision mapping, timestamping, hex formatting, and receipt sealing.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use fg_core::crypto::sm3_hash;
 use fg_core::models::quality_contracts::{
     AnalysisEvidence, DiagnosticSeverity, Digest, DigestAlgorithm, ExecutionStatus, ReceiptPayload,
@@ -105,13 +103,6 @@ pub(super) fn decision_label(decision: &ReceiptPayloadDecision) -> &'static str 
         ReceiptPayloadDecision::NeedsReview => "needs-review",
         ReceiptPayloadDecision::Unavailable => "unavailable",
     }
-}
-
-pub(super) fn current_unix_ms() -> u64 {
-    let dur = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
 }
 
 pub(super) fn bytes_to_lower_hex(bytes: &[u8; 32]) -> String {

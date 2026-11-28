@@ -20,6 +20,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{parse_loose_header, FileMode, ObjectKind, Oid};
@@ -63,7 +64,7 @@ pub struct RepoView {
     odb: OdbRouter,
     refs: DiskRefStore,
     taxc: CachedTaxcState,
-    config: RepoConfig,
+    config: OnceLock<RepoConfig>,
 }
 
 impl RepoView {
@@ -80,7 +81,6 @@ impl RepoView {
         let odb = OdbRouter::open(common_dir.join("objects"))?;
         let refs = DiskRefStore::new(&git_dir);
         let taxc = CachedTaxcState::new(&git_dir);
-        let config = taxc.load_config(&common_dir);
         Ok(Self {
             git_dir,
             common_dir,
@@ -88,7 +88,7 @@ impl RepoView {
             odb,
             refs,
             taxc,
-            config,
+            config: OnceLock::new(),
         })
     }
 
@@ -99,7 +99,9 @@ impl RepoView {
 
     /// Configuration values that change what a comparison reports.
     pub fn config(&self) -> RepoConfig {
-        self.config
+        *self
+            .config
+            .get_or_init(|| self.taxc.load_config(&self.common_dir))
     }
 
     /// Directory holding `HEAD`, `objects`, and `refs`.
@@ -251,7 +253,7 @@ impl RepoView {
                 // `OdbRouter` snapshots loose fanout shards at open time; mutating commands
                 // (`stash`, `rebase`) that write new loose objects into fresh shards after
                 // `RepoView::open` must still read them back cleanly.
-                if let Ok(raw) = LooseOdb::new(&self.git_dir).read_object(oid) {
+                if let Ok(raw) = LooseOdb::without_cache(&self.common_dir).read_object(oid) {
                     let (kind, body) = parse_loose_header(&raw)?;
                     return Ok(PackedObject {
                         kind,
@@ -272,7 +274,7 @@ impl RepoView {
         match self.odb.read_shared(oid) {
             Ok(Some(hit)) => Ok(Some(hit)),
             Ok(None) | Err(FractalError::ObjectCodec(_)) => {
-                if let Ok(raw) = LooseOdb::new(&self.git_dir).read_object(oid) {
+                if let Ok(raw) = LooseOdb::without_cache(&self.common_dir).read_object(oid) {
                     let (kind, body) = parse_loose_header(&raw)?;
                     return Ok(Some((kind, std::sync::Arc::from(body))));
                 }
@@ -291,7 +293,7 @@ impl RepoView {
         match self.odb.read_object_size(oid) {
             Ok(Some(len)) => Ok(Some(len)),
             Ok(None) | Err(FractalError::ObjectCodec(_)) => {
-                if let Ok(raw) = LooseOdb::new(&self.git_dir).read_object(oid) {
+                if let Ok(raw) = LooseOdb::without_cache(&self.common_dir).read_object(oid) {
                     let (_kind, body) = parse_loose_header(&raw)?;
                     return Ok(Some(body.len() as u64));
                 }
@@ -668,7 +670,9 @@ impl RepoView {
             )));
         }
         if let Ok(oid) = Oid::from_hex(revision) {
-            if self.odb.read(&oid)?.is_some() || LooseOdb::new(&self.git_dir).has_object(&oid) {
+            if self.odb.read(&oid)?.is_some()
+                || LooseOdb::without_cache(&self.common_dir).has_object(&oid)
+            {
                 return Ok(oid);
             }
             return Err(FractalError::ObjectCodec(format!(
@@ -926,7 +930,7 @@ impl RepoView {
             return Ok(target.to_string_lossy().into_owned().into_bytes());
         }
         let raw = fs::read(&absolute).map_err(FractalError::Io)?;
-        let action = attributes.crlf_action(path, self.config.auto_crlf());
+        let action = attributes.crlf_action(path, self.config().auto_crlf());
         if action == fg_index::CrlfAction::Binary || raw.is_empty() {
             return Ok(raw);
         }
@@ -963,7 +967,7 @@ impl RepoView {
                 target_str.as_bytes(),
             ));
         }
-        let stream_mode = match attributes.crlf_action(rel_path, self.config.auto_crlf()) {
+        let stream_mode = match attributes.crlf_action(rel_path, self.config().auto_crlf()) {
             fg_index::CrlfAction::Binary => fg_core::models::StreamCrlfMode::Raw,
             fg_index::CrlfAction::Text => fg_core::models::StreamCrlfMode::ForceCrlfToLf,
             fg_index::CrlfAction::Auto => fg_core::models::StreamCrlfMode::AutoCrlfToLf,
