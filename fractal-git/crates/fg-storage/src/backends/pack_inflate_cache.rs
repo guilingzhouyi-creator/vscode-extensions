@@ -20,6 +20,7 @@ use fg_core::models::{FastOidMap, ObjectKind, Oid};
 use fg_pools::ShardedSieveCache;
 
 use crate::backends::pack_file::{DeltaBaseSource, PackBuffer, PackFile, MAX_CHAIN_DEPTH};
+use crate::backends::pack_window::DEFAULT_PACK_WINDOW_SIZE;
 
 /// Ceiling on initial `Vec::with_capacity` preallocation from untrusted pack headers.
 pub(crate) const MAX_PREALLOC_BYTES: usize = 64 * 1024;
@@ -55,7 +56,7 @@ impl InflateScratch {
     pub(crate) fn new() -> Self {
         Self {
             decomp: Decompress::new(true),
-            in_buf: vec![0u8; 16 * 1024],
+            in_buf: vec![0u8; DEFAULT_PACK_WINDOW_SIZE],
             out_buf: Vec::with_capacity(MAX_PREALLOC_BYTES),
         }
     }
@@ -65,9 +66,57 @@ thread_local! {
     static PACK_SCRATCH: RefCell<InflateScratch> = RefCell::new(InflateScratch::new());
 }
 
-/// Constructs a bounded scan-resistant delta-base SIEVE cache for a `PackFile`.
-pub(crate) fn new_delta_cache() -> ShardedSieveCache<u64, CachedDeltaEntry> {
-    ShardedSieveCache::new(DELTA_BASE_CACHE_BYTES)
+struct PackInputCursor<'a> {
+    buffer: &'a PackBuffer,
+    path: &'a Path,
+    start: usize,
+    offset: u64,
+    file_cursor: u64,
+    buf_pos: usize,
+    buf_len: usize,
+}
+
+impl<'a> PackInputCursor<'a> {
+    fn new(buffer: &'a PackBuffer, query: &PackPrefixQuery<'a>) -> Self {
+        Self {
+            buffer,
+            path: query.path,
+            start: query.start,
+            offset: query.offset,
+            file_cursor: query.start as u64,
+            buf_pos: 0,
+            buf_len: 0,
+        }
+    }
+
+    fn next_chunk<'b>(&mut self, in_buf: &'b mut [u8], total_in: usize) -> FractalResult<&'b [u8]>
+    where
+        'a: 'b,
+    {
+        match self.buffer {
+            PackBuffer::Memory(bytes) => {
+                let tail = bytes
+                    .get(self.start..)
+                    .ok_or_else(|| corrupt_pack(self.path, self.offset, "no payload region"))?;
+                Ok(&tail[total_in..])
+            }
+            PackBuffer::Windowed(reader) => {
+                if self.buf_pos == self.buf_len {
+                    self.buf_len = reader.read_into_at(self.file_cursor, in_buf)?;
+                    self.buf_pos = 0;
+                    if self.buf_len == 0 {
+                        return Err(corrupt_pack(
+                            self.path,
+                            self.offset,
+                            "truncated zlib stream",
+                        ));
+                    }
+                    self.file_cursor += self.buf_len as u64;
+                }
+                Ok(&in_buf[self.buf_pos..self.buf_len])
+            }
+        }
+    }
 }
 
 /// Runs `op` with a thread-local reusable [`InflateScratch`], falling back on re-entrancy.
@@ -113,29 +162,16 @@ pub(crate) fn inflate_pack_stream(
     if out_buf.capacity() < target_cap {
         out_buf.reserve(target_cap - out_buf.capacity());
     }
-    let mut file_cursor = start as u64;
-    let mut buf_pos = 0usize;
-    let mut buf_len = 0usize;
+    let mut cursor = PackInputCursor::new(
+        buffer,
+        &PackPrefixQuery {
+            path,
+            start,
+            offset,
+        },
+    );
     loop {
-        let input: &[u8] = match buffer {
-            PackBuffer::Memory(bytes) => {
-                let tail = bytes
-                    .get(start..)
-                    .ok_or_else(|| corrupt_pack(path, offset, "no payload region"))?;
-                &tail[decomp.total_in() as usize..]
-            }
-            PackBuffer::Windowed(reader) => {
-                if buf_pos == buf_len {
-                    buf_len = reader.read_into_at(file_cursor, in_buf)?;
-                    buf_pos = 0;
-                    if buf_len == 0 {
-                        return Err(corrupt_pack(path, offset, "truncated zlib stream"));
-                    }
-                    file_cursor += buf_len as u64;
-                }
-                &in_buf[buf_pos..buf_len]
-            }
-        };
+        let input = cursor.next_chunk(in_buf, decomp.total_in() as usize)?;
         if out_buf.len() == out_buf.capacity() {
             let step = declared_size
                 .saturating_sub(out_buf.len())
@@ -148,7 +184,7 @@ pub(crate) fn inflate_pack_stream(
             .decompress_vec(input, out_buf, FlushDecompress::None)
             .map_err(|err| corrupt_pack(path, offset, err))?;
         let used = (decomp.total_in() - before_in) as usize;
-        buf_pos += used;
+        cursor.buf_pos += used;
         if out_buf.len() > declared_size {
             return Err(corrupt_pack(path, offset, "inflated past declared size"));
         }
@@ -183,33 +219,9 @@ pub(crate) fn inflate_pack_prefix(
     decomp.reset(true);
     let mut out_prefix = [0u8; PREFIX_CAP];
     let mut out_len = 0usize;
-    let mut file_cursor = query.start as u64;
-    let mut buf_pos = 0usize;
-    let mut buf_len = 0usize;
+    let mut cursor = PackInputCursor::new(buffer, &query);
     loop {
-        let input: &[u8] = match buffer {
-            PackBuffer::Memory(bytes) => {
-                let tail = bytes
-                    .get(query.start..)
-                    .ok_or_else(|| corrupt_pack(query.path, query.offset, "no payload region"))?;
-                &tail[decomp.total_in() as usize..]
-            }
-            PackBuffer::Windowed(reader) => {
-                if buf_pos == buf_len {
-                    buf_len = reader.read_into_at(file_cursor, in_buf)?;
-                    buf_pos = 0;
-                    if buf_len == 0 {
-                        return Err(corrupt_pack(
-                            query.path,
-                            query.offset,
-                            "truncated zlib stream",
-                        ));
-                    }
-                    file_cursor += buf_len as u64;
-                }
-                &in_buf[buf_pos..buf_len]
-            }
-        };
+        let input = cursor.next_chunk(in_buf, decomp.total_in() as usize)?;
         let before_in = decomp.total_in();
         let before_out = decomp.total_out();
         let status = decomp
@@ -217,7 +229,7 @@ pub(crate) fn inflate_pack_prefix(
             .map_err(|err| corrupt_pack(query.path, query.offset, err))?;
         let used = (decomp.total_in() - before_in) as usize;
         let produced = (decomp.total_out() - before_out) as usize;
-        buf_pos += used;
+        cursor.buf_pos += used;
         out_len += produced;
         if status == Status::StreamEnd || out_len == PREFIX_CAP {
             break;
@@ -262,6 +274,25 @@ impl DeltaBaseSource for IndexDeltaSource<'_> {
             return Ok((base.kind, base.payload));
         }
         self.resolver.read_base_with_depth(oid, remaining_depth)
+    }
+
+    fn read_base_shared_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Arc<[u8]>)> {
+        if let Some(&base_offset) = self.oid_to_offset.get(oid) {
+            if let Some((kind, payload)) = self.by_offset.get(&base_offset) {
+                return Ok((kind, payload));
+            }
+            let mut budget = remaining_depth;
+            let (base, _) = self
+                .pack
+                .read_shared_at_depth(base_offset, self, &mut budget, true)?;
+            return Ok(base);
+        }
+        self.resolver
+            .read_base_shared_with_depth(oid, remaining_depth)
     }
 }
 

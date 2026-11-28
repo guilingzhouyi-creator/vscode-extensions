@@ -79,7 +79,7 @@ pub struct MultiPackIndex {
 }
 
 impl MultiPackIndex {
-    /// Loads a multi-pack-index file.
+    /// Loads a multi-pack-index file with full trailing SHA-1 checksum verification.
     ///
     /// # Errors
     ///
@@ -88,16 +88,36 @@ impl MultiPackIndex {
     pub fn load(path: impl AsRef<Path>) -> FractalResult<Self> {
         let path = path.as_ref();
         let bytes = fs::read(path)?;
-        Self::parse(bytes, path)
+        Self::parse_with_verify(bytes, path, true)
     }
 
-    /// Parses a multi-pack-index already in memory.
+    /// Loads a multi-pack-index file for read-only routing, verifying header and chunk table
+    /// structural bounds while skipping the full-file trailing SHA-1 pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::Io`] or [`FractalError::CorruptStore`].
+    pub fn load_fast(path: impl AsRef<Path>) -> FractalResult<Self> {
+        let path = path.as_ref();
+        let bytes = fs::read(path)?;
+        Self::parse_with_verify(bytes, path, false)
+    }
+
+    /// Parses a multi-pack-index already in memory with full trailing SHA-1 verification.
     ///
     /// # Errors
     ///
     /// Returns [`FractalError::CorruptStore`] for a magic, version, or hash-version mismatch, a
     /// missing mandatory chunk, or an `OOFF` span that disagrees with the object count.
     pub fn parse(bytes: Vec<u8>, path: &Path) -> FractalResult<Self> {
+        Self::parse_with_verify(bytes, path, true)
+    }
+
+    fn parse_with_verify(
+        bytes: Vec<u8>,
+        path: &Path,
+        verify_checksum: bool,
+    ) -> FractalResult<Self> {
         if bytes.len() < MIDX_HEADER_LEN + TRAILING_HASH_LEN {
             return Err(FractalError::CorruptStore(format!(
                 "multi-pack-index '{}' is {} bytes, shorter than its header and trailer",
@@ -127,14 +147,16 @@ impl MultiPackIndex {
                 bytes[5]
             )));
         }
-        let mut hasher = Sha1::new();
-        hasher.update(&bytes[..payload_end]);
-        let expected_checksum: [u8; TRAILING_HASH_LEN] = hasher.finalize().into();
-        if bytes[payload_end..] != expected_checksum[..] {
-            return Err(FractalError::CorruptStore(format!(
-                "multi-pack-index '{}' trailing SHA-1 checksum mismatch",
-                path.display()
-            )));
+        if verify_checksum {
+            let mut hasher = Sha1::new();
+            hasher.update(&bytes[..payload_end]);
+            let expected_checksum: [u8; TRAILING_HASH_LEN] = hasher.finalize().into();
+            if bytes[payload_end..] != expected_checksum[..] {
+                return Err(FractalError::CorruptStore(format!(
+                    "multi-pack-index '{}' trailing SHA-1 checksum mismatch",
+                    path.display()
+                )));
+            }
         }
         let chunk_count = usize::from(bytes[6]);
         let table_span = chunk_count.checked_mul(CHUNK_ENTRY_LEN).ok_or_else(|| {

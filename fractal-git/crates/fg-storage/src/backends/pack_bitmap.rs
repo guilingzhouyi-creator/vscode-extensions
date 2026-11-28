@@ -110,8 +110,12 @@ impl PackBitmap {
             .unwrap_or(0)
     }
 
-    /// Parses a binary Git `.bitmap` payload from bytes.
+    /// Parses a binary Git `.bitmap` payload from bytes with full trailing SHA-1 verification.
     pub fn from_bytes(bytes: &[u8]) -> FractalResult<Self> {
+        Self::from_bytes_with_verify(bytes, true)
+    }
+
+    fn from_bytes_with_verify(bytes: &[u8], verify_checksum: bool) -> FractalResult<Self> {
         if bytes.len() < 32 + 20 {
             return Err(FractalError::ObjectCodec(
                 "Bitmap payload too short for header and trailing checksum".into(),
@@ -137,15 +141,17 @@ impl PackBitmap {
         let mut pack_checksum = [0u8; 20];
         pack_checksum.copy_from_slice(&bytes[12..32]);
 
-        // Validate trailing 20-byte checksum for every bitmap payload
+        // Validate trailing 20-byte checksum when strict verification is enabled
         let trailer_start = bytes.len() - 20;
-        let mut hasher = Sha1::new();
-        hasher.update(&bytes[..trailer_start]);
-        let expected_checksum: [u8; 20] = hasher.finalize().into();
-        if bytes[trailer_start..] != expected_checksum {
-            return Err(FractalError::ObjectCodec(
-                "Bitmap trailing checksum mismatch (corrupted file)".into(),
-            ));
+        if verify_checksum {
+            let mut hasher = Sha1::new();
+            hasher.update(&bytes[..trailer_start]);
+            let expected_checksum: [u8; 20] = hasher.finalize().into();
+            if bytes[trailer_start..] != expected_checksum {
+                return Err(FractalError::ObjectCodec(
+                    "Bitmap trailing checksum mismatch (corrupted file)".into(),
+                ));
+            }
         }
 
         let mut cursor = 32;
@@ -187,12 +193,20 @@ impl PackBitmap {
         })
     }
 
-    /// Reads a `.bitmap` file from disk.
+    /// Reads a `.bitmap` file from disk with full trailing checksum verification.
     pub fn open(path: &Path) -> FractalResult<Self> {
         let bytes = fs::read(path).map_err(|e| {
             FractalError::ObjectCodec(format!("Failed to open bitmap at {}: {e}", path.display()))
         })?;
         Self::from_bytes(&bytes)
+    }
+
+    /// Reads a `.bitmap` file from disk for read routing, skipping the full-file SHA-1 pass.
+    pub fn open_fast(path: &Path) -> FractalResult<Self> {
+        let bytes = fs::read(path).map_err(|e| {
+            FractalError::ObjectCodec(format!("Failed to open bitmap at {}: {e}", path.display()))
+        })?;
+        Self::from_bytes_with_verify(&bytes, false)
     }
 
     /// Serializes this `PackBitmap` into binary bytes matching the Git `.bitmap` specification.

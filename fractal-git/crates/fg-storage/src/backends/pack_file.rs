@@ -37,9 +37,9 @@ use fg_core::models::{compute_object_oid, FastOidMap, ObjectKind, Oid};
 use fg_pools::ShardedSieveCache;
 
 use crate::backends::pack_inflate_cache::{
-    corrupt_pack, inflate_pack_prefix, inflate_pack_stream, new_delta_cache, with_pack_scratch,
-    CachedDeltaEntry, IndexDeltaSource, InflateScratch, PackPrefixQuery, INDEX_CACHE_BUDGET_BYTES,
-    MAX_CACHED_DELTA_BASE_BYTES,
+    corrupt_pack, inflate_pack_prefix, inflate_pack_stream, with_pack_scratch, CachedDeltaEntry,
+    IndexDeltaSource, InflateScratch, PackPrefixQuery, DELTA_BASE_CACHE_BYTES,
+    INDEX_CACHE_BUDGET_BYTES, MAX_CACHED_DELTA_BASE_BYTES,
 };
 use crate::backends::pack_window::{PackWindowReader, DEFAULT_PACK_WINDOW_SIZE};
 use crate::backends::pack_writer::PackEntryMeta;
@@ -67,7 +67,7 @@ pub const PACK_WINDOW_THRESHOLD: u64 = 512 * 1024;
 #[derive(Debug)]
 pub enum PackBuffer {
     Memory(Vec<u8>),
-    Windowed(PackWindowReader),
+    Windowed(Box<PackWindowReader>),
 }
 
 impl PackBuffer {
@@ -236,6 +236,16 @@ pub trait DeltaBaseSource {
     ) -> FractalResult<(ObjectKind, Vec<u8>)> {
         self.read_base(oid)
     }
+
+    /// Returns a zero-copy `(kind, Arc<[u8]>)` base slice while preserving remaining depth budget.
+    fn read_base_shared_with_depth(
+        &self,
+        oid: &Oid,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Arc<[u8]>)> {
+        let (kind, payload) = self.read_base_with_depth(oid, remaining_depth)?;
+        Ok((kind, Arc::from(payload)))
+    }
 }
 
 /// Borrowed cache and resolver context passed to `PackFile::decode_indexed_entry`.
@@ -253,6 +263,8 @@ pub struct PackedObject {
     /// Uncompressed payload.
     pub payload: Vec<u8>,
 }
+
+type SharedObjectWithRefFlag = ((ObjectKind, Arc<[u8]>), bool);
 
 /// A packfile held in memory or windowed on-demand together with its header facts.
 pub struct PackFile {
@@ -326,9 +338,9 @@ impl PackFile {
         let object_count = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
         Ok(Self {
             path,
-            buffer: PackBuffer::Windowed(reader),
+            buffer: PackBuffer::Windowed(Box::new(reader)),
             object_count,
-            delta_cache: new_delta_cache(),
+            delta_cache: ShardedSieveCache::new(DELTA_BASE_CACHE_BYTES),
         })
     }
 
@@ -360,7 +372,7 @@ impl PackFile {
             path,
             buffer: PackBuffer::Memory(bytes),
             object_count,
-            delta_cache: new_delta_cache(),
+            delta_cache: ShardedSieveCache::new(DELTA_BASE_CACHE_BYTES),
         })
     }
 
@@ -407,6 +419,19 @@ impl PackFile {
     ) -> FractalResult<PackedObject> {
         let mut budget = remaining_depth;
         self.read_at_depth(offset, resolver, &mut budget, false)
+            .map(|(obj, _)| obj)
+    }
+
+    /// Reads `(ObjectKind, Arc<[u8]>)` at `offset` with an explicit remaining depth budget and
+    /// zero extra byte clones on delta cache hits or base resolves.
+    pub(crate) fn read_shared_at_with_depth(
+        &self,
+        offset: u64,
+        resolver: &dyn DeltaBaseSource,
+        remaining_depth: usize,
+    ) -> FractalResult<(ObjectKind, Arc<[u8]>)> {
+        let mut budget = remaining_depth;
+        self.read_shared_at_depth(offset, resolver, &mut budget, false)
             .map(|(obj, _)| obj)
     }
 
@@ -557,8 +582,9 @@ impl PackFile {
                 .map_err(|err| corrupt_pack(&self.path, start_offset, err))?;
             (base_kind, applied)
         } else if let Some(base) = base_fallback {
-            let resolved = reconstruct(base, &scratch.out_buf, start_offset)?;
-            (resolved.kind, resolved.payload)
+            let applied = apply_git_delta(&base.payload, &scratch.out_buf)
+                .map_err(|err| corrupt_pack(&self.path, start_offset, err))?;
+            (base.kind, applied)
         } else {
             return Err(corrupt_pack(&self.path, start_offset, "missing delta base"));
         };
@@ -614,7 +640,30 @@ impl PackFile {
             .map_err(|err| corrupt_pack(&self.path, offset, err))?;
         Ok(target_size as u64)
     }
+}
 
+enum DecodedPackPayload {
+    Owned(Vec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl DecodedPackPayload {
+    fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Owned(vec) => vec,
+            Self::Shared(arc) => arc.as_ref().to_vec(),
+        }
+    }
+
+    fn into_arc(self) -> Arc<[u8]> {
+        match self {
+            Self::Owned(vec) => Arc::from(vec),
+            Self::Shared(arc) => arc,
+        }
+    }
+}
+
+impl PackFile {
     /// Reads one object, decrementing the shared chain budget for every delta followed.
     ///
     /// Returns `(object, used_ref_delta)` so entries resolved directly or transitively through
@@ -626,16 +675,47 @@ impl PackFile {
         budget: &mut usize,
         cache_result: bool,
     ) -> FractalResult<(PackedObject, bool)> {
+        let ((kind, payload), used_ref_delta) =
+            self.decode_at_depth(offset, (resolver, budget, cache_result))?;
+        Ok((
+            PackedObject {
+                kind,
+                payload: payload.into_vec(),
+            },
+            used_ref_delta,
+        ))
+    }
+
+    /// Zero-copy core reader returning `Arc<[u8]>` and inflating delta streams directly from
+    /// thread-local scratch without holding per-level heap `Vec<u8>` allocations across recursion.
+    pub(crate) fn read_shared_at_depth(
+        &self,
+        offset: u64,
+        resolver: &dyn DeltaBaseSource,
+        budget: &mut usize,
+        cache_result: bool,
+    ) -> FractalResult<SharedObjectWithRefFlag> {
+        let ((kind, payload), used_ref_delta) =
+            self.decode_at_depth(offset, (resolver, budget, cache_result))?;
+        Ok(((kind, payload.into_arc()), used_ref_delta))
+    }
+
+    fn decode_at_depth(
+        &self,
+        offset: u64,
+        ctx: (&dyn DeltaBaseSource, &mut usize, bool),
+    ) -> FractalResult<((ObjectKind, DecodedPackPayload), bool)> {
+        let (resolver, budget, cache_result) = ctx;
         if let Some(cached) = self.delta_cache.get(&offset) {
             if cached.depth_used > *budget {
                 return Err(corrupt_pack(&self.path, offset, "exceeds chain depth"));
             }
             *budget -= cached.depth_used;
             return Ok((
-                PackedObject {
-                    kind: cached.kind,
-                    payload: cached.payload.as_ref().to_vec(),
-                },
+                (
+                    cached.kind,
+                    DecodedPackPayload::Shared(Arc::clone(&cached.payload)),
+                ),
                 false,
             ));
         }
@@ -643,51 +723,110 @@ impl PackFile {
         let budget_before = *budget;
         let start = self.check_offset(offset)?;
         let (type_code, declared_size, mut cursor) = self.decode_header(start)?;
-        let (resolved, used_ref_delta) = match type_code {
+        let ((kind, payload), used_ref_delta) = match type_code {
             TYPE_OFS_DELTA => {
                 self.consume_budget(budget, offset)?;
                 let (base_offset, after_offset) = self.decode_ofs_offset(cursor, offset)?;
                 cursor = after_offset;
-                let delta = self.inflate(cursor, declared_size, offset)?;
-                let (base, base_used_ref) =
-                    self.read_at_depth(base_offset, resolver, budget, true)?;
-                (reconstruct(base, &delta, offset)?, base_used_ref)
+                let ((base_kind, base_payload), base_used_ref) =
+                    self.read_shared_at_depth(base_offset, resolver, budget, true)?;
+                let reconstructed = with_pack_scratch(|scratch| {
+                    inflate_pack_stream(
+                        &self.buffer,
+                        &self.path,
+                        cursor,
+                        declared_size,
+                        offset,
+                        scratch,
+                    )?;
+                    apply_git_delta(base_payload.as_ref(), &scratch.out_buf).map_err(|delta_err| {
+                        corrupt_pack(
+                            &self.path,
+                            offset,
+                            format!("delta could not be applied: {delta_err}"),
+                        )
+                    })
+                })?;
+                (
+                    (base_kind, DecodedPackPayload::Owned(reconstructed)),
+                    base_used_ref,
+                )
             }
             TYPE_REF_DELTA => {
                 self.consume_budget(budget, offset)?;
                 let base_oid = self.read_base_oid(cursor, offset)?;
                 cursor += base_oid.as_bytes().len();
-                let delta = self.inflate(cursor, declared_size, offset)?;
-                let (kind, payload) = resolver.read_base_with_depth(&base_oid, *budget)?;
-                (
-                    reconstruct(PackedObject { kind, payload }, &delta, offset)?,
-                    true,
-                )
+                let (base_kind, base_payload) =
+                    resolver.read_base_shared_with_depth(&base_oid, *budget)?;
+                let reconstructed = with_pack_scratch(|scratch| {
+                    inflate_pack_stream(
+                        &self.buffer,
+                        &self.path,
+                        cursor,
+                        declared_size,
+                        offset,
+                        scratch,
+                    )?;
+                    apply_git_delta(base_payload.as_ref(), &scratch.out_buf).map_err(|delta_err| {
+                        corrupt_pack(
+                            &self.path,
+                            offset,
+                            format!("delta could not be applied: {delta_err}"),
+                        )
+                    })
+                })?;
+                ((base_kind, DecodedPackPayload::Owned(reconstructed)), true)
             }
             other => {
                 let kind = type_from_code(other).ok_or_else(|| {
                     corrupt_pack(&self.path, offset, format!("unknown type {other}"))
                 })?;
-                let payload = self.inflate(cursor, declared_size, offset)?;
-                (PackedObject { kind, payload }, false)
+                let payload = with_pack_scratch(|scratch| {
+                    inflate_pack_stream(
+                        &self.buffer,
+                        &self.path,
+                        cursor,
+                        declared_size,
+                        offset,
+                        scratch,
+                    )?;
+                    if cache_result && scratch.out_buf.len() <= MAX_CACHED_DELTA_BASE_BYTES {
+                        Ok(DecodedPackPayload::Shared(Arc::<[u8]>::from(
+                            scratch.out_buf.as_slice(),
+                        )))
+                    } else {
+                        Ok(DecodedPackPayload::Owned(scratch.out_buf.to_vec()))
+                    }
+                })?;
+                ((kind, payload), false)
             }
         };
 
-        if cache_result && !used_ref_delta && resolved.payload.len() <= MAX_CACHED_DELTA_BASE_BYTES
-        {
-            let depth_used = budget_before - *budget;
-            let footprint = resolved.payload.len().max(1);
-            self.delta_cache.insert(
-                offset,
-                CachedDeltaEntry {
-                    kind: resolved.kind,
-                    payload: Arc::from(resolved.payload.as_slice()),
-                    depth_used,
-                },
-                footprint,
-            );
+        if cache_result && !used_ref_delta {
+            let payload_len = match &payload {
+                DecodedPackPayload::Owned(v) => v.len(),
+                DecodedPackPayload::Shared(a) => a.len(),
+            };
+            if payload_len <= MAX_CACHED_DELTA_BASE_BYTES {
+                let arc_payload = payload.into_arc();
+                let depth_used = budget_before - *budget;
+                let footprint = arc_payload.len().max(1);
+                self.delta_cache.insert(
+                    offset,
+                    CachedDeltaEntry {
+                        kind,
+                        payload: Arc::clone(&arc_payload),
+                        depth_used,
+                    },
+                    footprint,
+                );
+                return Ok((
+                    (kind, DecodedPackPayload::Shared(arc_payload)),
+                    used_ref_delta,
+                ));
+            }
         }
-        Ok((resolved, used_ref_delta))
+        Ok(((kind, payload), used_ref_delta))
     }
 
     /// Decodes the backward offset of an `OFS_DELTA` from either memory or window reader.
@@ -775,21 +914,6 @@ impl PackFile {
         Ok(Oid::from_bytes(raw))
     }
 
-    /// Inflates a zlib stream that must decode to exactly `declared_size` bytes.
-    fn inflate(&self, start: usize, declared_size: usize, offset: u64) -> FractalResult<Vec<u8>> {
-        with_pack_scratch(|scratch| {
-            inflate_pack_stream(
-                &self.buffer,
-                &self.path,
-                start,
-                declared_size,
-                offset,
-                scratch,
-            )?;
-            Ok(scratch.out_buf.clone())
-        })
-    }
-
     /// Inflates a single zlib stream at `start` into `scratch.out_buf`, reusing `scratch`.
     fn inflate_into_with_consumed(
         &self,
@@ -841,19 +965,6 @@ fn decode_ofs_offset(bytes: &[u8], start: usize, offset: u64) -> FractalResult<(
         ))
     })?;
     Ok((base, start + consumed))
-}
-
-/// Applies a delta stream to its base and reports the base's kind for the result.
-fn reconstruct(base: PackedObject, delta: &[u8], offset: u64) -> FractalResult<PackedObject> {
-    let payload = apply_git_delta(&base.payload, delta).map_err(|delta_err| {
-        FractalError::CorruptStore(format!(
-            "delta at offset {offset} could not be applied: {delta_err}"
-        ))
-    })?;
-    Ok(PackedObject {
-        kind: base.kind,
-        payload,
-    })
 }
 
 #[cfg(test)]

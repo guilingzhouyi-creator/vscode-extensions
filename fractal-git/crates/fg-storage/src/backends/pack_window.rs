@@ -25,20 +25,82 @@ pub const DEFAULT_PACK_WINDOW_SIZE: usize = 64 * 1024;
 /// Number of 64 KiB slots in the multi-slot window cache so interleaved delta reads avoid thrashing.
 const WINDOW_CACHE_SLOTS: usize = 16;
 
-/// Cached sliding window.
-#[derive(Debug, Clone)]
-struct WindowSlot {
-    offset: u64,
-    data: Vec<u8>,
-    last_used: u64,
-}
-
-/// Multi-slot LRU window cache with bounded spare buffer reuse.
+/// Data-oriented SoA multi-slot LRU window cache with contiguous metadata and sparse buffer reuse.
 #[derive(Debug)]
 struct WindowCache {
-    slots: Vec<WindowSlot>,
+    offsets: [u64; WINDOW_CACHE_SLOTS],
+    last_used: [u64; WINDOW_CACHE_SLOTS],
+    occupied: u16,
+    buffers: [Vec<u8>; WINDOW_CACHE_SLOTS],
     spare_buffers: Vec<Vec<u8>>,
     clock: u64,
+}
+
+impl WindowCache {
+    fn new() -> Self {
+        Self {
+            offsets: [0u64; WINDOW_CACHE_SLOTS],
+            last_used: [0u64; WINDOW_CACHE_SLOTS],
+            occupied: 0,
+            buffers: std::array::from_fn(|_| Vec::new()),
+            spare_buffers: Vec::with_capacity(WINDOW_CACHE_SLOTS),
+            clock: 0,
+        }
+    }
+
+    #[inline]
+    fn find_covering_slot(&self, offset: u64) -> Option<usize> {
+        let mut mask = self.occupied;
+        while mask != 0 {
+            let idx = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let start = self.offsets[idx];
+            let len = self.buffers[idx].len() as u64;
+            if offset >= start && offset < start + len {
+                return Some(idx);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn copy_from_slot(&mut self, idx: usize, offset: u64, dst: &mut [u8]) -> usize {
+        self.clock = self.clock.wrapping_add(1);
+        self.last_used[idx] = self.clock;
+        copy_from_bytes((self.offsets[idx], &self.buffers[idx]), offset, dst)
+    }
+
+    fn alloc_or_evict_slot(&mut self) -> (usize, Option<Vec<u8>>) {
+        let free_mask = (!self.occupied) & (((1u32 << WINDOW_CACHE_SLOTS) - 1) as u16);
+        if free_mask != 0 {
+            let free_idx = free_mask.trailing_zeros() as usize;
+            return (free_idx, self.spare_buffers.pop());
+        }
+        let lru_idx = (1..WINDOW_CACHE_SLOTS)
+            .min_by_key(|&idx| self.last_used[idx])
+            .map_or(0, |best| {
+                if self.last_used[0] <= self.last_used[best] {
+                    0
+                } else {
+                    best
+                }
+            });
+        self.occupied &= !(1u16 << lru_idx);
+        let evicted = std::mem::take(&mut self.buffers[lru_idx]);
+        (lru_idx, Some(evicted))
+    }
+
+    fn insert_slot(&mut self, win_start: u64, buffer: Vec<u8>, max_window_size: usize) -> usize {
+        let (target_idx, previous) = self.alloc_or_evict_slot();
+        if let Some(buf) = previous {
+            recycle_spare_buffer(&mut self.spare_buffers, buf, max_window_size);
+        }
+        self.offsets[target_idx] = win_start;
+        self.buffers[target_idx] = buffer;
+        self.last_used[target_idx] = self.clock;
+        self.occupied |= 1u16 << target_idx;
+        target_idx
+    }
 }
 
 #[cold]
@@ -54,18 +116,6 @@ fn copy_from_bytes(window: (u64, &[u8]), offset: u64, dst: &mut [u8]) -> usize {
     to_copy
 }
 
-fn copy_from_slot(slot: &mut WindowSlot, read: (u64, u64), dst: &mut [u8]) -> usize {
-    let (offset, clock) = read;
-    slot.last_used = clock;
-    copy_from_bytes((slot.offset, &slot.data), offset, dst)
-}
-
-fn find_covering_slot(slots: &[WindowSlot], offset: u64) -> Option<usize> {
-    slots
-        .iter()
-        .position(|slot| offset >= slot.offset && offset < slot.offset + slot.data.len() as u64)
-}
-
 fn prepare_window_buffer(buf: &mut Vec<u8>, fetch_size: usize, max_window_size: usize) {
     if buf.capacity() > max_window_size {
         buf.clear();
@@ -75,7 +125,7 @@ fn prepare_window_buffer(buf: &mut Vec<u8>, fetch_size: usize, max_window_size: 
 }
 
 fn recycle_spare_buffer(spares: &mut Vec<Vec<u8>>, mut buf: Vec<u8>, max_window_size: usize) {
-    if spares.len() >= WINDOW_CACHE_SLOTS {
+    if spares.len() >= WINDOW_CACHE_SLOTS || buf.capacity() == 0 {
         return;
     }
     buf.clear();
@@ -83,14 +133,6 @@ fn recycle_spare_buffer(spares: &mut Vec<Vec<u8>>, mut buf: Vec<u8>, max_window_
         buf.shrink_to(max_window_size);
     }
     spares.push(buf);
-}
-
-fn lru_slot_index(slots: &[WindowSlot]) -> Option<usize> {
-    slots
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, slot)| slot.last_used)
-        .map(|(idx, _)| idx)
 }
 
 #[cfg(windows)]
@@ -141,11 +183,7 @@ impl PackWindowReader {
             file: Mutex::new(file),
             total_len,
             window_size: window_size.max(4096),
-            cached_windows: Mutex::new(WindowCache {
-                slots: Vec::with_capacity(WINDOW_CACHE_SLOTS),
-                spare_buffers: Vec::with_capacity(WINDOW_CACHE_SLOTS),
-                clock: 0,
-            }),
+            cached_windows: Mutex::new(WindowCache::new()),
         })
     }
 
@@ -177,18 +215,10 @@ impl PackWindowReader {
                 .cached_windows
                 .lock()
                 .map_err(|_| err_window("Pack window lock poisoned"))?;
-            if let Some(idx) = find_covering_slot(&cache.slots, offset) {
-                cache.clock = cache.clock.wrapping_add(1);
-                let clock = cache.clock;
-                return Ok(copy_from_slot(&mut cache.slots[idx], (offset, clock), dst));
+            if let Some(idx) = cache.find_covering_slot(offset) {
+                return Ok(cache.copy_from_slot(idx, offset, dst));
             }
-            if let Some(spare) = cache.spare_buffers.pop() {
-                Some(spare)
-            } else if cache.slots.len() >= WINDOW_CACHE_SLOTS {
-                lru_slot_index(&cache.slots).map(|idx| cache.slots.swap_remove(idx).data)
-            } else {
-                None
-            }
+            cache.spare_buffers.pop()
         };
 
         let ws = self.window_size as u64;
@@ -211,25 +241,14 @@ impl PackWindowReader {
             .lock()
             .map_err(|_| err_window("Pack window lock poisoned"))?;
         cache.clock = cache.clock.wrapping_add(1);
-        let clock = cache.clock;
-        if let Some(idx) = find_covering_slot(&cache.slots, offset) {
-            let copied = copy_from_slot(&mut cache.slots[idx], (offset, clock), dst);
+        if let Some(idx) = cache.find_covering_slot(offset) {
+            let copied = cache.copy_from_slot(idx, offset, dst);
             recycle_spare_buffer(&mut cache.spare_buffers, buffer, self.window_size);
             return Ok(copied);
         }
 
         let to_copy = copy_from_bytes((win_start, &buffer), offset, dst);
-        let new_slot = WindowSlot {
-            offset: win_start,
-            data: buffer,
-            last_used: clock,
-        };
-        if cache.slots.len() < WINDOW_CACHE_SLOTS {
-            cache.slots.push(new_slot);
-        } else if let Some(lru_idx) = lru_slot_index(&cache.slots) {
-            let displaced = std::mem::replace(&mut cache.slots[lru_idx], new_slot);
-            recycle_spare_buffer(&mut cache.spare_buffers, displaced.data, self.window_size);
-        }
+        cache.insert_slot(win_start, buffer, self.window_size);
         Ok(to_copy)
     }
 
@@ -335,10 +354,10 @@ mod tests {
         }
 
         let cache = reader.cached_windows.lock().expect("lock");
-        assert!(cache.slots.len() <= WINDOW_CACHE_SLOTS);
+        assert!(cache.occupied.count_ones() as usize <= WINDOW_CACHE_SLOTS);
         assert!(cache.spare_buffers.len() <= WINDOW_CACHE_SLOTS);
-        for slot in &cache.slots {
-            assert!(slot.data.capacity() <= win_size);
+        for buf in &cache.buffers {
+            assert!(buf.capacity() <= win_size);
         }
         for spare in &cache.spare_buffers {
             assert!(spare.capacity() <= win_size);
@@ -375,7 +394,7 @@ mod tests {
         }
 
         let cache = reader.cached_windows.lock().expect("lock");
-        assert!(cache.slots.len() <= WINDOW_CACHE_SLOTS);
+        assert!(cache.occupied.count_ones() as usize <= WINDOW_CACHE_SLOTS);
         assert!(cache.spare_buffers.len() <= WINDOW_CACHE_SLOTS);
         drop(cache);
         let _ = std::fs::remove_file(&path);
