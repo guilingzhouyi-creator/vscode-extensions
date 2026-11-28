@@ -6,15 +6,19 @@
 
 use std::sync::OnceLock;
 
+pub mod assignment_scan;
 #[path = "compare.rs"]
 pub mod cmp;
 #[path = "checksum.rs"]
 pub mod crc32c;
+pub mod fat_teddy;
 pub mod teddy;
 pub mod text;
 
+pub use assignment_scan::scan_assignment_delimiters;
 pub use cmp::{common_prefix_len_simd, common_suffix_len_simd};
 pub use crc32c::{crc32c, crc32c_extend, Crc32cHasher};
+pub use fat_teddy::FatTeddyPrefilter;
 pub use teddy::TeddyPrefilter;
 pub use text::{
     contains_zero_byte_simd, find_newlines_into, scan_text_stats_simd, SimdTextChunkStats,

@@ -10,7 +10,7 @@
 use std::sync::OnceLock;
 
 use fg_core::math::compute_shannon_entropy;
-use fg_core::simd::TeddyPrefilter;
+use fg_core::simd::{scan_assignment_delimiters, FatTeddyPrefilter};
 
 use super::patterns::is_pure_comment_line;
 use super::secrets_rules::{PrefixRule, AC_IDX_JWT, AC_IDX_PEM, AC_MARKERS, PREFIX_RULES};
@@ -20,12 +20,10 @@ const ENTROPY_THRESHOLD: f64 = 4.2;
 const MIN_ENTROPY_LITERAL_LEN: usize = 20;
 
 static SECRET_AC: OnceLock<AcMatcher> = OnceLock::new();
-static SECRET_TEDDY: OnceLock<Option<TeddyPrefilter>> = OnceLock::new();
+static SECRET_TEDDY: OnceLock<Option<FatTeddyPrefilter>> = OnceLock::new();
 
-/// Deduplicated 2-byte prefixes of all 16 `AC_MARKERS`, ordered by `idx & 7` bucket assignment
-/// so buckets 0 (`AK`/`AI`: shared `b0='A'` and `b1` high nibble `0x4`) and 1 (`gh`/`gi`: shared
-/// `b0='g'` and `b1` high nibble `0x6`) have zero nibble cross-products, while buckets 2..7 are
-/// singletons.
+/// Deduplicated 2-byte prefixes of all 16 `AC_MARKERS`, assigned to singleton buckets `0..10`
+/// by [`FatTeddyPrefilter`] so there are zero nibble cross-products.
 const TEDDY_PREFIXES: [&[u8]; 10] = [
     b"AK", b"gh", b"sk", b"rk", b"xo", b"ey", b"--", b"AS", b"AI", b"gi",
 ];
@@ -34,9 +32,9 @@ fn secret_matcher() -> &'static AcMatcher {
     SECRET_AC.get_or_init(|| AcMatcher::compile(AC_MARKERS.iter().copied().enumerate(), 128))
 }
 
-pub(super) fn secret_teddy() -> Option<&'static TeddyPrefilter> {
+pub(super) fn secret_teddy() -> Option<&'static FatTeddyPrefilter> {
     SECRET_TEDDY
-        .get_or_init(|| TeddyPrefilter::build(&TEDDY_PREFIXES))
+        .get_or_init(|| FatTeddyPrefilter::build(&TEDDY_PREFIXES))
         .as_ref()
 }
 
@@ -160,17 +158,7 @@ fn has_jwt_token_at(trimmed: &str, match_end: usize) -> bool {
 }
 
 fn find_assignment_sep_with_quotes(trimmed: &str) -> Option<usize> {
-    let mut first_eq = None;
-    let mut first_colon = None;
-    let mut has_quote = false;
-    for (idx, &b) in trimmed.as_bytes().iter().enumerate() {
-        match b {
-            b'=' if first_eq.is_none() => first_eq = Some(idx),
-            b':' if first_colon.is_none() => first_colon = Some(idx),
-            b'"' | b'\'' => has_quote = true,
-            _ => {}
-        }
-    }
+    let (first_eq, first_colon, has_quote) = scan_assignment_delimiters(trimmed.as_bytes());
     if !has_quote {
         return None;
     }

@@ -10,21 +10,21 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use fg_core::simd::TeddyPrefilter;
+use fg_core::simd::FatTeddyPrefilter;
 
 use super::shell_taint_operands::extract_destructive_operand;
 
 const TAINT_VISIT_LIMIT: usize = 64;
 
-static SINK_TEDDY: OnceLock<Option<TeddyPrefilter>> = OnceLock::new();
+static SINK_TEDDY: OnceLock<Option<FatTeddyPrefilter>> = OnceLock::new();
 
 const SINK_TEDDY_PREFIXES: [&[u8]; 9] = [
     b"rm", b"re", b"fs", b"ri", b"de", b"rd", b"Re", b"RE", b"rE",
 ];
 
-fn sink_teddy() -> Option<&'static TeddyPrefilter> {
+fn sink_teddy() -> Option<&'static FatTeddyPrefilter> {
     SINK_TEDDY
-        .get_or_init(|| TeddyPrefilter::build(&SINK_TEDDY_PREFIXES))
+        .get_or_init(|| FatTeddyPrefilter::build(&SINK_TEDDY_PREFIXES))
         .as_ref()
 }
 
