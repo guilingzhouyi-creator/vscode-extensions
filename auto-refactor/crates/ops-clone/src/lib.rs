@@ -3,7 +3,67 @@
 //! Architecture Role: Rolling polynomial hash and LSH MinHash indexing for
 //! sub-quadratic code clone detection and cross-file duplicate identification.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FxHasher64(u64);
+
+impl FxHasher64 {
+    const SEED: u64 = 0x517cc1b727220a95;
+
+    #[inline(always)]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::SEED);
+    }
+}
+
+impl Hasher for FxHasher64 {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            self.mix(word);
+            bytes = &bytes[8..];
+        }
+        let mut tail = 0u64;
+        for (idx, &b) in bytes.iter().enumerate() {
+            tail |= u64::from(b) << (idx * 8);
+        }
+        if !bytes.is_empty() {
+            self.mix(tail);
+        }
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.mix(i as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher64>>;
 
 const FNV1A_32_PRIME: u32 = 0x01000193;
 const FNV1A_32_OFFSET_BASIS: u32 = 0x811c9dc5;
@@ -307,59 +367,36 @@ pub fn count_duplicate_lines(content: &str) -> u32 {
     duplicated
 }
 
-fn collect_meaningful_line_hashes(content: &str) -> Vec<(usize, u32)> {
-    let mut meaningful = Vec::new();
-    for (line_idx, raw_slice) in content.split('\n').enumerate() {
-        let trimmed = raw_slice.strip_suffix('\r').unwrap_or(raw_slice).trim();
-        let is_meaningful = !trimmed.is_empty()
-            && !trimmed.starts_with("//")
-            && !trimmed.starts_with('#')
-            && trimmed != "{"
-            && trimmed != "}";
-        if is_meaningful {
-            meaningful.push((line_idx + 1, compute_string_hash_32(trimmed)));
-        }
+const fn extract_hash_a() -> [u32; MINHASH_PERMUTATIONS] {
+    let mut out = [0u32; MINHASH_PERMUTATIONS];
+    let mut i = 0usize;
+    while i < MINHASH_PERMUTATIONS {
+        out[i] = HASH_COEFFS[i].0;
+        i += 1;
     }
-    meaningful
+    out
 }
 
-fn find_first_rolling_clone(
-    meaningful_lines: &[(usize, u32)],
-    min_k: usize,
-    min_clone_lines: u32,
-) -> Option<CloneBlock> {
-    let total = meaningful_lines.len();
-    let mut block_map: HashMap<i32, usize> = HashMap::new();
-    let highest_pow = 31i32.wrapping_pow((min_k - 1) as u32);
-    let mut rolling_hash: i32 = 0;
-    for item in meaningful_lines.iter().take(min_k) {
-        rolling_hash = rolling_hash.wrapping_mul(31).wrapping_add(item.1 as i32);
+const fn extract_hash_b() -> [u32; MINHASH_PERMUTATIONS] {
+    let mut out = [0u32; MINHASH_PERMUTATIONS];
+    let mut i = 0usize;
+    while i < MINHASH_PERMUTATIONS {
+        out[i] = HASH_COEFFS[i].1;
+        i += 1;
     }
-
-    for idx in 0..=(total.saturating_sub(min_k)) {
-        if idx > 0 {
-            let outgoing = (meaningful_lines[idx - 1].1 as i32).wrapping_mul(highest_pow);
-            let incoming = meaningful_lines[idx + min_k - 1].1 as i32;
-            rolling_hash = rolling_hash
-                .wrapping_sub(outgoing)
-                .wrapping_mul(31)
-                .wrapping_add(incoming);
-        }
-
-        let Some(&prev_idx) = block_map.get(&rolling_hash) else {
-            block_map.insert(rolling_hash, idx);
-            continue;
-        };
-        if idx >= prev_idx + min_k {
-            return Some(CloneBlock {
-                start_line: meaningful_lines[idx].0 as u32,
-                original_line: meaningful_lines[prev_idx].0 as u32,
-                line_span: min_clone_lines,
-            });
-        }
-    }
-    None
+    out
 }
+
+const HASH_A: [u32; MINHASH_PERMUTATIONS] = extract_hash_a();
+const HASH_B: [u32; MINHASH_PERMUTATIONS] = extract_hash_b();
+
+const MAX_LSH_BUCKET_SIZE: usize = 128;
+
+mod rolling_clone;
+
+#[cfg(test)]
+use rolling_clone::MeaningfulLine;
+use rolling_clone::{collect_meaningful_lines, find_first_rolling_clone};
 
 /// Detects intra-file duplicate code blocks matching HYG-CLN-001 in hygiene.ts
 pub fn detect_clone_blocks(content: &str, min_clone_lines: u32) -> Vec<CloneBlock> {
@@ -367,7 +404,7 @@ pub fn detect_clone_blocks(content: &str, min_clone_lines: u32) -> Vec<CloneBloc
     if min_k == 0 || content.is_empty() {
         return Vec::new();
     }
-    let meaningful_lines = collect_meaningful_line_hashes(content);
+    let meaningful_lines = collect_meaningful_lines(content);
     if meaningful_lines.len() < min_k * 2 {
         return Vec::new();
     }
@@ -391,53 +428,92 @@ fn build_minhash_shingles(meaningful_hashes: &[u32]) -> Vec<u32> {
     shingles
 }
 
+#[inline]
+fn update_minhash_block8(sig: &mut [u32; MINHASH_PERMUTATIONS], base: usize, shingle: u32) {
+    let a = &HASH_A[base..base + 8];
+    let b = &HASH_B[base..base + 8];
+    let s = &mut sig[base..base + 8];
+    for lane in 0..8 {
+        let h = a[lane].wrapping_mul(shingle).wrapping_add(b[lane]);
+        if h < s[lane] {
+            s[lane] = h;
+        }
+    }
+}
+
 /// Computes a 64-dimension MinHash signature vector for a source file
 pub fn compute_minhash(content: &str, num_perm: usize) -> Vec<u32> {
     let num_hashes = num_perm.min(MINHASH_PERMUTATIONS);
-    let mut signature = vec![u32::MAX; num_hashes];
-    let meaningful_hashes: Vec<u32> = collect_meaningful_line_hashes(content)
+    let mut sig = [u32::MAX; MINHASH_PERMUTATIONS];
+    let meaningful_hashes: Vec<u32> = collect_meaningful_lines(content)
         .into_iter()
-        .map(|(_, hash_val)| hash_val)
+        .map(|line| line.hash32)
         .collect();
 
     if meaningful_hashes.is_empty() {
-        return signature;
+        return sig[..num_hashes].to_vec();
     }
 
     let shingles = build_minhash_shingles(&meaningful_hashes);
+    let full_blocks = num_hashes / 8;
+    let tail_start = full_blocks * 8;
     for &shingle in &shingles {
-        for perm_idx in 0..num_hashes {
-            let (coeff_a, coeff_b) = HASH_COEFFS[perm_idx];
-            let hash_val = coeff_a.wrapping_mul(shingle).wrapping_add(coeff_b);
-            if hash_val < signature[perm_idx] {
-                signature[perm_idx] = hash_val;
+        for block in 0..full_blocks {
+            update_minhash_block8(&mut sig, block * 8, shingle);
+        }
+        for perm_idx in tail_start..num_hashes {
+            let h = HASH_A[perm_idx]
+                .wrapping_mul(shingle)
+                .wrapping_add(HASH_B[perm_idx]);
+            if h < sig[perm_idx] {
+                sig[perm_idx] = h;
             }
         }
     }
 
-    signature
+    sig[..num_hashes].to_vec()
 }
 
-fn push_bucket_pairs(bucket: &[u32], candidates: &mut HashSet<u64>) {
+fn push_slice_pairs(slice: &[u32], candidates: &mut Vec<u64>) {
+    for first_idx in 0..slice.len() {
+        let a = slice[first_idx];
+        for &b in &slice[(first_idx + 1)..] {
+            let file_a = u64::from(a.min(b));
+            let file_b = u64::from(a.max(b));
+            candidates.push((file_a << 32) | file_b);
+        }
+    }
+}
+
+fn push_bucket_pairs(bucket: &[u32], candidates: &mut Vec<u64>) {
     if bucket.len() < 2 {
         return;
     }
-    for first_idx in 0..bucket.len() {
-        for second_idx in (first_idx + 1)..bucket.len() {
-            let file_a = bucket[first_idx].min(bucket[second_idx]) as u64;
-            let file_b = bucket[first_idx].max(bucket[second_idx]) as u64;
-            candidates.insert((file_a << 32) | file_b);
-        }
+    if bucket.len() <= MAX_LSH_BUCKET_SIZE {
+        push_slice_pairs(bucket, candidates);
+        return;
     }
+
+    let stride = bucket.len().div_ceil(MAX_LSH_BUCKET_SIZE);
+    let mut sampled = [0u32; MAX_LSH_BUCKET_SIZE];
+    let mut count = 0usize;
+    for &item in bucket.iter().step_by(stride) {
+        if count >= MAX_LSH_BUCKET_SIZE {
+            break;
+        }
+        sampled[count] = item;
+        count += 1;
+    }
+    push_slice_pairs(&sampled[..count], candidates);
 }
 
 fn collect_lsh_candidates(
     signatures: &[Vec<u32>],
     num_bands: usize,
     rows_per_band: usize,
-) -> HashSet<u64> {
-    let mut candidates: HashSet<u64> = HashSet::new();
-    let mut buckets: HashMap<u32, Vec<u32>> = HashMap::new();
+) -> Vec<u64> {
+    let mut candidates: Vec<u64> = Vec::new();
+    let mut buckets: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
 
     for band in 0..num_bands {
         let start = band * rows_per_band;
@@ -458,6 +534,8 @@ fn collect_lsh_candidates(
         }
         buckets.clear();
     }
+    candidates.sort_unstable();
+    candidates.dedup();
     candidates
 }
 
@@ -544,33 +622,36 @@ pub fn compute_temporal_coupling(
 
 fn accumulate_changeset_frequencies(
     changesets: &[Vec<u32>],
-) -> (HashMap<u32, u32>, HashMap<(u32, u32), u32>) {
-    let mut file_commit_counts: HashMap<u32, u32> = HashMap::new();
-    let mut pair_shared_counts: HashMap<(u32, u32), u32> = HashMap::new();
+) -> (FxHashMap<u32, u32>, FxHashMap<u64, u32>) {
+    let mut file_commit_counts: FxHashMap<u32, u32> = FxHashMap::default();
+    let mut pair_shared_counts: FxHashMap<u64, u32> = FxHashMap::default();
+    let mut scratch_unique: Vec<u32> = Vec::new();
 
     for cs in changesets {
         if cs.is_empty() {
             continue;
         }
 
-        let mut unique = cs.clone();
-        unique.sort_unstable();
-        unique.dedup();
+        scratch_unique.clear();
+        scratch_unique.extend_from_slice(cs);
+        scratch_unique.sort_unstable();
+        scratch_unique.dedup();
 
-        if unique.len() == 1 {
-            *file_commit_counts.entry(unique[0]).or_insert(0) += 1;
+        if scratch_unique.len() == 1 {
+            *file_commit_counts.entry(scratch_unique[0]).or_insert(0) += 1;
             continue;
         }
 
-        for &file_id in &unique {
+        for &file_id in &scratch_unique {
             *file_commit_counts.entry(file_id).or_insert(0) += 1;
         }
 
-        let len = unique.len();
+        let len = scratch_unique.len();
         for i in 0..len {
-            let file_a = unique[i];
-            for &file_b in unique.iter().skip(i + 1) {
-                *pair_shared_counts.entry((file_a, file_b)).or_insert(0) += 1;
+            let file_a = u64::from(scratch_unique[i]);
+            for &file_b_u32 in scratch_unique.iter().skip(i + 1) {
+                let key = (file_a << 32) | u64::from(file_b_u32);
+                *pair_shared_counts.entry(key).or_insert(0) += 1;
             }
         }
     }
@@ -579,16 +660,18 @@ fn accumulate_changeset_frequencies(
 }
 
 fn filter_and_sort_temporal_pairs(
-    file_commit_counts: &HashMap<u32, u32>,
-    pair_shared_counts: HashMap<(u32, u32), u32>,
+    file_commit_counts: &FxHashMap<u32, u32>,
+    pair_shared_counts: FxHashMap<u64, u32>,
     min_shared: u32,
     min_jaccard: f64,
 ) -> Vec<TemporalCouplingPair> {
     let mut pairs = Vec::new();
-    for ((file_a, file_b), shared_commits) in pair_shared_counts {
+    for (pair_key, shared_commits) in pair_shared_counts {
         if shared_commits < min_shared {
             continue;
         }
+        let file_a = (pair_key >> 32) as u32;
+        let file_b = (pair_key & 0xFFFF_FFFF) as u32;
 
         let commits_a = *file_commit_counts.get(&file_a).unwrap_or(&0);
         let commits_b = *file_commit_counts.get(&file_b).unwrap_or(&0);
@@ -804,5 +887,73 @@ mod tests {
         assert!(all_pairs.len() >= 3);
         assert_eq!(all_pairs[0].file_a, 1);
         assert_eq!(all_pairs[0].file_b, 2);
+    }
+
+    #[test]
+    fn test_rolling_clone_rejects_32bit_hash_false_positive_and_lsh_caps_giant_bucket() {
+        let lines = vec![
+            MeaningfulLine {
+                line_num: 1,
+                hash32: 0x1234_5678,
+                hash64: 1,
+                text: "alpha_1();",
+            },
+            MeaningfulLine {
+                line_num: 2,
+                hash32: 0x9ABC_DEF0,
+                hash64: 2,
+                text: "alpha_2();",
+            },
+            MeaningfulLine {
+                line_num: 3,
+                hash32: 0x0FED_CBA9,
+                hash64: 3,
+                text: "alpha_3();",
+            },
+            MeaningfulLine {
+                line_num: 4,
+                hash32: 0x1234_5678,
+                hash64: 4,
+                text: "beta_1();",
+            },
+            MeaningfulLine {
+                line_num: 5,
+                hash32: 0x9ABC_DEF0,
+                hash64: 5,
+                text: "beta_2();",
+            },
+            MeaningfulLine {
+                line_num: 6,
+                hash32: 0x0FED_CBA9,
+                hash64: 6,
+                text: "beta_3();",
+            },
+            MeaningfulLine {
+                line_num: 7,
+                hash32: 0x1234_5678,
+                hash64: 1,
+                text: "alpha_1();",
+            },
+            MeaningfulLine {
+                line_num: 8,
+                hash32: 0x9ABC_DEF0,
+                hash64: 2,
+                text: "alpha_2();",
+            },
+            MeaningfulLine {
+                line_num: 9,
+                hash32: 0x0FED_CBA9,
+                hash64: 3,
+                text: "alpha_3();",
+            },
+        ];
+        let found = find_first_rolling_clone(&lines, 3, 3).expect("true clone at line 7");
+        assert_eq!(found.original_line, 1);
+        assert_eq!(found.start_line, 7);
+
+        let identical_sigs = vec![vec![7u32; 64]; 300];
+        let pairs = find_clone_pairs(&identical_sigs, 0.9);
+        assert!(!pairs.is_empty());
+        assert!(pairs.len() <= MAX_LSH_BUCKET_SIZE * (MAX_LSH_BUCKET_SIZE - 1) / 2);
     }
 }
