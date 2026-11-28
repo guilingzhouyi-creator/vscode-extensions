@@ -1,51 +1,25 @@
 /**
- * Module: Workspace Tooling — Audit Summary Dashboard, Markdown & Agent Envelope Renderers
+ * Module: Workspace Tooling — Audit Summary Dashboard, CI Summary & Agent Envelope Renderers
  * File Path: scripts/common/lib/audit-summary-renderers.js
- * Architecture Role: Pure presentation and formatting module for unified workspace audit summaries,
- *   separating terminal box rendering, GitHub Step Summary Markdown generation, and AAS v1.0 JSON
- *   envelope serialization from telemetry ingestion and scoring orchestration.
- * Dependencies & Triggers: Consumes Node.js `fs` and `./workspace-eloc-rollup` (`renderEloc5dMarkdown`);
- *   invoked by `scripts/common/render-audit-all-summary.js`.
+ * Architecture Role: Presentation module for v2 unified workspace audit summaries, rendering
+ *   the panoramic console dashboard, GitHub Step Summary Markdown tables, and structured AAS
+ *   agent envelopes without disk side effects on core governance state.
+ * Dependencies & Triggers: Consumes `./audit-scoring-engine`, `./workspace-eloc-rollup`, and
+ *   `./audit-markdown-renderer`; invoked by `render-audit-all-summary.js`.
  * Responsibilities:
- *   1. Provide Unicode terminal display width, CJK alignment, progress bar, and grade-tag helpers;
- *   2. Render the 6-pillar + 10-dimension console box dashboard (`renderConsoleDashboard`);
- *   3. Format and append GitHub Actions Step Summary Markdown tables (`appendGithubStepSummary`);
- *   4. Build the canonical AAS v1.0 JSON envelope for `--agent` CLI consumers (`buildAgentEnvelope`).
- * Exit Semantics & Design Rationale: Pure presentation helpers with zero `process.exit` calls and
- *   zero circular dependency back to `render-audit-all-summary.js`; step-summary write failures
- *   outside CI runners degrade silently so rendering never masks gate verdicts.
+ *   1. Provide Unicode terminal display width, CJK alignment, and progress bar helpers;
+ *   2. Render the 6-pillar + ELOC-weighted 10D + polyglot/ELOC/quant console dashboard;
+ *   3. Format GitHub Actions Step Summary tables and `--agent` AAS JSON envelopes.
+ * Exit Semantics & Design Rationale: Pure presentation helpers reusing unified SSOT `getGradeTag`.
  */
 'use strict';
 
 const fs = require('fs');
+const { getGradeTag } = require('./audit-scoring-engine');
 const { renderEloc5dMarkdown } = require('./workspace-eloc-rollup');
 
-const TARGET_WIDTH = 71;
+const TARGET_WIDTH = 75;
 
-/**
- * Formats a numeric score into a bracketed letter grade tag.
- *
- * @param {number} score - Score on [0, 100].
- * @returns {string} Bracketed grade tag (e.g. '[A+]').
- */
-function getGradeTag(score) {
-  const num = Number(score) || 0;
-  const thresholds = [
-    [95.0, '[A+]'], [90.0, '[A ]'], [85.0, '[B+]'],
-    [80.0, '[B ]'], [75.0, '[C+]'], [70.0, '[C ]'], [60.0, '[D ]'],
-  ];
-  for (const [minScore, tag] of thresholds) {
-    if (num >= minScore) return tag;
-  }
-  return '[F ]';
-}
-
-/**
- * Determines whether a Unicode code point occupies two terminal columns.
- *
- * @param {number} code - Unicode code point.
- * @returns {boolean} True when double-width.
- */
 function isWideCodePoint(code) {
   if (code >= 0x2500 && code <= 0x259f) return false;
   if (code === 0x2705 || code === 0x274c) return true;
@@ -56,12 +30,6 @@ function isWideCodePoint(code) {
   return wideRanges.some(([lo, hi]) => code >= lo && code <= hi);
 }
 
-/**
- * Computes terminal display width of a string accounting for CJK and emoji glyphs.
- *
- * @param {string} str - Input string.
- * @returns {number} Display column width.
- */
 function strWidth(str) {
   let width = 0;
   for (const ch of str) {
@@ -70,51 +38,33 @@ function strWidth(str) {
   return width;
 }
 
-/**
- * Pads a cell string to a target display column width.
- *
- * @param {string} text - Cell text.
- * @param {number} width - Target column width.
- * @returns {string} Right-padded cell text.
- */
 function alignCellLeft(text, width) {
   const pad = Math.max(0, width - strWidth(text));
   return text + ' '.repeat(pad);
 }
 
-/**
- * Wraps row text inside Unicode box borders at `TARGET_WIDTH`.
- *
- * @param {string} content - Row text content.
- * @returns {string} Boxed line.
- */
 function formatDashboardRow(content) {
   const pad = Math.max(0, TARGET_WIDTH - strWidth(content));
   return '│' + content + ' '.repeat(pad) + '│';
 }
 
-/**
- * Builds a 20-block Unicode progress bar for a [0, 100] score.
- *
- * @param {number} score - Score value.
- * @param {number} blocks - Total bar width in blocks.
- * @returns {string} Rendered bar string.
- */
 function makeBar(score, blocks = 20) {
   const filled = Math.max(0, Math.min(blocks, Math.round((score / 100) * blocks)));
   return '█'.repeat(filled) + '░'.repeat(blocks - filled);
 }
 
-/**
- * Prints the 10-dimensional quality rows inside the console dashboard.
- *
- * @param {object|null} tenDimensions - Ten-dimension score map.
- * @param {number|null} arCompositeScore - Raw auto-refactor composite score.
- * @param {ReadonlyArray<object>} dimDefinitions - 10-dimension descriptor list.
- * @returns {void}
- */
-function renderTenDimensionsRows(tenDimensions, arCompositeScore, dimDefinitions) {
-  if (!tenDimensions || arCompositeScore === null) {
+function fmtScore(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '   N/A';
+  return (Number.isInteger(n) ? n.toFixed(1) : String(Math.round(n * 100) / 100)).padStart(6);
+}
+
+function formatSectionBorder(title) {
+  return '├' + title + '─'.repeat(Math.max(0, TARGET_WIDTH - strWidth(title))) + '┤';
+}
+
+function renderTenDimensionsRows(tenDimensions, dimDefinitions) {
+  if (!tenDimensions) {
     console.log(formatDashboardRow(' [离线基线快照未就绪 - 优雅降级模式]'));
     return;
   }
@@ -124,176 +74,198 @@ function renderTenDimensionsRows(tenDimensions, arCompositeScore, dimDefinitions
     const parsedScore = Number(rawScore ?? 0);
     const valid = rawScore != null && !Number.isNaN(parsedScore) && parsedScore > 0;
     const bar = valid ? makeBar(parsedScore, 20) : ' '.repeat(20);
-    const scoreStr = valid
-      ? (Number.isInteger(parsedScore) ? parsedScore.toFixed(1) : String(Math.round(parsedScore * 100) / 100)).padStart(6)
-      : '   N/A';
+    const scoreStr = valid ? fmtScore(parsedScore) : '   N/A';
     const gradeTag = valid ? getGradeTag(parsedScore) : '';
     const row = d.num.padEnd(4) + alignCellLeft(d.name, 17) + bar + ' ' + scoreStr + ' ' + gradeTag + ' ' + d.desc;
     console.log(formatDashboardRow(row));
   }
 }
 
-/**
- * Renders the terminal Unicode box dashboard for interactive/CI logs.
- *
- * @param {object} summary - Computed workspace summary payload.
- * @param {string} elapsedSec - Formatted elapsed seconds string.
- * @param {ReadonlyArray<object>} dimDefinitions - 10-dimension descriptor list.
- * @returns {void}
- */
-function renderConsoleDashboard(summary, elapsedSec, dimDefinitions) {
-  const borderTop = '┌' + '─'.repeat(TARGET_WIDTH) + '┐';
-  const borderMid = '├' + '─'.repeat(TARGET_WIDTH) + '┤';
-  const borderBot = '└' + '─'.repeat(TARGET_WIDTH) + '┘';
-  const sepTitle1 = '─ [全工作区六大核心子系统基石得分] ';
-  const sep1 = '├' + sepTitle1 + '─'.repeat(TARGET_WIDTH - strWidth(sepTitle1)) + '┤';
-  const sepTitle2 = '─ [auto-refactor 静态引擎十维工程质量全景指数] ';
-  const sep2 = '├' + sepTitle2 + '─'.repeat(TARGET_WIDTH - strWidth(sepTitle2)) + '┤';
+function renderTelemetrySummaryLines(summary) {
+  const pb = summary.polyglotBreakdown || {};
+  const langTokens = [
+    ['TS', pb.typescript?.score],
+    ['RS', pb.rust?.score],
+    ['GD', pb.gdscript?.score],
+    ['PY', pb.python?.score],
+    ['SH', pb.shell?.score],
+  ]
+    .map(([k, v]) => `${k}:${typeof v === 'number' ? v.toFixed(1) : 'N/A'}`)
+    .join(' ');
+  console.log(formatDashboardRow(` 多语言 : ${langTokens}`));
 
+  const lc = summary.eloc5dSummary?.liveCodebase;
+  const cd = summary.eloc5dSummary?.currentDiff;
+  if (lc && lc.eloc > 0) {
+    const elocK = `${Math.round(lc.eloc / 1000)}k`;
+    const locK = `${Math.round(lc.loc / 1000)}k`;
+    const net = cd?.netElocDelta >= 0 ? `+${cd?.netElocDelta ?? 0}` : String(cd?.netElocDelta ?? 0);
+    console.log(formatDashboardRow(` 5D ELOC: ${elocK}/${locK} (${lc.effectiveDensity}%) · TSPR ${lc.weightedTspr} · 净变动 ${net}`));
+  }
+
+  const q = summary.quant;
+  const ds = summary.debtSummary;
+  if (q || ds) {
+    const rcr = q ? `RCR ${Number(q.rcr ?? 0).toFixed(2)}x` : '';
+    const erq = q ? `ERQ ${Number(q.erq ?? 0).toFixed(2)}` : '';
+    const dsi = q ? `DSI ${Number(q.dsi ?? 0).toFixed(2)}` : '';
+    const debt = ds
+      ? `债务 ${ds.total} (${ds.bySeverity?.error ?? 0}E/${ds.bySeverity?.warning ?? 0}W)`
+      : '';
+    const line = [rcr, erq, dsi, debt].filter(Boolean).join(' · ');
+    console.log(formatDashboardRow(` 风控/债: ${line}`));
+  }
+}
+
+function formatHealthVal(val) {
+  return val % 1 === 0 ? val.toFixed(1) : String(val);
+}
+
+function formatFreshTag(fresh, key) {
+  const entry = fresh ? fresh[key] : null;
+  if (!entry) return '';
+  if (!entry.isStale) return ' [实时]';
+  const age = entry.ageMinutes != null ? entry.ageMinutes : '?';
+  return ` [陈旧${age}m]`;
+}
+
+function renderDashboardHeader(summary, borderTop, borderMid) {
   const wsHealth = summary.workspaceHealthScore;
-  const wsHealthStr = wsHealth % 1 === 0 ? wsHealth.toFixed(1) : String(wsHealth);
+  const wsHealthStr = formatHealthVal(wsHealth);
+  const codeQual = summary.codeQualityScore != null ? summary.codeQualityScore : wsHealth;
+  const qualStr = formatHealthVal(codeQual);
 
   console.log('');
   console.log(borderTop);
-  const titleText = '全工作区统一工程审查与质量全景看板';
-  const titlePad = Math.floor((TARGET_WIDTH - strWidth(titleText)) / 2);
+  const titleText = '全工作区跨项目统一审查与十维质量全景看板 v2';
+  const titlePad = Math.max(0, Math.floor((TARGET_WIDTH - strWidth(titleText)) / 2));
   console.log(formatDashboardRow(' '.repeat(titlePad) + titleText));
   console.log(borderMid);
 
-  let summaryText = `综合健康分: ${wsHealthStr} (${summary.grade})`;
-  if (summary.autonomyRate != null) summaryText += ` | 自研率: ${Number(summary.autonomyRate).toFixed(2)}%`;
-  if (summary.polyglotIndex != null) summaryText += ` | 语言均衡: ${Number(summary.polyglotIndex).toFixed(2)}`;
+  let summaryText = `健康分: ${wsHealthStr}(${summary.grade}) | 纯质量: ${qualStr}`;
+  if (summary.autonomyRate != null) summaryText += ` | CAI: ${Number(summary.autonomyRate).toFixed(1)}%`;
+  if (summary.polyglotIndex != null) summaryText += ` | 多语言: ${Number(summary.polyglotIndex).toFixed(1)}`;
   console.log(formatDashboardRow(' ' + summaryText));
-  console.log(sep1);
+}
 
-  const ps = summary.projectScores;
+function renderSystemsSection(summary) {
+  console.log(formatSectionBorder('─ [全工作区六大核心子系统基石得分] '));
+  const ps = summary.projectScores || {};
+  const pj = summary.projects || {};
+  const fresh = summary.freshness || {};
+  const ruleCount = summary.catalogRuleCount || 0;
+
   const sysDefinitions = [
-    { num: ' 1.', name: '工作区物理卫生', score: ps.hygiene, note: '(零空文件/同构)' },
-    { num: ' 2.', name: '单源规则目录', score: ps.rulesCatalog, note: `(${summary.catalogRuleCount || 0}规则/SSOT)` },
-    { num: ' 3.', name: 'auto-refactor', score: ps.autoRefactor, note: '(CLI静态引擎基线)' },
-    { num: ' 4.', name: 'workspace-timing', score: ps.workspaceTiming, note: '(VSCode扩展门禁)' },
-    { num: ' 5.', name: 'WebGames配置架构', score: ps.webGames, note: '(卡拉尔领域配置)' },
-    { num: ' 6.', name: 'fractal-git', score: ps.fractalGit, note: '(10子系统/Rust)' },
+    { name: '工作区物理卫生', key: 'hygiene', score: ps.hygiene, note: '(8维物理卫生/同构)' },
+    { name: '单源规则目录', key: 'rulesCatalog', score: ps.rulesCatalog, note: `(${ruleCount}规则/SSOT)` },
+    { name: 'auto-refactor', key: 'autoRefactor', score: ps.autoRefactor, note: `(AST引擎${formatFreshTag(fresh, 'autoRefactor')})` },
+    { name: 'workspace-timing', key: 'workspaceTiming', score: ps.workspaceTiming, note: `(扩展门禁${formatFreshTag(fresh, 'workspaceTiming')})` },
+    { name: 'WebGames配置架构', key: 'webGames', score: ps.webGames, note: `(GDScript${formatFreshTag(fresh, 'webGames')})` },
+    { name: 'fractal-git', key: 'fractalGit', score: ps.fractalGit, note: `(Rust内核${formatFreshTag(fresh, 'fractalGit')})` },
   ];
 
   for (const sys of sysDefinitions) {
-    const scoreStr = (Number.isInteger(sys.score) ? sys.score.toFixed(1) : String(Math.round(sys.score * 100) / 100)).padStart(6);
-    const row = sys.num.padEnd(4) + alignCellLeft(sys.name, 17) + makeBar(sys.score, 20) + ' ' + scoreStr + ' ' + sys.note;
+    const icon = pj[sys.key] === 'PASS' ? '✔' : '✖';
+    const row = ` ${icon} ` + alignCellLeft(sys.name, 17) + makeBar(sys.score, 20) + ' ' + fmtScore(sys.score) + ' ' + sys.note;
     console.log(formatDashboardRow(row));
   }
+}
 
-  console.log(sep2);
-  renderTenDimensionsRows(summary.tenDimensions, summary.arCompositeScore, dimDefinitions);
+function renderDashboardFooter(summary, elapsedSec, borderMid, borderBot) {
   console.log(borderMid);
-
+  const gs = summary.gateSummary || {};
+  const gateText = gs.totalPillars ? `${gs.passedPillars}/${gs.totalPillars}通过` : summary.status;
   const globalStatus = summary.status === 'BLOCK' ? '🔴 存在违规异常' : '🟢 全域质量达标';
-  const debtPart = summary.totalDebt !== null ? `  |  技术债: ${summary.totalDebt}项` : '';
-  console.log(formatDashboardRow(` 耗时: ${elapsedSec}s${debtPart}  |  全局状态: ${globalStatus}`));
+  console.log(formatDashboardRow(` 耗时: ${elapsedSec}s  |  门禁: ${gateText}  |  全局状态: ${globalStatus}`));
   console.log(borderBot);
+
+  if (summary.status === 'BLOCK' && Array.isArray(summary.failures) && summary.failures.length > 0) {
+    for (const f of summary.failures.slice(0, 4)) {
+      const filesCount = Array.isArray(f.targetFiles) ? f.targetFiles.length : 0;
+      const filesPart = filesCount > 0 ? ` (${filesCount}文件)` : '';
+      const id = f.pillarId || f.stepId;
+      console.log(`  ✖ [${id}] ${f.errorSummary}${filesPart}`);
+    }
+  }
   console.log('💡 统一审查快照已落盘至: .audit-logs/audit-latest.json | audit-latest.aas.json | audit-latest.md');
   console.log('💡 质量历史轨迹已追加至: .audit-logs/audit-history.jsonl');
 }
 
 /**
- * Formats the 10-dimensional Markdown section for GITHUB_STEP_SUMMARY.
+ * Renders the 2-track console dashboard table for audit-all.
  *
- * @param {object|null} tenDimensions - Ten-dimension score map.
- * @param {number|null} arCompositeScore - Raw auto-refactor composite score.
+ * @param {object} summary - Aggregated workspace audit summary payload.
+ * @param {number} elapsedSec - Total audit wall-clock seconds.
  * @param {ReadonlyArray<object>} dimDefinitions - 10-dimension descriptor list.
- * @returns {string} Markdown table or fallback note.
  */
-function formatStepSummaryTenDimensions(tenDimensions, arCompositeScore, dimDefinitions) {
-  if (!tenDimensions || arCompositeScore === null) {
-    return '> ⚠️ [离线基线快照未就绪 - 优雅降级模式]\n\n';
-  }
-  const dims = Array.isArray(dimDefinitions) ? dimDefinitions : [];
-  let md = '| 序号 | 质量维度 | 得分 | 进度可视化 |\n| :---: | :--- | :---: | :--- |\n';
-  for (const d of dims) {
-    const rawVal = tenDimensions[d.key];
-    const parsed = Number(rawVal ?? 0);
-    const valid = rawVal != null && !Number.isNaN(parsed) && parsed > 0;
-    const bar = valid ? makeBar(parsed, 20) : ' '.repeat(20);
-    const scoreStr = valid ? (parsed % 1 === 0 ? parsed.toFixed(1) : String(Math.round(parsed * 100) / 100)) : 'N/A';
-    md += `| ${d.num.trim().replace('.', '')} | ${d.labelEn} | ${scoreStr} | \`[${bar}]\` |\n`;
-  }
-  return md + '\n';
+function renderConsoleDashboard(summary, elapsedSec, dimDefinitions) {
+  const borderTop = '┌' + '─'.repeat(TARGET_WIDTH) + '┐';
+  const borderMid = '├' + '─'.repeat(TARGET_WIDTH) + '┤';
+  const borderBot = '└' + '─'.repeat(TARGET_WIDTH) + '┘';
+
+  renderDashboardHeader(summary, borderTop, borderMid);
+  renderSystemsSection(summary);
+  console.log(formatSectionBorder('─ [全工作区跨项目加权十维工程质量全景指数] '));
+  renderTenDimensionsRows(summary.tenDimensions, dimDefinitions);
+  console.log(formatSectionBorder('─ [多语言 · 5D ELOC · 风控与跨项目债务速览] '));
+  renderTelemetrySummaryLines(summary);
+  renderDashboardFooter(summary, elapsedSec, borderMid, borderBot);
 }
 
-/**
- * Appends a Markdown quality table to GITHUB_STEP_SUMMARY when running in GitHub Actions.
- *
- * @param {string|undefined} summaryFile - Path from GITHUB_STEP_SUMMARY env var.
- * @param {object} summary - Computed workspace summary payload.
- * @param {string} elapsedSec - Formatted elapsed seconds string.
- * @param {ReadonlyArray<object>} dimDefinitions - 10-dimension descriptor list.
- * @returns {void}
- */
 function appendGithubStepSummary(summaryFile, summary, elapsedSec, dimDefinitions) {
   if (!summaryFile) return;
-  const passBadge = (s) => (s === 'PASS' ? '🟢 达标' : '🔴 阻断');
-  const wsHealth = summary.workspaceHealthScore;
-  const wsHealthStr = wsHealth % 1 === 0 ? wsHealth.toFixed(1) : String(wsHealth);
-  const globalStatus = summary.status === 'BLOCK' ? '🔴 存在违规异常' : '🟢 全域质量达标';
-  const ps = summary.projectScores;
-  const pj = summary.projects;
-
-  const headerParts = [`> **综合健康分**: **${wsHealthStr}** (Grade: **${summary.grade}**)`];
-  if (summary.autonomyRate) headerParts.push(`**自研率**: **${summary.autonomyRate}%**`);
-  if (summary.polyglotIndex !== null) headerParts.push(`**语言均衡**: **${summary.polyglotIndex}**`);
-  if (summary.totalDebt !== null) headerParts.push(`**技术债总量**: **${summary.totalDebt} 项**`);
-
-  let md = '## 🌐 全工作区跨项目统一审查与十维质量全景看板\n\n';
-  md += headerParts.join(' &nbsp;|&nbsp; ') + '\n\n';
-  md += '### 📊 全工作区六大核心子系统基石得分\n\n';
-  md += '| 序号 | 核心子系统 | 判定结果 | 归一化得分 | 进度可视化 | 覆盖说明 |\n';
-  md += '| :---: | :--- | :---: | :---: | :--- | :--- |\n';
-  md += `| 1 | 工作区物理卫生 | ${passBadge(pj.hygiene)} | ${ps.hygiene.toFixed(1)} | \`[${makeBar(ps.hygiene, 20)}]\` | 全仓零空文件/同构契约 |\n`;
-  md += `| 2 | 单源规则目录 | ${passBadge(pj.rulesCatalog)} | ${ps.rulesCatalog.toFixed(1)} | \`[${makeBar(ps.rulesCatalog, 20)}]\` | ${summary.catalogRuleCount || 0}规则/SSOT一致性 |\n`;
-  md += `| 3 | auto-refactor | ${passBadge(pj.autoRefactor)} | ${ps.autoRefactor.toFixed(1)} | \`[${makeBar(ps.autoRefactor, 20)}]\` | CLI静态引擎质量基线 |\n`;
-  md += `| 4 | workspace-timing | ${passBadge(pj.workspaceTiming)} | ${ps.workspaceTiming.toFixed(1)} | \`[${makeBar(ps.workspaceTiming, 20)}]\` | VSCode扩展审查门禁 |\n`;
-  md += `| 5 | WebGames配置架构 | ${passBadge(pj.webGames)} | ${ps.webGames.toFixed(1)} | \`[${makeBar(ps.webGames, 20)}]\` | 卡拉尔领域配置审查 |\n`;
-  md += `| 6 | fractal-git | ${passBadge(pj.fractalGit)} | ${ps.fractalGit.toFixed(1)} | \`[${makeBar(ps.fractalGit, 20)}]\` | 10子系统/Rust回归套件 |\n\n`;
-  md += `> **耗时**: ${elapsedSec}s &nbsp;|&nbsp; **全局状态**: ${globalStatus}\n\n`;
-  md += '### 🎯 auto-refactor 静态引擎十维工程质量全景指数\n\n';
-  md += formatStepSummaryTenDimensions(summary.tenDimensions, summary.arCompositeScore, dimDefinitions);
-  if (summary.rawTenDimensions) {
-    md += '#### 🔍 auto-refactor 静态引擎未折算原始十维得分 (Raw Engine 10D)\n\n';
-    md += formatStepSummaryTenDimensions(summary.rawTenDimensions, summary.arCompositeScore, dimDefinitions);
-  }
-  const elocMdLines = renderEloc5dMarkdown(summary.eloc5dSummary);
-  if (elocMdLines.length > 0) {
-    md += elocMdLines.join('\n') + '\n';
-  }
+  const { renderMarkdownDashboard } = require('./audit-markdown-renderer');
+  const md = renderMarkdownDashboard({
+    ...summary,
+    recordedAt: summary.timestamp || new Date().toISOString(),
+    elapsedSeconds: elapsedSec,
+  });
   try {
     fs.appendFileSync(summaryFile, md, 'utf8');
-  } catch (_) {
-    // Ignore step summary write error outside CI runners.
+  } catch (err) {
+    void err;
   }
+  void dimDefinitions;
+  void renderEloc5dMarkdown;
 }
 
 /**
- * Builds the AAS v1.0 envelope for `--agent` CLI consumers.
+ * Builds the structured AAS v1.0/v2 envelope for `--agent` CLI consumers.
  *
  * @param {object} summary - Workspace audit summary.
- * @param {string} [runner='sh'] - Invoking runner platform ('sh' or 'ps1').
- * @returns {object} AAS v1.0 JSON envelope.
+ * @param {string} [runner='sh'] - Invoking runner platform (`sh` or `ps1`).
+ * @returns {object} Machine-actionable AAS JSON envelope.
  */
 function buildAgentEnvelope(summary, runner = 'sh') {
-  const pj = summary.projects;
-  const failedSubsystems = [];
-  if (pj.hygiene !== 'PASS') failedSubsystems.push('hygiene');
-  if (pj.rulesCatalog !== 'PASS') failedSubsystems.push('rules');
-  if (pj.autoRefactor !== 'PASS') failedSubsystems.push('auto-refactor');
-  if (pj.workspaceTiming !== 'PASS') failedSubsystems.push('workspace-timing');
-  if (pj.webGames !== 'PASS') failedSubsystems.push('WebGames');
-  if (pj.fractalGit !== 'PASS') failedSubsystems.push('fractal-git');
-  const verifyCmd = runner === 'ps1'
-    ? 'pwsh -File scripts/ps1/audit-all.ps1 -Fast'
-    : 'bash scripts/sh/audit-all.sh --fast';
+  const pj = summary.projects || {};
+  const failedSubsystems = [
+    ['hygiene', 'hygiene'],
+    ['rulesCatalog', 'rules'],
+    ['autoRefactor', 'auto-refactor'],
+    ['workspaceTiming', 'workspace-timing'],
+    ['webGames', 'WebGames'],
+    ['fractalGit', 'fractal-git'],
+  ]
+    .filter(([key]) => pj[key] !== 'PASS')
+    .map(([, label]) => label);
+
+  const verifyCmd =
+    runner === 'ps1'
+      ? 'pwsh -File scripts/ps1/audit-all.ps1 -Fast'
+      : 'bash scripts/sh/audit-all.sh --fast';
+
+  const targetFiles = [];
+  for (const f of summary.failures || []) {
+    for (const file of f.targetFiles || []) {
+      if (!targetFiles.includes(file) && targetFiles.length < 30) {
+        targetFiles.push(file);
+      }
+    }
+  }
 
   return {
     schema: 'aas-v1',
-    protocolVersion: '1.0.0',
+    protocolVersion: '2.0.0',
     recordedAt: new Date().toISOString(),
     status: summary.status,
     gate: 'audit-all',
@@ -303,7 +275,9 @@ function buildAgentEnvelope(summary, runner = 'sh') {
         ? `Unified workspace review failed with violations in: ${failedSubsystems.join(', ')}.`
         : 'All workspace quality checks passed across 6 core subsystems.',
     compositeHealth: summary.workspaceHealthScore,
+    codeQualityScore: summary.codeQualityScore,
     grade: summary.grade,
+    gateSummary: summary.gateSummary,
     subsystems: {
       hygiene: pj.hygiene,
       rules: pj.rulesCatalog,
@@ -312,9 +286,13 @@ function buildAgentEnvelope(summary, runner = 'sh') {
       webGames: pj.webGames,
       fractalGit: pj.fractalGit,
     },
+    ...(summary.freshness ? { freshness: summary.freshness } : {}),
+    ...(summary.debtSummary ? { debtSummary: summary.debtSummary } : {}),
+    ...(summary.projectTenDimensions ? { projectTenDimensions: summary.projectTenDimensions } : {}),
     quant: summary.quant,
+    failures: summary.failures || [],
     agentDirectives: {
-      targetFiles: [],
+      targetFiles,
       remediationPriority: failedSubsystems,
       verificationCommand: verifyCmd,
       fastRecheckCommand: verifyCmd,
@@ -323,7 +301,15 @@ function buildAgentEnvelope(summary, runner = 'sh') {
 }
 
 module.exports = Object.freeze({
-  TARGET_WIDTH, getGradeTag, isWideCodePoint, strWidth, alignCellLeft,
-  formatDashboardRow, makeBar, renderTenDimensionsRows, renderConsoleDashboard,
-  formatStepSummaryTenDimensions, appendGithubStepSummary, buildAgentEnvelope,
+  TARGET_WIDTH,
+  getGradeTag,
+  isWideCodePoint,
+  strWidth,
+  alignCellLeft,
+  formatDashboardRow,
+  makeBar,
+  renderTenDimensionsRows,
+  renderConsoleDashboard,
+  appendGithubStepSummary,
+  buildAgentEnvelope,
 });
