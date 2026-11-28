@@ -112,6 +112,7 @@ pub(super) fn execute_quality_report_mode(
                 "error": violations.len(),
             },
             "astIssues": if ast.available { ast.ast_issues.clone() } else { Value::Null },
+            "sqaleMinutes": ast.sqale_minutes,
             "gateScore": gate_score,
             "compositeScore": final_composite,
             "caiIndex": ast.cai_index,
@@ -122,6 +123,7 @@ pub(super) fn execute_quality_report_mode(
                 "lowerBound": final_ci,
             },
         },
+        "tenDimensions": ast.ten_dimensions,
         "qualityEnvelope": {
             "composite_score": final_composite,
             "cai_score": ast.cai_index,

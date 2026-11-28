@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use fg_core::models::quality_contracts::TenDimensions;
 use serde_json::Value;
 
 use crate::taxis_cmd::common::CliContext;
@@ -19,6 +20,8 @@ pub(super) struct AstSummary {
     pub(super) error_count: usize,
     pub(super) blocked: bool,
     pub(super) ast_issues: Value,
+    pub(super) ten_dimensions: Option<TenDimensions>,
+    pub(super) sqale_minutes: Option<f64>,
     pub(super) failure_reason: Option<String>,
 }
 
@@ -130,6 +133,8 @@ pub(super) fn evaluate_native_ast_quality(ctx: &CliContext, project_root: &Path)
                 "warning": outcome.warning_count,
             },
         }),
+        ten_dimensions: dims.cloned(),
+        sqale_minutes: qm.map(|q| (q.sqale_minutes * 100.0).round() / 100.0),
         failure_reason: None,
     }
 }
