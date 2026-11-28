@@ -5,6 +5,7 @@
 
 pub mod preflight;
 pub mod secrets;
+pub mod simd;
 pub use preflight::{
     scan_builtin_preflight, FilePreflightSummary, PREFLIGHT_BIT_CLIENT_EXPOSURE,
     PREFLIGHT_BIT_COMMENTS, PREFLIGHT_BIT_COMPLEXITY, PREFLIGHT_BIT_CONCURRENCY,
@@ -14,6 +15,7 @@ pub use preflight::{
 pub use secrets::{
     calculate_shannon_entropy, scan_secrets_native, SecretFinding, SecretScanOptions,
 };
+pub use simd::{count_lines_and_non_blank_simd, PreflightTeddy16};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternMatch {

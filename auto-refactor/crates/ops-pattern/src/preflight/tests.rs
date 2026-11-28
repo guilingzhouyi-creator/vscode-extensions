@@ -180,3 +180,35 @@ fn all_bits_set_tail_still_counts_remaining_lines_accurately() {
     assert_eq!(summary.lines, 8);
     assert_eq!(summary.non_blank_lines, 6);
 }
+
+#[test]
+fn unicode_trim_whitespace_across_32_byte_simd_boundaries() {
+    let trigger_header = concat!(
+        "// token\n",
+        "if (a) { await Promise.resolve(); }\n",
+        "<DIV>vscode.window</DIV>\n",
+        "window.addEventListener('message', () => JSON.parse('{}'));\n",
+    );
+
+    for offset in [31usize, 32, 33] {
+        for ws in ["\u{00A0}", "\u{3000}", "\u{FEFF}"] {
+            let pad = " ".repeat(offset);
+            let blank_line_doc = format!("{pad}{ws}\n{pad}x\n");
+            let preflight_only = scan_builtin_preflight(&blank_line_doc);
+            assert_eq!(preflight_only.lines, 3, "offset={offset} ws={ws:?}");
+            assert_eq!(
+                preflight_only.non_blank_lines, 1,
+                "offset={offset} ws={ws:?}"
+            );
+
+            let full_tail = format!("{trigger_header}{blank_line_doc}");
+            let tail_summary = scan_builtin_preflight(&full_tail);
+            assert_eq!(tail_summary.trigger_bits, u32::from(ALL_PREFLIGHT_BITS));
+            assert_eq!(tail_summary.lines, 7, "tail offset={offset} ws={ws:?}");
+            assert_eq!(
+                tail_summary.non_blank_lines, 5,
+                "tail offset={offset} ws={ws:?}"
+            );
+        }
+    }
+}

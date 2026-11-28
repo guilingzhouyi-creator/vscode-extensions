@@ -60,6 +60,45 @@ const fn build_first_byte_table() -> [u8; 256] {
 
 const FIRST_BYTE_BIT_TABLE: [u8; 256] = build_first_byte_table();
 
+const fn build_row_mask_by_bit() -> [u128; 8] {
+    let mut rows = [0u128; 8];
+    let mut bit_idx = 0usize;
+    while bit_idx < 8 {
+        let bit = 1u8 << bit_idx;
+        let mut packed = 0u128;
+        let mut lo = 0usize;
+        while lo < 16 {
+            let mut col_mask = 0u8;
+            let mut hi = 0usize;
+            while hi < 8 {
+                if (FIRST_BYTE_BIT_TABLE[(hi << 4) | lo] & bit) != 0 {
+                    col_mask |= 1u8 << hi;
+                }
+                hi += 1;
+            }
+            packed |= (col_mask as u128) << (lo * 8);
+            lo += 1;
+        }
+        rows[bit_idx] = packed;
+        bit_idx += 1;
+    }
+    rows
+}
+
+const ROW_MASK_BY_BIT: [u128; 8] = build_row_mask_by_bit();
+
+#[inline]
+fn row_bitmap_for_remaining(remaining_bits: u8) -> [u8; 16] {
+    let mut packed = 0u128;
+    let mut rem = remaining_bits;
+    while rem != 0 {
+        let k = rem.trailing_zeros() as usize;
+        packed |= ROW_MASK_BY_BIT[k];
+        rem &= rem - 1;
+    }
+    packed.to_le_bytes()
+}
+
 #[inline(always)]
 pub(super) fn utf8_char_len(first_byte: u8) -> usize {
     match first_byte {
@@ -109,17 +148,6 @@ fn probe_triggers_at(rest: &[u8], first: u8, candidates: u8) -> u8 {
     hits
 }
 
-#[inline(always)]
-fn step_non_blank(bytes: &[u8], i: usize) -> (usize, bool) {
-    let b = bytes[i];
-    if b < 0x80 {
-        (1, !is_ascii_trim_whitespace(b))
-    } else {
-        let step = utf8_char_len(b).min(bytes.len() - i);
-        (step, !is_unicode_trim_whitespace(&bytes[i..i + step]))
-    }
-}
-
 #[inline]
 fn finish_line_stats_only(
     bytes: &[u8],
@@ -128,23 +156,12 @@ fn finish_line_stats_only(
     mut line_has_non_blank: bool,
     trigger_bits: u8,
 ) -> FilePreflightSummary {
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            if line_has_non_blank {
-                non_blank_lines = non_blank_lines.saturating_add(1);
-            }
-            lines = lines.saturating_add(1);
-            line_has_non_blank = false;
-            i += 1;
-        } else if !line_has_non_blank {
-            let (step, non_blank) = step_non_blank(bytes, i);
-            line_has_non_blank = non_blank;
-            i += step;
-        } else {
-            i += 1;
-        }
-    }
+    crate::simd::count_lines_and_non_blank_simd(
+        bytes,
+        &mut lines,
+        &mut non_blank_lines,
+        &mut line_has_non_blank,
+    );
     if line_has_non_blank {
         non_blank_lines = non_blank_lines.saturating_add(1);
     }
@@ -164,6 +181,8 @@ pub fn scan_builtin_preflight(content: &str) -> FilePreflightSummary {
     let mut non_blank_lines = 0u32;
     let mut line_has_non_blank = false;
     let mut trigger_bits = 0u8;
+    let mut last_trigger_bits = u8::MAX;
+    let mut row_bitmap = [0u8; 16];
 
     let mut i = 0usize;
     while i < len {
@@ -184,6 +203,24 @@ pub fn scan_builtin_preflight(content: &str) -> FilePreflightSummary {
             }
             i += step;
             continue;
+        }
+        if i + 32 <= len && (FIRST_BYTE_BIT_TABLE[b as usize] & !trigger_bits) == 0 {
+            if trigger_bits != last_trigger_bits {
+                row_bitmap = row_bitmap_for_remaining(ALL_PREFLIGHT_BITS & !trigger_bits);
+                last_trigger_bits = trigger_bits;
+            }
+            let prev_i = i;
+            crate::simd::fast_skip_preflight_ascii(
+                bytes,
+                &mut i,
+                &mut lines,
+                &mut non_blank_lines,
+                &mut line_has_non_blank,
+                &row_bitmap,
+            );
+            if i != prev_i {
+                continue;
+            }
         }
         if !line_has_non_blank && !is_ascii_trim_whitespace(b) {
             line_has_non_blank = true;
