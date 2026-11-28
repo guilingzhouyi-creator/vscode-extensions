@@ -16,11 +16,32 @@
  */
 
 import type { PraxisDiagnosticCard, PraxisPresentationSeverity } from './presentation-types';
-import {
-    OVERLAP_CLUSTERS,
-    rulesShareCluster,
-    type OverlapClusterDefinition,
-} from '../../rules/overlap-clusters';
+import { OVERLAP_CLUSTERS, type OverlapClusterDefinition } from '../../rules/overlap-clusters';
+
+/** Total number of declared semantic overlap clusters. */
+const CLUSTER_COUNT = OVERLAP_CLUSTERS.length;
+
+/** Pre-indexed map from rule ID to cluster indices for linear bipartite clustering. */
+const RULE_TO_CLUSTER_IDS: ReadonlyMap<string, readonly number[]> = (() => {
+    const index = new Map<string, number[]>();
+    for (let clusterIdx = 0; clusterIdx < OVERLAP_CLUSTERS.length; clusterIdx++) {
+        const members = OVERLAP_CLUSTERS[clusterIdx].members;
+        for (let m = 0; m < members.length; m++) {
+            const ruleId = members[m];
+            const existing = index.get(ruleId);
+            if (existing) {
+                existing.push(clusterIdx);
+            } else {
+                index.set(ruleId, [clusterIdx]);
+            }
+        }
+    }
+    const frozen = new Map<string, readonly number[]>();
+    for (const [ruleId, clusterIds] of index.entries()) {
+        frozen.set(ruleId, Object.freeze(clusterIds));
+    }
+    return frozen;
+})();
 
 /**
  * Overlap topology re-exported for consumers that only need the declaration.
@@ -66,6 +87,7 @@ function getSeverityWeight(severity: PraxisPresentationSeverity): number {
 function findRoot(parent: number[], idx: number): number {
     let curr = idx;
     while (curr !== parent[curr]) {
+        parent[curr] = parent[parent[curr]];
         curr = parent[curr];
     }
     return curr;
@@ -86,32 +108,67 @@ function initializeParentArray(count: number): number[] {
 }
 
 /**
- * Merges two disjoint sets if the corresponding cards share a semantic overlap family.
- *
- * @param parent - Disjoint set parent array
- * @param cardA - First card
- * @param cardB - Second card
- * @param i - Index of first card
- * @param j - Index of second card
- * @returns True if union was performed, false otherwise
+ * Unions two elements in the disjoint set while maintaining smaller root index as parent
+ * so cluster ordering and primary card tie-breaking match quadratic traversal.
  */
-function unionIfOverlapping(
-    parent: number[],
-    cardA: PraxisDiagnosticCard,
-    cardB: PraxisDiagnosticCard,
-    i: number,
-    j: number,
+function unionRoots(parent: number[], idxA: number, idxB: number): void {
+    const rootA = findRoot(parent, idxA);
+    const rootB = findRoot(parent, idxB);
+    if (rootA === rootB) return;
+    if (rootA < rootB) {
+        parent[rootB] = rootA;
+    } else {
+        parent[rootA] = rootB;
+    }
+}
+
+/**
+ * First pass of Kudla bipartite clustering: records the first card per cluster and marks
+ * clusters containing at least two distinct rule IDs (matching rulesShareCluster semantics).
+ */
+function detectClusterOverlaps(
+    cardsAtLoc: PraxisDiagnosticCard[],
+    firstCardByCluster: Int32Array,
+    clusterHasOverlap: Uint8Array,
 ): boolean {
-    if (!rulesShareCluster(cardA.ruleId, cardB.ruleId)) {
-        return false;
+    let hasOverlap = false;
+    for (let i = 0; i < cardsAtLoc.length; i++) {
+        const clusterIds = RULE_TO_CLUSTER_IDS.get(cardsAtLoc[i].ruleId);
+        if (!clusterIds) continue;
+        for (let k = 0; k < clusterIds.length; k++) {
+            const clusterId = clusterIds[k];
+            const firstIdx = firstCardByCluster[clusterId];
+            if (firstIdx === -1) {
+                firstCardByCluster[clusterId] = i;
+            } else if (cardsAtLoc[i].ruleId !== cardsAtLoc[firstIdx].ruleId) {
+                clusterHasOverlap[clusterId] = 1;
+                hasOverlap = true;
+            }
+        }
     }
-    const rootI = findRoot(parent, i);
-    const rootJ = findRoot(parent, j);
-    if (rootI !== rootJ) {
-        parent[rootJ] = rootI;
-        return true;
+    return hasOverlap;
+}
+
+/**
+ * Second pass of Kudla bipartite clustering: unions every card in an overlapping cluster
+ * directly with the cluster's anchor card in O(k) time.
+ */
+function unionClusterCards(
+    cardsAtLoc: PraxisDiagnosticCard[],
+    parent: number[],
+    firstCardByCluster: Int32Array,
+    clusterHasOverlap: Uint8Array,
+): void {
+    for (let i = 0; i < cardsAtLoc.length; i++) {
+        const clusterIds = RULE_TO_CLUSTER_IDS.get(cardsAtLoc[i].ruleId);
+        if (!clusterIds) continue;
+        for (let k = 0; k < clusterIds.length; k++) {
+            const clusterId = clusterIds[k];
+            if (clusterHasOverlap[clusterId] === 1) {
+                unionRoots(parent, firstCardByCluster[clusterId], i);
+            }
+        }
     }
-    return false;
 }
 
 /**
@@ -199,20 +256,15 @@ function aggregateLocationCards(cardsAtLoc: PraxisDiagnosticCard[]): PraxisDiagn
         return cardsAtLoc;
     }
 
-    const parent = initializeParentArray(count);
-    let hasOverlap = false;
+    const firstCardByCluster = new Int32Array(CLUSTER_COUNT).fill(-1);
+    const clusterHasOverlap = new Uint8Array(CLUSTER_COUNT);
 
-    for (let i = 0; i < count; i++) {
-        for (let j = i + 1; j < count; j++) {
-            if (unionIfOverlapping(parent, cardsAtLoc[i], cardsAtLoc[j], i, j)) {
-                hasOverlap = true;
-            }
-        }
-    }
-
-    if (!hasOverlap) {
+    if (!detectClusterOverlaps(cardsAtLoc, firstCardByCluster, clusterHasOverlap)) {
         return cardsAtLoc;
     }
+
+    const parent = initializeParentArray(count);
+    unionClusterCards(cardsAtLoc, parent, firstCardByCluster, clusterHasOverlap);
 
     const clusters = buildClusters(parent, cardsAtLoc);
     const result: PraxisDiagnosticCard[] = [];

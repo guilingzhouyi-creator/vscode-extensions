@@ -12,7 +12,11 @@
  *   with strict score deductions; adheres to CC <= 15 and Depth <= 4.
  */
 
-import type { CandidateStrategy, CandidateVerificationStatus, HeuristicScore } from './mcts-contracts';
+import type {
+    CandidateStrategy,
+    CandidateVerificationStatus,
+    HeuristicScore,
+} from './mcts-contracts';
 import { projectWorkspace } from '../vfs/projection';
 import type { LayerVFSWorkspace } from '../vfs/workspace-manager';
 
@@ -32,6 +36,14 @@ const BASELINE_COMPOSITE_SCORE = 50.0;
 const MAX_COMPOSITE_SCORE = 100.0;
 
 const BRANCHING_TOKENS = ['if ', 'for ', 'while ', 'case ', 'catch ', '&&', '||', '?'] as const;
+
+const FORBIDDEN_DEFECT_PATTERNS: readonly RegExp[] = Object.freeze([
+    new RegExp(':\\s*any\\b'),
+    /catch\s*\([^)]*\)\s*\{\s*\}/,
+    /\bTODO\b/i,
+    /\bFIXME\b/i,
+    /console\.log\(/,
+]);
 
 /**
  * Estimates cyclomatic complexity from source code by counting branching tokens.
@@ -53,15 +65,8 @@ function estimateComplexity(content: string): number {
  */
 function countCodeDefects(content: string): number {
     let defects = 0;
-    const forbiddenPatterns = [
-        new RegExp(':\\s*any\\b'),
-        /catch\s*\([^)]*\)\s*\{\s*\}/,
-        /\bTODO\b/i,
-        /\bFIXME\b/i,
-        /console\.log\(/,
-    ];
-    for (const pat of forbiddenPatterns) {
-        if (pat.test(content)) {
+    for (let i = 0; i < FORBIDDEN_DEFECT_PATTERNS.length; i++) {
+        if (FORBIDDEN_DEFECT_PATTERNS[i].test(content)) {
             defects++;
         }
     }

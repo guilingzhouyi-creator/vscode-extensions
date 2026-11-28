@@ -91,9 +91,14 @@ async function createChildSearchNode(
         ...params.cardContext,
         cardId: `${params.cardContext.cardId}_p${ply}_${nextCandidate.strategyId}`,
     };
-    const childWs = await params.manager.createWorkspace(childCard, params.base);
-    for (const strat of chain) {
-        await applyStrategyToWorkspace(childWs, strat);
+    let childWs: LayerVFSWorkspace;
+    if (params.manager.getWorkspace(parent.workspace.branchId) !== null) {
+        childWs = params.manager.forkFromWorkspace(parent.workspace, childCard, params.base);
+    } else {
+        childWs = await params.manager.createWorkspace(childCard, params.base);
+        for (const strat of chain) {
+            await applyStrategyToWorkspace(childWs, strat);
+        }
     }
 
     const originalFiles = await captureBaselineSnapshots(childWs, nextCandidate);

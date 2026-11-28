@@ -97,6 +97,28 @@ export class WorkspaceManager {
         return this.bindWorkspaceHandle(record);
     }
 
+    /** Zero-copy COW fork from an active parent workspace preserving diff base & snapshot ID. */
+    public forkFromWorkspace(
+        parentWorkspace: LayerVFSWorkspace,
+        childCardContext: PraxisCardContext,
+        diffBaseBranch?: string,
+    ): LayerVFSWorkspace {
+        const seq = ++WorkspaceManager.monotonicSeq;
+        const branchId = `ws_${childCardContext.cardId}_${Date.now()}_${seq}`;
+        const handle = this.store.forkBranch(parentWorkspace.branchId, branchId, childCardContext);
+        const record: ManagedWorkspaceRecord = {
+            handle,
+            cardContext: childCardContext,
+            baseBranch: diffBaseBranch ?? parentWorkspace.baseBranch,
+            initialSnapshotId: parentWorkspace.initialSnapshotId,
+            latestSnapshotId: parentWorkspace.initialSnapshotId,
+            createdAtMs: Date.now(),
+        };
+        this.activeWorkspaces.set(branchId, record);
+        this.cardToBranchIndex.set(childCardContext.cardId, branchId);
+        return this.bindWorkspaceHandle(record);
+    }
+
     private bindWorkspaceHandle(record: ManagedWorkspaceRecord): LayerVFSWorkspace {
         return new ManagedWorkspace(this, record);
     }
