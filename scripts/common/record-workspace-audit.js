@@ -1,18 +1,16 @@
 /**
  * Module: Tooling — Workspace Audit Persistence & Score History Ledger
  * File Path: scripts/common/record-workspace-audit.js
- * Architecture Role: Centralized persistent recorder for workspace-wide audit-all scores,
- *   full-system snapshots, and historical trajectories across PowerShell and Bash runners.
- * Dependencies & Triggers: Consumes Node.js standard libraries (fs, path, child_process);
- *   invoked by audit-all.ps1 and audit-all.sh upon completion of review.
+ * Architecture Role: Centralized persistent recorder for workspace-wide v2 audit snapshots,
+ *   Agent-Native AAS v1 envelopes, Markdown dashboards, and historical score trajectories.
+ * Dependencies & Triggers: Consumes Node.js built-ins, `./evaluate-workspace-quant`,
+ *   `./gate-failure-contract`, `./lib/audit-scoring-engine`, `./lib/audit-markdown-renderer`, and
+ *   `./lib/workspace-eloc-rollup`; invoked by `render-audit-all-summary.js` or standalone CLI.
  * Responsibilities:
- *   1. Atomic persistence of latest audit snapshot (.audit-logs/audit-latest.json);
- *   2. Atomic persistence of human/Agent-friendly markdown dashboard (.audit-logs/audit-latest.md);
- *   3. Rolling append to historical score trajectory ledger
- *      (.audit-logs/audit-history.jsonl, FIFO max 200);
- *   4. Provide fast CLI triage interface (--view, --latest, --history, --json).
- * Exit Semantics & Design Rationale: Exits 0 on clean write/read, 1 on severe failure;
- *   never blocks primary developer or CI workflows on transient logging failures.
+ *   1. Normalize audit summary payloads preserving dual-track quality and gate metrics;
+ *   2. Atomically persist `.audit-logs/audit-latest.{json,aas.json,md}` and bounded history JSONL;
+ *   3. Expose CLI inspection helpers (`--latest`, `--history`, `--json`, `--aas`, `--record-*`).
+ * Exit Semantics & Design Rationale: Exits 0 on clean read/write and 1 on unrecoverable failure.
  */
 'use strict';
 
@@ -20,9 +18,9 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { evaluateWorkspaceQuant } = require('./evaluate-workspace-quant');
-const { ensureLf, stripAnsi } = require('./gate-failure-contract');
-const { getGradeTag } = require('./lib/audit-summary-renderers');
-const { buildEloc5dSummary, renderEloc5dMarkdown } = require('./lib/workspace-eloc-rollup');
+const { ensureLf } = require('./gate-failure-contract');
+const { buildEloc5dSummary } = require('./lib/workspace-eloc-rollup');
+const { getGradeFromScore, renderMarkdownDashboard } = require('./lib/audit-markdown-renderer');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const AUDIT_LOG_DIR = path.join(REPO_ROOT, '.audit-logs');
@@ -32,102 +30,11 @@ const LATEST_MD_PATH = path.join(AUDIT_LOG_DIR, 'audit-latest.md');
 const HISTORY_JSONL_PATH = path.join(AUDIT_LOG_DIR, 'audit-history.jsonl');
 
 const DEFAULT_MAX_HISTORY_ENTRIES = 200;
-const PROTOCOL_VERSION = '1.0.0';
-const DEFAULT_GIT_REV = '00000000';
-const PROGRESS_BAR_BLOCKS = 20;
-const SCORE_MAX = 100;
+const PROTOCOL_VERSION = '2.0.0';
 const COMMIT_REV_LEN = 8;
 const RECENT_HISTORY_LIMIT = 15;
-
 const STATUS_PASS = 'PASS';
-// 四态闭包只有 PASS/BLOCK/SKIP/WARN：门禁的终态失败一律称 BLOCK，
-// 落盘快照若写入 FAIL 会让下游读者以为存在第二种失败语义。
 const STATUS_BLOCK = 'BLOCK';
-const BADGE_PASS = '🟢 达标';
-const BADGE_BLOCK = '🔴 阻断';
-const BADGE_GLOBAL_HEALTHY = '🟢 全域质量达标';
-const BADGE_GLOBAL_ANOMALY = '🔴 存在违规异常';
-
-const CHAR_FILLED = '█';
-const CHAR_EMPTY = '░';
-
-const GRADE_A = 90.0;
-const GRADE_B = 80.0;
-
-const STATUS_EXCELLENT = '✔ 优秀';
-const STATUS_GOOD = '▲ 良好';
-const STATUS_LAGGING = '✖ 滞后';
-
-/** Suffix appended to the rule-catalog count cell in the subsystem table. */
-const CATALOG_RULE_NOTE_SUFFIX = '规则/SSOT';
-/** Placeholder rendered when an upstream count is absent, so the gap stays visible. */
-const COUNT_UNAVAILABLE = 'N/A';
-
-const RAW_DIMENSIONS = [
-  ' 1.|architectureConsistency|架构一致|架构一致 (Architecture Consistency)|分层边界解耦',
-  ' 2.|semanticPurity|语义纯度|语义纯度 (Semantic Purity)|纯函数数据流',
-  ' 3.|codeSecurity|代码安全|代码安全 (Code Security)|输入安全防御',
-  ' 4.|performanceEfficiency|性能预算|性能预算 (Performance Efficiency)|零循环堆分配',
-  ' 5.|standardization|标准化|标准化 (Standardization)|命名契约标准',
-  ' 6.|modernity|现代化|现代化 (Modernity)|现代语法API',
-  ' 7.|maintainability|可维护性|可维护性 (Maintainability)|控制流复杂度',
-  ' 8.|commentQuality|注释质量|注释质量 (Comment Quality)|JSDoc契约完备',
-  ' 9.|duplication|重复率|重复率 (Duplication)|DRY原则去重',
-  '10.|techDebtRisk|技术债风险|技术债风险 (Tech Debt Risk)|零高危债务防线',
-].join('\n');
-
-const DIMENSION_DEFINITIONS = Object.freeze(
-  RAW_DIMENSIONS.split('\n').map((line) => {
-    const [num, key, name, labelEn, desc] = line.split('|');
-    return { num, key, name, labelEn, desc };
-  })
-);
-
-const RAW_SUBSYSTEMS = [
-  '1|工作区物理卫生|hygiene|全仓零空文件/同构契约',
-  '2|单源规则目录|rulesCatalog|规则/SSOT一致性',
-  '3|auto-refactor|autoRefactor|CLI静态引擎质量基线',
-  '4|workspace-timing|workspaceTiming|VSCode扩展审查门禁',
-  '5|WebGames配置架构|webGames|卡拉尔领域配置审查',
-  '6|fractal-git|fractalGit|10子系统/Rust回归套件',
-].join('\n');
-
-const SUBSYSTEM_DEFINITIONS = Object.freeze(
-  RAW_SUBSYSTEMS.split('\n').map((line) => {
-    const [num, name, key, note] = line.split('|');
-    return { num: Number(num), name, key, note };
-  })
-);
-
-const MD_TITLE = '# 🌐 全工作区跨项目统一审查与十维质量全景看板';
-const MD_SUBSYS_HEADER = '### 📊 全工作区六大核心子系统基石得分';
-const MD_SUBSYS_TABLE_HDR_1 = '| 序号 | 核心子系统 | 判定结果 | 归一化得分 | 进度可视化 | 覆盖说明 |';
-const MD_SUBSYS_TABLE_HDR_2 = '| :---: | :--- | :---: | :---: | :--- | :--- |';
-const MD_POLY_HEADER = '### 🌐 多语言技术栈质量均衡与离散度分布';
-const MD_POLY_TABLE_HDR_1 = '| 语言栈 | 源码文件 | 物理行数 (LOC) | 对数权重 | 质量得分 | 状态 |';
-const MD_POLY_TABLE_HDR_2 = '| :--- | :---: | :---: | :---: | :---: | :--- |';
-const MD_DIM_SECTION_HEADER = '### 🎯 auto-refactor 静态引擎十维工程质量全景指数';
-const MD_DIM_DEGRADED_NOTICE = '> ⚠️ [离线基线快照未就绪 - 优雅降级模式]';
-const MD_DIM_HEADER_1 = '| 序号 | 质量维度 | 得分 | 等级 | 进度可视化 | 维度说明 |';
-const MD_DIM_HEADER_2 = '| :---: | :--- | :---: | :---: | :--- | :--- |';
-
-const MSG_NO_SNAPSHOT = 'ℹ️ 未检测到历史全工作区审查快照 (.audit-logs/audit-latest.json)。';
-const MSG_NO_HISTORY = 'ℹ️ 未检测到全工作区审查历史轨迹 (.audit-logs/audit-history.jsonl)。';
-const MSG_USAGE = 'Usage: node scripts/common/record-workspace-audit.js [--latest|--history|--json|--record-json <json>|--record-file <file>|--record-stdin]';
-
-const CLI_LEDGER_BORDER = '=================================================================';
-const CLI_LEDGER_DIVIDER = '-----------------------------------------------------------------';
-const CLI_LEDGER_COLUMNS = '时间 (UTC)             | Commit   | 模式 | 状态 | 综合健康分 | 评级 | 耗时';
-const CLI_MODE_FAST = 'Fast';
-const CLI_MODE_FULL = 'Full';
-
-const FLAG_VIEW = '--view';
-const FLAG_LATEST = '--latest';
-const FLAG_HISTORY = '--history';
-const FLAG_JSON = '--json';
-const FLAG_RECORD_FILE = '--record-file';
-const FLAG_RECORD_JSON = '--record-json';
-const FLAG_RECORD_STDIN = '--record-stdin';
 
 function getGitRevision(root) {
   try {
@@ -137,11 +44,267 @@ function getGitRevision(root) {
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
     if (out.length > 0) return out.slice(0, COMMIT_REV_LEN);
-  } catch (gitErr) {
-    // Best-effort git commit resolution: ignore error and fallback to default commit hash
-    void gitErr;
+  } catch (err) {
+    void err;
   }
-  return DEFAULT_GIT_REV;
+  return '00000000';
+}
+
+function appendHistoryLedger(historyPath, entry, maxEntries = DEFAULT_MAX_HISTORY_ENTRIES) {
+  const line = JSON.stringify(entry);
+  try {
+    fs.appendFileSync(historyPath, line + '\n', 'utf8');
+    const allLines = fs
+      .readFileSync(historyPath, 'utf8')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (allLines.length > maxEntries) {
+      fs.writeFileSync(historyPath, allLines.slice(-maxEntries).join('\n') + '\n', 'utf8');
+    }
+  } catch (err) {
+    console.error(`⚠️ [Record-Audit] Append history ledger error: ${err.message}`);
+  }
+}
+
+function resolveAuditFailures(inputPayload, status) {
+  if (Array.isArray(inputPayload.failures)) return inputPayload.failures;
+  if (inputPayload.failures && typeof inputPayload.failures === 'object' && Object.keys(inputPayload.failures).length > 0) {
+    return [inputPayload.failures];
+  }
+  if (status !== STATUS_BLOCK) return [];
+  const failureLatestPath = path.join(AUDIT_LOG_DIR, 'audit-failure-latest.json');
+  if (!fs.existsSync(failureLatestPath)) return [];
+  try {
+    const failureDoc = JSON.parse(fs.readFileSync(failureLatestPath, 'utf8'));
+    return Array.isArray(failureDoc.failures) ? failureDoc.failures : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatOptionalNumber(val, decimals = null) {
+  if (val == null) return null;
+  const num = Number(val);
+  return decimals != null ? Number(num.toFixed(decimals)) : num;
+}
+
+function orFallback(primary, secondary) {
+  return primary || secondary;
+}
+
+function toOptionalBool(val) {
+  return val != null ? Boolean(val) : null;
+}
+
+function buildPayloadHeader(inputPayload, healthScore, codeQualScore, status) {
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    recordedAt: orFallback(inputPayload.timestamp, new Date().toISOString()),
+    gitRevision: orFallback(inputPayload.gitRevision, getGitRevision(REPO_ROOT)),
+    fastMode: Boolean(inputPayload.fastMode),
+    status,
+    exitCode: Number(orFallback(inputPayload.exitCode, 0)),
+    elapsedSeconds: Number(orFallback(inputPayload.elapsedSeconds, 0)),
+    workspaceHealthScore: Number(healthScore.toFixed(2)),
+    codeQualityScore: Number(codeQualScore.toFixed(2)),
+    grade: orFallback(inputPayload.grade, getGradeFromScore(healthScore)),
+    gateSummary: orFallback(inputPayload.gateSummary, null),
+  };
+}
+
+function buildPayloadMetrics(inputPayload) {
+  return {
+    autonomyRate: formatOptionalNumber(inputPayload.autonomyRate, 2),
+    polyglotIndex: formatOptionalNumber(inputPayload.polyglotIndex, 2),
+    polyglotBreakdown: orFallback(inputPayload.polyglotBreakdown, null),
+    totalDebt: formatOptionalNumber(inputPayload.totalDebt),
+    debtSummary: orFallback(inputPayload.debtSummary, null),
+    catalogRuleCount: formatOptionalNumber(inputPayload.catalogRuleCount),
+    catalogCountConsistent: toOptionalBool(inputPayload.catalogCountConsistent),
+  };
+}
+
+function buildPayloadProjects(inputPayload) {
+  const projectScores = orFallback(inputPayload.projectScores, {});
+  const tenDims = orFallback(inputPayload.tenDimensions, inputPayload.qualityVector);
+  return {
+    projects: orFallback(inputPayload.projects, {}),
+    rawProjectScores: orFallback(inputPayload.rawProjectScores, projectScores),
+    projectScores,
+    freshness: orFallback(inputPayload.freshness, null),
+    projectTenDimensions: orFallback(inputPayload.projectTenDimensions, null),
+    rawTenDimensions: orFallback(inputPayload.rawTenDimensions, null),
+    tenDimensions: orFallback(tenDims, null),
+    eloc5dSummary: inputPayload.eloc5dSummary || buildEloc5dSummary(REPO_ROOT),
+  };
+}
+
+function buildNormalizedPayload(inputPayload) {
+  const healthRaw = inputPayload.workspaceHealthScore != null
+    ? inputPayload.workspaceHealthScore
+    : inputPayload.compositeScore;
+  const healthScore = Number(healthRaw || 0);
+  const codeQualScore =
+    inputPayload.codeQualityScore != null ? Number(inputPayload.codeQualityScore) : healthScore;
+  const derivedStatus = inputPayload.exitCode === 0 ? STATUS_PASS : STATUS_BLOCK;
+  const status = orFallback(inputPayload.status, derivedStatus);
+  const quant = inputPayload.quant || evaluateWorkspaceQuant(REPO_ROOT, { isBlocked: status === STATUS_BLOCK });
+  const failures = resolveAuditFailures(inputPayload, status);
+
+  return {
+    ...buildPayloadHeader(inputPayload, healthScore, codeQualScore, status),
+    ...buildPayloadMetrics(inputPayload),
+    ...buildPayloadProjects(inputPayload),
+    quant,
+    failures,
+  };
+}
+
+function buildAasSnapshot(normalized) {
+  const q = normalized.quant;
+  return {
+    schema: 'aas-v1',
+    protocolVersion: PROTOCOL_VERSION,
+    tool: 'workspace-audit',
+    version: PROTOCOL_VERSION,
+    timestamp: normalized.recordedAt,
+    root: REPO_ROOT,
+    verdict: normalized.status,
+    health: {
+      score: normalized.workspaceHealthScore,
+      codeQualityScore: normalized.codeQualityScore,
+      grade: normalized.grade,
+      cai: normalized.autonomyRate,
+      ...(q ? {
+        quant: {
+          icr: q.icr, qsr: q.qsr, sortino: q.sortino, debtGini: q.debtGini,
+          defectEntropy: q.defectEntropy, var95: q.var95, mdd: q.mdd,
+          halfLifeCommits: q.halfLifeCommits, status: q.status,
+        },
+      } : {}),
+      counts: {
+        total: normalized.totalDebt ?? 0,
+        subsystems: Object.keys(normalized.projects || {}).length,
+      },
+    },
+    ...(normalized.gateSummary ? { gateSummary: normalized.gateSummary } : {}),
+    subsystems: normalized.projects,
+    rawProjectScores: normalized.rawProjectScores,
+    projectScores: normalized.projectScores,
+    ...(normalized.freshness ? { freshness: normalized.freshness } : {}),
+    ...(normalized.debtSummary ? { debtSummary: normalized.debtSummary } : {}),
+    dimensions: normalized.tenDimensions,
+    ...(normalized.projectTenDimensions ? { projectDimensions: normalized.projectTenDimensions } : {}),
+    ...(normalized.rawTenDimensions ? { rawDimensions: normalized.rawTenDimensions } : {}),
+    ...(normalized.eloc5dSummary ? { eloc5d: normalized.eloc5dSummary } : {}),
+    failures: normalized.failures,
+    defaultVerify: 'pwsh -File scripts/ps1/audit-all.ps1 -Fast',
+  };
+}
+
+function buildHistoryEntry(normalized) {
+  return {
+    t: normalized.recordedAt,
+    rev: normalized.gitRevision,
+    fast: normalized.fastMode,
+    status: normalized.status,
+    score: normalized.workspaceHealthScore,
+    qualityScore: normalized.codeQualityScore,
+    grade: normalized.grade,
+    autonomy: normalized.autonomyRate,
+    polyglot: normalized.polyglotIndex,
+    debt: normalized.totalDebt,
+    projects: normalized.projectScores,
+    dimensions: normalized.tenDimensions,
+    elapsed: normalized.elapsedSeconds,
+    failedSteps: normalized.failures ? normalized.failures.map((f) => f.pillarId || f.stepId).filter(Boolean) : [],
+  };
+}
+
+/**
+ * Records a full workspace audit snapshot, AAS envelope, Markdown dashboard, and history entry.
+ *
+ * @param {object} inputPayload - Raw payload emitted by `render-audit-all-summary.js`.
+ * @returns {object} Normalized persisted payload.
+ */
+function recordAuditRun(inputPayload) {
+  if (!fs.existsSync(AUDIT_LOG_DIR)) fs.mkdirSync(AUDIT_LOG_DIR, { recursive: true });
+  const normalized = buildNormalizedPayload(inputPayload);
+  fs.writeFileSync(LATEST_JSON_PATH, ensureLf(JSON.stringify(normalized, null, 2)), 'utf8');
+  fs.writeFileSync(LATEST_AAS_PATH, ensureLf(JSON.stringify(buildAasSnapshot(normalized), null, 2)), 'utf8');
+  fs.writeFileSync(LATEST_MD_PATH, ensureLf(renderMarkdownDashboard(normalized)), 'utf8');
+  appendHistoryLedger(HISTORY_JSONL_PATH, buildHistoryEntry(normalized), DEFAULT_MAX_HISTORY_ENTRIES);
+  return normalized;
+}
+
+function displayHistoryLedger() {
+  if (!fs.existsSync(HISTORY_JSONL_PATH)) {
+    console.log('ℹ️ 未检测到全工作区审查历史轨迹 (.audit-logs/audit-history.jsonl)。');
+    process.exit(0);
+  }
+  const lines = fs.readFileSync(HISTORY_JSONL_PATH, 'utf8').split('\n').filter((l) => l.trim().length > 0);
+  console.log('\n=================================================================');
+  console.log(`📈 全工作区统一审查历史质量轨迹 (最近 ${lines.length} 次记录)`);
+  console.log('=================================================================');
+  console.log('时间 (UTC)             | Commit   | 模式 | 状态 | 健康分 / 纯质量 | 耗时');
+  console.log('-----------------------------------------------------------------');
+  for (const line of lines.slice(-RECENT_HISTORY_LIMIT)) {
+    const e = JSON.parse(line);
+    const timeStr = (e.t || '').replace('T', ' ').slice(0, 19);
+    const revStr = (e.rev || '00000000').padEnd(8);
+    const modeStr = (e.fast ? 'Fast' : 'Full').padEnd(4);
+    const badge = e.status === STATUS_PASS ? '🟢 达标' : '🔴 阻断';
+    const health = Number(e.score || 0).toFixed(2).padStart(6);
+    const qual = Number(e.qualityScore ?? e.score ?? 0).toFixed(2).padStart(6);
+    const elapsed = `${Number(e.elapsed || 0).toFixed(1)}s`.padStart(5);
+    console.log(`${timeStr} | ${revStr} | ${modeStr} | ${badge} | ${health} / ${qual} | ${elapsed}`);
+  }
+  console.log('=================================================================\n');
+  process.exit(0);
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  if (args.includes('--view') || args.includes('--latest')) {
+    if (!fs.existsSync(LATEST_JSON_PATH)) {
+      console.log('ℹ️ 未检测到历史全工作区审查快照 (.audit-logs/audit-latest.json)。');
+      process.exit(1);
+    }
+    console.log(renderMarkdownDashboard(JSON.parse(fs.readFileSync(LATEST_JSON_PATH, 'utf8'))));
+    process.exit(0);
+  }
+  if (args.includes('--history')) {
+    displayHistoryLedger();
+    return;
+  }
+  if (args.includes('--aas') || args.includes('--json')) {
+    const target = args.includes('--aas') ? LATEST_AAS_PATH : LATEST_JSON_PATH;
+    const content = fs.existsSync(target)
+      ? fs.readFileSync(target, 'utf8')
+      : JSON.stringify({ status: 'NONE', message: 'No audit snapshot recorded yet.' }, null, 2);
+    console.log(content);
+    process.exit(0);
+  }
+
+  let payload = null;
+  const fileIdx = args.indexOf('--record-file');
+  const jsonIdx = args.indexOf('--record-json');
+  if (fileIdx !== -1 && args[fileIdx + 1]) {
+    const p = path.resolve(process.cwd(), args[fileIdx + 1]);
+    if (fs.existsSync(p)) payload = JSON.parse(fs.readFileSync(p, 'utf8'));
+  } else if (jsonIdx !== -1 && args[jsonIdx + 1]) {
+    payload = JSON.parse(args[jsonIdx + 1]);
+  } else if (args.includes('--record-stdin')) {
+    const stdinBuf = fs.readFileSync(0, 'utf8');
+    if (stdinBuf.trim()) payload = JSON.parse(stdinBuf);
+  }
+  if (payload) {
+    const res = recordAuditRun(payload);
+    console.log(`  ✔ [Audit-Persistence] 全工作区审查快照已留痕 (${res.workspaceHealthScore}分 / 质量 ${res.codeQualityScore}分, Grade: ${res.grade})`);
+    process.exit(0);
+  }
+  console.log('Usage: node scripts/common/record-workspace-audit.js [--latest|--history|--json|--aas|--record-json <json>|--record-file <file>|--record-stdin]');
 }
 
 function getProgressBar(score, blocks = PROGRESS_BAR_BLOCKS) {
@@ -432,293 +595,7 @@ function renderHeaderMeta(data) {
  * @param {object} data - Normalized audit data.
  * @returns {string[]} Failure diagnostics markdown lines.
  */
-function renderFailureDiagnostics(data) {
-  if (data.status !== STATUS_BLOCK || !Array.isArray(data.failures) || data.failures.length === 0) {
-    return [];
-  }
-  const lines = [
-    '### 🚨 门禁阻断与失败诊断分析 (Failure Diagnostics & Actionable Guidance)',
-    '',
-    `> ⚠️ 当前工作区审查已被阻断，共检出 **${data.failures.length}** 处失败步骤。请按下方指引单点排查修复：`,
-    '',
-    '| 序号 | 失败支柱/步骤 | 退出码 | 关键错误摘要 | 推荐修复动作 | 一键复现与验证命令 |',
-    '| :---: | :--- | :---: | :--- | :--- | :--- |',
-  ];
-  data.failures.forEach((f, idx) => {
-    const stepLabel = `\`${f.pillarId || 'UNKNOWN'}\` (${f.stepName || f.stepId || '步骤'})`;
-    const summary = stripAnsi(f.errorSummary || '返回非零退出码').replace(/\|/g, '\\|');
-    const fix = stripAnsi(f.actionableFix || '查看输出排查').replace(/\|/g, '\\|');
-    const cmd = f.verificationCommand ? `\`${stripAnsi(f.verificationCommand).replace(/\|/g, '\\|')}\`` : 'N/A';
-    lines.push(`| ${idx + 1} | ${stepLabel} | \`${f.exitCode ?? 1}\` | ${summary} | ${fix} | ${cmd} |`);
-  });
-  lines.push('', '<details>', '<summary>🔍 点击展开失败步骤详细堆栈快照 (Crash Stacks)</summary>', '');
-  for (const f of data.failures) {
-    lines.push(`#### 📌 [${f.pillarId || 'PILLAR'}] ${f.stepName || f.stepId || '步骤'}`);
-    if (f.command) lines.push(`- **执行命令**: \`${f.command}\``);
-    if (f.logFilePath) lines.push(`- **原始日志**: \`${f.logFilePath}\``);
-    lines.push('```text', stripAnsi(f.errorStackSnippet || f.errorSummary || 'No stack snippet available.'), '```', '');
-  }
-  lines.push('</details>', '');
-  return lines;
-}
 
-function renderMarkdownDashboard(data) {
-  const globalBadge = data.status === STATUS_PASS ? BADGE_GLOBAL_HEALTHY : BADGE_GLOBAL_ANOMALY;
-  const headerMeta = renderHeaderMeta(data);
-
-  const lines = [
-    MD_TITLE,
-    '',
-    headerMeta,
-    '',
-    `> **记录时间**: ${data.recordedAt} &nbsp;|&nbsp; **Git Revision**: \`${data.gitRevision}\` &nbsp;|&nbsp; **模式**: ${data.fastMode ? CLI_MODE_FAST : CLI_MODE_FULL} &nbsp;|&nbsp; **耗时**: ${data.elapsedSeconds}s &nbsp;|&nbsp; **状态**: ${globalBadge}`,
-    '',
-    ...renderFailureDiagnostics(data),
-    MD_SUBSYS_HEADER,
-    '',
-    MD_SUBSYS_TABLE_HDR_1,
-    MD_SUBSYS_TABLE_HDR_2,
-    ...renderSubsystemsTableRows(data),
-    ...renderPolyglotTableRows(data.polyglotBreakdown),
-    '',
-    MD_DIM_SECTION_HEADER,
-    '',
-    ...(data.tenDimensions && typeof data.tenDimensions === 'object'
-      ? renderDimensionTableRows(data.tenDimensions)
-      : [MD_DIM_DEGRADED_NOTICE]),
-    ...(data.rawTenDimensions && typeof data.rawTenDimensions === 'object'
-      ? [
-          '',
-          '#### 🔍 auto-refactor 静态引擎未折算原始十维得分 (Raw Engine 10D)',
-          '',
-          ...renderDimensionTableRows(data.rawTenDimensions),
-        ]
-      : []),
-    ...(data.quant && typeof data.quant === 'object' ? renderQuantTableRows(data.quant) : []),
-    ...renderEloc5dMarkdown(data.eloc5dSummary),
-    '',
-  ];
-
-  return lines.join('\n') + '\n';
-}
-
-/**
- * Append one compact run summary into the historical jsonl ledger and prune old records.
- *
- * @param {string} historyPath - Path to jsonl file.
- * @param {object} entry - Compact ledger record.
- * @param {number} maxEntries - Maximum lines to retain.
- */
-function appendHistoryLedger(historyPath, entry, maxEntries = DEFAULT_MAX_HISTORY_ENTRIES) {
-  const line = JSON.stringify(entry);
-  try {
-    fs.appendFileSync(historyPath, line + '\n', 'utf8');
-    const content = fs.readFileSync(historyPath, 'utf8');
-    const allLines = content
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
-    if (allLines.length > maxEntries) {
-      const retained = allLines.slice(-maxEntries);
-      fs.writeFileSync(historyPath, retained.join('\n') + '\n', 'utf8');
-    }
-  } catch (err) {
-    console.error(`⚠️ [Record-Audit] Append history ledger error: ${err.message}`);
-  }
-}
-
-/**
- * Resolves failures array from inputPayload or audit-failure-latest.json.
- *
- * @param {object} inputPayload - Input payload.
- * @param {string} status - Audit status.
- * @returns {object[]} Failures list.
- */
-function resolveAuditFailures(inputPayload, status) {
-  if (Array.isArray(inputPayload.failures)) {
-    return inputPayload.failures;
-  }
-  if (inputPayload.failures && typeof inputPayload.failures === 'object' && Object.keys(inputPayload.failures).length > 0) {
-    return [inputPayload.failures];
-  }
-  if (status !== STATUS_BLOCK) {
-    return [];
-  }
-  const failureLatestPath = path.join(AUDIT_LOG_DIR, 'audit-failure-latest.json');
-  if (!fs.existsSync(failureLatestPath)) {
-    return [];
-  }
-  try {
-    const failureDoc = JSON.parse(fs.readFileSync(failureLatestPath, 'utf8'));
-    if (Array.isArray(failureDoc.failures)) {
-      return failureDoc.failures;
-    }
-  } catch {
-    // Safe fallback ignore
-  }
-  return [];
-}
-
-/**
- * Formats an optional numerical value to a fixed number of decimals, returning null if missing.
- *
- * @param {number|string|null|undefined} val - Input raw value.
- * @param {number|null} [decimals=null] - Decimal places to round to.
- * @returns {number|null} Formatted number or null.
- */
-function formatOptionalNumber(val, decimals = null) {
-  if (val == null) return null;
-  const num = Number(val);
-  return decimals != null ? Number(num.toFixed(decimals)) : num;
-}
-
-/**
- * Normalizes input payload into standard audit schema.
- *
- * @param {object} inputPayload - Raw input payload.
- * @returns {object} Normalized payload.
- */
-function buildNormalizedPayload(inputPayload) {
-  const gitRev = inputPayload.gitRevision || getGitRevision(REPO_ROOT);
-  const nowIso = inputPayload.timestamp || new Date().toISOString();
-  const healthScore = resolveQuantMetric(inputPayload.workspaceHealthScore, inputPayload.compositeScore);
-  const grade = inputPayload.grade || getGradeFromScore(healthScore);
-  const quant = inputPayload.quant || evaluateWorkspaceQuant(REPO_ROOT);
-  const status = inputPayload.status || (inputPayload.exitCode === 0 ? STATUS_PASS : STATUS_BLOCK);
-  const failures = resolveAuditFailures(inputPayload, status);
-
-  return {
-    protocolVersion: PROTOCOL_VERSION,
-    recordedAt: nowIso,
-    gitRevision: gitRev,
-    fastMode: Boolean(inputPayload.fastMode),
-    status,
-    exitCode: Number(inputPayload.exitCode || 0),
-    elapsedSeconds: Number(inputPayload.elapsedSeconds || 0),
-    workspaceHealthScore: Number(healthScore.toFixed(2)),
-    grade,
-    autonomyRate: formatOptionalNumber(inputPayload.autonomyRate, 2),
-    polyglotIndex: formatOptionalNumber(inputPayload.polyglotIndex, 2),
-    polyglotBreakdown: inputPayload.polyglotBreakdown || null,
-    totalDebt: formatOptionalNumber(inputPayload.totalDebt),
-    catalogRuleCount: formatOptionalNumber(inputPayload.catalogRuleCount),
-    catalogCountConsistent:
-      inputPayload.catalogCountConsistent != null ? Boolean(inputPayload.catalogCountConsistent) : null,
-    projects: inputPayload.projects || {},
-    projectScores: inputPayload.projectScores || {},
-    rawTenDimensions: inputPayload.rawTenDimensions || null,
-    tenDimensions: inputPayload.tenDimensions || inputPayload.qualityVector || null,
-    eloc5dSummary: inputPayload.eloc5dSummary || buildEloc5dSummary(REPO_ROOT),
-    quant,
-    failures,
-  };
-}
-
-/**
- * Builds AAS snapshot object from normalized payload.
- *
- * @param {object} normalized - Normalized payload.
- * @returns {object} AAS snapshot.
- */
-function buildAasSnapshot(normalized) {
-  const quant = normalized.quant;
-  return {
-    schema: 'aas-v1',
-    tool: 'workspace-audit',
-    version: '1.0.0',
-    timestamp: normalized.recordedAt,
-    root: REPO_ROOT,
-    verdict: normalized.status,
-    health: {
-      score: normalized.workspaceHealthScore,
-      grade: normalized.grade,
-      cai: normalized.autonomyRate,
-      ...(quant ? {
-        quant: {
-          icr: quant.icr,
-          qsr: quant.qsr,
-          sortino: quant.sortino,
-          debtGini: quant.debtGini,
-          defectEntropy: quant.defectEntropy,
-          var95: quant.var95,
-          mdd: quant.mdd,
-          halfLifeCommits: quant.halfLifeCommits,
-          status: quant.status,
-        },
-      } : {}),
-      counts: {
-        total: normalized.totalDebt ?? 0,
-        subsystems: Object.keys(normalized.projects || {}).length,
-      },
-    },
-    subsystems: normalized.projects,
-    projectScores: normalized.projectScores,
-    dimensions: normalized.tenDimensions,
-    ...(normalized.rawTenDimensions ? { rawDimensions: normalized.rawTenDimensions } : {}),
-    ...(normalized.eloc5dSummary ? { eloc5d: normalized.eloc5dSummary } : {}),
-    failures: normalized.failures,
-    defaultVerify: 'pwsh -File scripts/ps1/audit-all.ps1',
-  };
-}
-
-/**
- * Builds compact history entry from normalized payload.
- *
- * @param {object} normalized - Normalized payload.
- * @returns {object} History entry.
- */
-function buildHistoryEntry(normalized) {
-  return {
-    t: normalized.recordedAt,
-    rev: normalized.gitRevision,
-    fast: normalized.fastMode,
-    status: normalized.status,
-    score: normalized.workspaceHealthScore,
-    grade: normalized.grade,
-    autonomy: normalized.autonomyRate,
-    polyglot: normalized.polyglotIndex,
-    debt: normalized.totalDebt,
-    projects: normalized.projectScores,
-    dimensions: normalized.tenDimensions,
-    elapsed: normalized.elapsedSeconds,
-    failedSteps: normalized.failures ? normalized.failures.map((f) => f.pillarId || f.stepId).filter(Boolean) : [],
-  };
-}
-
-/**
- * Record a full workspace audit run atomically.
- *
- * @param {object} inputPayload - Raw input payload from audit-all runner.
- * @returns {object} Normalized persisted snapshot.
- */
-function recordAuditRun(inputPayload) {
-  if (!fs.existsSync(AUDIT_LOG_DIR)) {
-    fs.mkdirSync(AUDIT_LOG_DIR, { recursive: true });
-  }
-
-  const normalized = buildNormalizedPayload(inputPayload);
-
-  // 1. Persist audit-latest.json snapshot
-  fs.writeFileSync(LATEST_JSON_PATH, ensureLf(JSON.stringify(normalized, null, 2)), 'utf8');
-
-  // 1.1 Persist audit-latest.aas.json compact agent-native snapshot
-  const aasSnapshot = buildAasSnapshot(normalized);
-  fs.writeFileSync(LATEST_AAS_PATH, ensureLf(JSON.stringify(aasSnapshot, null, 2)), 'utf8');
-
-  // 2. Persist audit-latest.md dashboard
-  const mdContent = ensureLf(renderMarkdownDashboard(normalized));
-  fs.writeFileSync(LATEST_MD_PATH, mdContent, 'utf8');
-
-  // 3. Append compact ledger entry to audit-history.jsonl
-  const historyEntry = buildHistoryEntry(normalized);
-  appendHistoryLedger(HISTORY_JSONL_PATH, historyEntry, DEFAULT_MAX_HISTORY_ENTRIES);
-
-  return normalized;
-}
-
-/**
- * Display formatted latest audit summary in console.
- */
 function displayLatestAudit() {
   if (!fs.existsSync(LATEST_JSON_PATH)) {
     console.log(MSG_NO_SNAPSHOT);
@@ -738,44 +615,7 @@ function displayLatestAudit() {
 /**
  * Display recent historical runs trend from jsonl ledger.
  */
-function displayHistoryLedger() {
-  if (!fs.existsSync(HISTORY_JSONL_PATH)) {
-    console.log(MSG_NO_HISTORY);
-    process.exit(0);
-  }
-  try {
-    const raw = fs.readFileSync(HISTORY_JSONL_PATH, 'utf8');
-    const lines = raw.split('\n').filter((l) => l.trim().length > 0);
-    console.log(`\n${CLI_LEDGER_BORDER}`);
-    console.log(`📈 全工作区统一审查历史质量轨迹 (最近 ${lines.length} 次记录)`);
-    console.log(CLI_LEDGER_BORDER);
-    console.log(CLI_LEDGER_COLUMNS);
-    console.log(CLI_LEDGER_DIVIDER);
-    const recent = lines.slice(-RECENT_HISTORY_LIMIT);
-    for (const l of recent) {
-      const e = JSON.parse(l);
-      const timeStr = (e.t || '').replace('T', ' ').slice(0, 19);
-      const revStr = (e.rev || DEFAULT_GIT_REV).padEnd(8);
-      const modeStr = e.fast ? CLI_MODE_FAST : CLI_MODE_FULL;
-      const statusBadge = e.status === STATUS_PASS ? BADGE_PASS : BADGE_BLOCK;
-      const scoreStr = Number(e.score || 0).toFixed(2).padStart(6);
-      const gradeStr = (e.grade || 'A+').padEnd(4);
-      const elapsedStr = `${Number(e.elapsed || 0).toFixed(1)}s`.padStart(5);
-      console.log(`${timeStr} | ${revStr} | ${modeStr.padEnd(4)} | ${statusBadge} |  ${scoreStr}  | ${gradeStr} | ${elapsedStr}`);
-    }
-    console.log(`${CLI_LEDGER_BORDER}\n`);
-    process.exit(0);
-  } catch (err) {
-    console.error(`✖ Read history ledger error: ${err.message}`);
-    process.exit(1);
-  }
-}
 
-/**
- * Handles --aas and --json inspection flags.
- *
- * @param {string[]} args - Process arguments.
- */
 function handleInspectFlags(args) {
   if (args.includes('--aas')) {
     if (fs.existsSync(LATEST_AAS_PATH)) {
@@ -826,31 +666,6 @@ function resolveRecordPayload(args) {
   return null;
 }
 
-function main() {
-  const args = process.argv.slice(2);
-
-  if (args.includes(FLAG_VIEW) || args.includes(FLAG_LATEST)) {
-    displayLatestAudit();
-    return;
-  }
-
-  if (args.includes(FLAG_HISTORY)) {
-    displayHistoryLedger();
-    return;
-  }
-
-  handleInspectFlags(args);
-
-  const payload = resolveRecordPayload(args);
-  if (payload) {
-    const result = recordAuditRun(payload);
-    console.log(`  ✔ [Audit-Persistence] 全工作区审查快照与质量轨迹已留痕 (${result.workspaceHealthScore}分, Grade: ${result.grade})`);
-    process.exit(0);
-  }
-
-  // Default: if invoked without parameters, print usage
-  console.log(MSG_USAGE);
-}
 
 if (require.main === module) {
   main();
@@ -860,6 +675,7 @@ module.exports = {
   recordAuditRun,
   renderMarkdownDashboard,
   appendHistoryLedger,
+  resolveAuditFailures,
   LATEST_JSON_PATH,
   LATEST_MD_PATH,
   HISTORY_JSONL_PATH,
