@@ -15,8 +15,6 @@ use fg_core::write_file_atomic;
 pub use fg_object::SmallParentList;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 const COMMIT_GRAPH_MAGIC: &[u8; 4] = b"CGPH";
@@ -247,16 +245,25 @@ pub struct CommitGraphReader {
 }
 
 impl CommitGraphReader {
-    /// Loads and validates a Commit-Graph binary from disk.
+    /// Loads and validates a Commit-Graph binary from disk (including full SHA-1 verification).
     pub fn open(path: &Path) -> FractalResult<Self> {
-        let mut file = File::open(path)?;
-        let mut file_bytes = Vec::new();
-        file.read_to_end(&mut file_bytes)?;
+        let file_bytes = std::fs::read(path)?;
         Self::from_bytes(file_bytes)
+    }
+
+    /// Loads a Commit-Graph binary for ancestry queries, validating header/chunk geometry without
+    /// rehashing the entire file trailer.
+    pub fn open_fast(path: &Path) -> FractalResult<Self> {
+        let file_bytes = std::fs::read(path)?;
+        Self::from_bytes_with_verify(file_bytes, false)
     }
 
     /// Parses and verifies a Commit-Graph binary from memory.
     pub fn from_bytes(raw_bytes: Vec<u8>) -> FractalResult<Self> {
+        Self::from_bytes_with_verify(raw_bytes, true)
+    }
+
+    fn from_bytes_with_verify(raw_bytes: Vec<u8>, verify_checksum: bool) -> FractalResult<Self> {
         if raw_bytes.len() < 8 + 48 + 20 {
             return Err(FractalError::ObjectCodec(
                 "Commit-graph data is too short for minimal header and chunks".to_string(),
@@ -282,15 +289,17 @@ impl CommitGraphReader {
             )));
         }
 
-        // 2. Verify Trailing Checksum
+        // 2. Verify Trailing Checksum when strict verification is enabled
         let payload_len = raw_bytes.len() - 20;
-        let mut hasher = Sha1::new();
-        hasher.update(&raw_bytes[..payload_len]);
-        let expected_checksum: [u8; 20] = hasher.finalize().into();
-        if raw_bytes[payload_len..] != expected_checksum[..] {
-            return Err(FractalError::ObjectCodec(
-                "Commit-graph checksum mismatch; corrupt file".to_string(),
-            ));
+        if verify_checksum {
+            let mut hasher = Sha1::new();
+            hasher.update(&raw_bytes[..payload_len]);
+            let expected_checksum: [u8; 20] = hasher.finalize().into();
+            if raw_bytes[payload_len..] != expected_checksum[..] {
+                return Err(FractalError::ObjectCodec(
+                    "Commit-graph checksum mismatch; corrupt file".to_string(),
+                ));
+            }
         }
 
         let chunk_count = raw_bytes[6] as usize;

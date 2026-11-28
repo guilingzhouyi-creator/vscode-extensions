@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::engine_gc::compact_ops_directory;
 use super::query::{
-    append_anomaly_record_live, count_anomaly_trace_files, load_anomaly_windows,
+    append_anomaly_record_live, count_anomaly_trace_files, load_anomaly_windows_cached,
     pin_adjacent_normal_records, PinDirs,
 };
 use super::{
@@ -78,7 +78,6 @@ pub fn record_structured_op(
 ) -> std::io::Result<()> {
     let ops_dir = git_dir.join(NORMAL_OPS_LOG_SUBDIR);
     let anom_dir = git_dir.join(ANOMALY_TRACE_SUBDIR);
-    fs::create_dir_all(&ops_dir)?;
     let day_key = unix_secs_to_day_key(record.ts_secs);
 
     if record.outcome.triggers_anomaly_pin() || record.class == LogRecordClass::Anomaly {
@@ -104,7 +103,7 @@ pub fn record_structured_op(
 
     record.class = LogRecordClass::Normal;
     append_json_line(&ops_dir.join(format!("{day_key}.ndjson")), &record)?;
-    if load_anomaly_windows(&anom_dir)
+    if load_anomaly_windows_cached(&anom_dir)
         .iter()
         .any(|win| win.contains(record.ts_secs))
     {
@@ -143,7 +142,7 @@ pub fn run_tiered_disk_gc(
         ..LogGcReport::default()
     };
 
-    let windows = load_anomaly_windows(&anom_dir);
+    let windows = load_anomaly_windows_cached(&anom_dir);
     if !windows.is_empty() && ops_dir.is_dir() {
         let dirs = PinDirs {
             ops_dir: &ops_dir,

@@ -31,7 +31,7 @@ pub(super) const INDEX_FILENAME: &str = "seeds.txm";
 pub(super) const LOCK_FILENAME: &str = "seeds.lock";
 pub(super) const PAYLOADS_DIR: &str = "payloads";
 pub(super) const STAGING_DIR: &str = "staging";
-pub(super) const LOCK_TIMEOUT_MS: u64 = 5_000;
+pub(super) const LOCK_TIMEOUT_MS: u64 = fg_core::constants::runtime::CONTAINER_LOCK_TIMEOUT_MS;
 
 /// Cross-worktree dependency/build seed store anchored inside `<common_dir>/cache/env-seeds`.
 #[derive(Debug, Clone)]

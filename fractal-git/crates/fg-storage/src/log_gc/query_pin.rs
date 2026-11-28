@@ -3,10 +3,12 @@
 //! Architecture Role: Pins normal `.ndjson` records and `.lzc` day archives overlapping anomaly
 //!   windows into the GC-immune `diagnostics/anomalies/` partition with deduplication.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use chrono::NaiveDate;
 use fg_core::fs_atomic::write_file_atomic;
@@ -132,20 +134,66 @@ fn window_day_span(windows: &[AnomalyWindow]) -> Option<(NaiveDate, NaiveDate)> 
     Some((date_of_unix_secs(min_ts)?, date_of_unix_secs(max_ts)?))
 }
 
-pub(in crate::log_gc) fn load_anomaly_windows(anom_dir: &Path) -> Vec<AnomalyWindow> {
+struct CachedAnomalyWindows {
+    modified: Option<(u64, u32)>,
+    len: u64,
+    windows: Arc<[AnomalyWindow]>,
+}
+
+static ANOMALY_WINDOWS_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedAnomalyWindows>>> =
+    OnceLock::new();
+static EMPTY_ANOMALY_WINDOWS: OnceLock<Arc<[AnomalyWindow]>> = OnceLock::new();
+
+fn anomaly_windows_cache() -> &'static Mutex<HashMap<PathBuf, CachedAnomalyWindows>> {
+    ANOMALY_WINDOWS_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn empty_anomaly_windows() -> Arc<[AnomalyWindow]> {
+    Arc::clone(EMPTY_ANOMALY_WINDOWS.get_or_init(|| Arc::from([])))
+}
+
+fn metadata_mtime_nanos(meta: &fs::Metadata) -> Option<(u64, u32)> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+}
+
+pub(in crate::log_gc) fn load_anomaly_windows_cached(anom_dir: &Path) -> Arc<[AnomalyWindow]> {
     let windows_path = anom_dir.join(ANOMALY_WINDOWS_FILE);
     let Ok(meta) = fs::metadata(&windows_path) else {
-        return Vec::new();
+        return empty_anomaly_windows();
     };
-    if meta.len() == 0 {
-        return Vec::new();
+    let len = meta.len();
+    if len == 0 {
+        return empty_anomaly_windows();
     }
-    fs::read_to_string(&windows_path).map_or_else(
+    let modified = metadata_mtime_nanos(&meta);
+    if let Ok(guard) = anomaly_windows_cache().lock() {
+        if let Some(entry) = guard.get(&windows_path) {
+            if entry.len == len && entry.modified == modified {
+                return Arc::clone(&entry.windows);
+            }
+        }
+    }
+    let parsed: Vec<AnomalyWindow> = fs::read_to_string(&windows_path).map_or_else(
         |_| Vec::new(),
         |raw| {
             raw.lines()
                 .filter_map(|line| serde_json::from_str::<AnomalyWindow>(line).ok())
                 .collect()
         },
-    )
+    );
+    let windows: Arc<[AnomalyWindow]> = Arc::from(parsed);
+    if let Ok(mut guard) = anomaly_windows_cache().lock() {
+        guard.insert(
+            windows_path,
+            CachedAnomalyWindows {
+                modified,
+                len,
+                windows: Arc::clone(&windows),
+            },
+        );
+    }
+    windows
 }

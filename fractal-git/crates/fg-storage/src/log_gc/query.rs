@@ -18,7 +18,7 @@ use super::{
 };
 
 pub(super) use super::query_pin::{
-    append_anomaly_record_live, load_anomaly_windows, pin_adjacent_normal_records,
+    append_anomaly_record_live, load_anomaly_windows_cached, pin_adjacent_normal_records,
 };
 
 /// Unified timeline entry returned to CLI/Agent inspection tools.
@@ -79,14 +79,18 @@ pub fn query_agent_log_timeline(
     let mut seen_keys: HashSet<(i64, String, String)> = HashSet::new();
     let mut seen_lossy_days: HashSet<String> = HashSet::new();
 
-    for rec in list_anomaly_traces(git_dir, limit) {
-        push_unique_record(&mut seen_keys, &mut entries, rec);
-    }
     let anom_dir = git_dir.join(ANOMALY_TRACE_SUBDIR);
     if let Ok(paths) = collect_sorted_dir_entries(&anom_dir) {
         for path in paths.into_iter().rev() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with("anom-") && name.ends_with(".lzc") {
+            if !name.starts_with("anom-") {
+                continue;
+            }
+            if name.ends_with(".ndjson") {
+                for rec in read_ndjson_records(&path) {
+                    push_unique_record(&mut seen_keys, &mut entries, rec);
+                }
+            } else if name.ends_with(".lzc") {
                 push_unique_lossy(&path, &mut seen_lossy_days, &mut entries);
             }
         }

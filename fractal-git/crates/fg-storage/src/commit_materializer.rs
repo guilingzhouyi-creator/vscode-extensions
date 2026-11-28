@@ -111,7 +111,10 @@ pub fn persist_index_tree(
     index_tree: &InMemoryIndexTree,
     odb: &(impl OdbStore + ?Sized),
 ) -> FractalResult<Oid> {
-    index_tree.write_tree_with_payload_persister(|payload| odb.write_object(OBJ_TREE, payload))
+    let oid = index_tree
+        .write_tree_with_payload_persister(|payload| odb.write_object_nosync(OBJ_TREE, payload))?;
+    odb.sync_batch();
+    Ok(oid)
 }
 
 /// Serializes `commit` (including optional `Praxis-Agent-Meta`, `FGT-OBJ-001`), persists it to
@@ -120,13 +123,14 @@ pub fn persist_commit_object(
     commit: &GitCommit,
     odb: &(impl OdbStore + ?Sized),
 ) -> FractalResult<Oid> {
-    let commit_oid = odb.write_object(OBJ_COMMIT, &commit.to_payload())?;
+    let commit_oid = odb.write_object_nosync(OBJ_COMMIT, &commit.to_payload())?;
     if commit_oid != *commit.oid() {
         return Err(FractalError::HashMismatch {
             expected: commit.oid_hex(),
             actual: commit_oid.to_hex(),
         });
     }
+    odb.sync_batch();
     Ok(commit_oid)
 }
 
@@ -208,7 +212,7 @@ fn write_commit_objects_inner(
         let absolute_path = fg_core::safe_join(&request.work_root, relative_path)?;
         let mode = staged_file_mode(&absolute_path, relative_path)?;
         let payload = read_staged_file(&absolute_path, relative_path, mode)?;
-        let persisted_oid = odb.write_object(OBJ_BLOB, &payload)?;
+        let persisted_oid = odb.write_object_nosync(OBJ_BLOB, &payload)?;
         let trimmed = relative_path.trim_matches('/');
         if trimmed.is_empty() {
             return Err(FractalError::IndexConflict(
@@ -433,7 +437,7 @@ impl<'a, O: OdbStore> IncrementalTreeBuilder<'a, O> {
                 self.buf.push(0);
                 self.buf.extend_from_slice(s.3.as_bytes());
             }
-            self.odb.write_object(OBJ_TREE, &self.buf)
+            self.odb.write_object_nosync(OBJ_TREE, &self.buf)
         };
         self.entries.truncate(eb);
         self.arena.truncate(nb);

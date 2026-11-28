@@ -32,7 +32,7 @@ pub const DEFAULT_MAX_WARM_SLOTS: usize = 6;
 pub const WARM_SLOTS_SUBDIR: &str = "cache/warm-slots";
 pub(super) const SLOTS_INDEX_FILE: &str = "slots.txm";
 pub(super) const SLOTS_LOCK_FILE: &str = "slots.txm.lock";
-pub(super) const LOCK_TIMEOUT_MS: u64 = 5_000;
+pub(super) const LOCK_TIMEOUT_MS: u64 = fg_core::constants::runtime::CONTAINER_LOCK_TIMEOUT_MS;
 
 /// Identity parameters describing a worktree being recycled into the warm ring.
 #[derive(Debug, Clone, Copy)]

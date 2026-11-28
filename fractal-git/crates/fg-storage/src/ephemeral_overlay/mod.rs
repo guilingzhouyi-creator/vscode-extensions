@@ -31,7 +31,7 @@ pub use paths::{normalize_overlay_rel_path, validate_session_id};
 
 /// Subdirectory under `<common_dir>` storing serialized `.txo` overlays.
 pub const OVERLAY_SUBDIR: &str = "cache/overlays";
-const LOCK_TIMEOUT_MS: u64 = 5_000;
+const LOCK_TIMEOUT_MS: u64 = fg_core::constants::runtime::CONTAINER_LOCK_TIMEOUT_MS;
 
 /// Health summary emitted by [`OverlayStore::inspect_health`] for `taxis doctor`.
 #[derive(Debug, Clone, PartialEq, Eq)]

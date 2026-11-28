@@ -196,23 +196,46 @@ pub(super) fn read_ndjson_records(path: &Path) -> Vec<StructuredOpLogRecord> {
 pub(super) fn append_json_line<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let mut line = serde_json::to_string(value).map_err(std::io::Error::other)?;
     line.push('\n');
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = match OpenOptions::new().create(true).append(true).open(path) {
+        Ok(opened) => opened,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            OpenOptions::new().create(true).append(true).open(path)?
+        }
+        Err(err) => return Err(err),
+    };
     file.write_all(line.as_bytes())
 }
 
 pub(super) fn collect_sorted_dir_entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut paths = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_file() {
-            paths.push(path);
+    Ok(collect_sorted_dir_entries_with_sizes(dir)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect())
+}
+
+pub(super) fn collect_sorted_dir_entries_with_sizes(
+    dir: &Path,
+) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(iter) => iter,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut items = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            items.push((entry.path(), meta.len()));
         }
     }
-    paths.sort();
-    Ok(paths)
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(items)
 }
 
 /// Converts a Unix timestamp to compact UTC `MM-DDTHH:MMZ` for token-lean agent views.

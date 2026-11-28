@@ -30,7 +30,7 @@ pub const MAX_CACHED_BLOB_BYTES: usize = 16 * 1024 * 1024;
 pub const CACHE_SUBDIR: &str = "cache/blobs";
 const RING_INDEX_FILE: &str = "ring-index.txm";
 const RING_LOCK_FILE: &str = "ring-index.txm.lock";
-const LOCK_TIMEOUT_MS: u64 = 5_000;
+const LOCK_TIMEOUT_MS: u64 = fg_core::constants::runtime::CONTAINER_LOCK_TIMEOUT_MS;
 
 /// Isolation contract requested when materializing an entry to disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

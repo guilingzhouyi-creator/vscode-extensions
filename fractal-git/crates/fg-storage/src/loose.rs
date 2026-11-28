@@ -293,10 +293,6 @@ impl LooseOdb {
             return Ok(()); // Object is immutable and already present
         }
 
-        if let Some(parent) = obj_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
         // Compress with zlib level 1: Git writes loose objects at Z_BEST_SPEED. The level is matched
         // for speed and usual stream parity, but the emitted bytes are still implementation-defined
         // (flate2 uses miniz_oxide/zlib-rs, Git links zlib), so object identity must never depend on them.
@@ -327,9 +323,6 @@ impl LooseOdb {
         let obj_path = Self::object_path(git_dir, oid);
         if obj_path.exists() {
             return Ok(());
-        }
-        if let Some(parent) = obj_path.parent() {
-            fs::create_dir_all(parent)?;
         }
 
         frame_object_into(&mut scratch.framed, kind, payload);
@@ -459,6 +452,14 @@ impl OdbStore for LooseOdb {
 
     fn write_object(&self, object_type: &str, payload: &[u8]) -> FractalResult<Oid> {
         self.write_object_with_sync(object_type, payload, LooseWriteSyncMode::PerObjectSync)
+    }
+
+    fn write_object_nosync(&self, object_type: &str, payload: &[u8]) -> FractalResult<Oid> {
+        self.write_object_with_sync(object_type, payload, LooseWriteSyncMode::BatchNoSync)
+    }
+
+    fn sync_batch(&self) {
+        Self::sync_objects_dir(&self.git_dir);
     }
 
     fn has_object(&self, oid: &Oid) -> bool {

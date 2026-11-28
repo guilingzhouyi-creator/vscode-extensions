@@ -19,7 +19,7 @@ pub(super) fn sample_op(
         cmd: cmd.to_owned(),
         outcome,
         is_mutating: is_mut,
-        rule_id: (outcome == LogOutcome::Anomaly).then(|| "FGT-SEC-TAMPER".to_owned()),
+        rule_id: (outcome == LogOutcome::Anomaly).then(|| "FGT-SEC-HOOK-TAMPER".to_owned()),
         ref_name: Some("refs/fractal/cell/core/main".to_owned()),
         summary: format!("{cmd} operation payload details for {op_id}"),
         class: LogRecordClass::Normal,

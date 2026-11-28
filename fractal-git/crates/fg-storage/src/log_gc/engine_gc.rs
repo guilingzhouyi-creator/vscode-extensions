@@ -14,7 +14,7 @@ use super::codec::{decode_lossy_archive, encode_lossy_archive, LossyDayArchive, 
 use super::engine::{AnomalyWindow, LogGcReport};
 use super::query::day_overlaps_windows;
 use super::{
-    collect_sorted_dir_entries, day_bounds_secs, parse_day_key, read_ndjson_records,
+    collect_sorted_dir_entries_with_sizes, day_bounds_secs, parse_day_key, read_ndjson_records,
     SECONDS_PER_DAY,
 };
 
@@ -34,12 +34,11 @@ pub(super) fn compact_ops_directory(
     let (now_secs, today, dry_run) = ctx;
     let mut hot_segments: Vec<HotSegment> = Vec::new();
     let mut total_hot_bytes = 0u64;
-    for path in collect_sorted_dir_entries(ops_dir)? {
+    for (path, file_bytes) in collect_sorted_dir_entries_with_sizes(ops_dir)? {
         let Some((day_stem, is_lzc, seg_date)) = parse_ops_segment_name(&path) else {
             continue;
         };
         let age_days = full_closed_days(seg_date, now_secs);
-        let file_bytes = fs::metadata(&path).map_or(0u64, |m| m.len());
         if age_days >= i64::from(policy.expire_after_days) {
             if !dry_run {
                 let _ = fs::remove_file(&path);
