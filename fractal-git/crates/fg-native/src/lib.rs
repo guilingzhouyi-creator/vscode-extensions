@@ -18,6 +18,7 @@ pub mod codec;
 pub mod constants;
 pub mod container;
 pub mod container_lock;
+pub mod container_reader;
 pub mod document;
 pub mod document_patch;
 pub mod error;
@@ -43,6 +44,7 @@ pub use constants::{
 pub use container::{
     ContainerBuilder, ContainerFileLock, ContainerHeader, ContainerView, SectionEntry,
 };
+pub use container_reader::ContainerReader;
 pub use document::RepoDocument;
 pub use document_patch::{MutationOutcome, SectionPatch, SectionTxn};
 pub use error::{NativeError, NativeResult};

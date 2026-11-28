@@ -35,11 +35,11 @@ use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
 
 /// Number of closed [`SectionTag`] variants stored inline in [`ContainerView`].
-const SECTION_SLOT_COUNT: usize = SectionTag::ALL.len();
+pub(crate) const SECTION_SLOT_COUNT: usize = SectionTag::ALL.len();
 
 /// Maps a [`SectionTag`] to its fixed stack slot matching `SectionTag`'s `Ord` order.
 #[inline]
-const fn tag_slot(tag: SectionTag) -> usize {
+pub(crate) const fn tag_slot(tag: SectionTag) -> usize {
     match tag {
         SectionTag::Meta => 0,
         SectionTag::Head => 1,
@@ -117,13 +117,19 @@ impl<'a> ContainerView<'a> {
     /// Returns the specific [`NativeError`] variant for whichever invariant failed, carrying the
     /// offending tag and offset where one is meaningful, so `taxis doctor` can locate the damage.
     pub fn parse(bytes: &'a [u8]) -> NativeResult<Self> {
-        Self::check_total_length(bytes)?;
+        Self::check_total_length_len(bytes.len())?;
         let header = Self::decode_header(bytes)?;
-        Self::check_body_length(bytes, &header)?;
+        Self::check_body_length_len(bytes.len() as u64, &header)?;
         Self::check_table_crc(bytes, &header)?;
         Self::check_header_flags(&header)?;
-        let (entries, section_count) = Self::decode_section_table(bytes, &header)?;
-        Self::check_section_layout(bytes, &header, &entries)?;
+        let (entries, section_count) =
+            Self::decode_section_table_with_len(bytes, bytes.len() as u64, &header)?;
+        Self::check_section_layout_with_gap_checker(
+            bytes.len(),
+            &header,
+            &entries,
+            |start, end| check_zero_padding(bytes, start, end),
+        )?;
         Self::check_mandatory_sections(&entries)?;
 
         Ok(Self {
@@ -218,10 +224,10 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Step 1: the file must be long enough to hold a header, a trailer, and nothing else.
-    fn check_total_length(bytes: &[u8]) -> NativeResult<()> {
-        if bytes.len() < MIN_CONTAINER_LEN {
+    pub(crate) fn check_total_length_len(actual_len: usize) -> NativeResult<()> {
+        if actual_len < MIN_CONTAINER_LEN {
             return Err(NativeError::FileTooShort {
-                actual: bytes.len(),
+                actual: actual_len,
                 minimum: MIN_CONTAINER_LEN,
             });
         }
@@ -229,7 +235,7 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Step 2 and 3: leading magic and format version.
-    fn decode_header(bytes: &[u8]) -> NativeResult<ContainerHeader> {
+    pub(crate) fn decode_header(bytes: &[u8]) -> NativeResult<ContainerHeader> {
         let magic = read_u32_le(bytes, 0)?;
         if magic != TAXC_MAGIC_WORD {
             return Err(NativeError::BadMagic {
@@ -269,8 +275,10 @@ impl<'a> ContainerView<'a> {
     ///
     /// The declared total is header plus section table plus body plus trailer; omitting the trailer
     /// here would reject every container whose body ends exactly at a section boundary.
-    fn check_body_length(bytes: &[u8], header: &ContainerHeader) -> NativeResult<()> {
-        let actual_total = bytes.len() as u64;
+    pub(crate) fn check_body_length_len(
+        actual_total: u64,
+        header: &ContainerHeader,
+    ) -> NativeResult<()> {
         let table_len = u64::from(header.section_count)
             .checked_mul(SECTION_ENTRY_LEN as u64)
             .ok_or(NativeError::BodyLengthMismatch {
@@ -328,7 +336,22 @@ impl<'a> ContainerView<'a> {
             actual: bytes.len(),
             minimum: table_end,
         })?;
-        let expected = read_u32_le(bytes, trailer_offset)?;
+        let trailer = bytes
+            .get(trailer_offset..)
+            .ok_or(NativeError::FileTooShort {
+                actual: bytes.len(),
+                minimum: MIN_CONTAINER_LEN,
+            })?;
+        Self::check_table_crc_parts(table_slice, trailer, trailer_offset)
+    }
+
+    /// Verifies the header+table CRC32C and trailing magic from pre-read slices.
+    pub(crate) fn check_table_crc_parts(
+        table_slice: &[u8],
+        trailer: &[u8],
+        trailer_offset: usize,
+    ) -> NativeResult<()> {
+        let expected = read_u32_le(trailer, 0)?;
         let computed = crc32c(table_slice);
         if expected != computed {
             return Err(NativeError::TableCrcMismatch { expected, computed });
@@ -337,10 +360,10 @@ impl<'a> ContainerView<'a> {
         let magic_offset = trailer_offset
             .checked_add(4)
             .ok_or(NativeError::FileTooShort {
-                actual: bytes.len(),
+                actual: trailer_offset.saturating_add(trailer.len()),
                 minimum: usize::MAX,
             })?;
-        let trailing_magic = read_u32_le(bytes, magic_offset)?;
+        let trailing_magic = read_u32_le(trailer, 4)?;
         if trailing_magic != TAXC_MAGIC_WORD {
             return Err(NativeError::BadTrailingMagic {
                 offset: magic_offset,
@@ -351,8 +374,9 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Step 6: decode entries and enforce bounds, alignment, ordering, and uniqueness.
-    fn decode_section_table(
+    pub(crate) fn decode_section_table_with_len(
         bytes: &[u8],
+        actual_len: u64,
         header: &ContainerHeader,
     ) -> NativeResult<([Option<SectionEntry>; SECTION_SLOT_COUNT], usize)> {
         let mut entries = [None; SECTION_SLOT_COUNT];
@@ -379,7 +403,7 @@ impl<'a> ContainerView<'a> {
             }
             previous_tag = Some(entry.tag);
 
-            Self::check_entry_bounds(bytes, header, &entry)?;
+            Self::check_entry_bounds(actual_len, header, &entry)?;
             let slot = tag_slot(entry.tag);
             if entries[slot].is_none() {
                 count += 1;
@@ -433,7 +457,7 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Rejects unsupported container flags fail-closed after the header CRC has been verified.
-    fn check_header_flags(header: &ContainerHeader) -> NativeResult<()> {
+    pub(crate) fn check_header_flags(header: &ContainerHeader) -> NativeResult<()> {
         if header.flags & !FLAG_READ_ONLY != 0 {
             return Err(NativeError::UnsupportedFlags {
                 context: "container header",
@@ -445,7 +469,7 @@ impl<'a> ContainerView<'a> {
 
     /// Enforces per-section flags, bounded payload cap, bounds, and alignment.
     fn check_entry_bounds(
-        bytes: &[u8],
+        actual_len: u64,
         header: &ContainerHeader,
         entry: &SectionEntry,
     ) -> NativeResult<()> {
@@ -463,7 +487,7 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let body_end = (bytes.len() as u64).saturating_sub(TRAILER_LEN as u64);
+        let body_end = actual_len.saturating_sub(TRAILER_LEN as u64);
         let table_end = (HEADER_LEN as u64)
             .saturating_add(u64::from(header.section_count) * SECTION_ENTRY_LEN as u64);
 
@@ -498,11 +522,15 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Validates non-overlapping sorted section intervals and zero-filled alignment padding.
-    fn check_section_layout(
-        bytes: &[u8],
+    pub(crate) fn check_section_layout_with_gap_checker<F>(
+        total_len: usize,
         header: &ContainerHeader,
         entries: &[Option<SectionEntry>; SECTION_SLOT_COUNT],
-    ) -> NativeResult<()> {
+        mut check_gap: F,
+    ) -> NativeResult<()>
+    where
+        F: FnMut(usize, usize) -> NativeResult<()>,
+    {
         let table_len = usize::try_from(header.section_count)
             .ok()
             .and_then(|cnt| cnt.checked_mul(SECTION_ENTRY_LEN))
@@ -514,11 +542,10 @@ impl<'a> ContainerView<'a> {
             .ok_or(NativeError::IntegerOverflow {
                 context: "section table end",
             })?;
-        let body_end = bytes
-            .len()
+        let body_end = total_len
             .checked_sub(TRAILER_LEN)
             .ok_or(NativeError::FileTooShort {
-                actual: bytes.len(),
+                actual: total_len,
                 minimum: MIN_CONTAINER_LEN,
             })?;
 
@@ -554,18 +581,18 @@ impl<'a> ContainerView<'a> {
             let gap_end = usize::try_from(start).map_err(|_| NativeError::IntegerOverflow {
                 context: "padding end",
             })?;
-            check_zero_padding(bytes, gap_start, gap_end)?;
+            check_gap(gap_start, gap_end)?;
             cursor = end;
         }
 
         let tail_start = usize::try_from(cursor).map_err(|_| NativeError::IntegerOverflow {
             context: "trailing padding start",
         })?;
-        check_zero_padding(bytes, tail_start, body_end)
+        check_gap(tail_start, body_end)
     }
 
     /// Step 7: every mandatory section must be present.
-    fn check_mandatory_sections(
+    pub(crate) fn check_mandatory_sections(
         entries: &[Option<SectionEntry>; SECTION_SLOT_COUNT],
     ) -> NativeResult<()> {
         for tag in SectionTag::ALL {

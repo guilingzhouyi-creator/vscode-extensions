@@ -13,7 +13,8 @@
 use std::path::Path;
 
 use crate::container::{write_patched_container_with_lock, ContainerFileLock, ContainerView};
-use crate::document::{decode_or_default, RepoDocument};
+use crate::container_reader::ContainerReader;
+use crate::document::RepoDocument;
 use crate::error::NativeResult;
 use crate::section_tag::SectionTag;
 pub use crate::section_transaction::{MutationOutcome, SectionTxn};
@@ -85,62 +86,56 @@ impl SectionPatch {
 }
 
 impl RepoDocument {
-    /// Reads and decodes only the `META` section from disk.
+    /// Reads and decodes only the `META` section from disk via seek-based [`ContainerReader`].
     pub fn load_meta_section(path: &Path) -> NativeResult<MetaSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        MetaSection::decode(view.payload(SectionTag::Meta)?)
+        let mut reader = ContainerReader::open(path)?;
+        let payload = reader.read_section(SectionTag::Meta)?;
+        MetaSection::decode(&payload)
     }
 
-    /// Reads and decodes only `HEAD` and `REFS` from disk without decoding `INDX` or `OPLG`.
+    /// Reads and decodes only `HEAD` and `REFS` from one open [`ContainerReader`] without reading `INDX` or `OPLG`.
     pub fn load_head_and_refs(path: &Path) -> NativeResult<(HeadState, RefsSection)> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        let head = HeadState::decode(view.payload(SectionTag::Head)?)?;
-        let refs = decode_or_default(view.payload(SectionTag::Refs), RefsSection::decode)?;
+        let mut reader = ContainerReader::open(path)?;
+        let head_payload = reader.read_section(SectionTag::Head)?;
+        let head = HeadState::decode(&head_payload)?;
+        let refs = read_and_decode_or_default(&mut reader, SectionTag::Refs, RefsSection::decode)?;
         Ok((head, refs))
     }
 
     /// Reads and decodes only the `CONF` repository configuration section from disk.
     pub fn load_conf_section(path: &Path) -> NativeResult<ConfSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Conf), ConfSection::decode)
+        let mut reader = ContainerReader::open(path)?;
+        read_and_decode_or_default(&mut reader, SectionTag::Conf, ConfSection::decode)
     }
 
     /// Reads and decodes only the `OPLG` operation log section from disk.
     pub fn load_oplog_section(path: &Path) -> NativeResult<OpLogSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::OpLog), OpLogSection::decode)
+        let mut reader = ContainerReader::open(path)?;
+        read_and_decode_or_default(&mut reader, SectionTag::OpLog, OpLogSection::decode)
     }
 
     /// Reads and decodes only the `PROM` promotion ledger section from disk.
     pub fn load_prom_section(path: &Path) -> NativeResult<PromSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Prom), PromSection::decode)
+        let mut reader = ContainerReader::open(path)?;
+        read_and_decode_or_default(&mut reader, SectionTag::Prom, PromSection::decode)
     }
 
     /// Reads and decodes only the `WKTR` worktree registry section from disk.
     pub fn load_wktr_section(path: &Path) -> NativeResult<WktrSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)
+        let mut reader = ContainerReader::open(path)?;
+        read_and_decode_or_default(&mut reader, SectionTag::Wktr, WktrSection::decode)
     }
 
     /// Reads and decodes only the `WKFL` workflow state section from disk.
     pub fn load_wkfl_section(path: &Path) -> NativeResult<WkflSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Wkfl), WkflSection::decode)
+        let mut reader = ContainerReader::open(path)?;
+        read_and_decode_or_default(&mut reader, SectionTag::Wkfl, WkflSection::decode)
     }
 
     /// Reads and decodes only the `INDX` staging index section from disk.
     pub fn load_indx_section(path: &Path) -> NativeResult<IndxSection> {
-        let bytes = std::fs::read(path)?;
-        let view = ContainerView::parse(&bytes)?;
-        decode_or_default(view.payload(SectionTag::Indx), IndxSection::decode)
+        let mut reader = ContainerReader::open(path)?;
+        read_and_decode_or_default(&mut reader, SectionTag::Indx, IndxSection::decode)
     }
 
     /// Executes an atomic single-lock lazy-section transaction over `path`.
@@ -302,6 +297,22 @@ fn republish_with_overrides(
     lock_guard: &ContainerFileLock,
 ) -> NativeResult<()> {
     write_patched_container_with_lock(path, (view, lock_guard), overrides)
+}
+
+/// Seeks and decodes an optional section from `reader`, returning `T::default()` when absent.
+fn read_and_decode_or_default<T, F>(
+    reader: &mut ContainerReader,
+    tag: SectionTag,
+    decoder: F,
+) -> NativeResult<T>
+where
+    T: Default,
+    F: Fn(&[u8]) -> NativeResult<T>,
+{
+    match reader.read_optional_section(tag)? {
+        Some(bytes) => decoder(&bytes),
+        None => Ok(T::default()),
+    }
 }
 
 #[cfg(test)]
