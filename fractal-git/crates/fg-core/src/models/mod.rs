@@ -56,8 +56,9 @@ pub use audit_chain::{
     UnsignedAuditRecordParams, AUDIT_RECORD_BYTE_BUDGET, GENESIS_PREV_HASH,
 };
 pub use authority::{
-    ct_eq_bytes, current_unix_seconds, current_unix_seconds_u64, AuthorityClaims, AuthoritySecret,
-    AUTHORITY_REMEDIATION, AUTHORITY_SECRET_ENV,
+    ct_eq_bytes, current_unix_millis, current_unix_millis_u64, current_unix_seconds,
+    current_unix_seconds_u64, AuthorityClaims, AuthoritySecret, AUTHORITY_REMEDIATION,
+    AUTHORITY_SECRET_ENV,
 };
 pub use blackboard::{BlackboardCollision, CardBlackboard, IntentLease, SymbolClaim};
 pub use bloom::PathBloomFilter;

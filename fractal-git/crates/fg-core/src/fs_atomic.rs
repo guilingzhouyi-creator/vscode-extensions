@@ -105,12 +105,6 @@ fn sync_parent_dir(_target: &Path) -> io::Result<()> {
 /// # Errors
 /// Propagates `io::Error` if directory creation, staging write, `sync_all`, or rename attempts fail.
 pub fn write_file_atomic(target: &Path, bytes: &[u8], sync: bool) -> io::Result<()> {
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-
     let staging_path = build_staging_path(target);
     let mut cleanup = StagingCleanupGuard {
         path: &staging_path,
@@ -118,7 +112,18 @@ pub fn write_file_atomic(target: &Path, bytes: &[u8], sync: bool) -> io::Result<
     };
 
     {
-        let mut staging_file = File::create(&staging_path)?;
+        let mut staging_file = match File::create(&staging_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(parent) = target.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                File::create(&staging_path)?
+            }
+            Err(err) => return Err(err),
+        };
         staging_file.write_all(bytes)?;
         if sync {
             staging_file.sync_all()?;

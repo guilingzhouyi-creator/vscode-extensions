@@ -50,7 +50,7 @@ pub(super) fn language_syntax_for_path(path: &str) -> LanguageSyntax {
 }
 
 /// Unified turnover weight applied to deleted 5D ELOC in net batch turnover.
-pub const DELETION_TURNOVER_WEIGHT: f64 = 0.8;
+pub use fg_core::constants::policy::DELETION_TURNOVER_WEIGHT;
 
 /// Classification of a source code line in 5D Riemannian phase space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

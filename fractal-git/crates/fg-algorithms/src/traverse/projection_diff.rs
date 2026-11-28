@@ -16,8 +16,7 @@ use fg_object::{GitTreeEntryRef, GitTreeRef};
 use self::walk::{cmp_tree_entries, diff_shared_entry, diff_unpaired_entry, next_tree_entry};
 use crate::query::FilesetExpr;
 
-/// Maximum directory nesting depth allowed during tree-diff traversal.
-const MAX_TREE_DEPTH: usize = 128;
+use fg_core::constants::runtime::MAX_TREE_DEPTH;
 
 /// Shared mutable traversal context for recursive scoped tree diffs.
 pub(super) struct DiffWalkCtx<'a, M, F> {

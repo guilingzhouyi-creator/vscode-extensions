@@ -122,5 +122,8 @@ pub const MAX_BATCH_PAYLOAD_BYTES_CELL: u64 = 1024 * 1024;
 
 /// Maximum consecutive low-turnover non-fix micro-commits before anti-spam block triggers.
 pub const MAX_CONSECUTIVE_MICRO_COMMITS: usize = 3;
+/// Unified turnover weight applied to deleted 5D ELOC in net batch turnover.
+pub const DELETION_TURNOVER_WEIGHT: f64 = 0.8;
+
 /// Hard ceiling on custom extension overrides persisted inside `TXPF` v3.
 pub const MAX_CUSTOM_EXTENSION_RULES: usize = 256;

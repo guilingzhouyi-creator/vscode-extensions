@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 /// Fast non-cryptographic hasher shared with `fg-core` without SipHash overhead.
 pub use fg_core::models::FastFxHasher as SieveHasher;
 
-pub(super) const DEFAULT_SHARD_COUNT: usize = 16;
+pub(super) use fg_core::constants::runtime::DEFAULT_SHARD_COUNT;
 pub(super) const MIN_SHARDED_BUDGET_BYTES: usize = 16 * 1024;
 
 #[inline]

@@ -256,9 +256,11 @@ impl TaxisPolicy {
             human_controlled_trunks: true,
             dual_trunk_enabled: true,
             elevation_required_for_system_trunk: true,
-            staged_promotion_ttl_seconds: 3600,
-            replacement_score_baseline_delta: 5.0,
-            minimum_promotion_score: 80.0,
+            staged_promotion_ttl_seconds:
+                crate::constants::policy::DEFAULT_STAGED_PROMOTION_TTL_SECONDS,
+            replacement_score_baseline_delta:
+                crate::constants::policy::DEFAULT_REPLACEMENT_SCORE_BASELINE_DELTA,
+            minimum_promotion_score: crate::constants::policy::DEFAULT_MINIMUM_PROMOTION_SCORE,
             conflict_mode: ConflictPresentationMode::AgentAlgebraic,
             authority_secret: None,
         }
@@ -382,8 +384,10 @@ impl TaxisPolicy {
             human_controlled_trunks: true,
             dual_trunk_enabled: false,
             elevation_required_for_system_trunk: true,
-            staged_promotion_ttl_seconds: 3600,
-            replacement_score_baseline_delta: 5.0,
+            staged_promotion_ttl_seconds:
+                crate::constants::policy::DEFAULT_STAGED_PROMOTION_TTL_SECONDS,
+            replacement_score_baseline_delta:
+                crate::constants::policy::DEFAULT_REPLACEMENT_SCORE_BASELINE_DELTA,
             minimum_promotion_score: 70.0,
             conflict_mode: ConflictPresentationMode::GitCompat,
             authority_secret: None,
@@ -417,7 +421,8 @@ impl TaxisPolicy {
             human_controlled_trunks: false,
             dual_trunk_enabled: false,
             elevation_required_for_system_trunk: false,
-            staged_promotion_ttl_seconds: 3600,
+            staged_promotion_ttl_seconds:
+                crate::constants::policy::DEFAULT_STAGED_PROMOTION_TTL_SECONDS,
             replacement_score_baseline_delta: 0.0,
             minimum_promotion_score: 0.0,
             conflict_mode: ConflictPresentationMode::GitCompat,

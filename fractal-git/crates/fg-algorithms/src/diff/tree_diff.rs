@@ -18,7 +18,7 @@ use fg_object::{GitTree, GitTreeEntry, GitTreeEntryRef, GitTreeIter, GitTreeRef}
 use std::collections::BTreeMap;
 
 /// Maximum directory nesting depth allowed during recursive canonical tree diffing.
-pub const MAX_TREE_DEPTH: usize = 128;
+pub use fg_core::constants::runtime::MAX_TREE_DEPTH;
 
 /// Type of change detected for a path in a tree diff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

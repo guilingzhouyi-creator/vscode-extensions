@@ -25,7 +25,7 @@ mod canonical;
 use canonical::CanonicalCtx;
 
 /// Maximum directory nesting depth allowed during recursive canonical three-way tree merge.
-pub const MAX_TREE_DEPTH: usize = 128;
+pub use fg_core::constants::runtime::MAX_TREE_DEPTH;
 
 /// Fast-path resolution for canonical tree OIDs during three-way merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

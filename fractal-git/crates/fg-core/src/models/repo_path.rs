@@ -20,27 +20,55 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{FractalError, FractalResult};
 
-/// Windows device names that the kernel resolves regardless of the containing directory.
-const WINDOWS_RESERVED_NAMES: [&str; 22] = [
-    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
-    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
-];
-
 /// Returns `true` when `stem` matches one of the 22 Windows reserved DOS device names
-/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) without heap allocation.
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) in O(1) without heap allocation.
 #[inline]
 fn is_windows_reserved_stem(stem: &str) -> bool {
-    if stem.len() < 3 || stem.len() > 4 {
-        return false;
+    let b = stem.as_bytes();
+    match b.len() {
+        3 => matches!(
+            [b[0] | 0x20, b[1] | 0x20, b[2] | 0x20],
+            [b'c', b'o', b'n'] | [b'p', b'r', b'n'] | [b'a', b'u', b'x'] | [b'n', b'u', b'l']
+        ),
+        4 => {
+            matches!(
+                [b[0] | 0x20, b[1] | 0x20, b[2] | 0x20],
+                [b'c', b'o', b'm'] | [b'l', b'p', b't']
+            ) && matches!(b[3], b'1'..=b'9')
+        }
+        _ => false,
     }
-    WINDOWS_RESERVED_NAMES
-        .iter()
-        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
 }
 
 /// Builds the single rejection surface for path-jail violations.
+#[cold]
 fn violation(path: &str, reason: &str) -> FractalError {
     FractalError::PolicyViolation(format!("repository path '{path}' {reason}"))
+}
+
+#[inline]
+fn validate_component(path: &str, component: &str) -> FractalResult<()> {
+    if component.is_empty() {
+        return Err(violation(path, "contains an empty path component"));
+    }
+    if component == "." || component == ".." {
+        return Err(violation(path, "contains a traversal component"));
+    }
+    if component.ends_with(' ') || component.ends_with('.') {
+        return Err(violation(
+            path,
+            "contains a component ending in a space or dot",
+        ));
+    }
+    let device_stem = match component.split_once('.') {
+        Some((head, _)) => head,
+        None => component,
+    }
+    .trim();
+    if is_windows_reserved_stem(device_stem) {
+        return Err(violation(path, "names a Windows reserved device"));
+    }
+    Ok(())
 }
 
 /// Validates that `path` is a safe repository-relative path.
@@ -52,54 +80,44 @@ fn violation(path: &str, reason: &str) -> FractalError {
 /// # Errors
 /// Returns [`FractalError::PolicyViolation`] naming the offending path and the violated rule.
 pub fn validate_repo_relative_path(path: &str) -> FractalResult<()> {
-    if path.is_empty() {
+    let bytes = path.as_bytes();
+    if bytes.is_empty() {
         return Err(violation(path, "cannot be empty"));
     }
-    if path.starts_with('/') || path.starts_with('\\') {
+    if bytes[0] == b'/' || bytes[0] == b'\\' {
         return Err(violation(
             path,
             "must be relative and cannot start with a separator",
         ));
     }
-    if path.contains('\\') {
-        return Err(violation(
-            path,
-            "must use '/' separators and cannot contain a backslash",
-        ));
-    }
-    if path.ends_with('/') {
+    if bytes[bytes.len() - 1] == b'/' {
         return Err(violation(path, "cannot end with a separator"));
     }
-    if path.contains('\0') {
-        return Err(violation(path, "cannot contain a NUL byte"));
-    }
-    if path.contains(':') {
-        return Err(violation(
-            path,
-            "cannot contain ':' (drive letter or alternate data stream)",
-        ));
-    }
 
-    for component in path.split('/') {
-        if component.is_empty() {
-            return Err(violation(path, "contains an empty path component"));
-        }
-        if component == "." || component == ".." {
-            return Err(violation(path, "contains a traversal component"));
-        }
-        if component.ends_with(' ') || component.ends_with('.') {
-            return Err(violation(
-                path,
-                "contains a component ending in a space or dot",
-            ));
-        }
-        let device_stem = component.split('.').next().unwrap_or(component).trim();
-        if is_windows_reserved_stem(device_stem) {
-            return Err(violation(path, "names a Windows reserved device"));
+    let mut comp_start = 0usize;
+    for (idx, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'\\' => {
+                return Err(violation(
+                    path,
+                    "must use '/' separators and cannot contain a backslash",
+                ));
+            }
+            0 => return Err(violation(path, "cannot contain a NUL byte")),
+            b':' => {
+                return Err(violation(
+                    path,
+                    "cannot contain ':' (drive letter or alternate data stream)",
+                ));
+            }
+            b'/' => {
+                validate_component(path, &path[comp_start..idx])?;
+                comp_start = idx + 1;
+            }
+            _ => {}
         }
     }
-
-    Ok(())
+    validate_component(path, &path[comp_start..])
 }
 
 /// A repository-relative path that already passed [`validate_repo_relative_path`].
@@ -120,14 +138,6 @@ impl RepoPath {
     /// Returns the validated path spelling.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Resolves the validated path under `root`, re-asserting lexical containment.
-    ///
-    /// # Errors
-    /// Returns [`FractalError::PolicyViolation`] if the joined path is not lexically contained.
-    pub fn join_under(&self, root: &Path) -> FractalResult<PathBuf> {
-        safe_join(root, &self.0)
     }
 }
 

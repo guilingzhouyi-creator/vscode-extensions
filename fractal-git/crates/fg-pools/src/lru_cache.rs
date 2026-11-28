@@ -20,7 +20,7 @@ use parking_lot::Mutex;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const DEFAULT_SHARD_COUNT: usize = 16;
+use fg_core::constants::runtime::DEFAULT_SHARD_COUNT;
 const MIN_SHARDED_BUDGET_BYTES: usize = 16 * 1024;
 
 #[inline]

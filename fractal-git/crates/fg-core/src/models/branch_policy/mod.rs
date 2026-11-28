@@ -85,7 +85,7 @@ fn kernel_root_material() -> [u8; 32] {
             0xC0, 0x1D,
         ];
         let mut hasher = Sm3Hasher::new();
-        hasher.update(b"taxis-txpf-kernel-seal-v1:");
+        hasher.update(crate::constants::runtime::CRYPTO_TAG_TXPF_KERNEL_SEAL);
         hasher.update(&PART_A);
         hasher.update(&PART_B);
         hasher.finalize()
@@ -96,21 +96,29 @@ pub(super) fn derive_vault_keys(
     repo_id: &[u8; POLICY_REPO_ID_LEN],
     salt: &[u8; POLICY_REPO_ID_LEN],
 ) -> ([u8; 32], [u8; 32]) {
+    use crate::constants::runtime::{
+        CRYPTO_TAG_TXPF_ENC_KEY, CRYPTO_TAG_TXPF_KEYS, CRYPTO_TAG_TXPF_MAC_KEY,
+    };
     let root = kernel_root_material();
     let mut prk_seed = [0u8; 44];
     prk_seed[..16].copy_from_slice(repo_id);
     prk_seed[16..32].copy_from_slice(salt);
-    prk_seed[32..44].copy_from_slice(b"txpf-v1-keys");
+    prk_seed[32..44].copy_from_slice(CRYPTO_TAG_TXPF_KEYS);
     let prk = hmac_sm3(&root, &prk_seed);
     (
-        hmac_sm3(&prk, b"txpf-v1-sm3-ctr-enc-key"),
-        hmac_sm3(&prk, b"txpf-v1-hmac-sm3-mac-key"),
+        hmac_sm3(&prk, CRYPTO_TAG_TXPF_ENC_KEY),
+        hmac_sm3(&prk, CRYPTO_TAG_TXPF_MAC_KEY),
     )
 }
 
 fn derive_seal_key() -> [u8; 32] {
     static SEAL_KEY: OnceLock<[u8; 32]> = OnceLock::new();
-    *SEAL_KEY.get_or_init(|| sm3_hash(&hmac_sm3(&kernel_root_material(), b"txsl-v1-seal-mac-key")))
+    *SEAL_KEY.get_or_init(|| {
+        sm3_hash(&hmac_sm3(
+            &kernel_root_material(),
+            crate::constants::runtime::CRYPTO_TAG_TXSL_MAC_KEY,
+        ))
+    })
 }
 
 pub(super) fn sm3_ctr_transform(
@@ -120,7 +128,7 @@ pub(super) fn sm3_ctr_transform(
 ) -> Vec<u8> {
     let mut output = vec![0u8; input_bytes.len()];
     let mut ctr_block = [0u8; 32];
-    ctr_block[..12].copy_from_slice(b"txpf-v1-ctr!");
+    ctr_block[..12].copy_from_slice(crate::constants::runtime::CRYPTO_TAG_TXPF_CTR_PREFIX);
     ctr_block[12..28].copy_from_slice(nonce);
     let mut offset = 0usize;
     let mut block_index = 0u32;

@@ -42,7 +42,7 @@ pub const POLICY_SEAL_FILENAME: &str = ".taxis-policy.seal";
 pub const POLICY_REPO_ID_FILENAME: &str = ".taxis-repo.id";
 
 /// Environment variable overriding/tightening the branch governance tier (`strict`, `advisory`, `native`).
-pub const BRANCH_GOVERNANCE_ENV: &str = "TAXIS_BRANCH_GOVERNANCE";
+pub const BRANCH_GOVERNANCE_ENV: &str = crate::constants::env::ENV_BRANCH_GOVERNANCE;
 
 /// Environment variable selecting an explicit branch bypass reason guard audit check.
 pub const BRANCH_BYPASS_MIN_REASON_CHARS: usize = 10;

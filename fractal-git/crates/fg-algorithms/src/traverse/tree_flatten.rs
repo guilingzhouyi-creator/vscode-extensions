@@ -23,7 +23,7 @@ use fg_core::models::{FileMode, Oid};
 use fg_object::GitTreeRef;
 
 /// Maximum directory nesting depth allowed during recursive Merkle tree flattening.
-pub const MAX_TREE_DEPTH: usize = 128;
+pub use fg_core::constants::runtime::MAX_TREE_DEPTH;
 
 /// One flattened tree entry: mode and object id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

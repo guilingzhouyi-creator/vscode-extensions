@@ -74,7 +74,7 @@ impl StandardNonceAuthorizer {
         timestamp_ms: i64,
     ) -> [u8; 32] {
         let mut payload = Vec::with_capacity(128);
-        payload.extend_from_slice(b"taxis-elevation-sm3-v1|");
+        payload.extend_from_slice(fg_core::constants::runtime::CRYPTO_TAG_ELEVATION_SM3_V1);
         payload.extend_from_slice(request.request_id.as_bytes());
         payload.push(b'|');
         payload.extend_from_slice(request.candidate_commit_oid.as_bytes());

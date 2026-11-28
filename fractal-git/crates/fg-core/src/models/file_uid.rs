@@ -50,7 +50,7 @@ impl FileUid {
         salt: u64,
     ) -> Self {
         let mut hasher = Sha1::new();
-        hasher.update(b"TAXIS_FILE_UID_V1\0");
+        hasher.update(crate::constants::runtime::CRYPTO_TAG_FILE_UID_V1);
         hasher.update(project_id.as_bytes());
         hasher.update(b"\0");
         hasher.update(agent_id.as_bytes());

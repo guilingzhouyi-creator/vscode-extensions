@@ -11,26 +11,30 @@
 pub mod branch;
 pub mod cli;
 pub mod edition;
+pub mod env;
 pub mod errors;
 pub mod git;
 pub mod metrics;
 pub mod policy;
 pub mod refs;
 pub mod rules;
+pub mod runtime;
 
 pub use branch::*;
 pub use cli::*;
 pub use edition::*;
+pub use env::*;
 pub use errors::*;
 pub use git::*;
 pub use metrics::*;
 pub use policy::*;
 pub use refs::*;
 pub use rules::*;
+pub use runtime::*;
 
 /// Validates whether a given rule identifier is a registered Fractal Git rule.
 ///
-/// Ensures compliance with `RCFG-RULE-DRIFT` by verifying against the 36 authoritative rules.
+/// Ensures compliance with `RCFG-RULE-DRIFT` by verifying against the 46 authoritative rules.
 #[inline]
 pub fn is_registered_fgt_rule(rule_id: &str) -> bool {
     ALL_FGT_RULES.contains(&rule_id)

@@ -17,10 +17,12 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
 use super::hex::{decode_fixed_hex, encode_hex, HexDecodeError};
+use crate::constants::cli::CliTag;
+use crate::constants::env::ENV_AUTHORITY_SECRET;
 use crate::error::{FractalError, FractalResult};
 
 /// Environment variable carrying the authority secret.
-pub const AUTHORITY_SECRET_ENV: &str = "TAXIS_AUTHORITY_SECRET";
+pub const AUTHORITY_SECRET_ENV: &str = ENV_AUTHORITY_SECRET;
 
 /// Operator remediation sentence embedded in every authority rejection.
 pub const AUTHORITY_REMEDIATION: &str = "set TAXIS_AUTHORITY_SECRET (64 hex chars or at least 32 raw bytes) or configure core.authoritysecret, then issue a token with taxis authority issue --subject <name>";
@@ -32,7 +34,7 @@ const MIN_SECRET_BYTES: usize = 32;
 const TOKEN_PREFIX: &str = "taxis1";
 
 /// Internal build-fail tag reused from the registered CLI tag set.
-const BREACH_TAG: &str = "[AUTHORITY_BREACH]";
+const BREACH_TAG: &str = CliTag::AUTHORITY_BREACH;
 
 /// A 32-byte HMAC key used to issue and verify human authority tokens.
 ///
@@ -232,6 +234,24 @@ pub fn current_unix_seconds_u64() -> u64 {
 /// Returns the current Unix time in seconds, clamped at zero.
 pub fn current_unix_seconds() -> i64 {
     i64::try_from(current_unix_seconds_u64()).unwrap_or(i64::MAX)
+}
+
+/// Returns the current Unix time in milliseconds as `u64`, clamped at zero.
+#[inline]
+#[must_use]
+pub fn current_unix_millis_u64() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Returns the current Unix time in milliseconds, clamped at zero.
+#[inline]
+#[must_use]
+pub fn current_unix_millis() -> i64 {
+    i64::try_from(current_unix_millis_u64()).unwrap_or(i64::MAX)
 }
 
 /// RFC 2104 HMAC-SHA1 over the given key and message.

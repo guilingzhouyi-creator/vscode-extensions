@@ -33,7 +33,7 @@ use crate::fs_atomic::write_file_atomic;
 
 static QUARANTINE_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const QUARANTINE_LOCK_TIMEOUT_MS: u64 = 5_000;
+const QUARANTINE_LOCK_TIMEOUT_MS: u64 = crate::constants::runtime::CONTAINER_LOCK_TIMEOUT_MS;
 
 /// Exclusive RAII lockfile guard serializing quarantine registry read-modify-write cycles.
 struct QuarantineFileLock {
