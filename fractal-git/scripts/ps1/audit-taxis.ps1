@@ -353,12 +353,19 @@ if (-not $cargoCmd) {
 } else {
     $benchArgs = @("run", "--release", "--features", "bench", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "-m", "5", "--verify-baseline", "auto")
     $procBench = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $benchArgs -Label "bench"
-    if ($procBench.ExitCode -ne 0) {
-        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准超出容差包络"
+    $simdBaseline = Join-Path $ProjectRoot "baselines/taxis-simd.release.baseline.json"
+    $simdExit = 0
+    if (Test-Path -LiteralPath $simdBaseline) {
+        $simdArgs = @("run", "--release", "--features", "bench", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "--simd", "--verify-baseline", "auto")
+        $procSimd = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $simdArgs -Label "bench-simd"
+        $simdExit = $procSimd.ExitCode
+    }
+    if ($procBench.ExitCode -ne 0 -or $simdExit -ne 0) {
+        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准或 SIMD 基线超出容差包络"
         $failures.Add("CRATE-BENCHMARK-03")
     } else {
         $statusBenchmark = "PASS"
-        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "PASS" -Detail "微基准在 15% 容差包络内"
+        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "PASS" -Detail "微基准与 SIMD 吞吐在 15% 容差包络内"
     }
 }
 

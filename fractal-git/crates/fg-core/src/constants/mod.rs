@@ -60,6 +60,17 @@ pub fn is_valid_benchmark_metric(metric_name: &str) -> bool {
             | METRIC_ROARING_BITMAP_OPS
             | METRIC_ELIAS_FANO_ACCESS
             | METRIC_IGNORE_GLOB_ADVERSARIAL
+            | METRIC_PACK_WINDOW_LRU
+            | METRIC_ODB_ROUTER_PACKED_COLD
+            | METRIC_DAG_MERGE_BASE_DEEP
+            | METRIC_IGNORE_MATCHER_REVERSE
+            | METRIC_REPO_PATH_VALIDATE
+            | METRIC_FAT_TEDDY_16BUCKET_SCAN
+            | METRIC_REVSET_DAG_RANGE_POSET
+            | METRIC_ELIAS_FANO_SUCCESSOR
+            | METRIC_PACK_DELTA_SKETCH_SEARCH
+            | METRIC_BIT_PARALLEL_WIDE_256
+            | METRIC_AUDIT_LPT_PARALLEL_SLICES
     )
 }
 

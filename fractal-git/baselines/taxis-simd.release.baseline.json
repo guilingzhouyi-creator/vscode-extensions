@@ -1,0 +1,111 @@
+{
+  "engine": "taxis",
+  "operation": "simd_bench",
+  "profile": "release",
+  "cpu_caps": {
+    "sse2": true,
+    "ssse3": true,
+    "sse42": true,
+    "pclmulqdq": true,
+    "avx2": true,
+    "neon": false
+  },
+  "metrics": [
+    {
+      "name": "crc32c_64k_simd",
+      "iterations": 2048,
+      "total_duration_us": 4579,
+      "us_per_op": 2.23603515625,
+      "sample_count": 5,
+      "observed_min_us": 2.23603515625,
+      "observed_max_us": 2.5677734375,
+      "throughput_gb_s": 29.309020395685025,
+      "throughput_mb_s": null,
+      "detail": "buf_bytes=65536"
+    },
+    {
+      "name": "text_stats_64k_simd",
+      "iterations": 1024,
+      "total_duration_us": 4606,
+      "us_per_op": 4.49814453125,
+      "sample_count": 5,
+      "observed_min_us": 4.49814453125,
+      "observed_max_us": 5.2244140625,
+      "throughput_gb_s": 14.569562970843013,
+      "throughput_mb_s": null,
+      "detail": "buf_bytes=65536"
+    },
+    {
+      "name": "common_prefix_64k_simd",
+      "iterations": 2048,
+      "total_duration_us": 2371,
+      "us_per_op": 1.15791015625,
+      "sample_count": 5,
+      "observed_min_us": 1.15791015625,
+      "observed_max_us": 1.753955078125,
+      "throughput_gb_s": 56.598519018301424,
+      "throughput_mb_s": null,
+      "detail": "matched_prefix=65535"
+    },
+    {
+      "name": "diff_10k_lines_single_edit",
+      "iterations": 64,
+      "total_duration_us": 1141,
+      "us_per_op": 17.842187499999998,
+      "sample_count": 5,
+      "observed_min_us": 17.842187499999998,
+      "observed_max_us": 29.175,
+      "throughput_gb_s": null,
+      "throughput_mb_s": null,
+      "detail": "lines=10000, hunks=1"
+    },
+    {
+      "name": "diff_256_lines_bit_parallel_wide",
+      "iterations": 1024,
+      "total_duration_us": 5357,
+      "us_per_op": 5.231640625000001,
+      "sample_count": 5,
+      "observed_min_us": 5.231640625000001,
+      "observed_max_us": 5.7733398437500005,
+      "throughput_gb_s": null,
+      "throughput_mb_s": null,
+      "detail": "lines=256"
+    },
+    {
+      "name": "diff_moved_150_lines_agent_compact",
+      "iterations": 64,
+      "total_duration_us": 3832,
+      "us_per_op": 59.875,
+      "sample_count": 5,
+      "observed_min_us": 59.875,
+      "observed_max_us": 74.953125,
+      "throughput_gb_s": null,
+      "throughput_mb_s": null,
+      "detail": "moved_blocks=1, inner_edits=1"
+    },
+    {
+      "name": "secrets_scan_clean_1mb_teddy",
+      "iterations": 32,
+      "total_duration_us": 25344,
+      "us_per_op": 792.00625,
+      "sample_count": 5,
+      "observed_min_us": 792.00625,
+      "observed_max_us": 968.009375,
+      "throughput_gb_s": null,
+      "throughput_mb_s": 1323.9491481285659,
+      "detail": "clean_bytes=1048576, findings=0"
+    },
+    {
+      "name": "flat_indx_5k_zero_copy",
+      "iterations": 256,
+      "total_duration_us": 215080,
+      "us_per_op": 840.156640625,
+      "sample_count": 5,
+      "observed_min_us": 840.156640625,
+      "observed_max_us": 909.359765625,
+      "throughput_gb_s": null,
+      "throughput_mb_s": null,
+      "detail": "entries=5000, bytes=550004"
+    }
+  ]
+}

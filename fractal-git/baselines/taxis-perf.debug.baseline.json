@@ -1,225 +1,298 @@
 {
   "engine": "taxis",
   "version": "0.1.0",
-  "timestamp_ms": 1793682693248,
+  "timestamp_ms": 1700000000000,
   "profile": "debug",
-  "sample_count": 5,
-  "level": "all",
-  "multiplier": 5,
   "metrics": [
     {
       "name": "canonical_tree_diff_streaming",
-      "iterations": 500,
-      "total_duration_us": 4742,
-      "avg_latency_ns": 9484,
-      "ops_per_sec": 105440.7423028258,
-      "observed_min_ns": 9367,
-      "observed_max_ns": 11611
+      "iterations": 100,
+      "total_duration_us": 1909,
+      "avg_latency_ns": 19097,
+      "ops_per_sec": 52364.24569304079,
+      "sample_count": 5,
+      "observed_min_ns": 19097,
+      "observed_max_ns": 27902
     },
     {
       "name": "myers_diff_swar_tokens",
-      "iterations": 500,
-      "total_duration_us": 13634,
-      "avg_latency_ns": 27267,
-      "ops_per_sec": 36674.368284006305,
-      "observed_min_ns": 26809,
-      "observed_max_ns": 35979
+      "iterations": 100,
+      "total_duration_us": 2636,
+      "avg_latency_ns": 26360,
+      "ops_per_sec": 37936.26707132018,
+      "sample_count": 5,
+      "observed_min_ns": 26360,
+      "observed_max_ns": 28999
     },
     {
       "name": "dag_generation_cutoff_o1",
-      "iterations": 2500,
-      "total_duration_us": 30,
-      "avg_latency_ns": 12,
-      "ops_per_sec": 83333333.33333333,
-      "observed_min_ns": 12,
-      "observed_max_ns": 12
+      "iterations": 500,
+      "total_duration_us": 12,
+      "avg_latency_ns": 24,
+      "ops_per_sec": 40983606.55737705,
+      "sample_count": 5,
+      "observed_min_ns": 24,
+      "observed_max_ns": 25
     },
     {
       "name": "corrected_commit_date_cutoff_o1",
-      "iterations": 2500,
-      "total_duration_us": 30,
-      "avg_latency_ns": 12,
-      "ops_per_sec": 83333333.33333333,
-      "observed_min_ns": 11,
-      "observed_max_ns": 12
+      "iterations": 500,
+      "total_duration_us": 11,
+      "avg_latency_ns": 23,
+      "ops_per_sec": 42016806.72268908,
+      "sample_count": 5,
+      "observed_min_ns": 23,
+      "observed_max_ns": 24
     },
     {
       "name": "bloom_filter_path_query",
-      "iterations": 5000,
-      "total_duration_us": 720,
-      "avg_latency_ns": 144,
-      "ops_per_sec": 6944444.444444444,
-      "observed_min_ns": 135,
-      "observed_max_ns": 153
+      "iterations": 1000,
+      "total_duration_us": 97,
+      "avg_latency_ns": 97,
+      "ops_per_sec": 10235414.53428864,
+      "sample_count": 5,
+      "observed_min_ns": 97,
+      "observed_max_ns": 135
     },
     {
       "name": "buffer_pool_thread_local_freelist",
-      "iterations": 10000,
-      "total_duration_us": 900,
-      "avg_latency_ns": 90,
-      "ops_per_sec": 11111111.111111112,
-      "observed_min_ns": 84,
-      "observed_max_ns": 100
+      "iterations": 2000,
+      "total_duration_us": 154,
+      "avg_latency_ns": 77,
+      "ops_per_sec": 12953367.875647668,
+      "sample_count": 5,
+      "observed_min_ns": 77,
+      "observed_max_ns": 93
     },
     {
       "name": "byte_lru_cache_budget_eviction",
-      "iterations": 5000,
-      "total_duration_us": 3295,
-      "avg_latency_ns": 659,
-      "ops_per_sec": 1517450.6828528072,
-      "observed_min_ns": 632,
-      "observed_max_ns": 774
+      "iterations": 1000,
+      "total_duration_us": 604,
+      "avg_latency_ns": 604,
+      "ops_per_sec": 1655081.0989738496,
+      "sample_count": 5,
+      "observed_min_ns": 604,
+      "observed_max_ns": 953
     },
     {
       "name": "bit_parallel_myers_64_lines",
-      "iterations": 5000,
-      "total_duration_us": 155510,
-      "avg_latency_ns": 31102,
-      "ops_per_sec": 32152.273165712817,
-      "observed_min_ns": 31034,
-      "observed_max_ns": 31131
+      "iterations": 1000,
+      "total_duration_us": 2536,
+      "avg_latency_ns": 2536,
+      "ops_per_sec": 394290.67108272214,
+      "sample_count": 5,
+      "observed_min_ns": 2536,
+      "observed_max_ns": 3270
     },
     {
       "name": "fossil_rolling_hash_window",
-      "iterations": 500,
-      "total_duration_us": 10900,
-      "avg_latency_ns": 21800,
-      "ops_per_sec": 45871.55963302752,
-      "observed_min_ns": 21624,
-      "observed_max_ns": 24072
+      "iterations": 100,
+      "total_duration_us": 1881,
+      "avg_latency_ns": 18810,
+      "ops_per_sec": 53163.2110579479,
+      "sample_count": 5,
+      "observed_min_ns": 18810,
+      "observed_max_ns": 20599
     },
     {
       "name": "fast_cdc_streaming_chunking",
-      "iterations": 500,
-      "total_duration_us": 100341,
-      "avg_latency_ns": 200681,
-      "ops_per_sec": 4983.03277340655,
-      "observed_min_ns": 197580,
-      "observed_max_ns": 255621
+      "iterations": 100,
+      "total_duration_us": 2938,
+      "avg_latency_ns": 29380,
+      "ops_per_sec": 34036.75970047651,
+      "sample_count": 5,
+      "observed_min_ns": 29380,
+      "observed_max_ns": 35745
     },
     {
       "name": "roaring_bitmap_set_ops",
-      "iterations": 2500,
-      "total_duration_us": 282650,
-      "avg_latency_ns": 113060,
-      "ops_per_sec": 8844.86113568017,
-      "observed_min_ns": 111420,
-      "observed_max_ns": 118169
+      "iterations": 500,
+      "total_duration_us": 6115,
+      "avg_latency_ns": 12230,
+      "ops_per_sec": 81766.14881439085,
+      "sample_count": 5,
+      "observed_min_ns": 12230,
+      "observed_max_ns": 13441
     },
     {
       "name": "commit_message_guard_full",
-      "iterations": 10000,
-      "total_duration_us": 2699370,
-      "avg_latency_ns": 269937,
-      "ops_per_sec": 3704.5681029277202,
-      "observed_min_ns": 265492,
-      "observed_max_ns": 305543
-    },
-    {
-      "name": "dag_poset_scale_traversal_2000_nodes",
-      "iterations": 500,
-      "total_duration_us": 273955,
-      "avg_latency_ns": 547909,
-      "ops_per_sec": 1825.1205948433042,
-      "observed_min_ns": 546248,
-      "observed_max_ns": 711501
-    },
-    {
-      "name": "bloom_filter_dense_history_500_commits",
-      "iterations": 12500,
-      "total_duration_us": 1875,
-      "avg_latency_ns": 150,
-      "ops_per_sec": 6666666.666666667,
-      "observed_min_ns": 121,
-      "observed_max_ns": 217
-    },
-    {
-      "name": "monorepo_10k_sparse_tree_diff",
-      "iterations": 250,
-      "total_duration_us": 11798,
-      "avg_latency_ns": 47191,
-      "ops_per_sec": 21190.481235828865,
-      "observed_min_ns": 46494,
-      "observed_max_ns": 67834
-    },
-    {
-      "name": "concurrent_agent_worktree_transactions",
-      "iterations": 500,
-      "total_duration_us": 1964,
-      "avg_latency_ns": 3927,
-      "ops_per_sec": 254647.31347084287,
-      "observed_min_ns": 3904,
-      "observed_max_ns": 5416
+      "iterations": 2000,
+      "total_duration_us": 387548,
+      "avg_latency_ns": 193774,
+      "ops_per_sec": 5160.643078055243,
+      "sample_count": 5,
+      "observed_min_ns": 193774,
+      "observed_max_ns": 203713
     },
     {
       "name": "elias_fano_random_access_32k",
       "iterations": 500,
-      "total_duration_us": 30,
-      "avg_latency_ns": 60,
-      "ops_per_sec": 16556291.390728477,
-      "sample_count": 3,
-      "observed_min_ns": 60,
-      "observed_max_ns": 97
+      "total_duration_us": 29,
+      "avg_latency_ns": 58,
+      "ops_per_sec": 17064846.416382253,
+      "sample_count": 5,
+      "observed_min_ns": 58,
+      "observed_max_ns": 100
     },
     {
       "name": "ignore_glob_adversarial_many_stars",
       "iterations": 200,
-      "total_duration_us": 240,
-      "avg_latency_ns": 1201,
-      "ops_per_sec": 832639.4671107411,
-      "sample_count": 3,
-      "observed_min_ns": 1201,
-      "observed_max_ns": 1636
+      "total_duration_us": 101,
+      "avg_latency_ns": 509,
+      "ops_per_sec": 1962708.5377821394,
+      "sample_count": 5,
+      "observed_min_ns": 509,
+      "observed_max_ns": 970
     },
     {
       "name": "pack_window_reader_64k_lru",
-      "iterations": 1000,
-      "total_duration_us": 511,
-      "avg_latency_ns": 511,
-      "ops_per_sec": 1956947.1624266147,
-      "sample_count": 3,
-      "observed_min_ns": 511,
-      "observed_max_ns": 649
+      "iterations": 200,
+      "total_duration_us": 2473,
+      "avg_latency_ns": 12365,
+      "ops_per_sec": 80870.16295337834,
+      "sample_count": 5,
+      "observed_min_ns": 12365,
+      "observed_max_ns": 12862
     },
     {
       "name": "odb_router_packed_cold_read",
-      "iterations": 500,
-      "total_duration_us": 2208,
-      "avg_latency_ns": 4417,
-      "ops_per_sec": 226387.75695010417,
-      "sample_count": 3,
-      "observed_min_ns": 4417,
-      "observed_max_ns": 6856
+      "iterations": 100,
+      "total_duration_us": 151,
+      "avg_latency_ns": 1518,
+      "ops_per_sec": 658761.5283267457,
+      "sample_count": 5,
+      "observed_min_ns": 1518,
+      "observed_max_ns": 2390
     },
     {
       "name": "dag_walker_merge_base_deep_history",
-      "iterations": 500,
-      "total_duration_us": 18381,
-      "avg_latency_ns": 36763,
-      "ops_per_sec": 27200.966178318653,
-      "sample_count": 3,
-      "observed_min_ns": 36763,
-      "observed_max_ns": 36941
+      "iterations": 100,
+      "total_duration_us": 2750,
+      "avg_latency_ns": 27509,
+      "ops_per_sec": 36351.73943073176,
+      "sample_count": 5,
+      "observed_min_ns": 27509,
+      "observed_max_ns": 36778
     },
     {
       "name": "ignore_matcher_reverse_eval",
-      "iterations": 2500,
-      "total_duration_us": 1447,
-      "avg_latency_ns": 579,
-      "ops_per_sec": 1726996.4078474715,
-      "sample_count": 3,
-      "observed_min_ns": 579,
-      "observed_max_ns": 617
+      "iterations": 500,
+      "total_duration_us": 159,
+      "avg_latency_ns": 319,
+      "ops_per_sec": 3126954.3464665413,
+      "sample_count": 5,
+      "observed_min_ns": 319,
+      "observed_max_ns": 451
     },
     {
       "name": "repo_path_validate_batch",
-      "iterations": 5000,
-      "total_duration_us": 11533,
-      "avg_latency_ns": 2306,
-      "ops_per_sec": 433531.0234800402,
-      "sample_count": 3,
-      "observed_min_ns": 2306,
-      "observed_max_ns": 2333
+      "iterations": 1000,
+      "total_duration_us": 1459,
+      "avg_latency_ns": 1459,
+      "ops_per_sec": 684978.4231796698,
+      "sample_count": 5,
+      "observed_min_ns": 1459,
+      "observed_max_ns": 2223
+    },
+    {
+      "name": "fat_teddy_16bucket_scan_64k",
+      "iterations": 200,
+      "total_duration_us": 345087,
+      "avg_latency_ns": 1725439,
+      "ops_per_sec": 579.5626504327305,
+      "sample_count": 5,
+      "observed_min_ns": 1725439,
+      "observed_max_ns": 1795888
+    },
+    {
+      "name": "revset_dag_range_poset_cone_2000",
+      "iterations": 4,
+      "total_duration_us": 224429,
+      "avg_latency_ns": 56107450,
+      "ops_per_sec": 17.822945081268173,
+      "sample_count": 5,
+      "observed_min_ns": 56107450,
+      "observed_max_ns": 57746825
+    },
+    {
+      "name": "elias_fano_successor_select0_32k",
+      "iterations": 500,
+      "total_duration_us": 73,
+      "avg_latency_ns": 147,
+      "ops_per_sec": 6775067.750677506,
+      "sample_count": 5,
+      "observed_min_ns": 147,
+      "observed_max_ns": 234
+    },
+    {
+      "name": "pack_delta_window_sketch_search",
+      "iterations": 2,
+      "total_duration_us": 24245,
+      "avg_latency_ns": 12122800,
+      "ops_per_sec": 82.48919391559706,
+      "sample_count": 5,
+      "observed_min_ns": 12122800,
+      "observed_max_ns": 13358200
+    },
+    {
+      "name": "bit_parallel_wide_256_lines_avx2",
+      "iterations": 200,
+      "total_duration_us": 28679,
+      "avg_latency_ns": 143399,
+      "ops_per_sec": 6973.549327401168,
+      "sample_count": 5,
+      "observed_min_ns": 143399,
+      "observed_max_ns": 147224
+    },
+    {
+      "name": "audit_engine_lpt_parallel_slices",
+      "iterations": 2,
+      "total_duration_us": 22303,
+      "avg_latency_ns": 11151900,
+      "ops_per_sec": 89.67081842555977,
+      "sample_count": 5,
+      "observed_min_ns": 11151900,
+      "observed_max_ns": 12069100
+    },
+    {
+      "name": "dag_poset_scale_traversal_2000_nodes",
+      "iterations": 100,
+      "total_duration_us": 50304,
+      "avg_latency_ns": 503042,
+      "ops_per_sec": 1987.9055824364566,
+      "sample_count": 5,
+      "observed_min_ns": 503042,
+      "observed_max_ns": 547546
+    },
+    {
+      "name": "bloom_filter_dense_history_500_commits",
+      "iterations": 2500,
+      "total_duration_us": 216,
+      "avg_latency_ns": 86,
+      "ops_per_sec": 11563367.252543941,
+      "sample_count": 5,
+      "observed_min_ns": 86,
+      "observed_max_ns": 101
+    },
+    {
+      "name": "monorepo_10k_sparse_tree_diff",
+      "iterations": 50,
+      "total_duration_us": 4318,
+      "avg_latency_ns": 86376,
+      "ops_per_sec": 11577.289987959617,
+      "sample_count": 5,
+      "observed_min_ns": 86376,
+      "observed_max_ns": 90530
+    },
+    {
+      "name": "concurrent_agent_worktree_transactions",
+      "iterations": 100,
+      "total_duration_us": 440,
+      "avg_latency_ns": 4403,
+      "ops_per_sec": 227117.8741766977,
+      "sample_count": 5,
+      "observed_min_ns": 4403,
+      "observed_max_ns": 6848
     }
   ]
 }

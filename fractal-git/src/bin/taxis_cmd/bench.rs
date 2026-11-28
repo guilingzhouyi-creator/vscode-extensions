@@ -116,7 +116,7 @@ fn save_bench_baseline(save_file: &Path, suite: &TaxisBenchmarkSuite) {
         Ok(serialized) => serialized,
         Err(json_err) => fail_io("serialize benchmark baseline", json_err),
     };
-    if let Err(write_err) = std::fs::write(save_file, json) {
+    if let Err(write_err) = std::fs::write(save_file, format!("{json}\n")) {
         fail_io(
             format!("save baseline to '{}'", save_file.display()),
             write_err,

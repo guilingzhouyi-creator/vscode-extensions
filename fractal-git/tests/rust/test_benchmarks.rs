@@ -10,8 +10,8 @@ use fractal_git::constants::metrics::*;
 fn test_benchmark_suite_execution_and_timings() {
     let suite = TaxisBenchmarkSuite::run_default(1);
     assert_eq!(suite.engine, "taxis");
-    // 19 within Level 1: 14 baseline micro-benchmarks plus 5 Wave 3/4 hot-path micro-benchmarks.
-    assert_eq!(suite.metrics.len(), 19);
+    // 25 within Level 1: 14 baseline + 5 Wave 3/4 + 6 math-operator probes.
+    assert_eq!(suite.metrics.len(), 25);
 
     for m in &suite.metrics {
         assert!(
@@ -175,23 +175,29 @@ fn test_benchmark_suite_level2_and_level3() {
         .iter()
         .any(|m| m.name == METRIC_CONCURRENT_TRANSACTIONS));
 
-    // All levels combined: 19 (L1) + 2 (L2) + 2 (L3) = 23 metrics
+    // All levels combined: 25 (L1) + 2 (L2) + 2 (L3) = 29 metrics
     let suite_all = TaxisBenchmarkSuite::run_suite(BenchmarkLevel::All, 1);
-    assert_eq!(suite_all.metrics.len(), 23);
+    assert_eq!(suite_all.metrics.len(), 29);
     for m in &suite_all.metrics {
         assert!(m.iterations > 0);
         assert!(m.ops_per_sec > 0.0);
     }
     for expected_name in [
-        "pack_window_reader_64k_lru",
-        "odb_router_packed_cold_read",
-        "dag_walker_merge_base_deep_history",
-        "ignore_matcher_reverse_eval",
-        "repo_path_validate_batch",
+        METRIC_PACK_WINDOW_LRU,
+        METRIC_ODB_ROUTER_PACKED_COLD,
+        METRIC_DAG_MERGE_BASE_DEEP,
+        METRIC_IGNORE_MATCHER_REVERSE,
+        METRIC_REPO_PATH_VALIDATE,
+        METRIC_FAT_TEDDY_16BUCKET_SCAN,
+        METRIC_REVSET_DAG_RANGE_POSET,
+        METRIC_ELIAS_FANO_SUCCESSOR,
+        METRIC_PACK_DELTA_SKETCH_SEARCH,
+        METRIC_BIT_PARALLEL_WIDE_256,
+        METRIC_AUDIT_LPT_PARALLEL_SLICES,
     ] {
         assert!(
             suite_all.metrics.iter().any(|m| m.name == expected_name),
-            "missing new Wave 3/4 metric '{expected_name}'"
+            "missing registered operator metric '{expected_name}'"
         );
     }
 }

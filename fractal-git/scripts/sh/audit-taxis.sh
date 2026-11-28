@@ -259,18 +259,26 @@ elif [[ ! -f "${RELEASE_BASELINE}" || ! -f "${DEBUG_BASELINE}" ]]; then
     write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 性能基线文件缺失"
 else
     BENCH_STATUS=0
+    SIMD_STATUS=0
     if [[ "${JSON_MODE}" -eq 1 ]]; then
         "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto >/dev/null 2>&1 || BENCH_STATUS=$?
     else
         "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto || BENCH_STATUS=$?
     fi
-    if [[ "${BENCH_STATUS}" -ne 0 ]]; then
+    if [[ -f "${PROJECT_ROOT}/baselines/taxis-simd.release.baseline.json" ]]; then
+        if [[ "${JSON_MODE}" -eq 1 ]]; then
+            "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench --simd --verify-baseline auto >/dev/null 2>&1 || SIMD_STATUS=$?
+        else
+            "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench --simd --verify-baseline auto || SIMD_STATUS=$?
+        fi
+    fi
+    if [[ "${BENCH_STATUS}" -ne 0 || "${SIMD_STATUS}" -ne 0 ]]; then
         STATUS_BENCHMARK="BLOCK"
         FAILED_STEPS+=("CRATE-BENCHMARK-03")
-        write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 微基准超出容差包络"
+        write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 微基准或 SIMD 基线超出容差包络"
     else
         STATUS_BENCHMARK="PASS"
-        write_step_verdict "CRATE-BENCHMARK-03" PASS "微基准在 15% 容差包络内"
+        write_step_verdict "CRATE-BENCHMARK-03" PASS "微基准与 SIMD 吞吐在 15% 容差包络内"
     fi
 fi
 

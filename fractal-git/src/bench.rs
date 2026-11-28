@@ -31,6 +31,8 @@ use fg_topology::PromotionStagingLedger;
 
 #[path = "bench_compare.rs"]
 mod bench_compare;
+#[path = "bench_math_probes.rs"]
+mod bench_math_probes;
 #[path = "bench_probes.rs"]
 mod bench_probes;
 pub mod cache_bench;
@@ -168,6 +170,12 @@ impl TaxisBenchmarkSuite {
                 }),
                 Self::fastest_of_samples(|| Self::bench_ignore_matcher_reverse_eval(500 * mult)),
                 Self::fastest_of_samples(|| Self::bench_repo_path_validate_batch(1000 * mult)),
+                Self::fastest_of_samples(|| Self::bench_fat_teddy_16bucket_scan(200 * mult)),
+                Self::fastest_of_samples(|| Self::bench_revset_dag_range_poset(4 * mult)),
+                Self::fastest_of_samples(|| Self::bench_elias_fano_successor_select0(500 * mult)),
+                Self::fastest_of_samples(|| Self::bench_pack_delta_window_sketch(2 * mult)),
+                Self::fastest_of_samples(|| Self::bench_bit_parallel_wide_256(200 * mult)),
+                Self::fastest_of_samples(|| Self::bench_audit_lpt_parallel_slices(2 * mult)),
             ]);
         }
 
@@ -221,9 +229,9 @@ impl TaxisBenchmarkSuite {
     /// itself is inflated — which then hides that much real regression. Repeating the measurement and
     /// keeping the fastest sample removes the outlier without touching the tolerance, because
     /// widening the tolerance to cover noise would equally cover genuine slowdowns.
-    const METRIC_SAMPLES: usize = 3;
+    const METRIC_SAMPLES: usize = 5;
 
-    /// Measures `measure` several times and reports the fastest sample.
+    /// Measures `measure` several times after a warm-up run and reports the fastest sample.
     ///
     /// Interference is one-directional: contention, migration and eviction only ever add time, so the
     /// minimum is the least-biased estimator of what the code actually costs. Both the frozen
@@ -236,6 +244,7 @@ impl TaxisBenchmarkSuite {
     where
         F: FnMut() -> BenchmarkMetric,
     {
+        let _warmup = std::hint::black_box(measure());
         let mut best: Option<BenchmarkMetric> = None;
         let mut observed_min = u64::MAX;
         let mut observed_max = 0u64;
@@ -262,27 +271,6 @@ impl TaxisBenchmarkSuite {
         chosen.observed_min_ns = observed_min;
         chosen.observed_max_ns = observed_max;
         chosen
-    }
-
-    /// Measures only the metrics added for the `EliasFano` and glob contracts.
-    ///
-    /// Exists so a baseline can be refreshed for the new entries without re-measuring — and
-    /// therefore without perturbing — the sixteen established ones.
-    pub fn run_new_metric_probe(multiplier: usize) -> Self {
-        let mult = if multiplier == 0 { 1 } else { multiplier };
-        Self {
-            engine: "taxis".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            timestamp_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-            profile: BenchmarkProfile::current(),
-            metrics: vec![
-                Self::fastest_of_samples(|| Self::bench_elias_fano_random_access(500 * mult)),
-                Self::fastest_of_samples(|| Self::bench_ignore_glob_adversarial(200 * mult)),
-            ],
-        }
     }
 
     /// Executes all seven micro-benchmarks with a given multiplier (1 = fast test, 10 = standard).

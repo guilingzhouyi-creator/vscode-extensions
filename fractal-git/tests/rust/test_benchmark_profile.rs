@@ -166,3 +166,34 @@ fn test_committed_baselines_cover_every_metric_per_profile() {
         }
     }
 }
+
+#[test]
+fn test_committed_simd_baseline_covers_all_simd_metrics() {
+    let raw: serde_json::Value = serde_json::from_str(include_str!(
+        "../../baselines/taxis-simd.release.baseline.json"
+    ))
+    .expect("SIMD release baseline must parse");
+    assert_eq!(raw["profile"], "release");
+    let metrics = raw["metrics"]
+        .as_array()
+        .expect("SIMD baseline metrics must be an array");
+    for expected in [
+        "crc32c_64k_simd",
+        "text_stats_64k_simd",
+        "common_prefix_64k_simd",
+        "diff_10k_lines_single_edit",
+        "diff_256_lines_bit_parallel_wide",
+        "diff_moved_150_lines_agent_compact",
+        "secrets_scan_clean_1mb_teddy",
+        "flat_indx_5k_zero_copy",
+    ] {
+        let entry = metrics
+            .iter()
+            .find(|m| m["name"] == expected)
+            .expect("missing required SIMD baseline metric");
+        assert!(
+            entry["us_per_op"].as_f64().unwrap_or(0.0) > 0.0,
+            "SIMD baseline metric '{expected}' must have positive us_per_op"
+        );
+    }
+}

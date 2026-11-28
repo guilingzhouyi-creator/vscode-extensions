@@ -61,3 +61,16 @@ pub const METRIC_ELIAS_FANO_ACCESS: &str = "elias_fano_random_access_32k";
 
 /// `.gitignore` glob rejection on a star-dense pattern.
 pub const METRIC_IGNORE_GLOB_ADVERSARIAL: &str = "ignore_glob_adversarial_many_stars";
+
+/// Wave 3/4 & mathematical operator micro-benchmark keys (single source of truth).
+pub const METRIC_PACK_WINDOW_LRU: &str = "pack_window_reader_64k_lru";
+pub const METRIC_ODB_ROUTER_PACKED_COLD: &str = "odb_router_packed_cold_read";
+pub const METRIC_DAG_MERGE_BASE_DEEP: &str = "dag_walker_merge_base_deep_history";
+pub const METRIC_IGNORE_MATCHER_REVERSE: &str = "ignore_matcher_reverse_eval";
+pub const METRIC_REPO_PATH_VALIDATE: &str = "repo_path_validate_batch";
+pub const METRIC_FAT_TEDDY_16BUCKET_SCAN: &str = "fat_teddy_16bucket_scan_64k";
+pub const METRIC_REVSET_DAG_RANGE_POSET: &str = "revset_dag_range_poset_cone_2000";
+pub const METRIC_ELIAS_FANO_SUCCESSOR: &str = "elias_fano_successor_select0_32k";
+pub const METRIC_PACK_DELTA_SKETCH_SEARCH: &str = "pack_delta_window_sketch_search";
+pub const METRIC_BIT_PARALLEL_WIDE_256: &str = "bit_parallel_wide_256_lines_avx2";
+pub const METRIC_AUDIT_LPT_PARALLEL_SLICES: &str = "audit_engine_lpt_parallel_slices";
