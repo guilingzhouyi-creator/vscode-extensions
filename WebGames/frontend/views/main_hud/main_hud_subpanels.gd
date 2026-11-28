@@ -40,7 +40,8 @@ func setup(host_view: MainHUDView) -> void:
 	if _esc_actions != null and is_instance_valid(_esc_actions):
 		_esc_actions.setup(self, _view)
 
-func _get_esc_actions() -> MainHudEscActionsClass:
+## 获取或惰性创建归属本面板的 ESC 菜单动作子控制器。
+func get_esc_actions() -> MainHudEscActionsClass:
 	if _esc_actions == null or not is_instance_valid(_esc_actions):
 		_esc_actions = _register_owned_subcontroller(MainHudEscActionsClass.new()) as MainHudEscActionsClass
 		_esc_actions.setup(self, _view)
@@ -123,7 +124,7 @@ func connect_signals() -> void:
 	connect_managed(_view.menu_quests_button.pressed, on_menu_quests_pressed)
 	connect_managed(_view.menu_mail_button.pressed, on_menu_mail_pressed)
 	connect_managed(_view.menu_settings_button.pressed, on_menu_settings_pressed)
-	connect_managed(_view.menu_exit_button.pressed, on_menu_exit_pressed)
+	connect_managed(_view.menu_exit_button.pressed, get_esc_actions().on_menu_exit_pressed)
 
 # ==============================================================================
 # 小地图
@@ -254,22 +255,12 @@ func set_quest_entry(quest_entry: VBoxContainer, title_key: String, description_
 		var progress_bar: ProgressBar = quest_entry.get_child(2)
 		KStatusBarClass.refresh_bar(progress_bar, null, progress * 100.0, 100.0)
 
-# ==============================================================================
-# 主菜单（ESC 呼出与导航）
-# ==============================================================================
-
-## 切换 ESC 主菜单面板可见性并同步打开权威 ESC 暂停模态框（兼容旧面板可见性属性）。
-func toggle_main_menu() -> void: _get_esc_actions().toggle_main_menu()
-
-## 打开后端驱动的 KEscMenuModal 暂停弹窗，并同步拉取菜单就绪态与当前状态
-func open_esc_menu_modal() -> KEscMenuModal: return _get_esc_actions().open_esc_menu_modal()
-
 ## 同步拉取常驻 HUD 权威快照至主界面显示
 func sync_resident_hud_state() -> void:
 	var hud_sync_service: IHudSyncService = ServiceLocator.get_instance().hud_sync()
 	if hud_sync_service == null:
 		return
-	var context_map: Dictionary = _resolve_session_context()
+	var context_map: Dictionary = get_esc_actions().resolve_session_context()
 	hud_sync_service.pull_authoritative_snapshot_async(
 		str(context_map.get("account_id", "")),
 		str(context_map.get("token", "")),
@@ -286,7 +277,7 @@ func advance_world_clock_tick(clock_hours_delta: int = 1) -> void:
 	var hud_sync_service: IHudSyncService = ServiceLocator.get_instance().hud_sync()
 	if hud_sync_service == null:
 		return
-	var context_map: Dictionary = _resolve_session_context()
+	var context_map: Dictionary = get_esc_actions().resolve_session_context()
 	hud_sync_service.tick_world_clock_async(
 		str(context_map.get("account_id", "")),
 		str(context_map.get("token", "")),
@@ -298,12 +289,6 @@ func advance_world_clock_tick(clock_hours_delta: int = 1) -> void:
 				if data_map.has("hud_snapshot"):
 					_view.apply_snapshot(data_map.get("hud_snapshot", {}) as Dictionary)
 	)
-
-## 经 ESC 服务提交快捷画质/性能设置补丁
-func apply_esc_quick_settings(settings_patch: Dictionary) -> void: _get_esc_actions().apply_esc_quick_settings(settings_patch)
-
-## 经 ILifecycleService 安全登出当前账号并返回账号首页
-func on_menu_logout_to_account_home_pressed() -> void: _get_esc_actions().on_menu_logout_to_account_home_pressed()
 
 ## 在右侧抽屉打开快捷装备与背包面板
 func open_quick_inventory_drawer() -> QuickInventoryDrawer:
@@ -320,7 +305,7 @@ func open_tutorial_overlay() -> void:
 
 ## 统一功能页导航分发器，补全全站各功能屏幕从主界面直达入口
 func open_feature_screen(target_screen_id: String, additional_parameters: Dictionary = {}) -> Control:
-	var combined_parameters := _resolve_session_context()
+	var combined_parameters := get_esc_actions().resolve_session_context()
 	combined_parameters.merge(additional_parameters, true)
 	return NavManager.get_instance().push_screen(target_screen_id, combined_parameters)
 
@@ -344,8 +329,6 @@ func open_misc_edge() -> Control: return open_feature_screen("misc_edge")
 func open_codex_encyclopedia() -> Control: return open_feature_screen("codex_encyclopedia")
 ## 快捷打开联机大厅页
 func open_multiplayer_lobby() -> Control: return open_feature_screen("multiplayer_lobby")
-
-func _resolve_session_context() -> Dictionary: return _get_esc_actions().resolve_session_context()
 
 ## 向邮件菜单按钮右上角挂载层级红点徽章。
 func attach_mail_red_dot_badge() -> void:
@@ -376,15 +359,6 @@ func on_menu_quests_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log
 func on_menu_mail_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_mail", "mail_system")
 ## 导航打开设置中心界面。
 func on_menu_settings_pressed() -> void: _navigate_menu_screen("ui.fe02.battle_log.open_settings", "settings_center")
-
-## 弹出退出选择对话框（返回账号网关或退出游戏）。
-func on_menu_exit_pressed() -> void: _get_esc_actions().on_menu_exit_pressed()
-
-## 执行退回世界网关：经 IEscMenuService 异步保存/归档后，仅当成功时解绑 HUD 并切换页面。
-func on_menu_exit_to_gateway_pressed(_gateway: RefCounted = null) -> void: _get_esc_actions().on_menu_exit_to_gateway_pressed(_gateway)
-
-## 执行保存并退出游戏：经 IEscMenuService 提交停机请求，仅成功且非无头环境时退出场景树。
-func on_menu_quit_game_pressed() -> void: _get_esc_actions().on_menu_quit_game_pressed()
 
 # ==============================================================================
 # 补全面板 UI 辅助

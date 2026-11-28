@@ -146,7 +146,7 @@ static func _test_tc_e2e_02_esc_exit_nav_pop_mode_switch_quit(session_context: D
 	if hud == null:
 		return make_result("TC-E2E-UI-02: ESC返关与导航栈参数保真与停机", false, {"reason": "hud_null"})
 
-	hud._get_subpanels().on_menu_exit_to_gateway_pressed()
+	hud._get_subpanels().get_esc_actions().on_menu_exit_to_gateway_pressed()
 	var gateway: WorldGatewayViewScript = nav.get_current_screen() as WorldGatewayViewScript
 	var returned_to_gateway: bool = gateway != null \
 		and nav.get_stack_depth() == 1 \
@@ -249,7 +249,7 @@ static func _test_tc_e2e_03_reentry_existing_char_and_entry_signals(session_cont
 	var direct_hud: MainHUDViewScript = nav.get_current_screen() as MainHUDViewScript
 	var direct_entered_hud: bool = direct_hud != null
 	if direct_hud != null:
-		direct_hud._get_subpanels().on_menu_exit_to_gateway_pressed()
+		direct_hud._get_subpanels().get_esc_actions().on_menu_exit_to_gateway_pressed()
 
 	var is_passed: bool = signals_passed and bool(login_outcome.get("success", false)) and direct_entered_hud
 	return make_result("TC-E2E-UI-03: 入口槽位重骰信号流转与已创角世界复进入MainHUD", is_passed, {

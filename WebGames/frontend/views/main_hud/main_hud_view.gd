@@ -182,7 +182,7 @@ func _input(event: InputEvent) -> void:
 	# ESC 切换主菜单
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
-			_get_subpanels().toggle_main_menu()
+			_get_subpanels().get_esc_actions().toggle_main_menu()
 			get_viewport().set_input_as_handled()
 			return
 

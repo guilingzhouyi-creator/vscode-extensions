@@ -126,9 +126,15 @@ static func _test_main_hud_esc_modal_and_drawer_closure() -> Dictionary:
 			var subpanels: MainHUDSubpanels = hud_view._get_subpanels()
 			subpanels.sync_resident_hud_state()
 			subpanels.advance_world_clock_tick(1)
-			var esc_modal := subpanels.open_esc_menu_modal()
+			var esc_actions := subpanels.get_esc_actions()
+			var esc_actions_reused := subpanels.get_esc_actions()
+			var esc_session := esc_actions.resolve_session_context()
+			var esc_context_ok := esc_actions != null and esc_actions == esc_actions_reused \
+				and str(esc_session.get("account_id", "")) == "PROBE_ACC" \
+				and str(esc_session.get("token", "")) == "PROBE_TOK"
+			var esc_modal := esc_actions.open_esc_menu_modal()
 			var drawer := subpanels.open_quick_inventory_drawer()
-			is_passed = (esc_modal != null) and ModalManager.get_instance().get_modal_count() >= 1 and (drawer != null) and DrawerManager.get_instance().is_drawer_open()
+			is_passed = esc_context_ok and (esc_modal != null) and ModalManager.get_instance().get_modal_count() >= 1 and (drawer != null) and DrawerManager.get_instance().is_drawer_open()
 			DrawerManager.get_instance().close_drawer(drawer)
 			ModalManager.get_instance().close_modal(esc_modal)
 	FeMountHelper.unmount_scene(mount_handle)
