@@ -64,13 +64,23 @@ pub const METRIC_IGNORE_GLOB_ADVERSARIAL: &str = "ignore_glob_adversarial_many_s
 
 /// Wave 3/4 & mathematical operator micro-benchmark keys (single source of truth).
 pub const METRIC_PACK_WINDOW_LRU: &str = "pack_window_reader_64k_lru";
+/// Cold packed-object read throughput across ODB router backends.
 pub const METRIC_ODB_ROUTER_PACKED_COLD: &str = "odb_router_packed_cold_read";
+/// Deep-history merge-base ancestry traversal benchmark key.
 pub const METRIC_DAG_MERGE_BASE_DEEP: &str = "dag_walker_merge_base_deep_history";
+/// Reverse ignore-rule evaluation latency across compiled globs.
 pub const METRIC_IGNORE_MATCHER_REVERSE: &str = "ignore_matcher_reverse_eval";
+/// Batched repository path jail validation throughput key.
 pub const METRIC_REPO_PATH_VALIDATE: &str = "repo_path_validate_batch";
+/// Multi-bucket SIMD Fat-Teddy substring scan throughput key.
 pub const METRIC_FAT_TEDDY_16BUCKET_SCAN: &str = "fat_teddy_16bucket_scan_64k";
+/// Revset poset range cone reachability traversal key.
 pub const METRIC_REVSET_DAG_RANGE_POSET: &str = "revset_dag_range_poset_cone_2000";
+/// Elias-Fano `select0` successor lookup latency key.
 pub const METRIC_ELIAS_FANO_SUCCESSOR: &str = "elias_fano_successor_select0_32k";
+/// Pack delta sliding-window sketch search benchmark key.
 pub const METRIC_PACK_DELTA_SKETCH_SEARCH: &str = "pack_delta_window_sketch_search";
+/// Wide AVX2 bit-parallel line scanning throughput key.
 pub const METRIC_BIT_PARALLEL_WIDE_256: &str = "bit_parallel_wide_256_lines_avx2";
+/// Parallel LPT slice scheduling throughput for workspace audit engine.
 pub const METRIC_AUDIT_LPT_PARALLEL_SLICES: &str = "audit_engine_lpt_parallel_slices";
