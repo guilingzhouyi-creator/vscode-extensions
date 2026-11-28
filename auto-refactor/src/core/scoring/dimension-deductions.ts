@@ -86,7 +86,7 @@ export function bitmaskHasDimension(mask: number, dim: QualityDimension): boolea
  * Explicit rule-family -> quality dimension routing for the quantified standard.
  */
 export const FAMILY_DIMENSIONS: Record<string, QualityDimension> = {
-    // --- architectureConsistency (67 prefixes) ---
+    // --- architectureConsistency (68 prefixes) ---
     ARCH: 'architectureConsistency',
     'ARCH-HDL': 'architectureConsistency',
     'ARCH-CFG': 'architectureConsistency',
@@ -122,6 +122,7 @@ export const FAMILY_DIMENSIONS: Record<string, QualityDimension> = {
     'FGT-DEP': 'architectureConsistency',
     'FGT-FAC': 'architectureConsistency',
     'FGT-GAT': 'architectureConsistency',
+    'FGT-HOOK': 'architectureConsistency',
     'FGT-IDX': 'architectureConsistency',
     'FGT-OBJ': 'architectureConsistency',
     'FGT-POL': 'architectureConsistency',
@@ -154,11 +155,12 @@ export const FAMILY_DIMENSIONS: Record<string, QualityDimension> = {
     L3: 'architectureConsistency',
     L4: 'architectureConsistency',
     L5: 'architectureConsistency',
-    // --- codeSecurity (6 prefixes) ---
+    // --- codeSecurity (7 prefixes) ---
     'GUARD-DESTR': 'codeSecurity',
     SEC: 'codeSecurity',
     'SEC-EXP': 'codeSecurity',
     'FGT-SAF': 'codeSecurity',
+    'FGT-SEC': 'codeSecurity',
     secret: 'codeSecurity',
     'high-entropy': 'codeSecurity',
     // --- performanceEfficiency (22 prefixes) ---

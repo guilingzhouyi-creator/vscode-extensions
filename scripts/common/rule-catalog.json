@@ -1,12 +1,12 @@
 {
   "schema": "workspace-rule-catalog/v1",
-  "generatedAt": "2026-11-20T05:21:44.916Z",
-  "totalRules": 540,
+  "generatedAt": "2026-11-28T05:36:49.548Z",
+  "totalRules": 549,
   "counts": {
     "autoRefactor": 377,
     "workspaceTiming": 49,
     "webGames": 54,
-    "fractalGit": 37,
+    "fractalGit": 46,
     "globalTooling": 23
   },
   "rules": [
@@ -1561,6 +1561,56 @@
       "canonical": true
     },
     {
+      "id": "FGT-HOOK-CUSTOM",
+      "project": "fractal-git",
+      "family": "HOOK",
+      "severity": "error",
+      "summary": "Custom lifecycle hook pipeline guard: record and reject operations blocked by configured policy-vault lifecycle hooks",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-HOOK-NO-RUNNER",
+      "project": "fractal-git",
+      "family": "HOOK",
+      "severity": "error",
+      "summary": "Constrained subprocess runner availability guard: fail closed when a ConstrainedCommand hook has no registered runner",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-HOOK-SPAWN",
+      "project": "fractal-git",
+      "family": "HOOK",
+      "severity": "error",
+      "summary": "Custom hook process spawn guard: block and record anomaly when a constrained custom hook subprocess fails to spawn",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-HOOK-TIMEOUT",
+      "project": "fractal-git",
+      "family": "HOOK",
+      "severity": "error",
+      "summary": "Custom hook wall-clock budget guard: terminate the hook process tree and block when execution exceeds timeout_ms",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-HOOK-WASM-UNSUPPORTED",
+      "project": "fractal-git",
+      "family": "HOOK",
+      "severity": "error",
+      "summary": "Wasm hook sandbox reservation guard: fail closed on unimplemented WasmReserved custom hook runtime declarations",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-diagnostic-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
       "id": "FGT-IDX-001",
       "project": "fractal-git",
       "family": "IDX",
@@ -1757,6 +1807,46 @@
       "summary": "Documented unsafe block safety proof guard: Prohibit bare undocumented unsafe blocks in Rust crates",
       "namespace": "FGT",
       "canonical": true
+    },
+    {
+      "id": "FGT-SEC-HOOK-MUTATION",
+      "project": "fractal-git",
+      "family": "SEC",
+      "severity": "error",
+      "summary": "Custom hook container anti-mutation guard: block and log anomaly when a hook modifies protected .taxis state during a blocking phase",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-SEC-HOOK-PATH",
+      "project": "fractal-git",
+      "family": "SEC",
+      "severity": "error",
+      "summary": "Custom hook path confinement guard: reject hook program or pin paths that escape the workspace root or target .taxis internals",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-SEC-HOOK-SHELL",
+      "project": "fractal-git",
+      "family": "SEC",
+      "severity": "error",
+      "summary": "Custom hook shell invocation guard: block unpinned shell binaries and forbidden inline execution flags",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "canonical": false
+    },
+    {
+      "id": "FGT-SEC-HOOK-TAMPER",
+      "project": "fractal-git",
+      "family": "SEC",
+      "severity": "error",
+      "summary": "Custom hook SM3 pin integrity guard: fail closed and quarantine anomaly on missing or mismatched pinned target SM3 digests",
+      "namespace": "FGT",
+      "legacyReason": "runtime-hook-security-code-without-numeric-suffix",
+      "canonical": false
     },
     {
       "id": "FGT-STO-001",

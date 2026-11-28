@@ -1,6 +1,6 @@
 //! Module: fg-core — Fractal Git Domain Gate Rules SSOT
 //! File Path: crates/fg-core/src/constants/rules.rs
-//! Architecture Role: Single source of truth for all 37 registered Fractal Git domain
+//! Architecture Role: Single source of truth for all 46 registered Fractal Git domain
 //!   rules in `scripts/common/rule-catalog.json`. Enforces zero rule ID drift (`RCFG-RULE-DRIFT`).
 
 /// FGT-ALG-001: Myers diff, 3-way merge, and FastCDC chunking algorithm boundary guard.
@@ -32,6 +32,21 @@ pub const RULE_FGT_FAC_001: &str = "FGT-FAC-001";
 
 /// FGT-GAT-001: Fractal Git domain gate guard (commit message, conflict marker, quota).
 pub const RULE_FGT_GAT_001: &str = "FGT-GAT-001";
+
+/// FGT-HOOK-CUSTOM: Custom lifecycle hook pipeline rejection guard.
+pub const RULE_FGT_HOOK_CUSTOM: &str = "FGT-HOOK-CUSTOM";
+
+/// FGT-HOOK-NO-RUNNER: Constrained subprocess runner availability guard.
+pub const RULE_FGT_HOOK_NO_RUNNER: &str = "FGT-HOOK-NO-RUNNER";
+
+/// FGT-HOOK-SPAWN: Custom hook process spawn failure guard.
+pub const RULE_FGT_HOOK_SPAWN: &str = "FGT-HOOK-SPAWN";
+
+/// FGT-HOOK-TIMEOUT: Custom hook wall-clock timeout termination guard.
+pub const RULE_FGT_HOOK_TIMEOUT: &str = "FGT-HOOK-TIMEOUT";
+
+/// FGT-HOOK-WASM-UNSUPPORTED: Wasm hook sandbox fail-closed reservation guard.
+pub const RULE_FGT_HOOK_WASM_UNSUPPORTED: &str = "FGT-HOOK-WASM-UNSUPPORTED";
 
 /// FGT-IDX-001: Lockless in-memory git index concurrency guard.
 pub const RULE_FGT_IDX_001: &str = "FGT-IDX-001";
@@ -88,6 +103,18 @@ pub const RULE_FGT_QRN_001: &str = "FGT-QRN-001";
 /// FGT-SAF-001: Documented unsafe block safety proof guard.
 pub const RULE_FGT_SAF_001: &str = "FGT-SAF-001";
 
+/// FGT-SEC-HOOK-MUTATION: Custom hook container anti-mutation seal guard.
+pub const RULE_FGT_SEC_HOOK_MUTATION: &str = "FGT-SEC-HOOK-MUTATION";
+
+/// FGT-SEC-HOOK-PATH: Custom hook path confinement safety guard.
+pub const RULE_FGT_SEC_HOOK_PATH: &str = "FGT-SEC-HOOK-PATH";
+
+/// FGT-SEC-HOOK-SHELL: Custom hook unpinned shell invocation guard.
+pub const RULE_FGT_SEC_HOOK_SHELL: &str = "FGT-SEC-HOOK-SHELL";
+
+/// FGT-SEC-HOOK-TAMPER: Custom hook SM3 pin integrity guard.
+pub const RULE_FGT_SEC_HOOK_TAMPER: &str = "FGT-SEC-HOOK-TAMPER";
+
 /// FGT-STO-001: Storage layer crash safety and WAL journal consistency guard.
 pub const RULE_FGT_STO_001: &str = "FGT-STO-001";
 
@@ -103,7 +130,7 @@ pub const RULE_FGT_TRN_001: &str = "FGT-TRN-001";
 /// FGT-VRF-001: Taxis Kernel Code Verifier (TKCV) formal AST invariant guard.
 pub const RULE_FGT_VRF_001: &str = "FGT-VRF-001";
 
-/// Complete sorted array of all 37 registered FGT domain rule identifiers.
+/// Complete sorted array of all 46 registered FGT domain rule identifiers.
 pub const ALL_FGT_RULES: &[&str] = &[
     RULE_FGT_ALG_001,
     RULE_FGT_AUD_001,
@@ -115,6 +142,11 @@ pub const ALL_FGT_RULES: &[&str] = &[
     RULE_FGT_ERR_001,
     RULE_FGT_FAC_001,
     RULE_FGT_GAT_001,
+    RULE_FGT_HOOK_CUSTOM,
+    RULE_FGT_HOOK_NO_RUNNER,
+    RULE_FGT_HOOK_SPAWN,
+    RULE_FGT_HOOK_TIMEOUT,
+    RULE_FGT_HOOK_WASM_UNSUPPORTED,
     RULE_FGT_IDX_001,
     RULE_FGT_IMPACT_001,
     RULE_FGT_LCK_001,
@@ -137,6 +169,10 @@ pub const ALL_FGT_RULES: &[&str] = &[
     RULE_FGT_PYR_001,
     RULE_FGT_QRN_001,
     RULE_FGT_SAF_001,
+    RULE_FGT_SEC_HOOK_MUTATION,
+    RULE_FGT_SEC_HOOK_PATH,
+    RULE_FGT_SEC_HOOK_SHELL,
+    RULE_FGT_SEC_HOOK_TAMPER,
     RULE_FGT_STO_001,
     RULE_FGT_TAU_001,
     RULE_FGT_TOP_001,

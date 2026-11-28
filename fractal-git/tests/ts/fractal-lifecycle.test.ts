@@ -120,7 +120,9 @@ test('PraxisGitClient uses refs/fractal/cell/, builds canonical card refs, and w
         });
         fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf8');
 
-        const client = new PraxisGitClient(gitDir);
+        const client = new PraxisGitClient(gitDir, {
+            cellAliases: { fractalgit: 'fractal-git' },
+        });
         const cardRef = client.buildCardRef('fractalgit', 'card-2');
         assert.strictEqual(cardRef.gitRef, `${FRACTAL_REF.CELL_PREFIX}fractal-git/card/card-2/main`);
         assert.strictEqual(cardRef.cellId, 'fractal-git');
@@ -155,7 +157,7 @@ test('PraxisGitClient uses refs/fractal/cell/, builds canonical card refs, and w
     }
 });
 
-test('LayerVfsAdapter preserves empty string files, deletion tombstones, and exports 36 FGT_RULES', () => {
+test('LayerVfsAdapter preserves empty string files, deletion tombstones, and exports 46 FGT_RULES', () => {
     const adapter = new LayerVfsAdapter();
     const ingested = adapter.ingestLayerVfsEntries(
         [
@@ -182,7 +184,10 @@ test('LayerVfsAdapter preserves empty string files, deletion tombstones, and exp
     // Re-writing a deleted path removes its tombstone
     adapter.writeVirtualFile('src/removed.ts', 'restored\n');
     assert.deepStrictEqual(adapter.toTombstones(), ['src/deleted-flag.ts']);
-    assert.strictEqual(Object.keys(FGT_RULES).length, 36);
+    assert.strictEqual(Object.keys(FGT_RULES).length, 46);
+    assert.strictEqual(FGT_RULES.FGT_HOOK_CUSTOM, 'FGT-HOOK-CUSTOM');
+    assert.strictEqual(FGT_RULES.FGT_IMPACT_001, 'FGT-IMPACT-001');
+    assert.strictEqual(FGT_RULES.FGT_SEC_HOOK_TAMPER, 'FGT-SEC-HOOK-TAMPER');
 });
 
 test('5-tier structural parser and child branch derivation enforce D/F-safe canonical taxonomy', () => {
@@ -196,7 +201,14 @@ test('5-tier structural parser and child branch derivation enforce D/F-safe cano
     assert.strictEqual(parseFractalCoordinate('cell/fractal-git/card/k1'), null);
 
     assert.strictEqual(deriveChildBranch('main', 'integration'), 'integration');
-    assert.strictEqual(deriveChildBranch('integration', 'fractalgit'), 'cell/fractal-git/main');
+    assert.strictEqual(deriveChildBranch('integration', 'fractal-git'), 'cell/fractal-git/main');
+    assert.strictEqual(
+        deriveChildBranch('integration', 'fractalgit', undefined, {
+            cellAliases: { fractalgit: 'fractal-git' },
+            recognizedCells: ['fractal-git'],
+        }),
+        'cell/fractal-git/main',
+    );
     assert.strictEqual(
         deriveChildBranch('cell/fractal-git/main', 'kernel-std'),
         'cell/fractal-git/card/kernel-std/main',

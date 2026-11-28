@@ -739,7 +739,7 @@ check(
           }
           return;
         }
-        for (const match of line.matchAll(/(?<![0-9.])(\d{2,4})(?![0-9])/g)) {
+        for (const match of line.matchAll(/(?<![0-9.])(\d{2,4})(?![0-9]|\.\.|\{,\}\d)/g)) {
           if (!MUTATION_TARGETS.includes(match[1])) continue;
           mutatedSites += 1;
           const mutated = `${line.slice(0, match.index)}${RETIRED_FIGURE}${line.slice(match.index + match[0].length)}`;

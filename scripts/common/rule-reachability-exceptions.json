@@ -1,5 +1,22 @@
 {
   "schema": "rule-reachability-exceptions/v1",
-  "description": "Exemptions for legacy alias rules preserved in catalog for documentation and skill backward compatibility",
-  "exceptions": []
+  "description": "Exemptions for legacy alias and documented non-enforced roadmap rules preserved in catalog",
+  "exceptions": [
+    {
+      "id": "ADV-CAN-001",
+      "reason": "Documented WebGames evolution roadmap contract (enforced: false) pending dual-mode canary runtime implementation"
+    },
+    {
+      "id": "ADV-DEC-002",
+      "reason": "Documented WebGames evolution roadmap contract (enforced: false) pending progressive visual presentation adapters"
+    },
+    {
+      "id": "ADV-MOD-001",
+      "reason": "Documented WebGames evolution roadmap contract (enforced: false) pending .kmod creator sandbox enforcement"
+    },
+    {
+      "id": "ADV-SIM-002",
+      "reason": "Documented WebGames evolution roadmap contract (enforced: false) pending cross-presentation oracle parity runner"
+    }
+  ]
 }
