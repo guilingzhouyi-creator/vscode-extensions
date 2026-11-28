@@ -16,6 +16,9 @@ pub(super) struct CsrGraphData {
     pub(super) parent_counts: Vec<u16>,
     pub(super) child_offsets: Vec<u32>,
     pub(super) child_ids: Vec<u32>,
+    pub(super) generations: Vec<u32>,
+    pub(super) ccds: Vec<u64>,
+    pub(super) poset_sound: bool,
     pub(super) reachable_len: u32,
 }
 
@@ -122,6 +125,9 @@ pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> 
         (forward_ids, Vec::new(), Vec::new())
     };
 
+    let (generations, ccds, poset_sound) =
+        compute_poset_metadata(graph, &oids, (&parent_offsets, &parent_ids, &parent_counts));
+
     CsrGraphData {
         oids,
         oid_to_idx,
@@ -130,8 +136,138 @@ pub(super) fn collect_csr_data<G: RevsetGraph>(graph: &G, expr: &RevsetExpr) -> 
         parent_counts,
         child_offsets,
         child_ids,
+        generations,
+        ccds,
+        poset_sound,
         reachable_len,
     }
+}
+
+struct PosetBuildState<'a> {
+    oids: &'a [Oid],
+    parent_offsets: &'a [u32],
+    parent_ids: &'a [u32],
+    parent_counts: &'a [u16],
+    state: Vec<u8>,
+    generations: Vec<u32>,
+    ccds: Vec<u64>,
+    all_timestamps_ok: bool,
+    stack: Vec<(u32, usize)>,
+}
+
+/// Computes topological `generations` (`roots = 1`) and `ccds` via iterative post-order DFS.
+/// Sets `poset_sound = false` if a cycle or truncated parent discovery is encountered.
+fn compute_poset_metadata<G: RevsetGraph>(
+    graph: &G,
+    oids: &[Oid],
+    csr_parents: (&[u32], &[u32], &[u16]),
+) -> (Vec<u32>, Vec<u64>, bool) {
+    let node_count = oids.len();
+    if node_count == 0 {
+        return (Vec::new(), Vec::new(), true);
+    }
+    let (parent_offsets, parent_ids, parent_counts) = csr_parents;
+    let mut ctx = PosetBuildState {
+        oids,
+        parent_offsets,
+        parent_ids,
+        parent_counts,
+        state: vec![0u8; node_count],
+        generations: vec![0u32; node_count],
+        ccds: vec![0u64; node_count],
+        all_timestamps_ok: true,
+        stack: Vec::with_capacity(node_count.min(256)),
+    };
+
+    let mut poset_sound = true;
+    for start in 0..node_count {
+        if ctx.state[start] != 0 {
+            continue;
+        }
+        ctx.state[start] = 1;
+        ctx.stack.push((start as u32, 0));
+        if !run_poset_dfs_component(graph, &mut ctx) {
+            poset_sound = false;
+            break;
+        }
+    }
+
+    if !poset_sound {
+        return (Vec::new(), Vec::new(), false);
+    }
+    if !ctx.all_timestamps_ok {
+        ctx.ccds.clear();
+    }
+    (ctx.generations, ctx.ccds, true)
+}
+
+fn run_poset_dfs_component<G: RevsetGraph>(graph: &G, ctx: &mut PosetBuildState<'_>) -> bool {
+    while let Some((node, cursor)) = ctx.stack.last_mut() {
+        let node_idx = *node;
+        let parents = csr_slice(ctx.parent_offsets, ctx.parent_ids, node_idx);
+        if *cursor < parents.len() {
+            let parent_idx = parents[*cursor];
+            *cursor += 1;
+            match ctx.state[parent_idx as usize] {
+                0 => {
+                    ctx.state[parent_idx as usize] = 1;
+                    ctx.stack.push((parent_idx, 0));
+                }
+                1 => return false,
+                _ => {}
+            }
+            continue;
+        }
+        ctx.stack.pop();
+        if !finalize_poset_node(graph, ctx, node_idx) {
+            return false;
+        }
+    }
+    true
+}
+
+fn finalize_poset_node<G: RevsetGraph>(
+    graph: &G,
+    ctx: &mut PosetBuildState<'_>,
+    node_idx: u32,
+) -> bool {
+    let slot = node_idx as usize;
+    let parents = csr_slice(ctx.parent_offsets, ctx.parent_ids, node_idx);
+    let expected_parents = usize::from(ctx.parent_counts.get(slot).copied().unwrap_or(0));
+    if parents.len() < expected_parents {
+        return false;
+    }
+
+    let mut max_gen = 0u32;
+    for &p in parents {
+        max_gen = max_gen.max(ctx.generations[p as usize]);
+    }
+    if max_gen == u32::MAX {
+        return false;
+    }
+    ctx.generations[slot] = max_gen + 1;
+
+    if ctx.all_timestamps_ok {
+        if let Some(ts) = graph.commit_timestamp(&ctx.oids[slot]) {
+            let mut max_ccd = 0u64;
+            for &p in parents {
+                max_ccd = max_ccd.max(ctx.ccds[p as usize]);
+            }
+            if !parents.is_empty() && max_ccd == u64::MAX {
+                ctx.all_timestamps_ok = false;
+            } else {
+                ctx.ccds[slot] = if parents.is_empty() {
+                    ts
+                } else {
+                    ts.max(max_ccd + 1)
+                };
+            }
+        } else {
+            ctx.all_timestamps_ok = false;
+        }
+    }
+    ctx.state[slot] = 2;
+    true
 }
 
 fn build_forward_csr_edges(

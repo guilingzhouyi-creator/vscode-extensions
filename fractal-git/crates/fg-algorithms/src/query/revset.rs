@@ -25,7 +25,7 @@ use fg_core::models::Oid;
 use roaring::RoaringBitmap;
 
 use self::graph_ops::{
-    eval_merges, eval_roots, eval_tips, expand_ancestors, expand_descendants,
+    eval_dag_range, eval_merges, eval_roots, eval_tips, expand_ancestors, expand_descendants,
     expand_direct_children, expand_direct_parents, filter_bitmap_by_fileset, resolve_symbol_bitmap,
     GraphIndex,
 };
@@ -45,6 +45,11 @@ pub trait RevsetGraph {
     ///
     /// Propagates tree/commit decode failures rather than silently hiding matching commits.
     fn commit_touches_fileset(&self, commit: &Oid, fileset: &FilesetExpr) -> FractalResult<bool>;
+    /// Returns the committer Unix timestamp (in seconds) of `commit` when available,
+    /// enabling Corrected Commit Date (CCD v2) dual-cone range pruning.
+    fn commit_timestamp(&self, _commit: &Oid) -> Option<u64> {
+        None
+    }
 }
 
 /// Parsed composable revset query AST.
@@ -145,9 +150,9 @@ impl RevsetExpr {
                 filter_bitmap_by_fileset(graph, index, (&index.all_bitmap, fileset, true))
             }
             Self::DagRange(from, to) => {
-                let desc = expand_descendants(index, &from.eval_into_bitmap(graph, index)?);
-                let anc = expand_ancestors(index, &to.eval_into_bitmap(graph, index)?);
-                Ok(desc & anc)
+                let from_seeds = from.eval_into_bitmap(graph, index)?;
+                let to_seeds = to.eval_into_bitmap(graph, index)?;
+                Ok(eval_dag_range(index, &from_seeds, &to_seeds))
             }
             Self::HalfOpenRange(from, to) => {
                 let anc_from = expand_ancestors(index, &from.eval_into_bitmap(graph, index)?);

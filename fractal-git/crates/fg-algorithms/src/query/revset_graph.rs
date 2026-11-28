@@ -79,6 +79,21 @@ impl GraphIndex {
             idx,
         )
     }
+
+    #[inline]
+    pub(super) fn is_poset_sound(&self) -> bool {
+        self.csr_graph.poset_sound
+    }
+
+    #[inline]
+    pub(super) fn generation_of(&self, idx: u32) -> Option<u32> {
+        self.csr_graph.generations.get(idx as usize).copied()
+    }
+
+    #[inline]
+    pub(super) fn ccd_of(&self, idx: u32) -> Option<u64> {
+        self.csr_graph.ccds.get(idx as usize).copied()
+    }
 }
 
 /// Evaluates `heads()` over the reachable slice `0..reachable_len`.
@@ -186,6 +201,116 @@ pub(super) fn expand_descendants(index: &GraphIndex, seeds: &RoaringBitmap) -> R
     while let Some(idx) = stack.pop() {
         for &child_idx in index.children_of(idx) {
             if visited.insert(child_idx) {
+                stack.push(child_idx);
+            }
+        }
+    }
+    visited
+}
+
+/// Evaluates `from_seeds::to_seeds` (`descendants(from) & ancestors(to)`) using Kudla
+/// dual-cone poset cutoffs (`gen` and optional `CCD`) when the graph is acyclic (`poset_sound`).
+pub(super) fn eval_dag_range(
+    index: &GraphIndex,
+    from_seeds: &RoaringBitmap,
+    to_seeds: &RoaringBitmap,
+) -> RoaringBitmap {
+    if from_seeds.is_empty() || to_seeds.is_empty() {
+        return RoaringBitmap::new();
+    }
+    if !index.is_poset_sound() {
+        return expand_descendants(index, from_seeds) & expand_ancestors(index, to_seeds);
+    }
+
+    let (Some(min_from_gen), Some(max_to_gen)) = (
+        from_seeds
+            .iter()
+            .filter_map(|id| index.generation_of(id))
+            .min(),
+        to_seeds
+            .iter()
+            .filter_map(|id| index.generation_of(id))
+            .max(),
+    ) else {
+        return expand_descendants(index, from_seeds) & expand_ancestors(index, to_seeds);
+    };
+    if min_from_gen > max_to_gen {
+        return RoaringBitmap::new();
+    }
+
+    let min_from_ccd = if let (Some(min_ccd), Some(max_ccd)) = (
+        from_seeds.iter().filter_map(|id| index.ccd_of(id)).min(),
+        to_seeds.iter().filter_map(|id| index.ccd_of(id)).max(),
+    ) {
+        if min_ccd > max_ccd {
+            return RoaringBitmap::new();
+        }
+        Some(min_ccd)
+    } else {
+        None
+    };
+
+    let anc = expand_ancestors_bounded(index, to_seeds, (min_from_gen, min_from_ccd));
+    let active_from = from_seeds & &anc;
+    if active_from.is_empty() {
+        return RoaringBitmap::new();
+    }
+    expand_descendants_within(index, &active_from, &anc)
+}
+
+pub(super) fn expand_ancestors_bounded(
+    index: &GraphIndex,
+    seeds: &RoaringBitmap,
+    bounds: (u32, Option<u64>),
+) -> RoaringBitmap {
+    let (min_gen, min_ccd) = bounds;
+    let within_bounds = |node_idx: u32| -> bool {
+        let Some(gen_val) = index.generation_of(node_idx) else {
+            return false;
+        };
+        if gen_val < min_gen {
+            return false;
+        }
+        if let Some(ccd_floor) = min_ccd {
+            if index.ccd_of(node_idx).is_none_or(|ccd| ccd < ccd_floor) {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut visited = RoaringBitmap::new();
+    let mut stack = Vec::with_capacity(seeds.len() as usize);
+    for idx in seeds.iter() {
+        if within_bounds(idx) && visited.insert(idx) {
+            stack.push(idx);
+        }
+    }
+    while let Some(idx) = stack.pop() {
+        for &parent_idx in index.parents_of(idx) {
+            if within_bounds(parent_idx) && visited.insert(parent_idx) {
+                stack.push(parent_idx);
+            }
+        }
+    }
+    visited
+}
+
+pub(super) fn expand_descendants_within(
+    index: &GraphIndex,
+    seeds: &RoaringBitmap,
+    allowed: &RoaringBitmap,
+) -> RoaringBitmap {
+    let mut visited = RoaringBitmap::new();
+    let mut stack = Vec::with_capacity(seeds.len() as usize);
+    for idx in seeds.iter() {
+        if allowed.contains(idx) && visited.insert(idx) {
+            stack.push(idx);
+        }
+    }
+    while let Some(idx) = stack.pop() {
+        for &child_idx in index.children_of(idx) {
+            if allowed.contains(child_idx) && visited.insert(child_idx) {
                 stack.push(child_idx);
             }
         }

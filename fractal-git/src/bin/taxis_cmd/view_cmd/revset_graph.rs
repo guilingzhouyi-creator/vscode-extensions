@@ -17,11 +17,18 @@ use fg_storage::CommitGraphReader;
 use super::super::commit_walk::open_commit_graph;
 use super::super::repo_view::RepoView;
 
+#[derive(Clone)]
+struct CachedCommitMeta {
+    tree_oid: Oid,
+    parents: SmallParentList,
+    timestamp_sec: Option<u64>,
+}
+
 /// Adapts native ODB commits/trees to [`RevsetGraph`].
 pub(super) struct RepoRevsetGraph<'a> {
     view: &'a RepoView,
     commit_graph: Option<CommitGraphReader>,
-    meta_cache: RefCell<FastOidMap<(Oid, SmallParentList)>>,
+    meta_cache: RefCell<FastOidMap<CachedCommitMeta>>,
 }
 
 impl<'a> RepoRevsetGraph<'a> {
@@ -41,9 +48,9 @@ impl<'a> RepoRevsetGraph<'a> {
         Ok(entry)
     }
 
-    /// Resolves `(tree_oid, parents)` for `commit` via `meta_cache`, binary `commit-graph`,
-    /// or at most one ODB commit read.
-    fn commit_meta(&self, commit: &Oid) -> FractalResult<(Oid, SmallParentList)> {
+    /// Resolves `(tree_oid, parents, timestamp_sec)` for `commit` via `meta_cache`, binary
+    /// `commit-graph`, or at most one ODB commit read.
+    fn commit_meta(&self, commit: &Oid) -> FractalResult<CachedCommitMeta> {
         if let Some(cached) = self.meta_cache.borrow().get(commit).cloned() {
             return Ok(cached);
         }
@@ -52,7 +59,11 @@ impl<'a> RepoRevsetGraph<'a> {
                 .find_position(commit)
                 .and_then(|pos| reader.get_entry(pos))
             {
-                let meta = (entry.tree_oid, SmallParentList::from(entry.parent_oids));
+                let meta = CachedCommitMeta {
+                    tree_oid: entry.tree_oid,
+                    parents: SmallParentList::from(entry.parent_oids),
+                    timestamp_sec: Some(entry.timestamp_sec),
+                };
                 self.meta_cache.borrow_mut().insert(*commit, meta.clone());
                 return Ok(meta);
             }
@@ -61,7 +72,7 @@ impl<'a> RepoRevsetGraph<'a> {
         if kind != ObjectKind::Commit {
             return Err(expected_commit_err(commit));
         }
-        let meta = parse_commit_tree_and_parents(&payload)?;
+        let meta = parse_commit_meta(&payload)?;
         self.meta_cache.borrow_mut().insert(*commit, meta.clone());
         Ok(meta)
     }
@@ -85,32 +96,32 @@ impl<'a> RepoRevsetGraph<'a> {
             return Err(expected_commit_err(commit));
         }
         let cached = self.meta_cache.borrow().get(commit).cloned();
-        let (tree, parents) = match cached {
+        let meta = match cached {
             Some(entry) => entry,
             None => {
-                let parsed = parse_commit_tree_and_parents(&payload)?;
+                let parsed = parse_commit_meta(&payload)?;
                 self.meta_cache.borrow_mut().insert(*commit, parsed.clone());
                 parsed
             }
         };
         let subject = extract_commit_subject(&payload);
-        Ok((tree, parents, subject))
+        Ok((meta.tree_oid, meta.parents, subject))
     }
 
     fn commit_tree_diff_any<F>(&self, commit: &Oid, mut matches_diff: F) -> FractalResult<bool>
     where
         F: FnMut(Option<&Oid>, &Oid) -> FractalResult<bool>,
     {
-        let (tree, parents) = self.commit_meta(commit)?;
-        if parents.is_empty() {
-            return matches_diff(None, &tree);
+        let meta = self.commit_meta(commit)?;
+        if meta.parents.is_empty() {
+            return matches_diff(None, &meta.tree_oid);
         }
-        for parent in &parents {
-            let (parent_tree, _) = self.commit_meta(&parent)?;
-            if parents.len() == 1 && parent_tree == tree {
+        for parent in &meta.parents {
+            let parent_meta = self.commit_meta(&parent)?;
+            if meta.parents.len() == 1 && parent_meta.tree_oid == meta.tree_oid {
                 return Ok(false);
             }
-            if matches_diff(Some(&parent_tree), &tree)? {
+            if matches_diff(Some(&parent_meta.tree_oid), &meta.tree_oid)? {
                 return Ok(true);
             }
         }
@@ -153,12 +164,12 @@ impl RevsetGraph for RepoRevsetGraph<'_> {
             .meta_cache
             .borrow()
             .get(commit)
-            .map(|(_, parents)| parents.as_slice().to_vec())
+            .map(|meta| meta.parents.as_slice().to_vec())
         {
             return parents;
         }
         self.commit_meta(commit)
-            .map(|(_, parents)| parents.as_slice().to_vec())
+            .map(|meta| meta.parents.as_slice().to_vec())
             .unwrap_or_default()
     }
 
@@ -189,12 +200,25 @@ impl RevsetGraph for RepoRevsetGraph<'_> {
             tree_diff_touches_fileset(parent_tree, tree, fileset, &read_tree)
         })
     }
+
+    fn commit_timestamp(&self, commit: &Oid) -> Option<u64> {
+        if let Some(ts) = self
+            .meta_cache
+            .borrow()
+            .get(commit)
+            .and_then(|meta| meta.timestamp_sec)
+        {
+            return Some(ts);
+        }
+        self.commit_meta(commit).ok()?.timestamp_sec
+    }
 }
 
-/// Parses only the `tree` and `parent` headers of a raw Git commit payload.
-fn parse_commit_tree_and_parents(payload: &[u8]) -> FractalResult<(Oid, SmallParentList)> {
+/// Parses `tree`, `parent`, and optional `committer` timestamp headers of a raw Git commit payload.
+fn parse_commit_meta(payload: &[u8]) -> FractalResult<CachedCommitMeta> {
     let mut tree: Option<Oid> = None;
     let mut parents = SmallParentList::new();
+    let mut timestamp_sec: Option<u64> = None;
     let mut saw_separator = false;
 
     for line in payload.split(|byte| *byte == b'\n') {
@@ -208,6 +232,8 @@ fn parse_commit_tree_and_parents(payload: &[u8]) -> FractalResult<(Oid, SmallPar
             tree = Some(Oid::from_hex(rest.trim())?);
         } else if let Some(rest) = line_str.strip_prefix("parent ") {
             parents.push(Oid::from_hex(rest.trim())?);
+        } else if let Some(rest) = line_str.strip_prefix("committer ") {
+            timestamp_sec = parse_committer_timestamp_sec(rest);
         }
     }
 
@@ -217,7 +243,17 @@ fn parse_commit_tree_and_parents(payload: &[u8]) -> FractalResult<(Oid, SmallPar
             "commit payload has no blank line after its header",
         ));
     }
-    Ok((tree_oid, parents))
+    Ok(CachedCommitMeta {
+        tree_oid,
+        parents,
+        timestamp_sec,
+    })
+}
+
+fn parse_committer_timestamp_sec(rest: &str) -> Option<u64> {
+    let ts_str = rest.split_whitespace().rev().nth(1)?;
+    let ts_i64 = ts_str.parse::<i64>().ok()?;
+    Some(ts_i64.max(0) as u64)
 }
 
 #[cold]
