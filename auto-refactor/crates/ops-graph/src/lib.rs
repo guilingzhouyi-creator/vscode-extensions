@@ -4,6 +4,7 @@
 //! for modular architecture rules and dependency graph traversal.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod dataflow;
 pub use dataflow::*;
@@ -13,6 +14,96 @@ pub const MAX_DATAFLOW_ITERATIONS: usize = 500;
 
 /// Number of bits per 64-bit word utilized in bit-parallel operations.
 pub const BITS_PER_U64_WORD: usize = 64;
+
+#[derive(Default)]
+pub(crate) struct FxHasher64(u64);
+
+impl FxHasher64 {
+    const SEED: u64 = 0x517cc1b727220a95;
+
+    #[inline(always)]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::SEED);
+    }
+}
+
+impl Hasher for FxHasher64 {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            self.mix(word);
+            bytes = &bytes[8..];
+        }
+        let mut tail = 0u64;
+        for (idx, &b) in bytes.iter().enumerate() {
+            tail |= u64::from(b) << (idx * 8);
+        }
+        if !bytes.is_empty() {
+            self.mix(tail);
+        }
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+pub(crate) type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher64>>;
+
+/// Flat Compressed Sparse Row (CSR) adjacency storage for cache-local traversal.
+pub(crate) struct CsrAdjacency {
+    pub(crate) offsets: Vec<u32>,
+    pub(crate) edges: Vec<u32>,
+}
+
+impl CsrAdjacency {
+    pub(crate) fn from_directed_pairs(total: usize, pairs: &[(u32, u32)]) -> Self {
+        let mut offsets = vec![0u32; total + 1];
+        for &(u, _) in pairs {
+            offsets[u as usize + 1] += 1;
+        }
+        for idx in 0..total {
+            offsets[idx + 1] += offsets[idx];
+        }
+        let mut cursors = offsets[..total].to_vec();
+        let mut edges = vec![0u32; pairs.len()];
+        for &(u, v) in pairs {
+            let pos = cursors[u as usize] as usize;
+            edges[pos] = v;
+            cursors[u as usize] += 1;
+        }
+        Self { offsets, edges }
+    }
+
+    #[inline]
+    pub(crate) fn neighbors(&self, node: usize) -> &[u32] {
+        &self.edges[self.offsets[node] as usize..self.offsets[node + 1] as usize]
+    }
+
+    #[inline]
+    pub(crate) fn degree(&self, node: usize) -> usize {
+        (self.offsets[node + 1] - self.offsets[node]) as usize
+    }
+}
 
 /// Result of graph analysis containing detected cycles, topological order, and SCCs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,50 +116,35 @@ pub struct GraphAnalysis {
 
 struct TarjanState<'a> {
     node_names: &'a [String],
-    adjacency: &'a [Vec<usize>],
+    adj: &'a CsrAdjacency,
     index_counter: usize,
     indices: Vec<usize>,
     lowlinks: Vec<usize>,
     on_stack: Vec<bool>,
-    stack: Vec<usize>,
+    scc_stack: Vec<usize>,
     sccs: Vec<Vec<String>>,
     cycles: Vec<Vec<String>>,
 }
 
 impl<'a> TarjanState<'a> {
-    fn new(node_names: &'a [String], adjacency: &'a [Vec<usize>]) -> Self {
+    fn new(node_names: &'a [String], adj: &'a CsrAdjacency) -> Self {
         let total = node_names.len();
         Self {
             node_names,
-            adjacency,
+            adj,
             index_counter: 0,
             indices: vec![usize::MAX; total],
             lowlinks: vec![usize::MAX; total],
             on_stack: vec![false; total],
-            stack: Vec::with_capacity(total),
+            scc_stack: Vec::with_capacity(total),
             sccs: Vec::new(),
             cycles: Vec::new(),
         }
     }
 
-    fn connect_neighbor(&mut self, node: usize, neighbor: usize) {
-        if self.indices[neighbor] == usize::MAX {
-            self.strong_connect(neighbor);
-            let n_low = self.lowlinks[neighbor];
-            if n_low < self.lowlinks[node] {
-                self.lowlinks[node] = n_low;
-            }
-        } else if self.on_stack[neighbor] {
-            let n_idx = self.indices[neighbor];
-            if n_idx < self.lowlinks[node] {
-                self.lowlinks[node] = n_idx;
-            }
-        }
-    }
-
     fn pop_scc_component(&mut self, node: usize) {
         let mut scc_ids = Vec::new();
-        while let Some(w) = self.stack.pop() {
+        while let Some(w) = self.scc_stack.pop() {
             self.on_stack[w] = false;
             scc_ids.push(w);
             if w == node {
@@ -84,27 +160,52 @@ impl<'a> TarjanState<'a> {
         if scc_ids.len() > 1 {
             self.cycles.push(scc);
         } else if let Some(&single_id) = scc_ids.first() {
-            if self.adjacency[single_id].contains(&single_id) {
+            if self
+                .adj
+                .neighbors(single_id)
+                .binary_search(&(single_id as u32))
+                .is_ok()
+            {
                 let name = self.node_names[single_id].clone();
                 self.cycles.push(vec![name.clone(), name]);
             }
         }
     }
 
-    fn strong_connect(&mut self, node: usize) {
+    fn push_visit(&mut self, node: usize, call_stack: &mut Vec<(u32, usize)>) {
         self.indices[node] = self.index_counter;
         self.lowlinks[node] = self.index_counter;
         self.index_counter += 1;
-        self.stack.push(node);
+        self.scc_stack.push(node);
         self.on_stack[node] = true;
+        call_stack.push((node as u32, self.adj.offsets[node] as usize));
+    }
 
-        let neighbors = self.adjacency[node].clone();
-        for neighbor in neighbors {
-            self.connect_neighbor(node, neighbor);
-        }
+    fn strong_connect_iterative(&mut self, root: usize, call_stack: &mut Vec<(u32, usize)>) {
+        self.push_visit(root, call_stack);
 
-        if self.lowlinks[node] == self.indices[node] {
-            self.pop_scc_component(node);
+        while let Some((node_u32, cursor)) = call_stack.last_mut() {
+            let node = *node_u32 as usize;
+            let end = self.adj.offsets[node + 1] as usize;
+            if *cursor < end {
+                let neighbor = self.adj.edges[*cursor] as usize;
+                *cursor += 1;
+                if self.indices[neighbor] == usize::MAX {
+                    self.push_visit(neighbor, call_stack);
+                } else if self.on_stack[neighbor] {
+                    self.lowlinks[node] = self.lowlinks[node].min(self.indices[neighbor]);
+                }
+                continue;
+            }
+
+            call_stack.pop();
+            if let Some(&(parent_u32, _)) = call_stack.last() {
+                let parent = parent_u32 as usize;
+                self.lowlinks[parent] = self.lowlinks[parent].min(self.lowlinks[node]);
+            }
+            if self.lowlinks[node] == self.indices[node] {
+                self.pop_scc_component(node);
+            }
         }
     }
 }
@@ -119,42 +220,46 @@ pub fn run_analyze_dependency_graph(edges: &[Vec<String>]) -> GraphAnalysis {
     }
 
     let node_names: Vec<String> = unique_names.iter().map(|&s| s.to_string()).collect();
-    let name_to_id: HashMap<&str, usize> = unique_names
-        .into_iter()
-        .enumerate()
-        .map(|(id, name)| (name, id))
-        .collect();
+    let mut name_to_id: FxHashMap<&str, u32> =
+        FxHashMap::with_capacity_and_hasher(node_names.len(), BuildHasherDefault::default());
+    for (id, &name) in unique_names.iter().enumerate() {
+        name_to_id.insert(name, id as u32);
+    }
 
     let total = node_names.len();
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); total];
-    let mut in_degree: Vec<usize> = vec![0; total];
-
+    let mut raw_edges: Vec<(u32, u32)> = Vec::with_capacity(edges.len());
     for edge in edges {
         if edge.len() >= 2 {
             if let (Some(&u), Some(&v)) = (
                 name_to_id.get(edge[0].as_str()),
                 name_to_id.get(edge[1].as_str()),
             ) {
-                if !adjacency[u].contains(&v) {
-                    adjacency[u].push(v);
-                    in_degree[v] += 1;
-                }
+                raw_edges.push((u, v));
             }
         }
     }
+    raw_edges.sort_unstable();
+    raw_edges.dedup();
 
-    // 1. Tarjan's Strongly Connected Components (SCC) over dense integer node IDs
-    let mut tarjan = TarjanState::new(&node_names, &adjacency);
+    let adj = CsrAdjacency::from_directed_pairs(total, &raw_edges);
+    let mut in_degree = vec![0u32; total];
+    for &(_, v) in &raw_edges {
+        in_degree[v as usize] += 1;
+    }
+
+    // 1. Iterative Tarjan's Strongly Connected Components (SCC) over flat CSR IDs
+    let mut tarjan = TarjanState::new(&node_names, &adj);
+    let mut call_stack = Vec::with_capacity(total.min(256));
     for node_id in 0..total {
         if tarjan.indices[node_id] == usize::MAX {
-            tarjan.strong_connect(node_id);
+            tarjan.strong_connect_iterative(node_id, &mut call_stack);
         }
     }
     let cycles = tarjan.cycles;
     let sccs = tarjan.sccs;
 
-    // 2. Kahn's Topological Sort over dense integer node IDs
-    let topological_order = kahn_topological_sort(&node_names, &adjacency, &in_degree);
+    // 2. Kahn's Topological Sort over flat CSR IDs
+    let topological_order = kahn_topological_sort(&node_names, &adj, &in_degree);
 
     let is_acyclic = cycles.is_empty();
 
@@ -169,8 +274,8 @@ pub fn run_analyze_dependency_graph(edges: &[Vec<String>]) -> GraphAnalysis {
 /// Computes deterministic topological order with cycle-node preservation via Kahn's algorithm.
 fn kahn_topological_sort(
     node_names: &[String],
-    adjacency: &[Vec<usize>],
-    in_degree: &[usize],
+    adj: &CsrAdjacency,
+    in_degree: &[u32],
 ) -> Vec<String> {
     let total = node_names.len();
     let mut in_degree_copy = in_degree.to_vec();
@@ -187,7 +292,8 @@ fn kahn_topological_sort(
         visited[current] = true;
         topological_order.push(node_names[current].clone());
 
-        for &next in &adjacency[current] {
+        for &next_u32 in adj.neighbors(current) {
+            let next = next_u32 as usize;
             in_degree_copy[next] = in_degree_copy[next].saturating_sub(1);
             if in_degree_copy[next] == 0 {
                 queue.insert(next);
@@ -240,43 +346,47 @@ fn node_dominates(doms: &[usize], mut u: usize, v: usize) -> bool {
     false
 }
 
-pub(crate) struct IndexedGraph {
+pub(crate) struct IndexedGraph<'a> {
     pub(crate) all_node_names: Vec<String>,
-    pub(crate) name_to_id: HashMap<String, usize>,
-    pub(crate) succs: Vec<Vec<usize>>,
-    pub(crate) preds: Vec<Vec<usize>>,
+    pub(crate) name_to_id: FxHashMap<&'a str, usize>,
+    pub(crate) succs: CsrAdjacency,
+    pub(crate) preds: CsrAdjacency,
 }
 
-impl IndexedGraph {
-    pub(crate) fn build(entry: &str, nodes: &[String], edges: &[Vec<String>]) -> Self {
-        let mut node_set: BTreeSet<String> = BTreeSet::new();
-        node_set.insert(entry.to_string());
+impl<'a> IndexedGraph<'a> {
+    pub(crate) fn build(entry: &'a str, nodes: &'a [String], edges: &'a [Vec<String>]) -> Self {
+        let mut node_set: BTreeSet<&'a str> = BTreeSet::new();
+        node_set.insert(entry);
         for n in nodes {
-            node_set.insert(n.clone());
+            node_set.insert(n.as_str());
         }
         for edge in edges {
             if edge.len() >= 2 {
-                node_set.insert(edge[0].clone());
-                node_set.insert(edge[1].clone());
+                node_set.insert(edge[0].as_str());
+                node_set.insert(edge[1].as_str());
             }
         }
 
-        let all_node_names: Vec<String> = node_set.into_iter().collect();
-        let name_to_id: HashMap<String, usize> = all_node_names
-            .iter()
-            .enumerate()
-            .map(|(idx, name)| (name.clone(), idx))
-            .collect();
+        let all_node_names: Vec<String> = node_set.iter().map(|&s| s.to_string()).collect();
+        let mut name_to_id: FxHashMap<&'a str, usize> = FxHashMap::with_capacity_and_hasher(
+            all_node_names.len(),
+            BuildHasherDefault::default(),
+        );
+        for (idx, &name) in node_set.iter().enumerate() {
+            name_to_id.insert(name, idx);
+        }
 
         let total = all_node_names.len();
-        let mut succs: Vec<Vec<usize>> = vec![Vec::new(); total];
-        let mut preds: Vec<Vec<usize>> = vec![Vec::new(); total];
-
+        let mut fwd_pairs: Vec<(u32, u32)> = Vec::with_capacity(edges.len());
+        let mut rev_pairs: Vec<(u32, u32)> = Vec::with_capacity(edges.len());
         for edge in edges {
             if edge.len() >= 2 {
-                if let (Some(&u), Some(&v)) = (name_to_id.get(&edge[0]), name_to_id.get(&edge[1])) {
-                    succs[u].push(v);
-                    preds[v].push(u);
+                if let (Some(&u), Some(&v)) = (
+                    name_to_id.get(edge[0].as_str()),
+                    name_to_id.get(edge[1].as_str()),
+                ) {
+                    fwd_pairs.push((u as u32, v as u32));
+                    rev_pairs.push((v as u32, u as u32));
                 }
             }
         }
@@ -284,32 +394,38 @@ impl IndexedGraph {
         Self {
             all_node_names,
             name_to_id,
-            succs,
-            preds,
+            succs: CsrAdjacency::from_directed_pairs(total, &fwd_pairs),
+            preds: CsrAdjacency::from_directed_pairs(total, &rev_pairs),
         }
     }
 }
 
-fn compute_rpo(entry_id: usize, succs: &[Vec<usize>], total: usize) -> (Vec<usize>, Vec<usize>) {
+fn compute_rpo(entry_id: usize, succs: &CsrAdjacency, total: usize) -> (Vec<usize>, Vec<usize>) {
     let mut visited = vec![false; total];
     let mut post_order = Vec::with_capacity(total);
+    let mut stack: Vec<(usize, usize)> = Vec::with_capacity(total.min(256));
 
-    fn dfs_rpo(
-        node: usize,
-        succs: &[Vec<usize>],
-        visited: &mut [bool],
-        post_order: &mut Vec<usize>,
-    ) {
-        visited[node] = true;
-        for &nxt in &succs[node] {
-            if !visited[nxt] {
-                dfs_rpo(nxt, succs, visited, post_order);
-            }
-        }
-        post_order.push(node);
+    if entry_id < total {
+        visited[entry_id] = true;
+        stack.push((entry_id, succs.offsets[entry_id] as usize));
     }
 
-    dfs_rpo(entry_id, succs, &mut visited, &mut post_order);
+    while let Some((node, cursor)) = stack.last_mut() {
+        let node_id = *node;
+        let end = succs.offsets[node_id + 1] as usize;
+        if *cursor < end {
+            let nxt = succs.edges[*cursor] as usize;
+            *cursor += 1;
+            if !visited[nxt] {
+                visited[nxt] = true;
+                stack.push((nxt, succs.offsets[nxt] as usize));
+            }
+        } else {
+            stack.pop();
+            post_order.push(node_id);
+        }
+    }
+
     let mut rpo = post_order;
     rpo.reverse();
 
@@ -324,7 +440,7 @@ fn compute_immediate_dominators(
     entry_id: usize,
     rpo: &[usize],
     rpo_index: &[usize],
-    preds: &[Vec<usize>],
+    preds: &CsrAdjacency,
     total: usize,
 ) -> Vec<usize> {
     let mut doms = vec![usize::MAX; total];
@@ -335,7 +451,8 @@ fn compute_immediate_dominators(
         changed = false;
         for &b in &rpo[1..] {
             let mut new_idom = usize::MAX;
-            for &p in &preds[b] {
+            for &p_u32 in preds.neighbors(b) {
+                let p = p_u32 as usize;
                 if doms[p] != usize::MAX {
                     new_idom = p;
                     break;
@@ -343,7 +460,8 @@ fn compute_immediate_dominators(
             }
 
             if new_idom != usize::MAX {
-                for &p in &preds[b] {
+                for &p_u32 in preds.neighbors(b) {
+                    let p = p_u32 as usize;
                     if p != new_idom && doms[p] != usize::MAX {
                         new_idom = intersect_idom(p, new_idom, &doms, rpo_index);
                     }
@@ -361,15 +479,15 @@ fn compute_immediate_dominators(
 
 fn compute_dominance_frontiers(
     rpo: &[usize],
-    preds: &[Vec<usize>],
+    preds: &CsrAdjacency,
     doms: &[usize],
     total: usize,
 ) -> Vec<BTreeSet<usize>> {
     let mut df: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); total];
     for &b in rpo {
-        if preds[b].len() >= 2 {
-            for &p in &preds[b] {
-                let mut runner = p;
+        if preds.degree(b) >= 2 {
+            for &p_u32 in preds.neighbors(b) {
+                let mut runner = p_u32 as usize;
                 while runner != doms[b] && runner != usize::MAX {
                     df[runner].insert(b);
                     if runner == doms[runner] {
@@ -385,7 +503,7 @@ fn compute_dominance_frontiers(
 
 fn detect_back_edges(
     edges: &[Vec<String>],
-    name_to_id: &HashMap<String, usize>,
+    name_to_id: &FxHashMap<&str, usize>,
     doms: &[usize],
 ) -> (Vec<(String, String)>, Vec<String>) {
     let mut back_edges = Vec::new();
@@ -393,7 +511,10 @@ fn detect_back_edges(
 
     for edge in edges {
         if edge.len() >= 2 {
-            if let (Some(&u), Some(&v)) = (name_to_id.get(&edge[0]), name_to_id.get(&edge[1])) {
+            if let (Some(&u), Some(&v)) = (
+                name_to_id.get(edge[0].as_str()),
+                name_to_id.get(edge[1].as_str()),
+            ) {
                 if doms[u] != usize::MAX && doms[v] != usize::MAX && node_dominates(doms, u, v) {
                     back_edges.push((edge[0].clone(), edge[1].clone()));
                     loop_headers_set.insert(edge[1].clone());
@@ -757,5 +878,37 @@ mod tests {
 
         let reachable_depth_1 = compute_bfs_transitive_closure(&["A".to_string()], &adj, 1);
         assert_eq!(reachable_depth_1, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn test_deep_chain_iterative_tarjan_and_dataflow_parity() {
+        let count = 2_000usize;
+        let mut edges = Vec::with_capacity(count);
+        for i in 0..count {
+            edges.push(vec![format!("N{i:04}"), format!("N{:04}", i + 1)]);
+        }
+        edges.push(vec![format!("N{count:04}"), "N0000".to_string()]);
+
+        let analysis = run_analyze_dependency_graph(&edges);
+        assert!(!analysis.is_acyclic);
+        assert_eq!(analysis.cycles.len(), 1);
+        assert_eq!(analysis.cycles[0].len(), count + 1);
+
+        let dom = compute_dominator_tree("N0000", &[], &edges);
+        assert_eq!(dom.reachable_nodes.len(), count + 1);
+        assert_eq!(dom.idom.get("N2000").map(String::as_str), Some("N1999"));
+
+        let mut gen = HashMap::new();
+        gen.insert("N0000".to_string(), vec!["taint".to_string()]);
+        let mut kill = HashMap::new();
+        kill.insert("N1000".to_string(), vec!["taint".to_string()]);
+        let fwd = solve_dataflow("N0000", &[], &edges, true, &gen, &kill);
+        assert!(fwd.iterations <= 4);
+        assert!(fwd.out_sets["N0999"].contains(&"taint".to_string()));
+        assert!(!fwd.out_sets["N1000"].contains(&"taint".to_string()));
+
+        let bwd = solve_dataflow("N0000", &[], &edges, false, &gen, &HashMap::new());
+        assert!(bwd.iterations <= 4);
+        assert!(bwd.in_sets["N0500"].contains(&"taint".to_string()));
     }
 }
