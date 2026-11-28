@@ -12,24 +12,31 @@ use serde_json::{json, Value};
 use crate::taxis_cmd::common::{print_json, reject, CliContext, EXIT_REJECTED};
 
 use super::super::kernel_boundary::BoundaryAuditReport;
+use super::super::kernel_git_parity::GitParityReport;
 use super::super::kernel_topology::TopologyAuditReport;
 use super::kernel_ast_quality::evaluate_native_ast_quality;
 use super::kernel_cargo_summary::{
     compute_jeffreys_metrics, load_precomputed_cargo_summary, run_native_cargo_check_or_test,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_quality_report_mode(
     ctx: &CliContext,
     project_root: &Path,
     topology: &TopologyAuditReport,
     boundary: &BoundaryAuditReport,
+    git_parity: Option<&GitParityReport>,
     cargo_summary_path: Option<&str>,
     fast_mode: bool,
+    perf_preverified: bool,
 ) {
     let mut violations = Vec::new();
     let warnings: Vec<String> = Vec::new();
     violations.extend(topology.violations.iter().cloned());
     violations.extend(boundary.violations.iter().cloned());
+    if let Some(parity) = git_parity {
+        violations.extend(parity.violations.iter().cloned());
+    }
 
     let cargo_summary = load_precomputed_cargo_summary(cargo_summary_path)
         .unwrap_or_else(|| run_native_cargo_check_or_test(project_root, fast_mode));
@@ -59,8 +66,10 @@ pub(super) fn execute_quality_report_mode(
         }
     }
 
-    let static_total = 2usize;
-    let static_pass = usize::from(topology.passed) + usize::from(boundary.passed);
+    let static_total = 2usize + usize::from(git_parity.is_some());
+    let static_pass = usize::from(topology.passed)
+        + usize::from(boundary.passed)
+        + git_parity.map_or(0, |p| usize::from(p.passed));
     let ast_pass = usize::from(
         ast.available
             && ast.anti_gaming_passed != Some(false)
@@ -129,6 +138,8 @@ pub(super) fn execute_quality_report_mode(
         "taxisVerification": {
             "tkcvInvariantsClean": static_pass == static_total,
             "ikceSuitePassed": cargo_summary.is_clean,
+            "perfPreverified": perf_preverified,
+            "gitParityPassed": git_parity.map(|p| p.passed),
             "bayesianCreditScore": credible_score,
             "bayesianCiLower": final_ci,
             "auditRecordByteCeiling": 350,

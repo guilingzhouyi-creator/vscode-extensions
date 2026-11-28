@@ -9,6 +9,7 @@
 mod ingest_cmd;
 mod ingest_seal;
 mod kernel_boundary;
+mod kernel_git_parity;
 mod kernel_self_audit;
 mod kernel_topology;
 mod queries;
