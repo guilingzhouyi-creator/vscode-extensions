@@ -78,6 +78,8 @@ fn audit_slices_serial(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<Fi
 }
 
 fn audit_slices_parallel(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<FileAuditOutcome>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
     let max_threads = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
@@ -87,33 +89,99 @@ fn audit_slices_parallel(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<
         return audit_slices_serial(slices);
     }
 
-    let chunk_size = slices.len().div_ceil(max_threads);
-    let mut chunk_results: Vec<FractalResult<Vec<FileAuditOutcome>>> =
-        Vec::with_capacity(max_threads);
+    let mut order: Vec<usize> = (0..slices.len()).collect();
+    order.sort_unstable_by(|&a, &b| {
+        slices[b]
+            .content
+            .len()
+            .cmp(&slices[a].content.len())
+            .then_with(|| a.cmp(&b))
+    });
+
+    let cursor = AtomicUsize::new(0);
+    let abort = AtomicBool::new(false);
+    let order_ref = &order;
+    let cursor_ref = &cursor;
+    let abort_ref = &abort;
+
+    type WorkerBatch = (
+        Vec<(usize, FileAuditOutcome)>,
+        Option<(usize, fg_core::error::FractalError)>,
+    );
+    let mut worker_batches: Vec<WorkerBatch> = Vec::with_capacity(max_threads);
     let mut worker_panicked = false;
+
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(max_threads);
-        for chunk in slices.chunks(chunk_size) {
-            handles.push(scope.spawn(move || audit_slices_serial(chunk)));
+        for _ in 0..max_threads {
+            handles.push(scope.spawn(move || -> WorkerBatch {
+                let mut local_outcomes = Vec::with_capacity(slices.len().div_ceil(max_threads));
+                loop {
+                    if abort_ref.load(Ordering::Acquire) {
+                        return (local_outcomes, None);
+                    }
+                    let slot = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(&orig_idx) = order_ref.get(slot) else {
+                        return (local_outcomes, None);
+                    };
+                    match audit_single_slice(&slices[orig_idx]) {
+                        Ok(outcome) => local_outcomes.push((orig_idx, outcome)),
+                        Err(err) => {
+                            abort_ref.store(true, Ordering::Release);
+                            return (local_outcomes, Some((orig_idx, err)));
+                        }
+                    }
+                }
+            }));
         }
         for handle in handles {
             match handle.join() {
-                Ok(chunk_outcome) => chunk_results.push(chunk_outcome),
+                Ok(batch) => worker_batches.push(batch),
                 Err(_) => worker_panicked = true,
             }
         }
     });
+
     if worker_panicked {
         return Err(fg_core::error::FractalError::PolicyViolation(String::from(
             "snapshot audit worker thread panicked",
         )));
     }
 
-    let mut file_outcomes = Vec::with_capacity(slices.len());
-    for chunk_res in chunk_results {
-        file_outcomes.extend(chunk_res?);
+    let mut earliest_err: Option<(usize, fg_core::error::FractalError)> = None;
+    for (_, worker_err) in &mut worker_batches {
+        if let Some((err_idx, err)) = worker_err.take() {
+            let replace = earliest_err
+                .as_ref()
+                .is_none_or(|(best_idx, _)| err_idx < *best_idx);
+            if replace {
+                earliest_err = Some((err_idx, err));
+            }
+        }
     }
-    Ok(file_outcomes)
+    if let Some((_, err)) = earliest_err {
+        return Err(err);
+    }
+
+    let mut ordered: Vec<Option<FileAuditOutcome>> = Vec::with_capacity(slices.len());
+    ordered.resize_with(slices.len(), || None);
+    for (local_outcomes, _) in worker_batches {
+        for (orig_idx, outcome) in local_outcomes {
+            ordered[orig_idx] = Some(outcome);
+        }
+    }
+
+    ordered
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(missing_slice_outcome_err)
+}
+
+#[cold]
+fn missing_slice_outcome_err() -> fg_core::error::FractalError {
+    fg_core::error::FractalError::PolicyViolation(String::from(
+        "snapshot audit worker omitted slice outcome",
+    ))
 }
 
 /// Runs all pure-Rust snapshot experts on a single immutable candidate slice without cross-file cycle aggregation.
@@ -357,6 +425,39 @@ mod unit_tests {
                 outcome.file,
                 wrap_hits
             );
+        }
+    }
+
+    #[test]
+    fn parallel_lpt_scheduler_preserves_exact_input_order() {
+        let mut owned_sources = Vec::with_capacity(12);
+        for idx in 0..12usize {
+            let repeat = match idx % 4 {
+                0 => 40,
+                1 => 2,
+                2 => 18,
+                _ => 7,
+            };
+            let mut body = String::new();
+            for line_i in 0..repeat {
+                body.push_str(&format!(
+                    "def fn_{idx}_{line_i}(x):\n    return x + {line_i}\n"
+                ));
+            }
+            owned_sources.push((format!("scripts/mod_{idx:02}.py"), body));
+        }
+        let slices: Vec<SnapshotFileSlice<'_>> = owned_sources
+            .iter()
+            .map(|(path, src)| SnapshotFileSlice {
+                rel_path: path.as_str(),
+                content: src.as_bytes(),
+            })
+            .collect();
+        let parallel = audit_slices_parallel(&slices).expect("parallel audit");
+        let serial = audit_slices_serial(&slices).expect("serial audit");
+        assert_eq!(parallel, serial);
+        for (idx, outcome) in parallel.iter().enumerate() {
+            assert_eq!(outcome.file, slices[idx].rel_path);
         }
     }
 }

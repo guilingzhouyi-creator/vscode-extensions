@@ -3,35 +3,92 @@
 //! Architecture Role: Builds intra-file forwarding edges, computes longest chain depths, and
 //!   emits SSOT-validated `HYG-WRAP-001`, `HYG-WRAP-002`, and `GOV-GAM-001` findings.
 
-use std::collections::HashMap;
-
 use fg_core::error::FractalResult;
+use fg_core::{FastFxBuildHasher, FastFxMap};
 
 use crate::audit_engine::rule_registry::{record_finding, AuditFinding, AuditSeverity};
 
 use super::trampoline::{is_cross_module_or_field_delegate, TrampolineCandidate};
 
-pub(super) fn build_intra_file_edges(candidates: &[TrampolineCandidate]) -> Vec<Vec<usize>> {
-    let len = candidates.len();
-    let mut edges = vec![Vec::new(); len];
-    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::with_capacity(len);
-    for (idx, cand) in candidates.iter().enumerate() {
-        by_name.entry(cand.fn_name.as_str()).or_default().push(idx);
+pub(super) struct IntraFileCsr {
+    offsets: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+impl IntraFileCsr {
+    #[inline]
+    fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
     }
-    let mut src = 0usize;
-    while src < len {
-        if let Some(target_leaf) = local_callee_leaf(&candidates[src].callee_name) {
+
+    #[inline]
+    fn neighbors(&self, node: usize) -> &[usize] {
+        &self.edges[self.offsets[node]..self.offsets[node + 1]]
+    }
+}
+
+enum NameTargets {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl NameTargets {
+    fn push(&mut self, idx: usize) {
+        match self {
+            Self::One(first) => {
+                let prev = *first;
+                let mut list = Vec::with_capacity(4);
+                list.push(prev);
+                list.push(idx);
+                *self = Self::Many(list);
+            }
+            Self::Many(list) => list.push(idx),
+        }
+    }
+
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(idx) => std::slice::from_ref(idx),
+            Self::Many(list) => list.as_slice(),
+        }
+    }
+}
+
+pub(super) fn build_intra_file_edges(candidates: &[TrampolineCandidate]) -> IntraFileCsr {
+    let len = candidates.len();
+    let mut by_name: FastFxMap<&str, NameTargets> =
+        FastFxMap::with_capacity_and_hasher(len, FastFxBuildHasher::default());
+    for (idx, cand) in candidates.iter().enumerate() {
+        by_name
+            .entry(cand.fn_name.as_str())
+            .and_modify(|targets| targets.push(idx))
+            .or_insert(NameTargets::One(idx));
+    }
+
+    let mut raw_edges: Vec<(usize, usize)> = Vec::with_capacity(len);
+    for (src, cand) in candidates.iter().enumerate() {
+        if let Some(target_leaf) = local_callee_leaf(&cand.callee_name) {
             if let Some(targets) = by_name.get(target_leaf) {
-                for &dst in targets {
-                    if dst != src && !edges[src].contains(&dst) {
-                        edges[src].push(dst);
+                for &dst in targets.as_slice() {
+                    if dst != src {
+                        raw_edges.push((src, dst));
                     }
                 }
             }
         }
-        src += 1;
     }
-    edges
+
+    raw_edges.sort_unstable();
+    raw_edges.dedup();
+    let mut offsets = vec![0usize; len + 1];
+    for &(src, _) in &raw_edges {
+        offsets[src + 1] += 1;
+    }
+    for idx in 0..len {
+        offsets[idx + 1] += offsets[idx];
+    }
+    let edges = raw_edges.into_iter().map(|(_, dst)| dst).collect();
+    IntraFileCsr { offsets, edges }
 }
 
 fn local_callee_leaf(callee: &str) -> Option<&str> {
@@ -54,7 +111,7 @@ fn local_callee_leaf(callee: &str) -> Option<&str> {
 }
 
 struct DepthSearch<'a> {
-    edges: &'a [Vec<usize>],
+    edges: &'a IntraFileCsr,
     visiting: Vec<bool>,
     memo: Vec<usize>,
 }
@@ -68,7 +125,7 @@ impl<'a> DepthSearch<'a> {
         self.visiting[node] = true;
         let mut best = 1usize;
         let mut hit_cycle = false;
-        for &next in &self.edges[node] {
+        for &next in self.edges.neighbors(node) {
             if self.visiting[next] {
                 hit_cycle = true;
                 if best < 2 {
@@ -93,7 +150,7 @@ impl<'a> DepthSearch<'a> {
     }
 }
 
-pub(super) fn compute_chain_depths(edges: &[Vec<usize>]) -> Vec<usize> {
+pub(super) fn compute_chain_depths(edges: &IntraFileCsr) -> Vec<usize> {
     let len = edges.len();
     let mut depths = vec![1usize; len];
     let mut search = DepthSearch {
@@ -109,7 +166,7 @@ pub(super) fn compute_chain_depths(edges: &[Vec<usize>]) -> Vec<usize> {
     depths
 }
 
-pub(super) fn mark_deep_chain_nodes(edges: &[Vec<usize>], depths: &[usize]) -> Vec<bool> {
+pub(super) fn mark_deep_chain_nodes(edges: &IntraFileCsr, depths: &[usize]) -> Vec<bool> {
     let len = edges.len();
     let mut marked = vec![false; len];
     let mut queue = Vec::with_capacity(len);
@@ -125,7 +182,7 @@ pub(super) fn mark_deep_chain_nodes(edges: &[Vec<usize>], depths: &[usize]) -> V
     while head < queue.len() {
         let cur = queue[head];
         head += 1;
-        for &next in &edges[cur] {
+        for &next in edges.neighbors(cur) {
             if !marked[next] {
                 marked[next] = true;
                 queue.push(next);
@@ -224,5 +281,49 @@ fn emit_candidate_finding(
         )
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csr_chain_depths_and_deep_marking_handle_diamonds_and_cycles() {
+        let candidates = [
+            TrampolineCandidate {
+                fn_name: String::from("entry"),
+                callee_name: String::from("mid"),
+                line: 1,
+                line_span: 3,
+                is_public: true,
+                is_trait_or_adapter: false,
+            },
+            TrampolineCandidate {
+                fn_name: String::from("mid"),
+                callee_name: String::from("leaf"),
+                line: 5,
+                line_span: 3,
+                is_public: false,
+                is_trait_or_adapter: false,
+            },
+            TrampolineCandidate {
+                fn_name: String::from("leaf"),
+                callee_name: String::from("self.inner.run"),
+                line: 9,
+                line_span: 3,
+                is_public: false,
+                is_trait_or_adapter: true,
+            },
+        ];
+        let csr = build_intra_file_edges(&candidates);
+        assert_eq!(csr.neighbors(0), &[1]);
+        assert_eq!(csr.neighbors(1), &[2]);
+        assert!(csr.neighbors(2).is_empty());
+
+        let depths = compute_chain_depths(&csr);
+        assert_eq!(depths, vec![3, 2, 1]);
+        let marked = mark_deep_chain_nodes(&csr, &depths);
+        assert_eq!(marked, vec![true, true, true]);
     }
 }
