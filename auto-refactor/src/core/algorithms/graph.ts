@@ -16,6 +16,10 @@
 const COLOR_WHITE = 0;
 const COLOR_GRAY = 1;
 const COLOR_BLACK = 2;
+const WARSHALL_BIT_PACK_THRESHOLD = 32;
+const WORD_BIT_MASK = 31;
+const WORD_SHIFT = 5;
+const CLZ32_HIGH_BIT = 31;
 
 interface DfsStackFrame<T> {
     readonly node: T;
@@ -214,6 +218,88 @@ export function bfsTransitiveClosure<T>(
     return visited;
 }
 
+function orBitMatrixRow(
+    bits: Uint32Array,
+    iRowOffset: number,
+    kRowOffset: number,
+    wordsPerRow: number,
+): void {
+    for (let w = 0; w < wordsPerRow; w++) {
+        bits[iRowOffset + w] |= bits[kRowOffset + w];
+    }
+}
+
+/**
+ * Computes transitive closure directly over a bit-packed row-major Uint32Array adjacency matrix.
+ * Zero-copy in-place Warshall bit-parallel closure with O(V^3 / 32) word operations.
+ *
+ * @param bits - Row-major bit-packed Uint32Array of length >= size * ((size + 31) >>> 5).
+ * @param size - Dimension of the square adjacency matrix.
+ * @returns The modified bit-packed Uint32Array in-place.
+ */
+export function computeBitMatrixTransitiveClosure(bits: Uint32Array, size: number): Uint32Array {
+    if (!bits || size <= 0) return bits;
+    const wordsPerRow = (size + WORD_BIT_MASK) >>> WORD_SHIFT;
+    if (bits.length < size * wordsPerRow) return bits;
+
+    for (let k = 0; k < size; k++) {
+        const kWord = k >>> WORD_SHIFT;
+        const kBit = (1 << (k & WORD_BIT_MASK)) >>> 0;
+        const kRowOffset = k * wordsPerRow;
+        for (let i = 0; i < size; i++) {
+            const iRowOffset = i * wordsPerRow;
+            if ((bits[iRowOffset + kWord] & kBit) !== 0) {
+                orBitMatrixRow(bits, iRowOffset, kRowOffset, wordsPerRow);
+            }
+        }
+    }
+
+    return bits;
+}
+
+function packBooleanMatrixToBitMatrix(
+    matrix: Uint8Array,
+    size: number,
+    wordsPerRow: number,
+): Uint32Array {
+    const bits = new Uint32Array(size * wordsPerRow);
+    for (let i = 0; i < size; i++) {
+        const srcRow = i * size;
+        const dstRow = i * wordsPerRow;
+        for (let j = 0; j < size; j++) {
+            if (matrix[srcRow + j] === 1) {
+                bits[dstRow + (j >>> WORD_SHIFT)] |= (1 << (j & WORD_BIT_MASK)) >>> 0;
+            }
+        }
+    }
+    return bits;
+}
+
+function unpackBitMatrixToBooleanMatrix(
+    bits: Uint32Array,
+    matrix: Uint8Array,
+    size: number,
+    wordsPerRow: number,
+): void {
+    for (let i = 0; i < size; i++) {
+        const srcRow = i * wordsPerRow;
+        const dstRow = i * size;
+        for (let w = 0; w < wordsPerRow; w++) {
+            let word = bits[srcRow + w];
+            if (word === 0) continue;
+            const baseCol = w << WORD_SHIFT;
+            while (word !== 0) {
+                const lsb = (word & -word) >>> 0;
+                const col = baseCol + (CLZ32_HIGH_BIT - Math.clz32(lsb));
+                if (col < size && matrix[dstRow + col] === 0) {
+                    matrix[dstRow + col] = 1;
+                }
+                word = (word ^ lsb) >>> 0;
+            }
+        }
+    }
+}
+
 function relaxWarshallRow(
     matrix: Uint8Array,
     iRowOffset: number,
@@ -229,7 +315,7 @@ function relaxWarshallRow(
 
 /**
  * Computes transitive closure over a dense boolean adjacency matrix using Warshall's algorithm.
- * Operates on a flat Uint8Array buffer of size * size with zero intermediate heap allocations.
+ * Uses bit-packed word-parallel closure for size >= 32 and a lightweight scalar path for size < 32.
  *
  * @param matrix - Row-major Uint8Array where matrix[i * size + j] === 1 indicates an edge from i to
  *                 j.
@@ -238,6 +324,14 @@ function relaxWarshallRow(
  */
 export function computeWarshallTransitiveClosure(matrix: Uint8Array, size: number): Uint8Array {
     if (!matrix || size <= 0) return matrix;
+
+    if (size >= WARSHALL_BIT_PACK_THRESHOLD) {
+        const wordsPerRow = (size + WORD_BIT_MASK) >>> WORD_SHIFT;
+        const bits = packBooleanMatrixToBitMatrix(matrix, size, wordsPerRow);
+        computeBitMatrixTransitiveClosure(bits, size);
+        unpackBitMatrixToBooleanMatrix(bits, matrix, size, wordsPerRow);
+        return matrix;
+    }
 
     for (let k = 0; k < size; k++) {
         const kRowOffset = k * size;

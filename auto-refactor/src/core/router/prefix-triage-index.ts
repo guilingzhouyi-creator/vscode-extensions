@@ -43,6 +43,8 @@ const CHAR_CODE_SINGLE_QUOTE = 39;
 const CHAR_CODE_BACKTICK = 96;
 const CHAR_CODE_DIGIT_ZERO = 48;
 const CHAR_CODE_DIGIT_NINE = 57;
+const ASCII_WHITESPACE_MAX = 32;
+const ASCII_NON_ASCII_MIN = 0x80;
 
 /**
  * 256-element byte classification lookup table for ASCII leading characters.
@@ -84,8 +86,26 @@ interface DeltaAccumulator {
     hasTypeMutation: boolean;
 }
 
+function scanLeadingNonWs(line: string): number {
+    let start = 0;
+    const len = line.length;
+    while (start < len && line.charCodeAt(start) <= ASCII_WHITESPACE_MAX) {
+        start++;
+    }
+    return start;
+}
+
+function scanTrailingNonWs(line: string, start: number): number {
+    let end = line.length;
+    while (end > start && line.charCodeAt(end - 1) <= ASCII_WHITESPACE_MAX) {
+        end--;
+    }
+    return end;
+}
+
 function inspectLineKeywords(trimmed: string, lutTag: number, acc: DeltaAccumulator): void {
     if ((lutTag & LUT_KEYWORD_CANDIDATE) === 0) return;
+    if (acc.hasControlFlowMutation && acc.hasAsyncMutation && acc.hasIoMutation) return;
     if (!acc.hasControlFlowMutation && CONTROL_FLOW_RE.test(trimmed)) {
         acc.hasControlFlowMutation = true;
     }
@@ -117,8 +137,75 @@ function isInspectionComplete(acc: DeltaAccumulator): boolean {
     );
 }
 
+function evaluateTrimmedLine(
+    trimmed: string,
+    lutTag: number,
+    acc: DeltaAccumulator,
+    needComment: boolean,
+    needKeyword: boolean,
+    needSyntax: boolean,
+): void {
+    if (needComment && !COMMENT_LINE_RE.test(trimmed)) {
+        acc.isDocOnly = false;
+    }
+    if (needKeyword) {
+        inspectLineKeywords(trimmed, lutTag, acc);
+    }
+    if (needSyntax) {
+        inspectLineSyntax(trimmed, acc);
+    }
+}
+
+function sliceTrimmedRange(line: string, start: number, end: number): string {
+    return start === 0 && end === line.length ? line : line.slice(start, end);
+}
+
+function resolveLineTriageSlice(
+    line: string,
+    start: number,
+    end: number,
+): { firstChar: number; trimmed: string | undefined } | null {
+    const firstChar = line.charCodeAt(start);
+    if (firstChar < ASCII_NON_ASCII_MIN && line.charCodeAt(end - 1) < ASCII_NON_ASCII_MIN) {
+        return { firstChar, trimmed: undefined };
+    }
+    const trimmed = sliceTrimmedRange(line, start, end).trim();
+    if (trimmed.length === 0) return null;
+    return { firstChar: trimmed.charCodeAt(0), trimmed };
+}
+
+function inspectSingleDeltaLine(line: string, acc: DeltaAccumulator): void {
+    const start = scanLeadingNonWs(line);
+    if (start >= line.length) return;
+    const end = scanTrailingNonWs(line, start);
+    const resolved = resolveLineTriageSlice(line, start, end);
+    if (!resolved) return;
+
+    const { firstChar } = resolved;
+    const lutTag =
+        firstChar < ASCII_LUT_CAPACITY ? BYTE_TRIAGE_LUT[firstChar] : LUT_KEYWORD_CANDIDATE;
+    if (acc.isDocOnly && (lutTag & LUT_COMMENT) === 0) {
+        acc.isDocOnly = false;
+    }
+
+    const needComment = acc.isDocOnly;
+    const allKeywordsFound =
+        acc.hasControlFlowMutation && acc.hasAsyncMutation && acc.hasIoMutation;
+    const needKeyword = (lutTag & LUT_KEYWORD_CANDIDATE) !== 0 && !allKeywordsFound;
+    const needSyntax = !acc.hasTypeMutation || !acc.hasLiteralMutation;
+
+    if (needComment || needKeyword || needSyntax) {
+        const trimmed = resolved.trimmed ?? sliceTrimmedRange(line, start, end);
+        evaluateTrimmedLine(trimmed, lutTag, acc, needComment, needKeyword, needSyntax);
+    }
+}
+
 /**
  * Fast inspection of line delta extracting feature indicators with short-circuiting.
+ *
+ * Scans ASCII whitespace bounds with zero per-line trim allocations, falling back to
+ * `String.prototype.trim()` only when boundary code points are non-ASCII (`>= 0x80`),
+ * and materializes `line.slice(start, end)` only when at least one regex test is required.
  *
  * @param addedLines - Newly added or modified lines.
  * @param signatureChanged - Whether declaration signature line changed.
@@ -138,21 +225,7 @@ export function fastInspectSliceDelta(
     };
 
     for (let idx = 0; idx < addedLines.length; idx++) {
-        const line = addedLines[idx];
-        const trimmed = line.trim();
-        if (trimmed.length === 0) continue;
-
-        const firstChar = trimmed.charCodeAt(0);
-        const lutTag =
-            firstChar < ASCII_LUT_CAPACITY ? BYTE_TRIAGE_LUT[firstChar] : LUT_KEYWORD_CANDIDATE;
-
-        if ((lutTag & LUT_COMMENT) === 0 || !COMMENT_LINE_RE.test(trimmed)) {
-            acc.isDocOnly = false;
-        }
-
-        inspectLineKeywords(trimmed, lutTag, acc);
-        inspectLineSyntax(trimmed, acc);
-
+        inspectSingleDeltaLine(addedLines[idx], acc);
         if (isInspectionComplete(acc)) {
             break;
         }

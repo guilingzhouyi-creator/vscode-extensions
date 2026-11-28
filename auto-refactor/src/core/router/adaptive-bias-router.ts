@@ -21,7 +21,11 @@ import { EXPERT_BASE_SCORES } from '../experts/expert-activation-library';
 
 /** Baseline initial capacity for the 32 built-in MoE experts before dynamic growth. */
 export const TOTAL_ROUTER_EXPERTS = 32;
-const SINGLE_BIT = 1n;
+const UINT32_LOWER_MASK = 0xffff_ffffn;
+const BIG_WORD_SHIFT = 32n;
+const CLZ32_HIGH_BIT = 31;
+const JEFFREYS_YIELD_PRIOR_ALPHA = 0.5;
+const JEFFREYS_YIELD_PRIOR_TOTAL = 1.0;
 
 /** Baseline fallback expert priority score if unmapped in SSOT. */
 export const DEFAULT_ROUTER_EXPERT_PRIORITY = 10;
@@ -102,6 +106,8 @@ export interface ScoredExpertSlot {
 export class AdaptiveExpertBiasRouter {
     private dynamicBiases = new Float32Array(TOTAL_ROUTER_EXPERTS);
     private yieldRewards = new Float32Array(TOTAL_ROUTER_EXPERTS);
+    private readonly scratchSlots = new Uint8Array(TOTAL_ROUTER_EXPERTS);
+    private readonly scratchScores = new Float32Array(TOTAL_ROUTER_EXPERTS);
 
     /**
      * Ensures internal Float32Array bias and yield buffers can index the requested slot.
@@ -123,6 +129,25 @@ export class AdaptiveExpertBiasRouter {
         this.yieldRewards = nextRewards;
     }
 
+    private sortScratchDescending(count: number): void {
+        for (let i = 1; i < count; i++) {
+            const keySlot = this.scratchSlots[i];
+            const keyScore = this.scratchScores[i];
+            let j = i - 1;
+            while (
+                j >= 0 &&
+                (this.scratchScores[j] < keyScore ||
+                    (this.scratchScores[j] === keyScore && this.scratchSlots[j] > keySlot))
+            ) {
+                this.scratchSlots[j + 1] = this.scratchSlots[j];
+                this.scratchScores[j + 1] = this.scratchScores[j];
+                j--;
+            }
+            this.scratchSlots[j + 1] = keySlot;
+            this.scratchScores[j + 1] = keyScore;
+        }
+    }
+
     /**
      * Rank candidate routed bits by composite score (base + dynamic bias + yield reward)
      * descending.
@@ -131,16 +156,30 @@ export class AdaptiveExpertBiasRouter {
      * @returns Array of scored expert bits sorted in descending priority order.
      */
     public scoreAndRankCandidateBits(mask: number): ScoredExpertBit[] {
-        const scored: ScoredExpertBit[] = [];
-        for (let i = 0; i < TOTAL_ROUTER_EXPERTS; i++) {
-            const bit = (1 << i) >>> 0;
-            if ((mask & bit) !== 0) {
-                const baseScore = EXPERT_BASE_SCORES[bit] || DEFAULT_ROUTER_EXPERT_PRIORITY;
-                const dynamicScore = baseScore + this.dynamicBiases[i] + this.yieldRewards[i];
-                scored.push({ bit, score: dynamicScore });
-            }
+        let remaining = mask >>> 0;
+        let count = 0;
+        while (remaining !== 0) {
+            const lsb = (remaining & -remaining) >>> 0;
+            const slot = CLZ32_HIGH_BIT - Math.clz32(lsb);
+            const baseScore = EXPERT_BASE_SCORES[lsb] || DEFAULT_ROUTER_EXPERT_PRIORITY;
+            this.scratchSlots[count] = slot;
+            this.scratchScores[count] =
+                baseScore + this.dynamicBiases[slot] + this.yieldRewards[slot];
+            count++;
+            remaining = (remaining ^ lsb) >>> 0;
         }
-        scored.sort((firstEntry, secondEntry) => secondEntry.score - firstEntry.score);
+        if (count === 0) {
+            return [];
+        }
+        this.sortScratchDescending(count);
+        const scored = new Array<ScoredExpertBit>(count);
+        for (let i = 0; i < count; i++) {
+            const slot = this.scratchSlots[i];
+            scored[i] = {
+                bit: (1 << slot) >>> 0,
+                score: this.scratchScores[i],
+            };
+        }
         return scored;
     }
 
@@ -156,16 +195,28 @@ export class AdaptiveExpertBiasRouter {
             return [];
         }
         const scored: ScoredExpertSlot[] = [];
-        let remaining = mask;
-        let slot = 0;
-        while (remaining > EMPTY_ANALYZER_MASK) {
-            if ((remaining & SINGLE_BIT) !== EMPTY_ANALYZER_MASK) {
-                scored.push(this.scoreSlot(slot));
-            }
-            remaining >>= SINGLE_BIT;
-            slot++;
+        let lowWord = Number(mask & UINT32_LOWER_MASK) >>> 0;
+        while (lowWord !== 0) {
+            const lsb = (lowWord & -lowWord) >>> 0;
+            scored.push(this.scoreSlot(CLZ32_HIGH_BIT - Math.clz32(lsb)));
+            lowWord = (lowWord ^ lsb) >>> 0;
         }
-        scored.sort((firstEntry, secondEntry) => secondEntry.score - firstEntry.score);
+        let remHigh = mask >> BIG_WORD_SHIFT;
+        let chunkBase = TOTAL_ROUTER_EXPERTS;
+        while (remHigh > EMPTY_ANALYZER_MASK) {
+            let chunkWord = Number(remHigh & UINT32_LOWER_MASK) >>> 0;
+            while (chunkWord !== 0) {
+                const lsb = (chunkWord & -chunkWord) >>> 0;
+                scored.push(this.scoreSlot(chunkBase + (CLZ32_HIGH_BIT - Math.clz32(lsb))));
+                chunkWord = (chunkWord ^ lsb) >>> 0;
+            }
+            remHigh >>= BIG_WORD_SHIFT;
+            chunkBase += TOTAL_ROUTER_EXPERTS;
+        }
+        scored.sort(
+            (firstEntry, secondEntry) =>
+                secondEntry.score - firstEntry.score || firstEntry.slot - secondEntry.slot,
+        );
         return scored;
     }
 
@@ -190,32 +241,62 @@ export class AdaptiveExpertBiasRouter {
     public selectSingleTopBit(mask: number): number {
         let bestBit = 0;
         let bestScore = -Infinity;
+        let remaining = mask >>> 0;
 
-        for (let i = 0; i < TOTAL_ROUTER_EXPERTS; i++) {
-            const bit = (1 << i) >>> 0;
-            if ((mask & bit) !== 0) {
-                const baseScore = EXPERT_BASE_SCORES[bit] || DEFAULT_ROUTER_EXPERT_PRIORITY;
-                const dynamicScore = baseScore + this.dynamicBiases[i] + this.yieldRewards[i];
-                if (dynamicScore > bestScore) {
-                    bestScore = dynamicScore;
-                    bestBit = bit;
-                }
+        while (remaining !== 0) {
+            const lsb = (remaining & -remaining) >>> 0;
+            const slot = CLZ32_HIGH_BIT - Math.clz32(lsb);
+            const baseScore = EXPERT_BASE_SCORES[lsb] || DEFAULT_ROUTER_EXPERT_PRIORITY;
+            const dynamicScore = baseScore + this.dynamicBiases[slot] + this.yieldRewards[slot];
+            if (dynamicScore > bestScore) {
+                bestScore = dynamicScore;
+                bestBit = lsb;
             }
+            remaining = (remaining ^ lsb) >>> 0;
         }
         return bestBit;
+    }
+
+    private computeJeffreysSmoothedYield(snap: ExpertTelemetrySnapshot): number {
+        const safeYield = Number.isFinite(snap.actionableFindingsYield)
+            ? Math.max(0, snap.actionableFindingsYield)
+            : 0;
+        const safeDispatches = Number.isFinite(snap.totalDispatches)
+            ? Math.max(0, snap.totalDispatches)
+            : 0;
+        return (
+            (safeYield + JEFFREYS_YIELD_PRIOR_ALPHA) / (safeDispatches + JEFFREYS_YIELD_PRIOR_TOTAL)
+        );
     }
 
     /**
      * Calibrate dynamic biases and yield rewards based on runtime telemetry feedback.
      *
-     * Follows the DeepSeek-V3 auxiliary-loss-free gradient approximation:
+     * Follows the DeepSeek-V3 auxiliary-loss-free gradient approximation with Bargmann-Fock
+     * baseline-cancelled Jeffreys empirical-Bayes yield shrinkage:
      * - Overloaded queues receive a negative bias penalty proportional to excess depth;
      * - Underutilized queues receive a positive bias recovery;
-     * - Yield bonuses reward analyzers that uncover actionable issues.
+     * - Actionable yields use Beta(0.5, 0.5) smoothed rate minus the batch baseline mean,
+     *   cancelling common-mode noise while keeping rewards bounded in [0, MAX_DYNAMIC_BIAS].
      *
      * @param telemetry - Array of per-analyzer runtime telemetry records.
      */
     public calibrateBiases(telemetry: readonly ExpertTelemetrySnapshot[]): void {
+        let smoothedSum = 0;
+        let validCount = 0;
+        for (let i = 0; i < telemetry.length; i++) {
+            const snap = telemetry[i];
+            if (this.resolveTelemetrySlot(snap) < 0) {
+                continue;
+            }
+            smoothedSum += this.computeJeffreysSmoothedYield(snap);
+            validCount++;
+        }
+        if (validCount === 0) {
+            return;
+        }
+        const batchBaselineMean = smoothedSum / validCount;
+
         for (let i = 0; i < telemetry.length; i++) {
             const snap = telemetry[i];
             const slotIndex = this.resolveTelemetrySlot(snap);
@@ -225,7 +306,10 @@ export class AdaptiveExpertBiasRouter {
             this.ensureSlotCapacity(slotIndex);
 
             // 1. Dynamic load backpressure update: b_i = b_i - gamma * (Q_i - Q_target)
-            const queueDelta = snap.currentQueueDepth - TARGET_QUEUE_DEPTH;
+            const safeDepth = Number.isFinite(snap.currentQueueDepth)
+                ? snap.currentQueueDepth
+                : TARGET_QUEUE_DEPTH;
+            const queueDelta = safeDepth - TARGET_QUEUE_DEPTH;
             const loadAdjustment = queueDelta * BIAS_LEARNING_RATE_GAMMA;
             const updatedBias = this.dynamicBiases[slotIndex] - loadAdjustment;
             this.dynamicBiases[slotIndex] = Math.max(
@@ -233,13 +317,14 @@ export class AdaptiveExpertBiasRouter {
                 Math.min(MAX_DYNAMIC_BIAS, updatedBias),
             );
 
-            // 2. Actionable yield reward update: rho_i = 0.9 * rho_i + 0.1 * yieldBonus
-            const dispatches = Math.max(1, snap.totalDispatches);
-            const yieldRate = snap.actionableFindingsYield / dispatches;
-            const yieldBonus = yieldRate * YIELD_BONUS_MULTIPLIER;
-            this.yieldRewards[slotIndex] =
+            // 2. Bargmann-Fock baseline-cancelled Jeffreys empirical-Bayes yield reward update
+            const smoothedYield = this.computeJeffreysSmoothedYield(snap);
+            const excessYield = smoothedYield - batchBaselineMean;
+            const yieldBonus = excessYield * YIELD_BONUS_MULTIPLIER;
+            const updatedReward =
                 this.yieldRewards[slotIndex] * YIELD_REWARD_DECAY +
                 yieldBonus * YIELD_REWARD_WEIGHT;
+            this.yieldRewards[slotIndex] = Math.max(0, Math.min(MAX_DYNAMIC_BIAS, updatedReward));
         }
     }
 
@@ -342,7 +427,7 @@ export class AdaptiveExpertBiasRouter {
             for (let i = 0; i < snapshot.yieldRewards.length; i++) {
                 const rawReward = snapshot.yieldRewards[i];
                 if (typeof rawReward === 'number' && Number.isFinite(rawReward)) {
-                    this.yieldRewards[i] = Math.max(0, rawReward);
+                    this.yieldRewards[i] = Math.max(0, Math.min(MAX_DYNAMIC_BIAS, rawReward));
                 }
             }
         }

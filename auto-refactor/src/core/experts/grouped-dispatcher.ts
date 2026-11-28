@@ -17,11 +17,8 @@
 
 import {
     EMPTY_ANALYZER_MASK,
-    analyzerBigMaskToNames,
     getAnalyzerIdBySlot,
     getRegisteredAnalyzerCount,
-    maskFromLegacy32,
-    maskToLegacy32,
 } from '../constants/analyzer-mask';
 import type { AnalyzerMask } from '../constants/analyzer-mask';
 import { EXPERT_BY_BIT } from './expert-catalog';
@@ -32,7 +29,9 @@ const BATCH_YIELD_INTERVAL = 8;
 
 /** Number of legacy 32-bit router expert slots (0..31). */
 const TOTAL_ROUTER_EXPERTS = 32;
-const SINGLE_BIT = 1n;
+const UINT32_LOWER_MASK = 0xffff_ffffn;
+const BIG_WORD_SHIFT = 32n;
+const CLZ32_HIGH_BIT = 31;
 
 /**
  * Universal interface for review items that can be routed and grouped for expert execution.
@@ -96,35 +95,49 @@ export type BatchedKernelExecutor<TItem extends DispatchableReviewItem, TResult>
     batchItems: readonly TItem[],
 ) => Promise<readonly TResult[]> | readonly TResult[];
 
-function resolveItemBigMask(item: DispatchableReviewItem): AnalyzerMask {
-    const legacyMaskBig = maskFromLegacy32(item.activeMask);
-    if (item.activeMaskBigInt !== undefined && item.activeMaskBigInt > EMPTY_ANALYZER_MASK) {
-        return legacyMaskBig | item.activeMaskBigInt;
-    }
-    return legacyMaskBig;
-}
-
-function scatterItemToBuckets<TItem extends DispatchableReviewItem>(
+function scatterWordToBuckets<TItem extends DispatchableReviewItem>(
     item: TItem,
-    itemMask: AnalyzerMask,
+    word: number,
+    baseSlot: number,
     buckets: Array<TItem[] | undefined>,
     totalSlots: number,
 ): number {
     let activeInItem = 0;
-    let remaining = itemMask;
-    let slot = 0;
-    while (remaining > EMPTY_ANALYZER_MASK && slot < totalSlots) {
-        if ((remaining & SINGLE_BIT) !== EMPTY_ANALYZER_MASK) {
-            let bucket = buckets[slot];
-            if (bucket === undefined) {
-                bucket = [];
-                buckets[slot] = bucket;
-            }
-            bucket.push(item);
-            activeInItem++;
+    let remaining = word >>> 0;
+    while (remaining !== 0) {
+        const lsb = (remaining & -remaining) >>> 0;
+        const slot = baseSlot + (CLZ32_HIGH_BIT - Math.clz32(lsb));
+        remaining = (remaining ^ lsb) >>> 0;
+        if (slot >= totalSlots) {
+            break;
         }
-        remaining >>= SINGLE_BIT;
-        slot++;
+        let bucket = buckets[slot];
+        if (bucket === undefined) {
+            bucket = [];
+            buckets[slot] = bucket;
+        }
+        bucket.push(item);
+        activeInItem++;
+    }
+    return activeInItem;
+}
+
+function scatterHighMaskToBuckets<TItem extends DispatchableReviewItem>(
+    item: TItem,
+    upperMask: AnalyzerMask,
+    buckets: Array<TItem[] | undefined>,
+    totalSlots: number,
+): number {
+    let activeInItem = 0;
+    let remHigh = upperMask;
+    let chunkBase = TOTAL_ROUTER_EXPERTS;
+    while (remHigh > EMPTY_ANALYZER_MASK && chunkBase < totalSlots) {
+        const chunkWord = Number(remHigh & UINT32_LOWER_MASK) >>> 0;
+        if (chunkWord !== 0) {
+            activeInItem += scatterWordToBuckets(item, chunkWord, chunkBase, buckets, totalSlots);
+        }
+        remHigh >>= BIG_WORD_SHIFT;
+        chunkBase += TOTAL_ROUTER_EXPERTS;
     }
     return activeInItem;
 }
@@ -169,18 +182,33 @@ export class GroupedExpertDispatcher {
 
         const totalSlots = Math.max(TOTAL_ROUTER_EXPERTS, getRegisteredAnalyzerCount());
         const buckets: Array<TItem[] | undefined> = new Array(totalSlots);
-        let unionMask = EMPTY_ANALYZER_MASK;
+        let unionLow32 = 0;
+        let unionHighBig = EMPTY_ANALYZER_MASK;
         let cumulativeRatio = 0;
 
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
-            const itemMask = resolveItemBigMask(item);
-            unionMask |= itemMask;
-            const activeInItem = scatterItemToBuckets(item, itemMask, buckets, totalSlots);
+            const bigMask = item.activeMaskBigInt;
+            const hasPositiveBig = bigMask !== undefined && bigMask > EMPTY_ANALYZER_MASK;
+            let lowWord = item.activeMask >>> 0;
+            if (hasPositiveBig) {
+                lowWord = (lowWord | Number(bigMask & UINT32_LOWER_MASK)) >>> 0;
+            }
+            unionLow32 = (unionLow32 | lowWord) >>> 0;
+            let activeInItem = scatterWordToBuckets(item, lowWord, 0, buckets, totalSlots);
+
+            if (hasPositiveBig) {
+                const upperMask = bigMask >> BIG_WORD_SHIFT;
+                if (upperMask !== EMPTY_ANALYZER_MASK) {
+                    unionHighBig |= upperMask << BIG_WORD_SHIFT;
+                    activeInItem += scatterHighMaskToBuckets(item, upperMask, buckets, totalSlots);
+                }
+            }
             cumulativeRatio += activeInItem / totalSlots;
         }
 
         const batches: ExpertExecutionBatch<TItem>[] = [];
+        const activeExpertIds: string[] = [];
         for (let slot = 0; slot < totalSlots; slot++) {
             const bucketItems = buckets[slot];
             if (bucketItems !== undefined && bucketItems.length > 0) {
@@ -191,17 +219,22 @@ export class GroupedExpertDispatcher {
                     expertId,
                     items: bucketItems,
                 });
+                const knownId = getAnalyzerIdBySlot(slot);
+                if (knownId !== undefined) {
+                    activeExpertIds.push(knownId);
+                }
             }
         }
 
-        const activeExpertIds = analyzerBigMaskToNames(unionMask);
+        const activeExpertMask = unionLow32 >>> 0;
+        const activeExpertMaskBigInt = unionHighBig | BigInt(activeExpertMask);
         const averageActivationRatio = Number((cumulativeRatio / items.length).toFixed(3));
 
         return {
             totalItems: items.length,
             batches,
-            activeExpertMask: maskToLegacy32(unionMask),
-            activeExpertMaskBigInt: unionMask,
+            activeExpertMask,
+            activeExpertMaskBigInt,
             activeExpertIds,
             averageActivationRatio,
         };
