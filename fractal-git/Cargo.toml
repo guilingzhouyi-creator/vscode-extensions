@@ -274,6 +274,10 @@ path = "tests/rust/test_large_file_streaming_and_cache.rs"
 name = "test_simd_and_advanced_diff"
 path = "tests/rust/test_simd_and_advanced_diff.rs"
 
+[[test]]
+name = "test_zero_alloc_hot_paths"
+path = "tests/rust/test_zero_alloc_hot_paths.rs"
+
 [[example]]
 name = "window_probe"
 path = "examples/window_probe.rs"
