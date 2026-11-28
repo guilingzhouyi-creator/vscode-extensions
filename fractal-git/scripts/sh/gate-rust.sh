@@ -68,8 +68,10 @@ cargo run --quiet --manifest-path "${MANIFEST}" --bin taxis -- audit kernel --to
 # 单元与集成测试
 echo ""
 echo "=== [gate:rust 4/4] Multi-Crate Regression Tests (cargo test) ==="
+CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+TEST_THREADS=$(( CORES > 1 ? CORES - 1 : 1 ))
 if [[ "${FAST_MODE}" -eq 1 ]]; then
-    cargo test --workspace --manifest-path "${MANIFEST}" -- --test-threads=4
+    cargo test --workspace --manifest-path "${MANIFEST}" -- --test-threads="${TEST_THREADS}"
 else
     cargo test --workspace --manifest-path "${MANIFEST}"
 fi

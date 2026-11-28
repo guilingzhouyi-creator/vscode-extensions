@@ -41,12 +41,11 @@ use super::checkout::{
     assert_worktree_cleanliness_for, materialize_files, remove_stale_files, save_staging_index,
     update_references,
 };
-use super::checkout_refs::compat_cell_ref_for_branch;
+use super::checkout_refs::build_checkout_patch;
 use super::commit_walk::{parse_commit_record, walk_commits, CommitRecord};
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
-    CheckoutPatch,
 };
 use super::fractal_context::{extract_ref_coordinates, strip_branch_prefixes};
 use super::operation::{record_head_operation, HeadOperationSpec};
@@ -56,7 +55,6 @@ use super::rebase_state::{
     ReplayOutcome, StopKind,
 };
 use super::repo_view::RepoView;
-use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, flatten_tree};
 use super::workflow_state::{has_native_container, has_rebase_in_progress, write_rebase_head};
 
@@ -609,17 +607,15 @@ fn execute_fast_forward_rebase(
     json_mode: bool,
 ) {
     if has_native_container(view.git_dir()) {
-        let is_linked = is_linked_worktree(view.git_dir());
         let index_entries = materialize_rebase_worktree(view, ours_commit, upstream_commit);
-        let compat_cell =
-            effective_branch.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
-            target_commit: upstream_commit,
-            branch_name: effective_branch,
-            index_entries: Some(&index_entries),
-            linked_worktree: is_linked,
-        };
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            view.git_dir(),
+            upstream_commit,
+            effective_branch,
+            Some(&index_entries),
+            &mut compat_cell,
+        );
         let desc = format!("rebase onto {upstream_arg}");
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
@@ -722,16 +718,15 @@ pub(crate) fn project_worktree(
 ) {
     let index_entries = materialize_rebase_worktree(view, from_commit, target_commit);
     if has_native_container(view.git_dir()) {
-        let is_linked = is_linked_worktree(view.git_dir());
-        let compat_cell = branch.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            view.git_dir(),
             target_commit,
-            branch_name: branch,
-            index_entries: Some(&index_entries),
-            linked_worktree: is_linked,
-        };
-        if !(is_linked && branch.is_none()) {
+            branch,
+            Some(&index_entries),
+            &mut compat_cell,
+        );
+        if !(checkout_patch.linked_worktree && branch.is_none()) {
             if let Err(err) = run_container_txn(view.git_dir(), |txn| {
                 let outcome = apply_checkout_in_txn(txn, &checkout_patch);
                 Ok(match outcome {

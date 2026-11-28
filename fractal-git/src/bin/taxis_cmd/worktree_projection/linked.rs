@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fg_core::models::{IndexStage, Oid};
+use fg_core::models::{FileMode, IndexStage, Oid};
 use fg_index::IndexEntry;
 use fg_native::WorktreeMode;
 use fg_topology::ScopeProjection;
@@ -128,38 +128,57 @@ pub fn cleanup_linked_worktree_metadata(common_dir: &Path, normalized_target: &s
     }
 }
 
+struct SeededEntrySpec<'a> {
+    destination: &'a Path,
+    path: String,
+    mode: FileMode,
+    oid: Oid,
+    skip_worktree: bool,
+    resolve_stat: bool,
+}
+
+fn make_seeded_index_entry(entry: SeededEntrySpec<'_>) -> IndexEntry {
+    let stat = if !entry.skip_worktree && entry.resolve_stat {
+        fg_core::safe_join(entry.destination, &entry.path)
+            .ok()
+            .filter(|full| full.is_file())
+            .map_or_else(fg_index::entry::EntryStat::default, |full| {
+                worktree_stat(&full, 0)
+            })
+    } else {
+        fg_index::entry::EntryStat::default()
+    };
+    IndexEntry {
+        path: entry.path,
+        mode: entry.mode,
+        oid: entry.oid,
+        stage: IndexStage::Normal,
+        size: stat.size,
+        mtime_seconds: stat.mtime_seconds,
+        mtime_nanos: stat.mtime_nanos,
+        ctime_seconds: stat.ctime_seconds,
+        ctime_nanos: stat.ctime_nanos,
+        dev: stat.dev,
+        ino: stat.ino,
+        assume_valid: false,
+        skip_worktree: entry.skip_worktree,
+        intent_to_add: false,
+    }
+}
+
 fn build_seeded_index_entries(spec: &LinkedProvisionSpec<'_>) -> Result<Vec<IndexEntry>, String> {
     if spec.base_commit.is_some() && matches!(spec.mode, WorktreeMode::Cow | WorktreeMode::Full) {
         if let MaterializationPlan::Odb(plan_entries) = spec.plan {
             let mut entries = Vec::with_capacity(plan_entries.len());
             for item in plan_entries {
-                let skip_worktree = !(spec.projection.is_full || item.in_scope);
-                let stat = if !skip_worktree {
-                    fg_core::safe_join(spec.destination, &item.rel_path)
-                        .ok()
-                        .filter(|full| full.is_file())
-                        .map_or_else(fg_index::entry::EntryStat::default, |full| {
-                            worktree_stat(&full, 0)
-                        })
-                } else {
-                    fg_index::entry::EntryStat::default()
-                };
-                entries.push(IndexEntry {
+                entries.push(make_seeded_index_entry(SeededEntrySpec {
+                    destination: spec.destination,
                     path: item.rel_path.clone(),
                     mode: item.mode,
                     oid: item.oid,
-                    stage: IndexStage::Normal,
-                    size: stat.size,
-                    mtime_seconds: stat.mtime_seconds,
-                    mtime_nanos: stat.mtime_nanos,
-                    ctime_seconds: stat.ctime_seconds,
-                    ctime_nanos: stat.ctime_nanos,
-                    dev: stat.dev,
-                    ino: stat.ino,
-                    assume_valid: false,
-                    skip_worktree,
-                    intent_to_add: false,
-                });
+                    skip_worktree: !(spec.projection.is_full || item.in_scope),
+                    resolve_stat: true,
+                }));
             }
             return Ok(entries);
         }
@@ -186,35 +205,17 @@ fn build_seeded_index_entries(spec: &LinkedProvisionSpec<'_>) -> Result<Vec<Inde
         .map_err(|err| format!("flatten base commit '{}': {err}", commit_oid.to_hex()))?;
 
     let mut entries = Vec::with_capacity(tree.len());
+    let resolve_stat = spec.mode != WorktreeMode::Virtual;
     for (rel_path, tree_entry) in tree {
         let in_scope = spec.projection.is_full || spec.projection.contains_path(&rel_path);
-        let skip_worktree = !in_scope;
-        let stat = if !skip_worktree && spec.mode != WorktreeMode::Virtual {
-            fg_core::safe_join(spec.destination, &rel_path)
-                .ok()
-                .filter(|full| full.is_file())
-                .map_or_else(fg_index::entry::EntryStat::default, |full| {
-                    worktree_stat(&full, 0)
-                })
-        } else {
-            fg_index::entry::EntryStat::default()
-        };
-        entries.push(IndexEntry {
+        entries.push(make_seeded_index_entry(SeededEntrySpec {
+            destination: spec.destination,
             path: rel_path,
             mode: tree_entry.mode,
             oid: tree_entry.oid,
-            stage: IndexStage::Normal,
-            size: stat.size,
-            mtime_seconds: stat.mtime_seconds,
-            mtime_nanos: stat.mtime_nanos,
-            ctime_seconds: stat.ctime_seconds,
-            ctime_nanos: stat.ctime_nanos,
-            dev: stat.dev,
-            ino: stat.ino,
-            assume_valid: false,
-            skip_worktree,
-            intent_to_add: false,
-        });
+            skip_worktree: !in_scope,
+            resolve_stat,
+        }));
     }
     Ok(entries)
 }

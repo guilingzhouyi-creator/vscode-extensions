@@ -3,6 +3,7 @@
 //! Architecture Role: Validates quota, blackboard, and cleanliness invariants before updating
 //!   an active worktree's scope or target commit in-place via [`reslice_slot_incremental`].
 
+use fg_core::constants::runtime::WORKER_ODB_CACHE_BYTES;
 use fg_core::models::Oid;
 use fg_native::WorktreeMode;
 use fg_storage::{reslice_slot_incremental, OdbRouter};
@@ -23,7 +24,6 @@ use super::{
     ProjectionPreflightRequest,
 };
 
-const WORKER_ODB_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const RESLICE_USAGE: &str = "Usage: taxis worktree reslice <worktree> [--scope <prefix>...] [--exclude <pat>...] [--full] [--mode <cow|sparse>] [--commit <rev>] [-f]";
 
 struct ResliceArgs {

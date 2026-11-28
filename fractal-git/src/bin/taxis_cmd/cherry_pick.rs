@@ -32,7 +32,7 @@ use super::checkout::{
     assert_worktree_cleanliness, materialize_files, remove_stale_files, save_staging_index,
     update_references,
 };
-use super::checkout_refs::compat_cell_ref_for_branch;
+use super::checkout_refs::build_checkout_patch;
 use super::cherry_pick_state::{
     format_conflict_target_label, handle_transplant_abort, persist_conflicted_transplant_state,
     try_text_auto_merge_conflict,
@@ -41,11 +41,9 @@ use super::commit_walk::{parse_commit_record, CommitRecord};
 use super::common::{extract_token_arg, fail_io, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
-    CheckoutPatch,
 };
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
-use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 use super::workflow_state::has_native_container;
 
@@ -202,17 +200,14 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
     remove_stale_files(view.work_root(), &trees.ours_files, &new_files);
     let index_entries = materialize_files(&view, &new_files);
     if has_native_container(view.git_dir()) {
-        let is_linked = is_linked_worktree(view.git_dir());
-        let compat_cell = effective_branch
-            .as_deref()
-            .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
-            target_commit: new_commit_oid,
-            branch_name: effective_branch.as_deref(),
-            index_entries: Some(&index_entries),
-            linked_worktree: is_linked,
-        };
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            view.git_dir(),
+            new_commit_oid,
+            effective_branch.as_deref(),
+            Some(&index_entries),
+            &mut compat_cell,
+        );
         let desc = format!("{op}: {target_rev}");
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {

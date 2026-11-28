@@ -57,9 +57,14 @@ export function isValidKebabSegment(segment: string): boolean {
 }
 
 /** Normalizes a cell alias into its canonical workspace identifier. */
-export function normalizeCellId(rawCell: string): string {
+export function normalizeCellId(
+    rawCell: string,
+    cellAliases: Readonly<Record<string, string>> = CELL_ALIASES,
+): string {
     const trimmed = rawCell.trim();
-    const mapped = (CELL_ALIASES as Record<string, string>)[trimmed];
+    const mapped = Object.prototype.hasOwnProperty.call(cellAliases, trimmed)
+        ? cellAliases[trimmed]
+        : undefined;
     return mapped ?? trimmed;
 }
 

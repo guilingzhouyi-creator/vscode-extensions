@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use fg_core::constants::runtime::WORKER_ODB_CACHE_BYTES;
 use fg_core::models::Oid;
 use fg_native::WorktreeMode;
 use fg_storage::{MaterializeTargetKind, MaterializedBlobPool};
@@ -16,7 +17,6 @@ use super::{MaterializationPlan, OdbPlanEntry};
 
 const PARALLEL_MATERIALIZE_THRESHOLD: usize = 128;
 const MAX_MATERIALIZE_WORKERS: usize = 4;
-const WORKER_ODB_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Opens the configured L1 same-volume SIEVE CAS pool for `common_dir`.
 #[must_use]

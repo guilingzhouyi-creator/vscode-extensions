@@ -30,16 +30,14 @@ use super::checkout::{
     load_index_entries, materialize_files, plan_worktree_path, preflight_worktree_paths,
     remove_stale_files, save_staging_index, update_references,
 };
-use super::checkout_refs::compat_cell_ref_for_branch;
+use super::checkout_refs::build_checkout_patch;
 use super::common::{extract_token_arg, fail_fatal, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
-    CheckoutPatch,
 };
 use super::native_index::StagingIndex;
 use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
-use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 use super::workflow_state::has_native_container;
 
@@ -114,7 +112,6 @@ pub fn handle_reset(ctx: &CliContext) {
         .is_some_and(|name| name.starts_with("refs/fractal/cell/"))
         && effective_branch.is_some();
     if has_native_container(view.git_dir()) {
-        let is_linked = is_linked_worktree(view.git_dir());
         let index_entries = match opts.mode {
             ResetMode::Soft => None,
             ResetMode::Mixed => Some(build_mixed_staging_entries(&view, &target_files)),
@@ -124,16 +121,15 @@ pub fn handle_reset(ctx: &CliContext) {
                 Some(materialize_files(&view, &target_files))
             }
         };
-        let compat_cell = effective_branch
-            .as_deref()
-            .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            view.git_dir(),
             target_commit,
-            branch_name: effective_branch.as_deref(),
-            index_entries: index_entries.as_deref(),
-            linked_worktree: is_linked,
-        };
+            effective_branch.as_deref(),
+            index_entries.as_deref(),
+            &mut compat_cell,
+        );
+        let is_linked = checkout_patch.linked_worktree;
         let reset_desc = format!("reset ({:?}): {}", opts.mode, opts.target);
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             if let Some(prev_oid) = previous_head {

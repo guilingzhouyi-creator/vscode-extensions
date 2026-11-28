@@ -45,11 +45,10 @@ use super::checkout::{
     materialize_files_preserving, preflight_worktree_paths, remove_stale_files, save_staging_index,
     update_references,
 };
-use super::checkout_refs::compat_cell_ref_for_branch;
+use super::checkout_refs::build_checkout_patch;
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
-    CheckoutPatch,
 };
 use super::merge_finish::{
     finish_conflicted_merge, record_merge_operation, ConflictedMergeContext,
@@ -58,7 +57,6 @@ use super::merge_lineage::{
     maybe_reclaim_merged_source, record_merge_lineage, MergeLineageContext,
 };
 use super::repo_view::RepoView;
-use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 use super::workflow_state::{
     clear_merge_and_transplant_wkfl, clear_merge_state, has_merge_in_progress,
@@ -387,8 +385,8 @@ fn compute_carried_and_check_blackboard(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let agent = std::env::var("TAXIS_AGENT_ID").ok();
-    let cell = std::env::var("TAXIS_CELL_ID").ok();
+    let agent = std::env::var(fg_core::constants::env::ENV_AGENT_ID).ok();
+    let cell = std::env::var(fg_core::constants::env::ENV_CELL_ID).ok();
     match store.check_paths(&changed_paths, agent.as_deref(), cell.as_deref(), now_ms) {
         Ok(Some(collision)) => reject(
             CliTag::VERIFY_FAIL,
@@ -483,15 +481,14 @@ fn execute_fast_forward(
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(view, &new_files, &carried, &existing_index);
     if has_native_container(view.git_dir()) {
-        let is_linked = is_linked_worktree(view.git_dir());
-        let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
-            target_commit: theirs_commit,
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            view.git_dir(),
+            theirs_commit,
             branch_name,
-            index_entries: Some(&index_entries),
-            linked_worktree: is_linked,
-        };
+            Some(&index_entries),
+            &mut compat_cell,
+        );
         let desc = format!("merge: {}", opts.target);
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
@@ -657,17 +654,19 @@ fn execute_three_way_merge(
             );
         }
         ThreeWayMergeResult::Clean { merged_tree } => {
-            let m_ctx = CleanMergeContext {
-                view,
-                opts,
-                ours_files: &ours_files,
-                theirs_files: &theirs_files,
-                ours_commit,
-                theirs_commit,
-                branch_name,
-                ctx,
-            };
-            finish_clean_merge(&m_ctx, &merged_tree);
+            finish_clean_merge(
+                &CleanMergeContext {
+                    view,
+                    opts,
+                    ours_files: &ours_files,
+                    theirs_files: &theirs_files,
+                    ours_commit,
+                    theirs_commit,
+                    branch_name,
+                    ctx,
+                },
+                &merged_tree,
+            );
         }
         ThreeWayMergeResult::Conflicted {
             mut merged_tree,
@@ -680,17 +679,19 @@ fn execute_three_way_merge(
                 (&mut merged_tree, conflicts),
             );
             if remaining_conflicts.is_empty() {
-                let m_ctx = CleanMergeContext {
-                    view,
-                    opts,
-                    ours_files: &ours_files,
-                    theirs_files: &theirs_files,
-                    ours_commit,
-                    theirs_commit,
-                    branch_name,
-                    ctx,
-                };
-                finish_clean_merge(&m_ctx, &merged_tree);
+                finish_clean_merge(
+                    &CleanMergeContext {
+                        view,
+                        opts,
+                        ours_files: &ours_files,
+                        theirs_files: &theirs_files,
+                        ours_commit,
+                        theirs_commit,
+                        branch_name,
+                        ctx,
+                    },
+                    &merged_tree,
+                );
             } else {
                 let conflict_paths: Vec<String> = remaining_conflicts
                     .iter()
@@ -982,17 +983,15 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     let index_entries =
         materialize_files_preserving(m_ctx.view, &new_files, &carried, &existing_index);
     if has_native_container(m_ctx.view.git_dir()) {
-        let is_linked = is_linked_worktree(m_ctx.view.git_dir());
-        let compat_cell = m_ctx
-            .branch_name
-            .and_then(|b| compat_cell_ref_for_branch(m_ctx.view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
-            target_commit: commit_oid,
-            branch_name: m_ctx.branch_name,
-            index_entries: Some(&index_entries),
-            linked_worktree: is_linked,
-        };
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            m_ctx.view.git_dir(),
+            commit_oid,
+            m_ctx.branch_name,
+            Some(&index_entries),
+            &mut compat_cell,
+        );
+        let is_linked = checkout_patch.linked_worktree;
         let desc = format!("merge: {}", m_ctx.opts.target);
         if let Err(err) = run_container_txn(m_ctx.view.git_dir(), |txn| {
             let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {

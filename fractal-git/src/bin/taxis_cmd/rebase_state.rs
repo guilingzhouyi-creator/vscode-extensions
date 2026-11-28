@@ -32,11 +32,10 @@ use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use serde::{Deserialize, Serialize};
 
-use super::checkout_refs::compat_cell_ref_for_branch;
+use super::checkout_refs::build_checkout_patch;
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext, EXIT_REJECTED};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
-    CheckoutPatch,
 };
 use super::rebase::{
     materialize_rebase_worktree, project_worktree, record_rebase_lineage, record_rebase_op,
@@ -376,20 +375,17 @@ pub(crate) fn handle_rebase_abort(ctx: &CliContext) {
         _ => state.current_tip,
     };
     if has_native_container(view.git_dir()) {
-        let is_linked = is_linked_worktree(view.git_dir());
         let index_entries: Vec<IndexEntry> =
             materialize_rebase_worktree(&view, from_commit, state.orig_head);
-        let compat_cell = state
-            .head_name
-            .as_deref()
-            .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
-        let checkout_patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
-            target_commit: state.orig_head,
-            branch_name: state.head_name.as_deref(),
-            index_entries: Some(&index_entries),
-            linked_worktree: is_linked,
-        };
+        let mut compat_cell = None;
+        let checkout_patch = build_checkout_patch(
+            view.git_dir(),
+            state.orig_head,
+            state.head_name.as_deref(),
+            Some(&index_entries),
+            &mut compat_cell,
+        );
+        let is_linked = checkout_patch.linked_worktree;
         if let Err(err) = run_container_txn(view.git_dir(), |txn| {
             if let Err(detail) = apply_checkout_in_txn(txn, &checkout_patch) {
                 return Ok(MutationOutcome::Unchanged(Err(detail)));
@@ -438,22 +434,19 @@ pub(crate) fn conclude_rebase(
         ReplayOutcome::Completed => {
             let _ = rewritten_pairs;
             if has_native_container(view.git_dir()) {
-                let is_linked = is_linked_worktree(view.git_dir());
                 let index_entries =
                     materialize_rebase_worktree(view, context.from_commit, state.current_tip);
-                let compat_cell = context
-                    .branch
-                    .as_deref()
-                    .and_then(|b| compat_cell_ref_for_branch(view.git_dir(), b));
                 let desc = format!("rebase onto {}", context.upstream_label);
                 let new_tip = state.current_tip;
-                let checkout_patch = CheckoutPatch {
-                    compat_cell_ref: compat_cell.as_deref(),
-                    target_commit: new_tip,
-                    branch_name: context.branch.as_deref(),
-                    index_entries: Some(&index_entries),
-                    linked_worktree: is_linked,
-                };
+                let mut compat_cell = None;
+                let checkout_patch = build_checkout_patch(
+                    view.git_dir(),
+                    new_tip,
+                    context.branch.as_deref(),
+                    Some(&index_entries),
+                    &mut compat_cell,
+                );
+                let is_linked = checkout_patch.linked_worktree;
                 if let Err(err) = run_container_txn(view.git_dir(), |txn| {
                     let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
                         record_op_in_txn(txn, new_tip, "operator", "rebase", desc).map(|_| ())

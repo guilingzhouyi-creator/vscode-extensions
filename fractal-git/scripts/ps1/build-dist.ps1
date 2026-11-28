@@ -24,8 +24,13 @@ $PSNativeCommandArgumentPassing = 'Standard'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $ScriptDir)
 $ManifestPath = Join-Path $ProjectRoot "Cargo.toml"
-$DistDir = Join-Path $ProjectRoot "target\dist"
-$CompactBin = Join-Path $ProjectRoot "target\release-compact\taxis.exe"
+$TargetRoot = if ($env:CARGO_TARGET_DIR -and $env:CARGO_TARGET_DIR.Trim()) {
+    $env:CARGO_TARGET_DIR.Trim()
+} else {
+    Join-Path $ProjectRoot "target"
+}
+$DistDir = Join-Path $TargetRoot "dist"
+$CompactBin = Join-Path $TargetRoot "release-compact\taxis.exe"
 
 # Disable incremental compilation during release packaging so sccache hits cleanly.
 $env:CARGO_INCREMENTAL = '0'
@@ -73,7 +78,7 @@ function Build-TaxisDistVariant {
     }
 
     $sha256 = (Get-FileHash -LiteralPath $destPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    Write-Host ("  [OK] {0} ({1:N2} MiB / {2:N0} bytes) | sha256={3} | {4} | hygiene=PASS" -f $OutputName, ($info.Length / 1MB), $info.Length, $sha256.Substring(0, 16), $verLine) -ForegroundColor Green
+    Write-Host ("  PASS {0} ({1:N2} MiB / {2:N0} bytes) | sha256={3} | {4} | hygiene=PASS" -f $OutputName, ($info.Length / 1MB), $info.Length, $sha256.Substring(0, 16), $verLine) -ForegroundColor Green
 }
 
 if ($Variant -eq "all" -or $Variant -eq "ast") {

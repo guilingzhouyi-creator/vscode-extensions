@@ -675,7 +675,7 @@ fn resolve_odb_actor_and_policy(
     };
     let agent_id = find_arg_value(&ctx.args, &["--agent"])
         .map(String::from)
-        .or_else(|| std::env::var("TAXIS_AGENT_ID").ok())
+        .or_else(|| std::env::var(fg_core::constants::env::ENV_AGENT_ID).ok())
         .unwrap_or_else(|| "agent-default".to_string());
 
     let policy_name = find_arg_value(&ctx.args, &["--policy"]).unwrap_or("workspace-strict");

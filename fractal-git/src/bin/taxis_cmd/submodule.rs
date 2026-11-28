@@ -109,7 +109,11 @@ fn handle_status(ctx: &CliContext, _args: &[String]) {
     }
 }
 
-fn handle_init(ctx: &CliContext, args: &[String]) {
+fn configure_submodules(
+    ctx: &CliContext,
+    args: &[String],
+    sync_origin: bool,
+) -> Vec<(String, String, String)> {
     let view = match RepoView::open(ctx) {
         Ok(v) => v,
         Err(err) => reject(CliTag::ERROR, format!("open repository: {err}")),
@@ -121,10 +125,9 @@ fn handle_init(ctx: &CliContext, args: &[String]) {
     };
 
     let config_path = view.git_dir().join("config");
-    let mut initialized_names = Vec::new();
-
+    let mut configured = Vec::new();
     let target_paths: Option<Vec<&str>> = if !args.is_empty() {
-        Some(args.iter().map(|s| s.as_str()).collect())
+        Some(args.iter().map(String::as_str).collect())
     } else {
         None
     };
@@ -143,8 +146,24 @@ fn handle_init(ctx: &CliContext, args: &[String]) {
             format_args!("submodule \"{}\"", entry.name),
         );
         let _ = write_config_entry(&config_path, &section_buf, "url", &entry.url);
-        initialized_names.push((entry.name.clone(), entry.path.clone(), entry.url.clone()));
+
+        if sync_origin {
+            // Also sync origin in nested submodule if present
+            let sub_worktree = view.work_root().join(&entry.path);
+            if let Some(sub_git) = SubmoduleController::resolve_submodule_git_dir(&sub_worktree) {
+                let sub_cfg = sub_git.join("config");
+                let _ = write_config_entry(&sub_cfg, "remote \"origin\"", "url", &entry.url);
+            }
+        }
+
+        configured.push((entry.name.clone(), entry.path.clone(), entry.url.clone()));
     }
+
+    configured
+}
+
+fn handle_init(ctx: &CliContext, args: &[String]) {
+    let initialized_names = configure_submodules(ctx, args, false);
 
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -160,49 +179,7 @@ fn handle_init(ctx: &CliContext, args: &[String]) {
 }
 
 fn handle_sync(ctx: &CliContext, args: &[String]) {
-    let view = match RepoView::open(ctx) {
-        Ok(v) => v,
-        Err(err) => reject(CliTag::ERROR, format!("open repository: {err}")),
-    };
-
-    let gitmodules = match GitModules::load_from_worktree(view.work_root()) {
-        Ok(gm) => gm,
-        Err(err) => reject(CliTag::ERROR, format!("load .gitmodules: {err}")),
-    };
-
-    let config_path = view.git_dir().join("config");
-    let mut synced_names = Vec::new();
-
-    let target_paths: Option<Vec<&str>> = if !args.is_empty() {
-        Some(args.iter().map(|s| s.as_str()).collect())
-    } else {
-        None
-    };
-
-    let mut section_buf = String::with_capacity(64);
-    for entry in gitmodules.entries().values() {
-        if let Some(ref targets) = target_paths {
-            if !targets.contains(&entry.path.as_str()) && !targets.contains(&entry.name.as_str()) {
-                continue;
-            }
-        }
-
-        section_buf.clear();
-        let _ = std::fmt::Write::write_fmt(
-            &mut section_buf,
-            format_args!("submodule \"{}\"", entry.name),
-        );
-        let _ = write_config_entry(&config_path, &section_buf, "url", &entry.url);
-
-        // Also sync origin in nested submodule if present
-        let sub_worktree = view.work_root().join(&entry.path);
-        if let Some(sub_git) = SubmoduleController::resolve_submodule_git_dir(&sub_worktree) {
-            let sub_cfg = sub_git.join("config");
-            let _ = write_config_entry(&sub_cfg, "remote \"origin\"", "url", &entry.url);
-        }
-
-        synced_names.push((entry.name.clone(), entry.path.clone(), entry.url.clone()));
-    }
+    let synced_names = configure_submodules(ctx, args, true);
 
     if ctx.json_mode {
         print_json(&serde_json::json!({

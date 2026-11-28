@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use fg_core::constants::runtime::WORKER_ODB_CACHE_BYTES;
 use fg_core::models::Oid;
 use fg_native::{WorktreeMode, WorktreeRecord};
 use fg_storage::{
@@ -18,7 +19,6 @@ use super::super::repo_view_locate::resolve_common_dir;
 use super::linked::worktree_metadata_id;
 use super::{open_materialized_pool_for_repo, MaterializationPlan, MaterializeContext};
 
-const WORKER_ODB_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use fg_core::constants::runtime::BINARY_SNIFF_LIMIT;
 use fg_core::models::{FileMode, IndexStage, ProjectionTier};
 use fg_core::traits::OdbStore;
 use fg_gate::WorktreeScopeInput;
@@ -18,9 +19,6 @@ use super::super::native_index::StagingIndex;
 use super::super::repo_view::RepoView;
 use super::load_policy_taxonomy_and_limits;
 use super::parent::load_common_wktr;
-
-/// Binary sniff ceiling aligned with `gate_slice` and Git (`xdiff-interface.c`).
-const BINARY_SNIFF_LIMIT: usize = 8000;
 
 /// Inputs required to evaluate worktree scope projection and TOCTOU-safe blob taxonomy.
 pub struct WorktreeScopeRequest<'a> {

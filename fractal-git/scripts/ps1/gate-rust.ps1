@@ -71,8 +71,9 @@ if ($procAlloc.ExitCode -ne 0) {
 
 # 单元与集成测试
 Write-Host "`n=== [gate:rust 4/4] Multi-Crate Regression Tests (cargo test) ===" -ForegroundColor Gray
+$testThreads = [Math]::Max(1, [Environment]::ProcessorCount - 1)
 $testArgs = if ($Fast) {
-    @("test", "--workspace", "--manifest-path", $manifestPath, "--", "--test-threads=4")
+    @("test", "--workspace", "--manifest-path", $manifestPath, "--", "--test-threads=$testThreads")
 } else {
     @("test", "--workspace", "--manifest-path", $manifestPath)
 }

@@ -13,20 +13,23 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use fg_core::models::{BlackboardCollision, SymbolClaim};
+use fg_core::models::{current_unix_millis, BlackboardCollision, SymbolClaim};
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskBlackboardStore;
 
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
 
-/// Returns the current host time in milliseconds since UNIX epoch.
-fn current_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// Formats an intent conflict diagnostic for collision rejection paths.
+fn format_conflict_msg(collision: &BlackboardCollision) -> String {
+    format!(
+        "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
+        collision.scope_id,
+        collision.file_path,
+        collision.conflicting_agent,
+        collision.conflicting_lease_id,
+        collision.remaining_ttl_seconds
+    )
 }
 
 /// Asserts in one batch that mutating `rel_paths` is permitted under active blackboard leases.
@@ -54,29 +57,19 @@ pub(crate) fn assert_blackboard_scope_permitted(
         return;
     }
     let store = DiskBlackboardStore::new(git_dir);
-    let now_ms = current_now_ms();
-    let env_agent = std::env::var("TAXIS_AGENT_ID")
+    let now_ms = current_unix_millis();
+    let env_agent = std::env::var(fg_core::constants::env::ENV_AGENT_ID)
         .ok()
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty());
-    let env_cell = std::env::var("TAXIS_CELL_ID")
+    let env_cell = std::env::var(fg_core::constants::env::ENV_CELL_ID)
         .ok()
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty());
     let agent = explicit_agent.or(env_agent.as_deref());
     let cell = explicit_cell.or(env_cell.as_deref());
     match store.check_paths_or_full(rel_paths, now_ms, agent, cell) {
-        Ok(Some(collision)) => reject(
-            CliTag::VERIFY_FAIL,
-            format!(
-                "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-                collision.scope_id,
-                collision.file_path,
-                collision.conflicting_agent,
-                collision.conflicting_lease_id,
-                collision.remaining_ttl_seconds
-            ),
-        ),
+        Ok(Some(collision)) => reject(CliTag::VERIFY_FAIL, format_conflict_msg(&collision)),
         Ok(None) => {}
         Err(bb_err) => reject(
             CliTag::VERIFY_FAIL,
@@ -106,7 +99,7 @@ pub fn handle_blackboard(ctx: &CliContext) {
     let (_, _, head_agent) =
         super::fractal_context::extract_ref_coordinates(coords.head_ref.as_ref());
     let store = DiskBlackboardStore::new(&ctx.git_dir);
-    let now_ms = current_now_ms();
+    let now_ms = current_unix_millis();
 
     match action {
         "claim" => handle_claim(ctx, &store, card_id, cell_id, now_ms),
@@ -201,17 +194,7 @@ fn reject_claim_collision(ctx: &CliContext, collision: &BlackboardCollision) -> 
             "collision": collision,
         }));
     }
-    reject(
-        CliTag::VERIFY_FAIL,
-        format!(
-            "Intent conflict detected: scope '{}' in '{}' is already claimed by agent '{}' (lease: {}, remaining TTL: {}s)",
-            collision.scope_id,
-            collision.file_path,
-            collision.conflicting_agent,
-            collision.conflicting_lease_id,
-            collision.remaining_ttl_seconds
-        ),
-    );
+    reject(CliTag::VERIFY_FAIL, format_conflict_msg(collision));
 }
 
 fn handle_check(
@@ -294,7 +277,7 @@ fn handle_release(
         );
     }
     let allow_override = has_authority;
-    let env_agent = std::env::var("TAXIS_AGENT_ID")
+    let env_agent = std::env::var(fg_core::constants::env::ENV_AGENT_ID)
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());

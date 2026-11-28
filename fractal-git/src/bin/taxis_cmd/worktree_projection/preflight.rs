@@ -237,39 +237,27 @@ pub(super) fn collect_workspace_preflight(
 ) -> PreflightInventory {
     let compiled_taxonomy = query.taxonomy.compile_index();
     let mut acc = WorkspaceAccumulator::default();
+    let mut tally_unique = |prev_path: &mut Option<String>, path: &str, size: u64| {
+        if prev_path.as_deref() == Some(path) {
+            return;
+        }
+        *prev_path = Some(path.to_owned());
+        tally_workspace_entry(&mut acc, (path, size), query, &compiled_taxonomy);
+    };
+    let mut prev_path: Option<String> = None;
     if let Some(staging) = query
         .repo_view
         .and_then(|view| view.common_index().ok().flatten())
     {
-        let mut prev_path: Option<&str> = None;
         for entry in staging.entries() {
-            if prev_path == Some(entry.path.as_str()) {
-                continue;
-            }
-            prev_path = Some(entry.path.as_str());
-            tally_workspace_entry(
-                &mut acc,
-                (entry.path.as_str(), entry.size),
-                query,
-                &compiled_taxonomy,
-            );
+            tally_unique(&mut prev_path, entry.path.as_str(), entry.size);
         }
     } else {
         let common_dir = super::super::repo_view_locate::resolve_common_dir(query.common_dir);
         let container_path = fg_native::container_path(&common_dir);
         if let Ok(indx) = RepoDocument::load_indx_section(&container_path) {
-            let mut prev_path: Option<&str> = None;
             for entry in indx.entries() {
-                if prev_path == Some(entry.path.as_str()) {
-                    continue;
-                }
-                prev_path = Some(entry.path.as_str());
-                tally_workspace_entry(
-                    &mut acc,
-                    (entry.path.as_str(), entry.stat.size),
-                    query,
-                    &compiled_taxonomy,
-                );
+                tally_unique(&mut prev_path, entry.path.as_str(), entry.stat.size);
             }
         }
     }

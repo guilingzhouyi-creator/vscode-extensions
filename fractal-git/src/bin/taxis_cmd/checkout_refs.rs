@@ -39,6 +39,24 @@ pub(crate) fn compat_cell_ref_for_branch(git_dir: &Path, branch: &str) -> Option
     ))
 }
 
+/// Builds a [`CheckoutPatch`] and stores any resolved compatibility cell reference in `compat_slot`.
+pub(crate) fn build_checkout_patch<'a>(
+    git_dir: &Path,
+    target_commit: Oid,
+    branch_name: Option<&'a str>,
+    index_entries: Option<&'a [IndexEntry]>,
+    compat_slot: &'a mut Option<String>,
+) -> CheckoutPatch<'a> {
+    *compat_slot = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
+    CheckoutPatch {
+        compat_cell_ref: compat_slot.as_deref(),
+        target_commit,
+        branch_name,
+        index_entries,
+        linked_worktree: is_linked_worktree(git_dir),
+    }
+}
+
 /// Writes the branch reference and HEAD through the ref store, returning the first failure.
 fn write_references(
     ref_store: &DiskRefStore,
@@ -96,14 +114,9 @@ pub(super) fn write_references_with_hooks(
     branch_name: Option<&str>,
 ) {
     if has_native_container(git_dir) {
-        let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
-        let patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
-            target_commit,
-            branch_name,
-            index_entries: None,
-            linked_worktree: is_linked_worktree(git_dir),
-        };
+        let mut compat_cell = None;
+        let patch =
+            build_checkout_patch(git_dir, target_commit, branch_name, None, &mut compat_cell);
         if let Err(err) = commit_checkout_txn(git_dir, &patch) {
             reject(CliTag::ERROR, err);
         }
@@ -124,14 +137,14 @@ pub(super) fn sync_container_index_and_refs(
     branch_name: Option<&str>,
 ) {
     if has_native_container(git_dir) {
-        let compat_cell = branch_name.and_then(|b| compat_cell_ref_for_branch(git_dir, b));
-        let patch = CheckoutPatch {
-            compat_cell_ref: compat_cell.as_deref(),
+        let mut compat_cell = None;
+        let patch = build_checkout_patch(
+            git_dir,
             target_commit,
             branch_name,
-            index_entries: Some(entries),
-            linked_worktree: is_linked_worktree(git_dir),
-        };
+            Some(entries),
+            &mut compat_cell,
+        );
         if let Err(err) = commit_checkout_txn(git_dir, &patch) {
             fail_io(
                 format!("write checkout state in '{}'", git_dir.display()),

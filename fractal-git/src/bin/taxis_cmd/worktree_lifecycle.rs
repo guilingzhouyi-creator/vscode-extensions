@@ -248,7 +248,7 @@ fn append_worktree_oplog(txn: &mut SectionTxn<'_>, op: &LifecycleOp<'_>) -> Resu
             refs.get(&target).map(|rec| rec.oid).unwrap_or(Oid::ZERO)
         }
     };
-    let actor = std::env::var("TAXIS_AGENT_ID")
+    let actor = std::env::var(fg_core::constants::env::ENV_AGENT_ID)
         .ok()
         .filter(|id| !id.trim().is_empty())
         .unwrap_or_else(|| "operator".to_owned());

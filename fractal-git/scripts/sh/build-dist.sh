@@ -12,8 +12,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 MANIFEST_PATH="${PROJECT_ROOT}/Cargo.toml"
-DIST_DIR="${PROJECT_ROOT}/target/dist"
-COMPACT_BIN="${PROJECT_ROOT}/target/release-compact/taxis"
+TARGET_ROOT="${CARGO_TARGET_DIR:-${PROJECT_ROOT}/target}"
+DIST_DIR="${TARGET_ROOT}/dist"
+COMPACT_BIN="${TARGET_ROOT}/release-compact/taxis"
 
 VARIANT="all"
 for arg in "$@"; do
@@ -61,7 +62,7 @@ build_variant() {
             exit 1
         fi
     done
-    echo "  [OK] ${out_name} (${bytes} bytes) | ${feat_line} | hygiene=PASS"
+    echo "  PASS ${out_name} (${bytes} bytes) | ${feat_line} | hygiene=PASS"
 }
 
 if [[ "${VARIANT}" == "all" || "${VARIANT}" == "ast" ]]; then

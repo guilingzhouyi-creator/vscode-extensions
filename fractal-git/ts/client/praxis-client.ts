@@ -153,12 +153,17 @@ export class PraxisGitClient {
     private readonly gitDir: string;
     private readonly isNativeTaxis: boolean;
     private readonly bridgeOptions: TaxisDaemonBridgeOptions;
+    private readonly cellAliases?: Readonly<Record<string, string>>;
 
-    constructor(gitDir: string, bridgeOptions: TaxisDaemonBridgeOptions = {}) {
+    constructor(
+        gitDir: string,
+        options: TaxisDaemonBridgeOptions & { readonly cellAliases?: Readonly<Record<string, string>> } = {},
+    ) {
         const loc = resolveRepositoryLocation(gitDir);
         this.gitDir = loc.repoDir;
         this.isNativeTaxis = loc.layout === 'taxis-native';
-        this.bridgeOptions = bridgeOptions;
+        this.bridgeOptions = options;
+        this.cellAliases = options.cellAliases;
     }
 
     /** Returns the resolved metadata directory (`.taxis` or `.git`). */
@@ -199,7 +204,10 @@ export class PraxisGitClient {
      * Builds the canonical Tier 3 card reference (`.../card/<cardId>/main`) preventing D/F collisions.
      */
     public buildCardRef(cellId: string, cardId: string): FractalRefDescriptor {
-        const canonicalCell = normalizeCellId(assertCanonicalCoordinate('cell', cellId));
+        const canonicalCell = normalizeCellId(
+            assertCanonicalCoordinate('cell', cellId),
+            this.cellAliases,
+        );
         const cleanCard = assertCanonicalCoordinate('card', cardId);
         return {
             tier: 'card_worktree',
@@ -217,7 +225,10 @@ export class PraxisGitClient {
         cardId: string,
         subagentId: string,
     ): AgentWorktreeHandle {
-        const canonicalCell = normalizeCellId(assertCanonicalCoordinate('cell', cellId));
+        const canonicalCell = normalizeCellId(
+            assertCanonicalCoordinate('cell', cellId),
+            this.cellAliases,
+        );
         const cleanCard = assertCanonicalCoordinate('card', cardId);
         const cleanAgent = assertCanonicalCoordinate('subagent', subagentId);
         const ref: FractalRefDescriptor = {
