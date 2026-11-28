@@ -75,7 +75,7 @@ fn live_differential_parity_matches_git_when_available() {
         report.violations
     );
     if report.git_differential_executed {
-        assert!(report.vectors_checked >= 25);
+        assert!(report.vectors_checked >= 57);
         assert!(report.git_version.is_some());
     }
 }

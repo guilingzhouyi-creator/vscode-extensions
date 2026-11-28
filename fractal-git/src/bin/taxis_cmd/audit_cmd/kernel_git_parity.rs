@@ -6,10 +6,18 @@
 //!
 //! Domain Governance Rules: FGT-OBJ-001, FGT-ALG-001, FGT-COR-001, FGT-PRF-001.
 
+#[path = "kernel_git_parity_commits.rs"]
+mod kernel_git_parity_commits;
 #[path = "kernel_git_parity_golden.rs"]
 mod kernel_git_parity_golden;
 #[path = "kernel_git_parity_live.rs"]
 mod kernel_git_parity_live;
+#[path = "kernel_git_parity_tags.rs"]
+mod kernel_git_parity_tags;
+#[path = "kernel_git_parity_tree_fixtures.rs"]
+mod kernel_git_parity_tree_fixtures;
+#[path = "kernel_git_parity_trees.rs"]
+mod kernel_git_parity_trees;
 #[cfg(test)]
 #[path = "tests/kernel_git_parity.rs"]
 mod tests;
@@ -20,6 +28,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fg_core::models::FileMode;
+use fg_object::GitTreeEntry;
+
+use self::kernel_git_parity_commits::CommitSpec;
 use self::kernel_git_parity_golden::verify_golden_vectors;
 use self::kernel_git_parity_live::run_live_git_differential;
 
@@ -193,4 +205,86 @@ pub(super) fn git_hash_object_blob(
         payload,
         &[],
     )
+}
+
+/// Builds a canonical Git tree inside `git_dir` using `git mktree`.
+pub(super) fn git_mktree(
+    git_bin: &str,
+    git_dir: &Path,
+    entries: &[GitTreeEntry],
+) -> Result<String, String> {
+    let mut input = String::new();
+    for entry in entries {
+        let kind_label = if entry.mode.is_tree() {
+            "tree"
+        } else if entry.mode == FileMode::Gitlink {
+            "commit"
+        } else {
+            "blob"
+        };
+        input.push_str(entry.mode.as_octal_str());
+        input.push(' ');
+        input.push_str(kind_label);
+        input.push(' ');
+        input.push_str(&entry.oid_hex());
+        input.push('\t');
+        input.push_str(&entry.name);
+        input.push('\n');
+    }
+    run_git_stdin(git_bin, git_dir, &["mktree"], input.as_bytes(), &[])
+}
+
+/// Reads canonical raw entry names from `git ls-tree` with `core.quotepath=false`.
+pub(super) fn git_ls_tree_names(
+    git_bin: &str,
+    git_dir: &Path,
+    tree_hex: &str,
+) -> Result<Vec<String>, String> {
+    let output = Command::new(git_bin)
+        .arg("--git-dir")
+        .arg(git_dir)
+        .args(["-c", "core.quotepath=false", "ls-tree", tree_hex])
+        .output()
+        .map_err(|err| format!("spawn git ls-tree: {err}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut names = Vec::new();
+    for line in text.lines() {
+        if let Some((_, name)) = line.split_once('\t') {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Creates a canonical commit inside `git_dir` using `git commit-tree`.
+fn git_commit_tree(git_bin: &str, git_dir: &Path, spec: &CommitSpec<'_>) -> Result<String, String> {
+    let mut args = Vec::with_capacity(2 + spec.parents.len() * 2);
+    args.push("commit-tree");
+    args.push(spec.tree_hex);
+    for parent in spec.parents {
+        args.push("-p");
+        args.push(parent);
+    }
+    let author_date = format!("{} {}", spec.author.timestamp_sec, spec.author.tz_offset);
+    let committer_date = format!(
+        "{} {}",
+        spec.committer.timestamp_sec, spec.committer.tz_offset
+    );
+    let env_vars = [
+        ("GIT_AUTHOR_NAME", spec.author.name.as_str()),
+        ("GIT_AUTHOR_EMAIL", spec.author.email.as_str()),
+        ("GIT_AUTHOR_DATE", author_date.as_str()),
+        ("GIT_COMMITTER_NAME", spec.committer.name.as_str()),
+        ("GIT_COMMITTER_EMAIL", spec.committer.email.as_str()),
+        ("GIT_COMMITTER_DATE", committer_date.as_str()),
+    ];
+    run_git_stdin(git_bin, git_dir, &args, spec.message.as_bytes(), &env_vars)
+}
+
+/// Writes an annotated tag object inside `git_dir` using `git mktag`.
+pub(super) fn git_mktag(git_bin: &str, git_dir: &Path, payload: &[u8]) -> Result<String, String> {
+    run_git_stdin(git_bin, git_dir, &["mktag"], payload, &[])
 }

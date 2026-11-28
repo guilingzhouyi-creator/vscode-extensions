@@ -6,11 +6,18 @@
 
 use std::path::Path;
 
+use fg_core::models::ObjectKind;
 use fg_object::GitBlob;
 
+use super::kernel_git_parity_commits::{
+    bootstrap_parent_commits, diff_commit_vectors, sig_with_tz,
+};
+use super::kernel_git_parity_tags::{check_single_tag, diff_tag_vectors, TagSpec, TagTargets};
+use super::kernel_git_parity_trees::diff_tree_vectors;
 use super::{git_hash_object_blob, push_parity_violation, ScratchBareRepo};
 
-/// Executes live differential parity vectors inside a RAII-guarded scratch bare repository.
+/// Executes the full 57-vector live differential parity matrix inside a RAII-guarded scratch
+/// bare repository (blobs, nested trees, multi-parent commits, and annotated tags).
 pub(super) fn run_live_git_differential(git_bin: &str, violations: &mut Vec<String>) -> usize {
     let repo = match ScratchBareRepo::create(git_bin) {
         Ok(repo) => repo,
@@ -20,7 +27,51 @@ pub(super) fn run_live_git_differential(git_bin: &str, violations: &mut Vec<Stri
         }
     };
     let git_dir = repo.git_dir();
-    diff_blob_vectors(git_bin, git_dir, violations)
+    let mut verified = diff_blob_vectors(git_bin, git_dir, violations);
+
+    let (tree_count, first_tree_hex) = diff_tree_vectors(git_bin, git_dir, violations);
+    verified += tree_count;
+    if first_tree_hex.is_empty() {
+        return verified;
+    }
+
+    let parents = bootstrap_parent_commits(git_bin, git_dir, &first_tree_hex, 3, violations);
+    if parents.len() < 3 {
+        return verified;
+    }
+    verified += diff_commit_vectors(git_bin, git_dir, &first_tree_hex, &parents, violations);
+
+    let boot_blob_hex = match git_hash_object_blob(git_bin, git_dir, b"tag target\n") {
+        Ok(oid) => oid,
+        Err(err) => {
+            violations.push(format!("FGT-OBJ-001 bootstrap tag blob failed: {err}"));
+            return verified;
+        }
+    };
+    let boot_tag_spec = TagSpec {
+        label: "bootstrap tag",
+        target_hex: &parents[0],
+        kind: ObjectKind::Commit,
+        tag_name: "bootstrap",
+        tagger: sig_with_tz("Parity Tagger", "+0000", 1_700_000_000),
+        message: "bootstrap tag\n",
+    };
+    let Some(boot_tag_hex) = check_single_tag(git_bin, git_dir, &boot_tag_spec, violations) else {
+        return verified;
+    };
+
+    verified += diff_tag_vectors(
+        git_bin,
+        git_dir,
+        &TagTargets {
+            commit: &parents[0],
+            tree: &first_tree_hex,
+            blob: &boot_blob_hex,
+            tag: &boot_tag_hex,
+        },
+        violations,
+    );
+    verified
 }
 
 /// Verifies 14 blob vectors (empty, text, CRLF, UTF-8, NUL-byte, 4 KiB, binary noise) against
