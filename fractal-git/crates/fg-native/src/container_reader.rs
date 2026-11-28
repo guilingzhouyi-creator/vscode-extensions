@@ -19,6 +19,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use crate::checksum::crc32c;
 use crate::constants::{
@@ -35,28 +36,64 @@ use crate::section_tag::SectionTag;
 const MAX_HEADER_AND_TABLE_BYTES: usize =
     HEADER_LEN + (MAX_SECTION_COUNT as usize) * SECTION_ENTRY_LEN;
 
+/// Verification strictness applied when opening a TAXC container for selective reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerVerifyMode {
+    /// Verifies zero-fill inside every inter-section alignment gap (used by diagnostics/tests).
+    Strict,
+    /// Skips gap zero-padding seeks on open while keeping full header, table CRC, bounds, and
+    /// per-section payload CRC32C verification intact.
+    Fast,
+}
+
 /// Seek-based TAXC container reader that loads only requested section payloads.
 #[derive(Debug)]
 pub struct ContainerReader {
     file: File,
     file_len: u64,
+    mtime_nanos: Option<(u64, u32)>,
     header: ContainerHeader,
     entries: [Option<SectionEntry>; SECTION_SLOT_COUNT],
     section_count: usize,
 }
 
 impl ContainerReader {
-    /// Opens `path` and validates the TAXC header, section table, table CRC, trailer magic,
-    /// non-overlapping section layout, zero padding, and mandatory sections without reading any
-    /// section payload bytes.
+    /// Opens `path` in [`ContainerVerifyMode::Strict`] and validates the TAXC header, section
+    /// table, table CRC, trailer magic, non-overlapping section layout, zero padding, and
+    /// mandatory sections without reading any section payload bytes.
     ///
     /// # Errors
     ///
     /// Returns [`NativeError::Io`] on filesystem failure or the exact structural [`NativeError`]
     /// variant matching [`crate::container::ContainerView::parse`].
     pub fn open(path: &Path) -> NativeResult<Self> {
+        Self::open_with_mode(path, ContainerVerifyMode::Strict)
+    }
+
+    /// Opens `path` in [`ContainerVerifyMode::Fast`], validating header, table CRC, layout bounds,
+    /// and mandatory sections while skipping inter-section alignment gap zero-padding seeks.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::Io`] or structural [`NativeError`] variants on damaged containers.
+    pub fn open_fast(path: &Path) -> NativeResult<Self> {
+        Self::open_with_mode(path, ContainerVerifyMode::Fast)
+    }
+
+    /// Opens `path` under the specified [`ContainerVerifyMode`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeError::Io`] or structural [`NativeError`] variants on damaged containers.
+    pub fn open_with_mode(path: &Path, mode: ContainerVerifyMode) -> NativeResult<Self> {
         let mut file = File::open(path)?;
-        let file_len = file.metadata()?.len();
+        let meta = file.metadata()?;
+        let file_len = meta.len();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| (d.as_secs(), d.subsec_nanos()));
         let total_usize = usize::try_from(file_len).map_err(|_| NativeError::IntegerOverflow {
             context: "container file length",
         })?;
@@ -117,21 +154,39 @@ impl ContainerReader {
 
         let (entries, section_count) =
             ContainerView::<'_>::decode_section_table_with_len(table_slice, file_len, &header)?;
-        ContainerView::<'_>::check_section_layout_with_gap_checker(
-            total_usize,
-            &header,
-            &entries,
-            |start, end| check_file_zero_padding(&mut file, start, end),
-        )?;
+        match mode {
+            ContainerVerifyMode::Strict => {
+                ContainerView::<'_>::check_section_layout_with_gap_checker(
+                    total_usize,
+                    &header,
+                    &entries,
+                    |start, end| check_file_zero_padding(&mut file, start, end),
+                )?;
+            }
+            ContainerVerifyMode::Fast => {
+                ContainerView::<'_>::check_section_layout_with_gap_checker(
+                    total_usize,
+                    &header,
+                    &entries,
+                    |_, _| Ok(()),
+                )?;
+            }
+        }
         ContainerView::<'_>::check_mandatory_sections(&entries)?;
 
         Ok(Self {
             file,
             file_len,
+            mtime_nanos,
             header,
             entries,
             section_count,
         })
+    }
+
+    /// Returns the container modification timestamp `(secs, nanos)` captured on open.
+    pub const fn file_mtime_nanos(&self) -> Option<(u64, u32)> {
+        self.mtime_nanos
     }
 
     /// Returns the decoded header.

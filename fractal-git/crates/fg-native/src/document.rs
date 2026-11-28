@@ -195,7 +195,8 @@ impl RepoDocument {
             }
         }
         let lock_path = path.with_extension("txc.lock");
-        let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        let lock_guard =
+            ContainerFileLock::acquire(&lock_path, fg_core::constants::CONTAINER_LOCK_TIMEOUT_MS)?;
         match Self::load_meta_section(path) {
             Ok(existing) => existing.assert_immutable_match(&self.meta)?,
             Err(NativeError::Io(io_err)) if io_err.kind() == std::io::ErrorKind::NotFound => {}

@@ -15,15 +15,16 @@ use fg_core::constants::branch::{POLICY_SEAL_FILENAME, POLICY_VAULT_FILENAME};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::fs_atomic::write_file_atomic;
 use fg_core::models::{
-    ct_eq_bytes, encode_seal_record, seal_policy_envelope, unseal_policy_envelope,
-    BranchEnforcementTier, EnforcementTier, RepoMode, SealedPolicyPayload, POLICY_REPO_ID_LEN,
+    ct_eq_bytes, current_unix_seconds, encode_seal_record, seal_policy_envelope,
+    unseal_policy_envelope, BranchEnforcementTier, EnforcementTier, RepoMode, SealedPolicyPayload,
+    POLICY_REPO_ID_LEN,
 };
 
 use crate::constants::CONTAINER_FILE_NAME;
 use crate::repo_identity::fill_random_bytes;
 
 use super::helpers::{
-    current_unix_secs, normalize_lexical_path, read_container_meta_identity, read_verified_seal,
+    normalize_lexical_path, read_container_meta_identity, read_verified_seal,
     restrict_and_hide_file,
 };
 use super::{LoadedPolicyVault, PolicyVaultState};
@@ -195,7 +196,7 @@ impl PolicyVaultStore {
             commit_floor,
             branch_floor,
             locked_by_authority,
-            current_unix_secs(),
+            current_unix_seconds(),
         );
         Self::save_sealed(repo_dir, &payload)
     }
@@ -238,7 +239,7 @@ impl PolicyVaultStore {
             commit_floor,
             branch_floor,
             locked_by_authority,
-            current_unix_secs(),
+            current_unix_seconds(),
         );
         payload.revision = next_revision;
         Self::save_sealed(&common_dir, &payload)

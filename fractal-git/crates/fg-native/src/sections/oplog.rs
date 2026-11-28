@@ -36,7 +36,7 @@ pub const MAX_OPLOG_ENTRIES: usize = 4096;
 ///
 /// A fixed prefix prevents an operation id from colliding with a commit, tree, or blob id computed
 /// over identical bytes, which would make the two id spaces indistinguishable.
-const OP_ID_DOMAIN: &[u8] = b"taxis-op\0";
+const OP_ID_DOMAIN: &[u8] = fg_core::constants::runtime::CRYPTO_TAG_OPLOG_ID_V1;
 
 /// The parts an operation node is assembled from.
 ///

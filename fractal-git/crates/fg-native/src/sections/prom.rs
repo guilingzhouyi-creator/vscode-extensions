@@ -186,11 +186,6 @@ impl PromSection {
         self.active = Some(record);
     }
 
-    /// Clears the active candidate without archiving it.
-    pub fn clear_active(&mut self) {
-        self.active = None;
-    }
-
     /// Appends a record directly to history, pruning oldest records beyond [`MAX_PROM_HISTORY`].
     ///
     /// Used when a candidate is resolved in the same step it was created, so it never occupies the

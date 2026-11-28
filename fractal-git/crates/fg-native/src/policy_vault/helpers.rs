@@ -56,14 +56,6 @@ pub(super) fn restrict_and_hide_file(path: &Path) {
     }
 }
 
-pub(super) fn current_unix_secs() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
-        Err(_) => 0,
-    }
-}
-
 pub(super) fn normalize_lexical_path(input_path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in input_path.components() {

@@ -57,6 +57,47 @@ pub struct IgnorePattern {
     pub base: String,
     segments: Vec<PatternSegment>,
     anchored: bool,
+    fast_kind: FastRuleKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FastRuleKind {
+    ExactBasename(String),
+    PureSuffix(String),
+    DirStarSuffix { dir_slash: String, dot_ext: String },
+    General,
+}
+
+fn classify_fast_rule(base: &str, anchored: bool, segments: &[PatternSegment]) -> FastRuleKind {
+    if !base.is_empty() {
+        return FastRuleKind::General;
+    }
+    if !anchored {
+        if let [PatternSegment::Glob(seg)] = segments {
+            if !ignore_compiled::has_glob_meta(seg) {
+                return FastRuleKind::ExactBasename(seg.clone());
+            }
+            if let Some(ext) = seg.strip_prefix("*.") {
+                if !ext.is_empty() && !ignore_compiled::has_glob_meta(ext) && !ext.contains('/') {
+                    return FastRuleKind::PureSuffix(seg[1..].to_owned());
+                }
+            }
+        }
+        return FastRuleKind::General;
+    }
+    if let [PatternSegment::Glob(dir), PatternSegment::Glob(file)] = segments {
+        if !ignore_compiled::has_glob_meta(dir) {
+            if let Some(ext) = file.strip_prefix("*.") {
+                if !ext.is_empty() && !ignore_compiled::has_glob_meta(ext) && !ext.contains('/') {
+                    return FastRuleKind::DirStarSuffix {
+                        dir_slash: format!("{dir}/"),
+                        dot_ext: file[1..].to_owned(),
+                    };
+                }
+            }
+        }
+    }
+    FastRuleKind::General
 }
 
 /// One path segment of a pattern.
@@ -316,13 +357,15 @@ impl IgnoreMatcher {
         relative_path: &str,
         is_directory: bool,
     ) -> Option<(&IgnorePattern, bool)> {
+        if self.rules.len() <= 8 {
+            return direct_match_rule_in_slice(&self.rules, relative_path, is_directory);
+        }
         self.compiled
             .match_rule(&self.rules, (relative_path, is_directory))
     }
 }
 
 /// Evaluates `rules` in reverse order and exits on the first matching rule (last-match-wins).
-#[cfg(test)]
 fn direct_match_rule_in_slice<'a>(
     rules: &'a [IgnorePattern],
     relative_path: &str,
@@ -341,8 +384,24 @@ fn direct_match_rule_in_slice<'a>(
 
 impl IgnorePattern {
     /// Reports whether this rule matches `relative_path`.
+    #[inline(always)]
     fn matches(&self, relative_path: &str) -> bool {
-        pattern_matches(&self.segments, self.anchored, &self.base, relative_path)
+        match &self.fast_kind {
+            FastRuleKind::ExactBasename(name) => {
+                let basename = match relative_path.rsplit_once('/') {
+                    Some((_, tail)) => tail,
+                    None => relative_path,
+                };
+                basename == name.as_str()
+            }
+            FastRuleKind::PureSuffix(dot_ext) => relative_path.ends_with(dot_ext.as_str()),
+            FastRuleKind::DirStarSuffix { dir_slash, dot_ext } => relative_path
+                .strip_prefix(dir_slash.as_str())
+                .is_some_and(|rest| !rest.contains('/') && rest.ends_with(dot_ext.as_str())),
+            FastRuleKind::General => {
+                pattern_matches(&self.segments, self.anchored, &self.base, relative_path)
+            }
+        }
     }
 }
 
@@ -698,6 +757,7 @@ pub fn parse_line(raw_line: &str, origin: (&Path, usize), base: &str) -> Option<
     if segments.is_empty() {
         return None;
     }
+    let fast_kind = classify_fast_rule(base, anchored, &segments);
     Some(IgnorePattern {
         source: source.to_path_buf(),
         line,
@@ -708,6 +768,7 @@ pub fn parse_line(raw_line: &str, origin: (&Path, usize), base: &str) -> Option<
         base: base.to_string(),
         segments,
         anchored,
+        fast_kind,
     })
 }
 

@@ -127,11 +127,6 @@ impl RepoLayout {
         self.mode
     }
 
-    /// Returns the path of the workspace's `.taxis` entry, which is a directory or a link.
-    pub fn workspace_entry(&self) -> PathBuf {
-        self.workspace_root.join(WORKSPACE_DIR_NAME)
-    }
-
     /// Returns the path of the repository container.
     pub fn container_path(&self) -> PathBuf {
         container_path(&self.repo_dir)

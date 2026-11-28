@@ -206,7 +206,7 @@ impl WorktreeSidecarCache {
 
         let checksum = crc32c_castagnoli(&encoded);
         encoded.extend_from_slice(&checksum.to_le_bytes());
-        write_file_atomic(path, &encoded, true)
+        write_file_atomic(path, &encoded, false)
     }
 }
 

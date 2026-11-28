@@ -93,6 +93,13 @@ impl RepoDocument {
         MetaSection::decode(&payload)
     }
 
+    /// Reads and decodes only the `HEAD` section from disk via fast seek-based [`ContainerReader`].
+    pub fn load_head_section(path: &Path) -> NativeResult<HeadState> {
+        let mut reader = ContainerReader::open_fast(path)?;
+        let payload = reader.read_section(SectionTag::Head)?;
+        HeadState::decode(&payload)
+    }
+
     /// Reads and decodes only `HEAD` and `REFS` from one open [`ContainerReader`] without reading `INDX` or `OPLG`.
     pub fn load_head_and_refs(path: &Path) -> NativeResult<(HeadState, RefsSection)> {
         let mut reader = ContainerReader::open(path)?;
@@ -147,7 +154,8 @@ impl RepoDocument {
         F: FnOnce(&mut SectionTxn<'_>) -> NativeResult<MutationOutcome<R>>,
     {
         let lock_path = path.with_extension("txc.lock");
-        let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        let lock_guard =
+            ContainerFileLock::acquire(&lock_path, fg_core::constants::CONTAINER_LOCK_TIMEOUT_MS)?;
         execute_locked_section_txn(path, &lock_guard, mutate)
     }
 
@@ -174,7 +182,8 @@ impl RepoDocument {
             return Ok(());
         }
         let lock_path = path.with_extension("txc.lock");
-        let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        let lock_guard =
+            ContainerFileLock::acquire(&lock_path, fg_core::constants::CONTAINER_LOCK_TIMEOUT_MS)?;
         let bytes = std::fs::read(path)?;
         let view = ContainerView::parse(&bytes)?;
         if let Some(ref next_meta) = patch.meta {
@@ -220,16 +229,6 @@ impl RepoDocument {
     {
         Self::mutate_sections_atomic(path, |txn| {
             Ok(MutationOutcome::Commit(mutate(txn.conf_mut()?)?))
-        })
-    }
-
-    /// Atomically mutates only `OPLG` under the container file lock.
-    pub fn update_oplog_atomic<F, R>(path: &Path, mutate: F) -> NativeResult<R>
-    where
-        F: FnOnce(&mut OpLogSection) -> NativeResult<R>,
-    {
-        Self::mutate_sections_atomic(path, |txn| {
-            Ok(MutationOutcome::Commit(mutate(txn.oplog_mut()?)?))
         })
     }
 

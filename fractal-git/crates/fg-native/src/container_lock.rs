@@ -182,42 +182,47 @@ impl ContainerFileLock {
     /// Returns [`NativeError::Io`] on Win32 open failures or `TimedOut` after `timeout_ms`.
     pub fn acquire(path: &Path, timeout_ms: u64) -> NativeResult<Self> {
         let handle = open_win_lock_handle(path)?;
-        let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut sleep_ms = 0u64;
+        if let Err(err) = acquire_with_backoff(path, timeout_ms, || try_win_lock_handle(handle)) {
+            close_win_lock_handle(handle);
+            return Err(err);
+        }
+        Ok(Self { handle })
+    }
+}
 
-        loop {
-            match try_win_lock_handle(handle) {
-                Ok(true) => return Ok(Self { handle }),
-                Ok(false) => {}
-                Err(err) => {
-                    close_win_lock_handle(handle);
-                    return Err(err);
-                }
-            }
+fn acquire_with_backoff<F>(path: &Path, timeout_ms: u64, mut try_lock: F) -> NativeResult<()>
+where
+    F: FnMut() -> NativeResult<bool>,
+{
+    let start = std::time::Instant::now();
+    let timeout = std::time::Duration::from_millis(timeout_ms);
+    let mut sleep_ms = 0u64;
 
-            if start.elapsed() >= timeout {
-                break;
-            }
-
-            if sleep_ms == 0 {
-                std::thread::yield_now();
-                sleep_ms = 1;
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-                sleep_ms = (sleep_ms * 2).min(50);
-            }
+    loop {
+        if try_lock()? {
+            return Ok(());
         }
 
-        close_win_lock_handle(handle);
-        Err(NativeError::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out waiting for container lock on '{}'",
-                path.display()
-            ),
-        )))
+        if start.elapsed() >= timeout {
+            break;
+        }
+
+        if sleep_ms == 0 {
+            std::thread::yield_now();
+            sleep_ms = 1;
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+            sleep_ms = (sleep_ms * 2).min(50);
+        }
     }
+
+    Err(NativeError::Io(std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        format!(
+            "timed out waiting for container lock on '{}'",
+            path.display()
+        ),
+    )))
 }
 
 #[cfg(windows)]
@@ -308,35 +313,8 @@ impl ContainerFileLock {
     /// Returns [`NativeError::Io`] on open failures or `TimedOut` after `timeout_ms`.
     pub fn acquire(path: &Path, timeout_ms: u64) -> NativeResult<Self> {
         let file = open_unix_lock_file(path)?;
-        let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_millis(timeout_ms);
-        let mut sleep_ms = 0u64;
-
-        loop {
-            if try_unix_flock(&file)? {
-                return Ok(Self { file });
-            }
-
-            if start.elapsed() >= timeout {
-                break;
-            }
-
-            if sleep_ms == 0 {
-                std::thread::yield_now();
-                sleep_ms = 1;
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-                sleep_ms = (sleep_ms * 2).min(50);
-            }
-        }
-
-        Err(NativeError::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out waiting for container lock on '{}'",
-                path.display()
-            ),
-        )))
+        acquire_with_backoff(path, timeout_ms, || try_unix_flock(&file))?;
+        Ok(Self { file })
     }
 }
 

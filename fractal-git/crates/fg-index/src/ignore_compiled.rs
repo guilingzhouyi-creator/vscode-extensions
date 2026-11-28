@@ -75,7 +75,7 @@ enum RuleBucket<'a> {
     Wildcard,
 }
 
-fn has_glob_meta(text: &str) -> bool {
+pub(super) fn has_glob_meta(text: &str) -> bool {
     text.bytes()
         .any(|byte| matches!(byte, b'*' | b'?' | b'[' | b']' | b'\\'))
 }
@@ -293,14 +293,22 @@ impl CompiledIgnoreBucketIndex {
         };
         let mut best_idx: Option<u32> = None;
 
-        if let Some(indices) = self.exact_basenames.get(basename) {
-            best_idx = max_matching_unanchored(rules, indices.as_slice(), target, best_idx);
+        if !self.exact_basenames.is_empty() {
+            if let Some(indices) = self.exact_basenames.get(basename) {
+                best_idx = max_matching_unanchored(rules, indices.as_slice(), target, best_idx);
+            }
         }
-        if let Some(indices) = self.exact_rel_paths.get(relative_path) {
-            best_idx = max_matching_exact_rel(rules, indices.as_slice(), is_directory, best_idx);
+        if !self.exact_rel_paths.is_empty() {
+            if let Some(indices) = self.exact_rel_paths.get(relative_path) {
+                best_idx =
+                    max_matching_exact_rel(rules, indices.as_slice(), is_directory, best_idx);
+            }
         }
-        if let Some((_, ext)) = basename.rsplit_once('.') {
-            if let Some(indices) = self.pure_suffixes.get(ext) {
+        if !self.pure_suffixes.is_empty() {
+            if let Some(indices) = basename
+                .rsplit_once('.')
+                .and_then(|(_, ext)| self.pure_suffixes.get(ext))
+            {
                 best_idx = max_matching_unanchored(rules, indices.as_slice(), target, best_idx);
             }
         }

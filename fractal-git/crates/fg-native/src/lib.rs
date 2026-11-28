@@ -44,7 +44,7 @@ pub use constants::{
 pub use container::{
     ContainerBuilder, ContainerFileLock, ContainerHeader, ContainerView, SectionEntry,
 };
-pub use container_reader::ContainerReader;
+pub use container_reader::{ContainerReader, ContainerVerifyMode};
 pub use document::RepoDocument;
 pub use document_patch::{MutationOutcome, SectionPatch, SectionTxn};
 pub use error::{NativeError, NativeResult};

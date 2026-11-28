@@ -236,7 +236,7 @@ impl<'a> ContainerView<'a> {
 
     /// Step 2 and 3: leading magic and format version.
     pub(crate) fn decode_header(bytes: &[u8]) -> NativeResult<ContainerHeader> {
-        let magic = read_u32_le(bytes, 0)?;
+        let magic = u32::from_le_bytes(read_le_bytes(bytes, 0)?);
         if magic != TAXC_MAGIC_WORD {
             return Err(NativeError::BadMagic {
                 expected: TAXC_MAGIC_WORD,
@@ -244,7 +244,7 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let format_version = read_u16_le(bytes, 4)?;
+        let format_version = u16::from_le_bytes(read_le_bytes(bytes, 4)?);
         if format_version != TAXC_FORMAT_VERSION {
             return Err(NativeError::UnsupportedFormatVersion {
                 found: format_version,
@@ -252,8 +252,8 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let flags = read_u16_le(bytes, 6)?;
-        let section_count = read_u32_le(bytes, 8)?;
+        let flags = u16::from_le_bytes(read_le_bytes(bytes, 6)?);
+        let section_count = u32::from_le_bytes(read_le_bytes(bytes, 8)?);
         if section_count > MAX_SECTION_COUNT {
             return Err(NativeError::SectionCountExceeded {
                 declared: section_count,
@@ -261,7 +261,7 @@ impl<'a> ContainerView<'a> {
             });
         }
 
-        let body_len = read_u64_le(bytes, 12)?;
+        let body_len = u64::from_le_bytes(read_le_bytes(bytes, 12)?);
 
         Ok(ContainerHeader {
             format_version,
@@ -351,7 +351,7 @@ impl<'a> ContainerView<'a> {
         trailer: &[u8],
         trailer_offset: usize,
     ) -> NativeResult<()> {
-        let expected = read_u32_le(trailer, 0)?;
+        let expected = u32::from_le_bytes(read_le_bytes(trailer, 0)?);
         let computed = crc32c(table_slice);
         if expected != computed {
             return Err(NativeError::TableCrcMismatch { expected, computed });
@@ -363,7 +363,7 @@ impl<'a> ContainerView<'a> {
                 actual: trailer_offset.saturating_add(trailer.len()),
                 minimum: usize::MAX,
             })?;
-        let trailing_magic = read_u32_le(trailer, 4)?;
+        let trailing_magic = u32::from_le_bytes(read_le_bytes(trailer, 4)?);
         if trailing_magic != TAXC_MAGIC_WORD {
             return Err(NativeError::BadTrailingMagic {
                 offset: magic_offset,
@@ -449,10 +449,10 @@ impl<'a> ContainerView<'a> {
 
         Ok(SectionEntry {
             tag,
-            offset: read_u64_le(bytes, offset_pos)?,
-            length: read_u64_le(bytes, length_pos)?,
-            crc32c: read_u32_le(bytes, crc_pos)?,
-            flags: read_u32_le(bytes, flags_pos)?,
+            offset: u64::from_le_bytes(read_le_bytes(bytes, offset_pos)?),
+            length: u64::from_le_bytes(read_le_bytes(bytes, length_pos)?),
+            crc32c: u32::from_le_bytes(read_le_bytes(bytes, crc_pos)?),
+            flags: u32::from_le_bytes(read_le_bytes(bytes, flags_pos)?),
         })
     }
 
@@ -655,18 +655,6 @@ impl ContainerBuilder {
         }
     }
 
-    /// Sets container-wide flags, replacing any previous value.
-    pub fn with_flags(mut self, flags: u16) -> Self {
-        self.flags = flags;
-        self
-    }
-
-    /// Marks the container read-only.
-    pub fn read_only(mut self) -> Self {
-        self.flags |= FLAG_READ_ONLY;
-        self
-    }
-
     /// Adds or replaces a section payload.
     ///
     /// # Errors
@@ -734,7 +722,8 @@ impl ContainerBuilder {
         }
 
         let lock_path = path.with_extension("txc.lock");
-        let lock_guard = ContainerFileLock::acquire(&lock_path, 5000)?;
+        let lock_guard =
+            ContainerFileLock::acquire(&lock_path, fg_core::constants::CONTAINER_LOCK_TIMEOUT_MS)?;
         self.write_atomic_with_lock(path, &lock_guard)
     }
 
@@ -961,9 +950,9 @@ const fn align_up_checked(value: u64) -> NativeResult<u64> {
     }
 }
 
-/// Reads a little-endian `u16` at `offset`, bounds-checked.
-fn read_u16_le(bytes: &[u8], offset: usize) -> NativeResult<u16> {
-    let end = offset.checked_add(2).ok_or(NativeError::FileTooShort {
+/// Reads a fixed-size little-endian byte array at `offset`, bounds-checked.
+fn read_le_bytes<const N: usize>(bytes: &[u8], offset: usize) -> NativeResult<[u8; N]> {
+    let end = offset.checked_add(N).ok_or(NativeError::FileTooShort {
         actual: bytes.len(),
         minimum: usize::MAX,
     })?;
@@ -971,35 +960,9 @@ fn read_u16_le(bytes: &[u8], offset: usize) -> NativeResult<u16> {
         actual: bytes.len(),
         minimum: end,
     })?;
-    Ok(u16::from_le_bytes([slice[0], slice[1]]))
-}
-
-/// Reads a little-endian `u32` at `offset`, bounds-checked.
-fn read_u32_le(bytes: &[u8], offset: usize) -> NativeResult<u32> {
-    let end = offset.checked_add(4).ok_or(NativeError::FileTooShort {
-        actual: bytes.len(),
-        minimum: usize::MAX,
-    })?;
-    let slice = bytes.get(offset..end).ok_or(NativeError::FileTooShort {
-        actual: bytes.len(),
-        minimum: end,
-    })?;
-    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-/// Reads a little-endian `u64` at `offset`, bounds-checked.
-fn read_u64_le(bytes: &[u8], offset: usize) -> NativeResult<u64> {
-    let end = offset.checked_add(8).ok_or(NativeError::FileTooShort {
-        actual: bytes.len(),
-        minimum: usize::MAX,
-    })?;
-    let slice = bytes.get(offset..end).ok_or(NativeError::FileTooShort {
-        actual: bytes.len(),
-        minimum: end,
-    })?;
-    let mut word = [0u8; 8];
-    word.copy_from_slice(slice);
-    Ok(u64::from_le_bytes(word))
+    let mut out = [0u8; N];
+    out.copy_from_slice(slice);
+    Ok(out)
 }
 
 #[cfg(test)]
