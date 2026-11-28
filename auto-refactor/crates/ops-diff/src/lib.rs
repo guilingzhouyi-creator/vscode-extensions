@@ -1,4 +1,40 @@
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+#[derive(Default)]
+struct FxHasher64(u64);
+
+impl FxHasher64 {
+    const SEED: u64 = 0x517cc1b727220a95;
+
+    #[inline(always)]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::SEED);
+    }
+}
+
+impl Hasher for FxHasher64 {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.mix(u64::from(b));
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+}
+
+type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher64>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffHunk {
@@ -16,16 +52,30 @@ enum DiffOp {
     Insert(usize),
 }
 
+mod fast_path;
+
+use fast_path::{compute_bit_parallel_lcs_diff, strip_common_line_affixes};
+
+const HUNK_CONTEXT_LINES: usize = 3;
+
 pub fn run_histogram_diff(old_content: &str, new_content: &str) -> Vec<DiffHunk> {
     if old_content == new_content {
         return Vec::new();
     }
 
-    let old_lines: Vec<&str> = split_lines(old_content);
-    let new_lines: Vec<&str> = split_lines(new_content);
+    let (old_mid, new_mid, skipped_prefix_lines) =
+        strip_common_line_affixes(old_content, new_content, HUNK_CONTEXT_LINES);
+    let old_lines: Vec<&str> = split_lines(old_mid);
+    let new_lines: Vec<&str> = split_lines(new_mid);
 
     let ops = compute_diff(&old_lines, &new_lines);
-    assemble_hunks(&ops, &old_lines, &new_lines, 3)
+    assemble_hunks(
+        &ops,
+        &old_lines,
+        &new_lines,
+        HUNK_CONTEXT_LINES,
+        skipped_prefix_lines,
+    )
 }
 
 fn split_lines(content: &str) -> Vec<&str> {
@@ -66,14 +116,15 @@ struct HistogramContext<'a> {
     new_lines: &'a [&'a str],
     old_hashes: Vec<u64>,
     new_hashes: Vec<u64>,
-    target_positions: HashMap<u64, Vec<usize>>,
+    target_positions: FxHashMap<u64, Vec<usize>>,
     ops: Vec<DiffOp>,
 }
 
 fn compute_diff(old: &[&str], new: &[&str]) -> Vec<DiffOp> {
     let old_hashes: Vec<u64> = old.iter().map(|&s| hash_line_fnv1a64(s)).collect();
     let new_hashes: Vec<u64> = new.iter().map(|&s| hash_line_fnv1a64(s)).collect();
-    let mut target_positions: HashMap<u64, Vec<usize>> = HashMap::with_capacity(new.len());
+    let mut target_positions: FxHashMap<u64, Vec<usize>> =
+        FxHashMap::with_capacity_and_hasher(new.len(), BuildHasherDefault::default());
     for (idx, &hash) in new_hashes.iter().enumerate() {
         target_positions.entry(hash).or_default().push(idx);
     }
@@ -285,6 +336,9 @@ fn compute_myers_diff(
     if m == 0 {
         return (0..n).map(|i| DiffOp::Delete(offset_a + i)).collect();
     }
+    if n <= 64 && m <= 64 {
+        return compute_bit_parallel_lcs_diff(old, new, old_hashes, new_hashes, offsets);
+    }
 
     let max = n + m;
     let mut v = vec![0usize; 2 * max + 1];
@@ -384,7 +438,8 @@ pub fn compute_bit_parallel_myers_distance(pattern: &[u32], text: &[u32]) -> u32
 
 fn bit_parallel_myers_64(pattern: &[u32], text: &[u32]) -> u32 {
     let m = pattern.len();
-    let mut peq: HashMap<u32, u64> = HashMap::with_capacity(m);
+    let mut peq: FxHashMap<u32, u64> =
+        FxHashMap::with_capacity_and_hasher(m, BuildHasherDefault::default());
     for (i, &hash) in pattern.iter().enumerate() {
         *peq.entry(hash).or_insert(0) |= 1u64 << i;
     }
@@ -419,7 +474,8 @@ fn bit_parallel_myers_64(pattern: &[u32], text: &[u32]) -> u32 {
 
 fn bit_parallel_myers_128(pattern: &[u32], text: &[u32]) -> u32 {
     let m = pattern.len();
-    let mut peq: HashMap<u32, u128> = HashMap::with_capacity(m);
+    let mut peq: FxHashMap<u32, u128> =
+        FxHashMap::with_capacity_and_hasher(m, BuildHasherDefault::default());
     for (i, &hash) in pattern.iter().enumerate() {
         *peq.entry(hash).or_insert(0) |= 1u128 << i;
     }
@@ -525,6 +581,7 @@ struct HunkBuilder<'a> {
     old_lines: &'a [&'a str],
     new_lines: &'a [&'a str],
     lines: Vec<String>,
+    line_offset: usize,
     old_start: usize,
     old_lines_count: usize,
     new_start: usize,
@@ -532,11 +589,12 @@ struct HunkBuilder<'a> {
 }
 
 impl<'a> HunkBuilder<'a> {
-    fn new(old_lines: &'a [&'a str], new_lines: &'a [&'a str]) -> Self {
+    fn new(old_lines: &'a [&'a str], new_lines: &'a [&'a str], line_offset: usize) -> Self {
         Self {
             old_lines,
             new_lines,
             lines: Vec::new(),
+            line_offset,
             old_start: 0,
             old_lines_count: 0,
             new_start: 0,
@@ -548,10 +606,10 @@ impl<'a> HunkBuilder<'a> {
         match op {
             DiffOp::Equal(old_idx, new_idx) => {
                 if self.old_start == 0 {
-                    self.old_start = old_idx + 1;
+                    self.old_start = self.line_offset + old_idx + 1;
                 }
                 if self.new_start == 0 {
-                    self.new_start = new_idx + 1;
+                    self.new_start = self.line_offset + new_idx + 1;
                 }
                 self.old_lines_count += 1;
                 self.new_lines_count += 1;
@@ -560,7 +618,7 @@ impl<'a> HunkBuilder<'a> {
             }
             DiffOp::Delete(old_idx) => {
                 if self.old_start == 0 {
-                    self.old_start = old_idx + 1;
+                    self.old_start = self.line_offset + old_idx + 1;
                 }
                 self.old_lines_count += 1;
                 let text = self.old_lines.get(old_idx).copied().unwrap_or("");
@@ -568,7 +626,7 @@ impl<'a> HunkBuilder<'a> {
             }
             DiffOp::Insert(new_idx) => {
                 if self.new_start == 0 {
-                    self.new_start = new_idx + 1;
+                    self.new_start = self.line_offset + new_idx + 1;
                 }
                 self.new_lines_count += 1;
                 let text = self.new_lines.get(new_idx).copied().unwrap_or("");
@@ -614,6 +672,7 @@ fn assemble_hunks(
     old_lines: &[&str],
     new_lines: &[&str],
     context: usize,
+    line_offset: usize,
 ) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
     let len = ops.len();
@@ -629,7 +688,7 @@ fn assemble_hunks(
 
         let hunk_start = cursor.saturating_sub(context);
         let hunk_end = find_hunk_end(ops, cursor, context);
-        let mut builder = HunkBuilder::new(old_lines, new_lines);
+        let mut builder = HunkBuilder::new(old_lines, new_lines, line_offset);
         for &op in &ops[hunk_start..hunk_end] {
             builder.push_op(op);
         }
@@ -897,5 +956,111 @@ mod tests {
             cursor_old += 1;
         }
         assert_eq!(reconstructed, new_lines);
+    }
+
+    fn unstripped_reference_diff(old_content: &str, new_content: &str) -> Vec<DiffHunk> {
+        if old_content == new_content {
+            return Vec::new();
+        }
+        let old_lines = split_lines(old_content);
+        let new_lines = split_lines(new_content);
+        let old_hashes: Vec<u64> = old_lines.iter().map(|&s| hash_line_fnv1a64(s)).collect();
+        let new_hashes: Vec<u64> = new_lines.iter().map(|&s| hash_line_fnv1a64(s)).collect();
+        let mut target_positions: FxHashMap<u64, Vec<usize>> =
+            FxHashMap::with_capacity_and_hasher(new_lines.len(), BuildHasherDefault::default());
+        for (idx, &hash) in new_hashes.iter().enumerate() {
+            target_positions.entry(hash).or_default().push(idx);
+        }
+        let mut ctx = HistogramContext {
+            old_lines: &old_lines,
+            new_lines: &new_lines,
+            old_hashes,
+            new_hashes,
+            target_positions,
+            ops: Vec::with_capacity(old_lines.len() + new_lines.len()),
+        };
+        execute_histogram_recursion(&mut ctx, (0, old_lines.len(), 0, new_lines.len()), 0);
+        assemble_hunks(&ctx.ops, &old_lines, &new_lines, HUNK_CONTEXT_LINES, 0)
+    }
+
+    fn verify_hunk_reconstruction(old_content: &str, new_content: &str, hunks: &[DiffHunk]) {
+        let old_lines = split_lines(old_content);
+        let new_lines = split_lines(new_content);
+        let mut cursor_old = 0usize;
+        let mut reconstructed = Vec::new();
+        for hunk in hunks {
+            let start_old = (hunk.old_start as usize).saturating_sub(1);
+            while cursor_old < start_old {
+                reconstructed.push(old_lines[cursor_old].to_string());
+                cursor_old += 1;
+            }
+            for line in &hunk.lines {
+                let (tag, body) = line.split_at(1);
+                match tag {
+                    " " => {
+                        assert_eq!(body, old_lines[cursor_old]);
+                        reconstructed.push(body.to_string());
+                        cursor_old += 1;
+                    }
+                    "-" => {
+                        assert_eq!(body, old_lines[cursor_old]);
+                        cursor_old += 1;
+                    }
+                    "+" => reconstructed.push(body.to_string()),
+                    other => panic!("unexpected prefix {other}"),
+                }
+            }
+        }
+        while cursor_old < old_lines.len() {
+            reconstructed.push(old_lines[cursor_old].to_string());
+            cursor_old += 1;
+        }
+        let expected: Vec<String> = new_lines.into_iter().map(str::to_string).collect();
+        assert_eq!(reconstructed, expected);
+    }
+
+    #[test]
+    fn test_differential_parity_across_affixes_crlf_unicode_and_multi_hunk() {
+        let long_prefix = (0..120)
+            .map(|i| format!("pref_{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let long_suffix = (0..120)
+            .map(|i| format!("suff_{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let crlf_old = (0..20)
+            .map(|i| format!("line_{i}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let crlf_new = crlf_old.replace("line_10", "line_10_updated");
+
+        let cases = vec![
+            ("identical\nlines\n".to_string(), "identical\nlines\n".to_string()),
+            ("head_old\nmid\ntail\n".to_string(), "head_new\nmid\ntail\n".to_string()),
+            ("head\nmid\ntail_old".to_string(), "head\nmid\ntail_new".to_string()),
+            (
+                format!("{long_prefix}\nold_mid_a\n{long_suffix}"),
+                format!("{long_prefix}\nnew_mid_b\n{long_suffix}"),
+            ),
+            (crlf_old, crlf_new),
+            (
+                "前缀_0\r\n前缀_1\r\n前缀_2\r\n前缀_3\r\n旧内容🚀\r\n后缀_0\r\n后缀_1\r\n后缀_2\r\n后缀_3\r\n".to_string(),
+                "前缀_0\r\n前缀_1\r\n前缀_2\r\n前缀_3\r\n新内容✨\r\n后缀_0\r\n后缀_1\r\n后缀_2\r\n后缀_3\r\n".to_string(),
+            ),
+            (
+                format!("{long_prefix}\nh1_old\n{}\nh2_old\n{long_suffix}", (0..12).map(|i| format!("gap_{i}")).collect::<Vec<_>>().join("\n")),
+                format!("{long_prefix}\nh1_new\n{}\nh2_new\n{long_suffix}", (0..12).map(|i| format!("gap_{i}")).collect::<Vec<_>>().join("\n")),
+            ),
+            ("a\r\nb\r\n".to_string(), "a\nb\n".to_string()),
+            ("a\nb\n".to_string(), "a\nb".to_string()),
+        ];
+
+        for (idx, (old_c, new_c)) in cases.iter().enumerate() {
+            let actual = run_histogram_diff(old_c, new_c);
+            let expected = unstripped_reference_diff(old_c, new_c);
+            assert_eq!(actual, expected, "case #{idx} parity mismatch");
+            verify_hunk_reconstruction(old_c, new_c, &actual);
+        }
     }
 }
