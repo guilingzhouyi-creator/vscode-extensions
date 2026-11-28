@@ -9,13 +9,16 @@
 # 用法示例:
 #   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1
 #   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 -Fast
+#   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 -NativeOnly
 #   pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1 -Json
 # ==============================================================================
 [CmdletBinding()]
 param(
     [switch]$Fast,
     # 机器消费模式：抑制所有人类可读行，只在结束时输出单一 JSON 文档。
-    [switch]$Json
+    [switch]$Json,
+    # 原生模式：跳过 TypeScript 编译与 tests/ts，仅以原生 Rust 工具链完成审查。
+    [switch]$NativeOnly
 )
 
 Set-StrictMode -Version Latest
@@ -153,7 +156,11 @@ function Read-AuditChildOutput {
 }
 
 $cargoCmd = Resolve-GateCargoCommand
-$nodeCmd = if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
+$nodeCmd = if (-not $NativeOnly) {
+    if (Get-Command node.exe -ErrorAction SilentlyContinue) { "node.exe" } elseif (Get-Command node -ErrorAction SilentlyContinue) { "node" } else { $null }
+} else {
+    $null
+}
 
 $failures = [System.Collections.Generic.List[string]]::new()
 $statusTopology = "SKIP"
@@ -178,20 +185,12 @@ Write-StepBanner -StepId "CRATE-TOPOLOGY-01"
 if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "cargo 工具链缺失，原生内核自审与 Clippy 审查无法执行"
     $failures.Add("CRATE-TOPOLOGY-01")
-} elseif (-not $nodeCmd) {
-    # validate-git-parity.js 校验 Git 对象编码等价性，node 缺失时无法完成全量对拍。
-    Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "node 运行时缺失，Git 对等对拍审查无法执行"
-    $failures.Add("CRATE-TOPOLOGY-01")
 } else {
     $staticFailures = 0
-    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--project-root", $ProjectRoot)
+    # Git 对象对等校验已由原生 taxis audit kernel --git-parity --require-git 承载，无需外部 node 运行时。
+    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--project-root", $ProjectRoot)
     $procKernelAudit = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $kernelAuditArgs -Label "taxis-audit-kernel"
     if ($procKernelAudit.ExitCode -ne 0) { $staticFailures++ }
-
-    $parityPath = Join-Path $ProjectRoot "scripts/common/validate-git-parity.js"
-    # Git 对象对等校验必须显式要求系统 git 作差分基准，缺失即判失败而不是静默降级。
-    $procParity = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($parityPath, "--require-git") -Label "validate-git-parity.js"
-    if ($procParity.ExitCode -ne 0) { $staticFailures++ }
 
     $fmtArgs = @("fmt", "--manifest-path", $ManifestPath, "--all", "--", "--check")
     $procFmt = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $fmtArgs -Label "cargo-fmt"
@@ -217,7 +216,7 @@ Write-StepBanner -StepId "CRATE-REGRESSION-02"
 if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "BLOCK" -Detail "cargo 工具链缺失，回归套件无法执行"
     $failures.Add("CRATE-REGRESSION-02")
-} elseif (-not $nodeCmd) {
+} elseif (-not $NativeOnly -and -not $nodeCmd) {
     Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "BLOCK" -Detail "node 运行时缺失，TS 回归套件无法执行"
     $failures.Add("CRATE-REGRESSION-02")
 } else {
@@ -229,7 +228,7 @@ if (-not $cargoCmd) {
     $procTest = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $testArgs -Label "cargo-test"
     $tsPassed = 0
     $tsFailed = $false
-    if ($procTest.ExitCode -eq 0) {
+    if (-not $NativeOnly -and $procTest.ExitCode -eq 0) {
         $syncEvidenceScript = Join-Path $ProjectRoot "scripts/common/sync-quality-evidence.js"
         $tscPath = Join-Path $RepoRoot "auto-refactor/node_modules/typescript/bin/tsc"
         if (-not (Test-Path -LiteralPath $tscPath)) {
@@ -295,7 +294,6 @@ if (-not $cargoCmd) {
             Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "BLOCK" -Detail "cargo 回归套件报告 $rustFailed 项测试失败"
             $failures.Add("CRATE-REGRESSION-02")
         } else {
-            $passedTotal = $rustPassed + $tsPassed
             if ($rustPassed -gt 0 -and $rustFailed -eq 0 -and $rustSuites -gt 0) {
                 $cargoSummaryPath = Join-Path $TempLogDir "cargo-test-summary.json"
                 $summaryObj = [ordered]@{
@@ -308,21 +306,33 @@ if (-not $cargoCmd) {
                 $summaryJson = $summaryObj | ConvertTo-Json -Compress
                 [System.IO.File]::WriteAllText($cargoSummaryPath, $summaryJson + "`n", [System.Text.UTF8Encoding]::new($false))
             }
-            if ($rustPassed -gt 0 -and $tsPassed -gt 0) {
-                $statusRegression = "PASS"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "PASS" -Detail "$passedTotal 项测试通过 (Rust $rustPassed + TS $tsPassed)"
-            } elseif ($rustPassed -gt 0) {
-                $statusRegression = "WARN"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "Rust $rustPassed 项通过，但 node --test 未报告通过计数"
-            } elseif ($tsPassed -gt 0) {
-                $statusRegression = "WARN"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "TS $tsPassed 项通过，但 cargo test 未报告通过计数"
+            if ($NativeOnly) {
+                $passedTotal = $rustPassed
+                if ($rustPassed -gt 0) {
+                    $statusRegression = "PASS"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "PASS" -Detail "$rustPassed 项原生 Rust 测试通过 (-NativeOnly 模式，跳过 TS)"
+                } else {
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "未报告任何 Rust 测试计数，回归覆盖不可证实"
+                }
             } else {
-                # A green exit code carrying no reported count means the harness executed nothing, or
-                # the output shape changed underneath this parser. Both conditions must surface: calling
-                # this PASS made an empty suite indistinguishable from one that actually asserted.
-                $statusRegression = "WARN"
-                Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "未报告任何测试计数，回归覆盖不可证实"
+                $passedTotal = $rustPassed + $tsPassed
+                if ($rustPassed -gt 0 -and $tsPassed -gt 0) {
+                    $statusRegression = "PASS"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "PASS" -Detail "$passedTotal 项测试通过 (Rust $rustPassed + TS $tsPassed)"
+                } elseif ($rustPassed -gt 0) {
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "Rust $rustPassed 项通过，但 node --test 未报告通过计数"
+                } elseif ($tsPassed -gt 0) {
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "TS $tsPassed 项通过，但 cargo test 未报告通过计数"
+                } else {
+                    # A green exit code carrying no reported count means the harness executed nothing, or
+                    # the output shape changed underneath this parser. Both conditions must surface: calling
+                    # this PASS made an empty suite indistinguishable from one that actually asserted.
+                    $statusRegression = "WARN"
+                    Write-StepVerdict -StepId "CRATE-REGRESSION-02" -Status "WARN" -Detail "未报告任何测试计数，回归覆盖不可证实"
+                }
             }
         }
     }
@@ -617,6 +627,7 @@ if ($Json) {
         status = if ($exitCode -eq 0) { "PASS" } else { "BLOCK" }
         entry = "audit-taxis"
         fastMode = [bool]$Fast
+        nativeOnly = [bool]$NativeOnly
         steps = [ordered]@{
             'CRATE-TOPOLOGY-01' = $statusTopology
             'CRATE-REGRESSION-02' = $statusRegression

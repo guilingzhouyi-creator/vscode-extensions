@@ -130,8 +130,9 @@ pub fn handle_verify(ctx: &CliContext) {
     let quota_ok = quota.assert_spawn_capacity(0).is_ok() && quota.assert_storage_budget(0).is_ok();
 
     let all_gates_passed = pre_receive_ok && msg_guard_ok && conflict_ok && quota_ok;
-    if all_gates_passed {
-        if let Some(ref verified_receipt) = receipt {
+    let receipt_issued = all_gates_passed && receipt.is_some();
+    if let Some(ref verified_receipt) = receipt {
+        if all_gates_passed {
             persist_verify_receipt(ctx, verified_receipt, true);
         }
     }
@@ -143,6 +144,7 @@ pub fn handle_verify(ctx: &CliContext) {
         msg_guard_ok,
         conflict_ok,
         quota_ok,
+        receipt_issued,
     );
 
     if !all_gates_passed {
@@ -157,6 +159,19 @@ fn inspect_workspace_and_issue_receipt(
 ) -> (bool, Option<AutoAuditReceipt>) {
     let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);
     let target_files = collect_verify_targets(ctx, &work_root);
+    let allow_synthetic_probe = ctx.args.iter().any(|arg| arg == "--allow-synthetic-probe");
+    let explicit_candidate = find_arg_value(&ctx.args, &["--candidate", "--oid"]);
+
+    if target_files.is_empty() && !allow_synthetic_probe {
+        if explicit_candidate.is_some() {
+            reject(
+                CliTag::ERROR,
+                "taxis verify requires real --file targets or staged entries when binding a candidate receipt (or pass --allow-synthetic-probe)",
+            );
+        }
+        return (true, None);
+    }
+
     let hook = AutoAuditHook::new(HookTier::SubToCard).with_authority_secret(secret.clone());
     let test_override = find_arg_value(&ctx.args, &["--test", "--test-file"])
         .and_then(|test_path| std::fs::read_to_string(work_root.join(test_path)).ok());
@@ -176,6 +191,15 @@ fn inspect_workspace_and_issue_receipt(
     }
 
     if latest_receipt.is_none() {
+        if !allow_synthetic_probe {
+            if explicit_candidate.is_some() {
+                reject(
+                    CliTag::ERROR,
+                    "taxis verify requires real --file targets or staged entries when binding a candidate receipt (or pass --allow-synthetic-probe)",
+                );
+            }
+            return (true, None);
+        }
         let default_source = "pub fn verify_probe(val: u32) -> u32 {\n    val * 2\n}\n";
         let default_tests =
             "#[test]\nfn test_verify_probe() {\n    assert_eq!(verify_probe(4), 8);\n}\n";
@@ -185,17 +209,23 @@ fn inspect_workspace_and_issue_receipt(
     }
 
     if let Some(ref mut receipt) = latest_receipt {
-        let explicit_candidate = find_arg_value(&ctx.args, &["--candidate", "--oid"]);
         let full_candidate = explicit_candidate.is_some_and(|hex| hex.trim().len() == 40);
-        let candidate_oid = explicit_candidate
-            .and_then(|hex| Oid::from_hex(hex).ok())
-            .or_else(|| match DiskRefStore::new(&ctx.git_dir).head() {
+        let candidate_oid = match explicit_candidate {
+            Some(hex) => match Oid::from_hex(hex.trim()) {
+                Ok(oid) => Some(oid),
+                Err(err) => reject(
+                    CliTag::ERROR,
+                    format!("invalid --candidate OID '{hex}': {err}"),
+                ),
+            },
+            None => match DiskRefStore::new(&ctx.git_dir).head() {
                 Ok(HeadState::Symbolic {
                     target: Some(oid), ..
                 })
                 | Ok(HeadState::Detached(oid)) => Some(oid),
                 _ => None,
-            });
+            },
+        };
         if let Some(oid) = candidate_oid {
             receipt.record.rev = if full_candidate {
                 oid.to_hex()
@@ -328,6 +358,7 @@ pub(crate) fn compute_sm3_hex(payload: &str) -> String {
 }
 
 /// Prints the four gate tier results in the requested format.
+#[allow(clippy::too_many_arguments)]
 fn report_verify(
     ctx: &CliContext,
     quota: &QuotaGovernor,
@@ -336,6 +367,7 @@ fn report_verify(
     msg_guard_ok: bool,
     conflict_ok: bool,
     quota_ok: bool,
+    receipt_issued: bool,
 ) {
     let tier_state = |passed: bool| if passed { "PASS" } else { "FAIL" };
 
@@ -344,6 +376,7 @@ fn report_verify(
             "engine": "taxis",
             "operation": "verify",
             "all_gates_passed": all_gates_passed,
+            "receipt_issued": receipt_issued,
             "tiers": {
                 "pre_receive": tier_state(pre_receive_ok),
                 "commit_message": tier_state(msg_guard_ok),

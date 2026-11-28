@@ -1045,3 +1045,134 @@ fn test_policy_vault_requires_human_proof_and_guards_missing_after_init() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_verify_without_targets_skips_synthetic_receipt_and_rejects_unbound_candidate() {
+    let root = test_temp_path("taxis_verify_strict_targets");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("create root");
+    let taxis_bin = env!("CARGO_BIN_EXE_taxis");
+    let auth_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    let init_out = std::process::Command::new(taxis_bin)
+        .args(["init", "--dev", "--workspace"])
+        .arg(&root)
+        .output()
+        .expect("run taxis init");
+    assert!(init_out.status.success(), "taxis init failed");
+
+    let git_dir = root.join(".taxis");
+    let receipt_path = git_dir.join("verify-receipt.json");
+    let candidate_oid = "1111111111111111111111111111111111111111";
+
+    // (a) `taxis verify` with no `--file` and no staged files runs invariant checks
+    //     without minting a synthetic `.taxis/verify-receipt.json`.
+    let bare_verify = std::process::Command::new(taxis_bin)
+        .args(["--json", "verify", "--git-dir", &git_dir.to_string_lossy()])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
+        .output()
+        .expect("run bare taxis verify");
+    assert!(
+        bare_verify.status.success(),
+        "bare taxis verify should pass internal invariant checks: {}",
+        String::from_utf8_lossy(&bare_verify.stderr)
+    );
+    let bare_json: serde_json::Value =
+        serde_json::from_slice(&bare_verify.stdout).expect("parse bare verify json");
+    assert_eq!(bare_json["all_gates_passed"], true);
+    assert_eq!(bare_json["receipt_issued"], false);
+    assert!(
+        !receipt_path.exists(),
+        "bare taxis verify without real targets must not create .taxis/verify-receipt.json"
+    );
+
+    // (b) `taxis verify --candidate <oid>` without real files must fail closed.
+    let unbound_candidate = std::process::Command::new(taxis_bin)
+        .args([
+            "verify",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--candidate",
+            candidate_oid,
+        ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
+        .output()
+        .expect("run unbound candidate verify");
+    assert!(
+        !unbound_candidate.status.success(),
+        "taxis verify --candidate without real targets must fail closed"
+    );
+    assert!(
+        !receipt_path.exists(),
+        "rejected candidate verify must not write verify-receipt.json"
+    );
+
+    // (c) Explicit `--allow-synthetic-probe` opt-in permits probe receipt issuance.
+    let probe_opt_in = std::process::Command::new(taxis_bin)
+        .args([
+            "--json",
+            "verify",
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--candidate",
+            candidate_oid,
+            "--allow-synthetic-probe",
+        ])
+        .env("TAXIS_AUTHORITY_SECRET", auth_hex)
+        .output()
+        .expect("run opt-in probe verify");
+    assert!(
+        probe_opt_in.status.success(),
+        "opt-in --allow-synthetic-probe should pass: {}",
+        String::from_utf8_lossy(&probe_opt_in.stderr)
+    );
+    let probe_json: serde_json::Value =
+        serde_json::from_slice(&probe_opt_in.stdout).expect("parse opt-in verify json");
+    assert_eq!(probe_json["receipt_issued"], true);
+    assert!(
+        receipt_path.is_file(),
+        "opt-in --allow-synthetic-probe should persist verify-receipt.json"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn test_audit_kernel_git_parity_flags() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let taxis_bin = env!("CARGO_BIN_EXE_taxis");
+    let isolated_git_dir = test_temp_path("taxis_kernel_git_parity_ctx");
+    let _ = fs::remove_dir_all(&isolated_git_dir);
+
+    let out = std::process::Command::new(taxis_bin)
+        .args(["--json", "--git-dir"])
+        .arg(&isolated_git_dir)
+        .args([
+            "audit",
+            "kernel",
+            "--topology",
+            "--boundary",
+            "--git-parity",
+            "--project-root",
+        ])
+        .arg(&manifest_dir)
+        .output()
+        .expect("run taxis audit kernel --git-parity");
+    assert!(
+        out.status.success(),
+        "taxis audit kernel --git-parity failed: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let payload: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("parse audit kernel json");
+    assert_eq!(payload["passed"], true);
+    assert_eq!(payload["git_parity"]["executed"], true);
+    assert_eq!(payload["git_parity"]["passed"], true);
+    assert!(
+        payload["git_parity"]["vectors_checked"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 11
+    );
+}
