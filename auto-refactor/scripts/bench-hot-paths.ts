@@ -91,6 +91,7 @@ function collectTsFiles(dirPath: string, outFiles: string[] = []): string[] {
 
 function measureBestRound(label: string, body: () => void): number {
     body();
+    body();
     let fastestMs = Infinity;
     for (let round = 0; round < ROUNDS; round += 1) {
         const startedNs = process.hrtime.bigint();
@@ -147,6 +148,12 @@ async function runGovernanceScan(
     );
 
     try {
+        await api.scan({
+            root: rootDir,
+            configFile: cfgPath,
+            cache: false,
+            logLevel: 'error',
+        });
         let scanBestMs = Infinity;
         let issueCount = 0;
         for (let round = 0; round < ROUNDS; round += 1) {
@@ -185,9 +192,11 @@ function evaluateAgainstBaseline(
 
     console.log('\n=== Baseline comparison (Throughput-Normalized) ===');
     const regressions: string[] = [];
+    const unbaselined: string[] = [];
     for (const [pathName, valueMs] of Object.entries(results)) {
         const beforeMs = prevPaths[pathName];
         if (beforeMs === undefined) {
+            unbaselined.push(pathName);
             console.log(`  ${pathName.padEnd(28)} no baseline recorded`);
             continue;
         }
@@ -215,6 +224,14 @@ function evaluateAgainstBaseline(
         );
         console.log(`\nRecorded baseline -> ${path.relative(ROOT, BASELINE_PATH)}`);
         return;
+    }
+
+    if (unbaselined.length > 0) {
+        console.error(
+            `\nFAIL: unbaselined hot path(s) cannot be ratcheted: ${unbaselined.join(', ')}`,
+        );
+        console.error('Re-run with `--update` to establish baseline entries.');
+        process.exit(1);
     }
 
     if (regressions.length > 0) {

@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-11-28T09:38:39.803Z",
+  "tolerancePct": 18,
+  "warmupRounds": 3,
+  "rounds": 7,
+  "metrics": {
+    "native:preflight-avx2-ascii-64k": {
+      "name": "native:preflight-avx2-ascii-64k",
+      "iterations": 250,
+      "bestMs": 195.98,
+      "worstMs": 218.446,
+      "usPerOp": 783.92,
+      "rounds": 7
+    },
+    "native:preflight-unicode-64k": {
+      "name": "native:preflight-unicode-64k",
+      "iterations": 40,
+      "bestMs": 36.847,
+      "worstMs": 43.174,
+      "usPerOp": 921.167,
+      "rounds": 7
+    },
+    "native:pattern-teddy16-multi": {
+      "name": "native:pattern-teddy16-multi",
+      "iterations": 60,
+      "bestMs": 40.196,
+      "worstMs": 41.161,
+      "usPerOp": 669.937,
+      "rounds": 7
+    },
+    "native:histogram-diff-affix-1k": {
+      "name": "native:histogram-diff-affix-1k",
+      "iterations": 120,
+      "bestMs": 13.907,
+      "worstMs": 15.124,
+      "usPerOp": 115.888,
+      "rounds": 7
+    },
+    "native:graph-csr-tarjan-500": {
+      "name": "native:graph-csr-tarjan-500",
+      "iterations": 40,
+      "bestMs": 33.795,
+      "worstMs": 37.695,
+      "usPerOp": 844.87,
+      "rounds": 7
+    },
+    "native:dataflow-rpo-worklist": {
+      "name": "native:dataflow-rpo-worklist",
+      "iterations": 40,
+      "bestMs": 12.583,
+      "worstMs": 13.605,
+      "usPerOp": 314.583,
+      "rounds": 7
+    },
+    "native:clone-minhash-lsh-120": {
+      "name": "native:clone-minhash-lsh-120",
+      "iterations": 25,
+      "bestMs": 11.599,
+      "worstMs": 12.134,
+      "usPerOp": 463.96,
+      "rounds": 7
+    },
+    "ts:warshall-bitmatrix-128": {
+      "name": "ts:warshall-bitmatrix-128",
+      "iterations": 120,
+      "bestMs": 13.989,
+      "worstMs": 14.75,
+      "usPerOp": 116.577,
+      "rounds": 7,
+      "allocBytesPerOp": 413
+    },
+    "ts:grouped-dispatcher-clz32": {
+      "name": "ts:grouped-dispatcher-clz32",
+      "iterations": 600,
+      "bestMs": 17.822,
+      "worstMs": 18.578,
+      "usPerOp": 29.703,
+      "rounds": 7,
+      "allocBytesPerOp": 100854
+    },
+    "ts:prefix-triage-zero-trim": {
+      "name": "ts:prefix-triage-zero-trim",
+      "iterations": 15000,
+      "bestMs": 12.015,
+      "worstMs": 12.371,
+      "usPerOp": 0.801,
+      "rounds": 7,
+      "allocBytesPerOp": 274
+    },
+    "ts:adaptive-bias-jeffreys": {
+      "name": "ts:adaptive-bias-jeffreys",
+      "iterations": 12000,
+      "bestMs": 8.941,
+      "worstMs": 9.481,
+      "usPerOp": 0.745,
+      "rounds": 7,
+      "allocBytesPerOp": 1106
+    },
+    "ts:semantic-correlation-linear": {
+      "name": "ts:semantic-correlation-linear",
+      "iterations": 160,
+      "bestMs": 11.332,
+      "worstMs": 12.009,
+      "usPerOp": 70.823,
+      "rounds": 7,
+      "allocBytesPerOp": 61803
+    },
+    "ts:dspark-jeffreys-rollout": {
+      "name": "ts:dspark-jeffreys-rollout",
+      "iterations": 300,
+      "bestMs": 33.436,
+      "worstMs": 35.178,
+      "usPerOp": 111.452,
+      "rounds": 7,
+      "allocBytesPerOp": 54772
+    },
+    "ts:mcts-3ply-cow-fork": {
+      "name": "ts:mcts-3ply-cow-fork",
+      "iterations": 10,
+      "bestMs": 7.805,
+      "worstMs": 11.379,
+      "usPerOp": 780.49,
+      "rounds": 7
+    }
+  }
+}
