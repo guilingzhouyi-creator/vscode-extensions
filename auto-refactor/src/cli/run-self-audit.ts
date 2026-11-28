@@ -60,6 +60,8 @@ const FLAG_UPDATE = '--update';
 const FLAG_WRITE = '--write';
 const FLAG_REPORTS_ONLY = '--reports-only';
 const FLAG_ROOT = '--root';
+const FLAG_BASELINE_OUT = '--baseline-out';
+const FLAG_AAS_OUT = '--aas-out';
 
 export { BASELINE_AAS_OUTPUT, BASELINE_OUTPUT, classifyDebtTier };
 export type { SelfAuditBaselineReport, SelfAuditOptions };
@@ -208,18 +210,18 @@ export async function runSelfAudit(
     });
 }
 
-function parseRootOption(args: readonly string[]): string {
-    const prefix = `${FLAG_ROOT}=`;
+function parsePathFlagOption(args: readonly string[], flagName: string): string | undefined {
+    const prefix = `${flagName}=`;
     for (let i = 0; i < args.length; i++) {
         const token = args[i];
         if (token.startsWith(prefix) && token.length > prefix.length) {
             return path.resolve(token.slice(prefix.length));
         }
-        if (token === FLAG_ROOT && args[i + 1]) {
+        if (token === flagName && args[i + 1]) {
             return path.resolve(args[i + 1]);
         }
     }
-    return SELF_AUDIT_ROOT;
+    return undefined;
 }
 
 function parseSelfAuditCliFlags(args: readonly string[], optionsOverride: SelfAuditOptions) {
@@ -227,10 +229,20 @@ function parseSelfAuditCliFlags(args: readonly string[], optionsOverride: SelfAu
         args.includes(FLAG_CHECK) || args.includes(FLAG_DRY_RUN) || args.includes(FLAG_VERIFY);
     const isUpdateMode = args.includes(FLAG_UPDATE) || args.includes(FLAG_WRITE);
     const isReportsOnly = args.includes(FLAG_REPORTS_ONLY);
-    const rootDir = optionsOverride.rootDir ?? parseRootOption(args);
-    const baselinePath =
-        optionsOverride.baselineOutput ?? path.join(rootDir, DIR_REPORTS, FILE_BASELINE);
-    return { isCheckMode, isUpdateMode, isReportsOnly, rootDir, baselinePath };
+    const rootDir = optionsOverride.rootDir ?? parsePathFlagOption(args, FLAG_ROOT) ?? SELF_AUDIT_ROOT;
+    const baselineOutput =
+        optionsOverride.baselineOutput ?? parsePathFlagOption(args, FLAG_BASELINE_OUT);
+    const aasOutput = optionsOverride.aasOutput ?? parsePathFlagOption(args, FLAG_AAS_OUT);
+    const baselinePath = path.join(rootDir, DIR_REPORTS, FILE_BASELINE);
+    return {
+        isCheckMode,
+        isUpdateMode,
+        isReportsOnly,
+        rootDir,
+        baselinePath,
+        ...(baselineOutput ? { baselineOutput } : {}),
+        ...(aasOutput ? { aasOutput } : {}),
+    };
 }
 
 /**
@@ -256,6 +268,8 @@ export async function runSelfAuditCli(
             skipTrajectoryWrite: flags.isReportsOnly,
             check: flags.isCheckMode,
             rootDir: flags.rootDir,
+            ...(flags.baselineOutput ? { baselineOutput: flags.baselineOutput } : {}),
+            ...(flags.aasOutput ? { aasOutput: flags.aasOutput } : {}),
             ...optionsOverride,
         });
         printTerminalDashboard(auditReport, {

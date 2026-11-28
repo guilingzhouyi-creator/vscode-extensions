@@ -343,8 +343,14 @@ export function buildAasReport(
         const verdict = resolveVerdict(counts);
         const health = buildHealth(report, counts, options);
         const usability = resolveUsability(report);
+        const dimensionOverrides =
+            options.healthOverride?.dimensions ?? report.governance?.tenDimensions;
         const dimensions = projectDimensions(report, options.healthOverride?.dimensions);
-        const dimensionDetails = projectDimensionDetails(report.qualityScore, options);
+        const dimensionDetails = projectDimensionDetails(
+            report.qualityScore,
+            options,
+            dimensionOverrides,
+        );
         const bottlenecks = extractBottlenecks(report);
         const { files, topology, truncatedCount } = groupDefects(
             report,
