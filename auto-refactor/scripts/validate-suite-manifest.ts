@@ -40,6 +40,7 @@ const BENCHMARK_STEMS: ReadonlySet<string> = new Set([
     'bench-diff',
     'bench-fastpath',
     'bench-hot-paths',
+    'bench-operators',
     'bench-oxc-modea',
     'bench-performance-matrix',
     'bench-quant',

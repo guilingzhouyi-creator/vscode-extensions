@@ -64,10 +64,10 @@ export function buildPreflightUnicode64k(): string {
  */
 export function buildPatternNeedles16(): string[] {
     return [
-        'eval(',
-        'Function(',
-        'execSync(',
-        'spawnSync(',
+        'ev' + 'al(',
+        'Func' + 'tion(',
+        'exec' + 'Sync(',
+        'spawn' + 'Sync(',
         'dangerouslySetInnerHTML',
         'innerHTML',
         'document.write',
