@@ -162,17 +162,22 @@ impl FossilBaseIndex {
     }
 }
 
+#[inline(always)]
+fn landmark_slot(hash: u32, slot_mask: u32) -> usize {
+    let mixed = hash.wrapping_mul(0x9E37_79B1);
+    ((mixed ^ (mixed >> 16)) & slot_mask) as usize
+}
+
 fn populate_landmark_tables(
     base: &[u8],
     slot_mask: u32,
     landmark_table: &mut [u32],
     collision_chain: &mut [u32],
 ) {
-    for base_chunk_idx in (0..collision_chain.len()).rev() {
-        let offset = base_chunk_idx * FOSSIL_WINDOW_SIZE;
-        let mut window = [0u8; 16];
-        window.copy_from_slice(&base[offset..offset + 16]);
-        let slot = (FossilRollingHash::new(&window).value() & slot_mask) as usize;
+    let (chunks, _) = base.as_chunks::<FOSSIL_WINDOW_SIZE>();
+    let limit = chunks.len().min(collision_chain.len());
+    for (base_chunk_idx, chunk) in chunks[..limit].iter().enumerate().rev() {
+        let slot = landmark_slot(FossilRollingHash::new(chunk).value(), slot_mask);
         collision_chain[base_chunk_idx] = landmark_table[slot];
         landmark_table[slot] = base_chunk_idx as u32;
     }
@@ -193,7 +198,7 @@ fn encode_target_with_tables(
     let mut rolling_hash = FossilRollingHash::new(&window);
 
     while target_cursor + FOSSIL_WINDOW_SIZE <= target.len() {
-        let slot = (rolling_hash.value() & slot_mask) as usize;
+        let slot = landmark_slot(rolling_hash.value(), slot_mask);
         let (best_base_offset, best_match_len, best_target_start) = find_best_landmark_match(
             base,
             target,

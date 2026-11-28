@@ -120,9 +120,26 @@ pub fn bit_parallel_wide_diff_with_state(
     state.column_bitmasks.resize(new_count, [0u64; 4]);
 
     let mut vertical = [0u64; 4];
-    for (col_idx, &new_hash) in new_hashes.iter().enumerate() {
-        vertical = advance_column_256(vertical, state.peq.get(new_hash));
-        state.column_bitmasks[col_idx] = vertical;
+    #[cfg(target_arch = "x86_64")]
+    let use_avx2 = fg_core::simd::cpu_caps().avx2;
+    #[cfg(not(target_arch = "x86_64"))]
+    let use_avx2 = false;
+
+    if use_avx2 {
+        #[cfg(target_arch = "x86_64")]
+        for (col_idx, &new_hash) in new_hashes.iter().enumerate() {
+            let peq_mask = state.peq.get(new_hash);
+            // SAFETY: Preconditions: `cpu_caps().avx2` verified once before the loop;
+            // Invariants: `vertical` and `peq_mask` are aligned stack `[u64; 4]` values;
+            // Postconditions: Returns bit-exact 256-bit vertical delta mask for `col_idx`.
+            vertical = unsafe { advance_column_256_avx2(vertical, peq_mask) };
+            state.column_bitmasks[col_idx] = vertical;
+        }
+    } else {
+        for (col_idx, &new_hash) in new_hashes.iter().enumerate() {
+            vertical = advance_column_256(vertical, state.peq.get(new_hash));
+            state.column_bitmasks[col_idx] = vertical;
+        }
     }
 
     state.reset_outputs(old_count, new_count, false);
@@ -164,6 +181,64 @@ fn add_256(lhs: [u64; 4], rhs: [u64; 4], carry_in: bool) -> [u64; 4] {
     out
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+// SAFETY: Preconditions: caller verified `cpu_caps().avx2` and valid `[u64; 4]` operands;
+// Invariants: unaligned 256-bit loads/stores remain strictly inside 32-byte `[u64; 4]` stack arrays;
+// Postconditions: returns bit-exact 256-bit Myers/LCS vertical column update matching scalar fallback.
+unsafe fn advance_column_256_avx2(vertical: [u64; 4], peq_mask: [u64; 4]) -> [u64; 4] {
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi64, _mm256_and_si256, _mm256_blend_epi32, _mm256_castsi256_pd,
+        _mm256_cmpeq_epi64, _mm256_cmpgt_epi64, _mm256_loadu_si256, _mm256_movemask_pd,
+        _mm256_or_si256, _mm256_permute4x64_epi64, _mm256_set1_epi64x, _mm256_set_epi64x,
+        _mm256_setr_epi64x, _mm256_slli_epi64, _mm256_srli_epi64, _mm256_storeu_si256,
+        _mm256_xor_si256,
+    };
+
+    // SAFETY: Preconditions: caller verified `cpu_caps().avx2` and valid `[u64; 4]` operands;
+    // Invariants: unaligned 256-bit loads/store stay strictly within 32-byte `[u64; 4]` arrays;
+    // Postconditions: computes `eq_or_vert & ((eq_or_vert - ((vertical << 1) | 1)) ^ eq_or_vert)`.
+    unsafe {
+        let v = _mm256_loadu_si256(vertical.as_ptr().cast::<__m256i>());
+        let p = _mm256_loadu_si256(peq_mask.as_ptr().cast::<__m256i>());
+        let eq_or_vert = _mm256_or_si256(p, v);
+
+        let v_shl1 = _mm256_slli_epi64::<1>(v);
+        let v_hi = _mm256_srli_epi64::<63>(v);
+        let v_hi_shifted = _mm256_permute4x64_epi64::<0b10_01_00_11>(v_hi);
+        let lane0_one = _mm256_setr_epi64x(1, 0, 0, 0);
+        let carries_in_shift = _mm256_blend_epi32::<0b0000_0011>(v_hi_shifted, lane0_one);
+        let shifted_v = _mm256_or_si256(v_shl1, carries_in_shift);
+        let neg_shifted = _mm256_xor_si256(shifted_v, _mm256_set1_epi64x(-1));
+
+        let sum0 = _mm256_add_epi64(eq_or_vert, neg_shifted);
+        let sign_flip = _mm256_set1_epi64x(i64::MIN);
+        let gen_mask = _mm256_cmpgt_epi64(
+            _mm256_xor_si256(eq_or_vert, sign_flip),
+            _mm256_xor_si256(sum0, sign_flip),
+        );
+        let prop_mask = _mm256_cmpeq_epi64(sum0, _mm256_set1_epi64x(-1));
+
+        let g = _mm256_movemask_pd(_mm256_castsi256_pd(gen_mask)) as u32;
+        let pr = _mm256_movemask_pd(_mm256_castsi256_pd(prop_mask)) as u32;
+        let c1 = (g & 1) | (pr & 1);
+        let c2 = ((g >> 1) & 1) | (((pr >> 1) & 1) & c1);
+        let c3 = ((g >> 2) & 1) | (((pr >> 2) & 1) & c2);
+        let carry_vec = _mm256_set_epi64x(c3 as i64, c2 as i64, c1 as i64, 1);
+        let subtracted = _mm256_add_epi64(sum0, carry_vec);
+
+        let next_v = _mm256_and_si256(eq_or_vert, _mm256_xor_si256(subtracted, eq_or_vert));
+        let mut out = [0u64; 4];
+        _mm256_storeu_si256(out.as_mut_ptr().cast::<__m256i>(), next_v);
+        out
+    }
+}
+
+#[inline(always)]
+fn bit_at_256(mask: &[u64; 4], bit_idx: usize) -> usize {
+    ((mask[bit_idx >> 6] >> (bit_idx & 63)) & 1) as usize
+}
+
 #[inline(always)]
 fn lcs_score_wide(column_mask: &[u64; 4], row_index: usize) -> usize {
     if row_index == 0 {
@@ -186,34 +261,50 @@ fn lcs_score_wide(column_mask: &[u64; 4], row_index: usize) -> usize {
 fn backtrack_wide(old_h: &[u32], new_h: &[u32], state: &mut BitParallelWideState) {
     let cols = &state.column_bitmasks;
     let (mut io, mut jn) = (old_h.len(), new_h.len());
+    if io == 0 || jn == 0 {
+        state.old_changed[..io].fill(true);
+        state.new_changed[..jn].fill(true);
+        return;
+    }
+
+    let mut curr = lcs_score_wide(&cols[jn - 1], io);
     while io > 0 && jn > 0 {
+        let mut cached_left: Option<usize> = None;
         if old_h[io - 1] == new_h[jn - 1] {
-            let curr = lcs_score_wide(&cols[jn - 1], io);
             let prev = if io > 1 && jn > 1 {
-                lcs_score_wide(&cols[jn - 2], io - 1)
+                let left = lcs_score_wide(&cols[jn - 2], io);
+                cached_left = Some(left);
+                left - bit_at_256(&cols[jn - 2], io - 1)
             } else {
                 0
             };
             if curr == prev + 1 {
                 io -= 1;
                 jn -= 1;
+                curr = prev;
                 continue;
             }
         }
-        let up = lcs_score_wide(&cols[jn - 1], io - 1);
-        let left = if jn > 1 {
-            lcs_score_wide(&cols[jn - 2], io)
-        } else {
-            0
+        let up = curr - bit_at_256(&cols[jn - 1], io - 1);
+        let left = match cached_left {
+            Some(val) => val,
+            None if jn > 1 => lcs_score_wide(&cols[jn - 2], io),
+            None => 0,
         };
         if up >= left {
             state.old_changed[io - 1] = true;
             io -= 1;
+            curr = up;
         } else {
             state.new_changed[jn - 1] = true;
             jn -= 1;
+            curr = left;
         }
     }
     state.old_changed[..io].fill(true);
     state.new_changed[..jn].fill(true);
 }
+
+#[cfg(test)]
+#[path = "bit_parallel_wide_avx2_tests.rs"]
+mod tests;

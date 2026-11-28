@@ -11,8 +11,6 @@
 //!
 //! Domain Governance Rules: FGT-ALG-001 (pack delta search), FGT-COR-001, FGT-PRF-001.
 
-use std::collections::HashMap;
-
 use fg_core::models::{ObjectKind, Oid};
 
 pub use crate::pack::delta_opcodes::write_varint;
@@ -91,6 +89,105 @@ pub struct PackDeltaChain {
     pub depth: usize,
 }
 
+const MAX_PROBE_LEN: usize = 16;
+
+#[inline(always)]
+const fn fx_hash_u32(key: u32) -> usize {
+    let mixed = key.wrapping_mul(0x9E37_79B9);
+    (mixed ^ (mixed >> 16)) as usize
+}
+
+/// Flat open-addressing FxHash table mapping 4-byte match keys to base offsets.
+/// Uses `u32::MAX` as empty-slot sentinel (`base_offset + 4 <= u32::MAX`, so valid offsets
+/// never reach `u32::MAX`).
+struct FlatDeltaIndex {
+    entries: Vec<(u32, u32)>,
+    mask: usize,
+}
+
+impl FlatDeltaIndex {
+    fn with_capacity_for_entries(entry_count: usize) -> Self {
+        let cap = (entry_count.saturating_mul(2)).next_power_of_two().max(16);
+        Self {
+            entries: vec![(0u32, u32::MAX); cap],
+            mask: cap - 1,
+        }
+    }
+
+    #[inline(always)]
+    fn insert_first(&mut self, key: u32, pos: u32) {
+        let mut slot = fx_hash_u32(key) & self.mask;
+        for _ in 0..MAX_PROBE_LEN {
+            let (slot_key, slot_pos) = self.entries[slot];
+            if slot_pos == u32::MAX {
+                self.entries[slot] = (key, pos);
+                return;
+            }
+            if slot_key == key {
+                return;
+            }
+            slot = (slot + 1) & self.mask;
+        }
+    }
+
+    #[inline(always)]
+    fn get(&self, key: u32) -> Option<usize> {
+        let mut slot = fx_hash_u32(key) & self.mask;
+        for _ in 0..MAX_PROBE_LEN {
+            let (slot_key, slot_pos) = self.entries[slot];
+            if slot_pos == u32::MAX {
+                return None;
+            }
+            if slot_key == key {
+                return Some(slot_pos as usize);
+            }
+            slot = (slot + 1) & self.mask;
+        }
+        None
+    }
+}
+
+/// $O(1)$ sampled 64-bit content sketch for pre-filtering hopeless cross-basename candidates.
+#[derive(Debug, Clone, Copy)]
+struct ContentSketch64(u64);
+
+impl ContentSketch64 {
+    const MIN_LEN: usize = 256;
+    const SAMPLES: usize = 12;
+
+    #[inline]
+    fn from_payload(payload: &[u8]) -> Option<Self> {
+        if payload.len() < Self::MIN_LEN {
+            return None;
+        }
+        let span = payload.len() - 8;
+        let mut bits = 0u64;
+        for idx in 0..Self::SAMPLES {
+            let pos = (idx * span) / (Self::SAMPLES - 1);
+            let word = u64::from_le_bytes([
+                payload[pos],
+                payload[pos + 1],
+                payload[pos + 2],
+                payload[pos + 3],
+                payload[pos + 4],
+                payload[pos + 5],
+                payload[pos + 6],
+                payload[pos + 7],
+            ]);
+            let bit = (word.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) & 63;
+            bits |= 1u64 << bit;
+        }
+        Some(Self(bits))
+    }
+
+    #[inline(always)]
+    fn is_hopeless_vs(self, other: Self) -> bool {
+        let inter = (self.0 & other.0).count_ones();
+        let union = (self.0 | other.0).count_ones();
+        inter * 8 < union
+    }
+}
+
 /// Encodes a Git-compatible delta stream from `base` to `target`.
 ///
 /// Always returns `Some(delta_bytes)`; callers compare the delta length against the original
@@ -103,24 +200,22 @@ pub fn encode_git_delta(base: &[u8], target: &[u8]) -> Option<Vec<u8>> {
     if target.is_empty() {
         return Some(out);
     }
-    if base.is_empty() || base.len() > u32::MAX as usize {
+    if base.len() < MIN_MATCH_LEN || base.len() > u32::MAX as usize {
         emit_insert_ops(target, &mut out);
         return Some(out);
     }
 
-    let mut index: HashMap<u32, usize> = HashMap::new();
-    if base.len() >= MIN_MATCH_LEN {
-        let mut base_cursor = 0;
-        while base_cursor + MIN_MATCH_LEN <= base.len() {
-            let key = u32::from_le_bytes([
-                base[base_cursor],
-                base[base_cursor + 1],
-                base[base_cursor + 2],
-                base[base_cursor + 3],
-            ]);
-            index.entry(key).or_insert(base_cursor);
-            base_cursor += MIN_MATCH_LEN;
-        }
+    let mut index = FlatDeltaIndex::with_capacity_for_entries(base.len() / MIN_MATCH_LEN);
+    let mut base_cursor = 0usize;
+    while base_cursor + MIN_MATCH_LEN <= base.len() {
+        let key = u32::from_le_bytes([
+            base[base_cursor],
+            base[base_cursor + 1],
+            base[base_cursor + 2],
+            base[base_cursor + 3],
+        ]);
+        index.insert_first(key, base_cursor as u32);
+        base_cursor += MIN_MATCH_LEN;
     }
 
     let mut target_cursor = 0;
@@ -134,7 +229,7 @@ pub fn encode_git_delta(base: &[u8], target: &[u8]) -> Option<Vec<u8>> {
             target[target_cursor + 3],
         ]);
 
-        if let Some(&base_pos) = index.get(&key) {
+        if let Some(base_pos) = index.get(key) {
             let match_len =
                 fg_core::simd::common_prefix_len_simd(&base[base_pos..], &target[target_cursor..]);
 
@@ -193,6 +288,10 @@ pub fn find_pack_deltas(
     });
 
     let count = items.len();
+    let sketches: Vec<Option<ContentSketch64>> = items
+        .iter()
+        .map(|item| ContentSketch64::from_payload(&item.payload))
+        .collect();
     let mut depths = vec![0usize; count];
     let mut chosen_deltas: Vec<Option<(usize, Oid, Vec<u8>)>> = Vec::with_capacity(count);
     let mut window_indices: Vec<Option<(usize, FossilBaseIndex)>> = if window_size > 0 {
@@ -213,6 +312,16 @@ pub fn find_pack_deltas(
             let candidate = &items[candidate_index];
             if candidate.kind != target.kind || depths[candidate_index] >= max_depth {
                 continue;
+            }
+            if best_candidate.is_some()
+                && best_size < target.payload.len() / 2
+                && candidate.basename_hash != target.basename_hash
+            {
+                if let (Some(s_a), Some(s_b)) = (sketches[candidate_index], sketches[item_index]) {
+                    if s_a.is_hopeless_vs(s_b) {
+                        continue;
+                    }
+                }
             }
 
             if candidate.payload.len() >= FOSSIL_WINDOW_SIZE
