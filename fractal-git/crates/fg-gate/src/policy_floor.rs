@@ -166,18 +166,6 @@ impl PolicyFloor {
             )],
         })
     }
-
-    /// Builds the policy a governed operation must run with.
-    ///
-    /// Returns the stricter of the requested preset and the floor, silently tightening when the
-    /// caller had no intent to bypass.
-    #[must_use]
-    pub fn effective_policy(&self, requested: TaxisPolicy) -> TaxisPolicy {
-        if requested.enforcement_tier().rank() >= self.tier.rank() {
-            return requested;
-        }
-        preset_for_tier(self.tier)
-    }
 }
 
 /// Returns the canonical preset name for one [`EnforcementTier`].

@@ -20,8 +20,8 @@ pub use clones::detect_duplicate_blocks;
 pub use secrets::scan_content_secrets;
 
 use crate::audit_engine::rule_registry::{
-    is_test_or_fixture_path, record_finding, AuditFinding, AuditSeverity, SnapshotFileSlice,
-    SourceLanguage,
+    is_lockfile_path, is_test_or_fixture_path, record_finding, AuditFinding, AuditSeverity,
+    SnapshotFileSlice, SourceLanguage,
 };
 use crate::audit_engine::source_mask::MaskedSource;
 use fg_core::error::FractalResult;
@@ -224,6 +224,7 @@ fn scan_lines_hygiene(
     findings: &mut Vec<AuditFinding>,
 ) -> FractalResult<(usize, usize, usize)> {
     let skip_path_checks = is_test_or_fixture_path(rel_path);
+    let skip_abs_path = skip_path_checks || is_lockfile_path(rel_path);
     let bytes = text.as_bytes();
     let teddy = if skip_path_checks {
         None
@@ -270,6 +271,7 @@ fn scan_lines_hygiene(
             line_num,
             language,
             skip_path_checks,
+            skip_abs_path,
             may_have_ac_secret,
         };
         inspect_single_line_patterns(&ctx, findings)?;

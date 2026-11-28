@@ -30,22 +30,6 @@ pub struct WorktreeScopeInput {
     pub is_strict: bool,
 }
 
-impl WorktreeScopeInput {
-    /// Returns an empty trunk-scoped default input suitable for non-worktree invocations.
-    #[must_use]
-    pub fn trunk_empty() -> Self {
-        Self {
-            worktree_path: String::new(),
-            projection_tier: ProjectionTier::SystemTrunk,
-            scope: ScopeProjection::full(),
-            staged_paths: Vec::new(),
-            staged_file_meta: Vec::new(),
-            taxonomy: FileTaxonomyPolicy::default(),
-            is_strict: true,
-        }
-    }
-}
-
 /// Mandatory Level 1 structural guard blocking empty commits, scope escapes, and banned artifacts.
 #[derive(Debug, Default)]
 pub struct WorktreeScopeHook {

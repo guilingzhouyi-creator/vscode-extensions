@@ -6,7 +6,7 @@
 /// Floor on the empirical admission turnover to guarantee a meaningful contribution.
 pub const ADMISSION_TURNOVER_FLOOR: f64 = 3.0;
 /// Cap on the empirical admission turnover to prevent ratchet lock out.
-pub const ADMISSION_TURNOVER_CAP: f64 = 25.0;
+pub const ADMISSION_TURNOVER_CAP: f64 = fg_core::constants::policy::ADMISSION_CAP_CELL;
 /// Minimum trajectory samples required before adaptive thresholding leaves the cold-start floor.
 pub const MIN_TRAJECTORY_SAMPLES: usize = 3;
 /// Maximum trailing samples retained by the sliding empirical estimation window.

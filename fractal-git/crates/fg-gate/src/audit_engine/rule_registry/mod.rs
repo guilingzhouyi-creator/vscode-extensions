@@ -11,8 +11,8 @@ mod helpers;
 mod unit_tests;
 
 pub use helpers::{
-    build_registered_finding, is_test_code_path, is_test_or_fixture_path, record_finding,
-    SnapshotFileSlice,
+    build_registered_finding, is_lockfile_path, is_test_code_path, is_test_or_fixture_path,
+    record_finding, SnapshotFileSlice,
 };
 
 use serde::{Deserialize, Serialize};

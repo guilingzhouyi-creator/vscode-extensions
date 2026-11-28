@@ -20,6 +20,7 @@ pub(crate) struct LineScanContext<'a> {
     pub(crate) line_num: usize,
     pub(crate) language: SourceLanguage,
     pub(crate) skip_path_checks: bool,
+    pub(crate) skip_abs_path: bool,
     pub(crate) may_have_ac_secret: bool,
 }
 
@@ -56,7 +57,7 @@ pub(crate) fn inspect_single_line_patterns(
             String::from("Tab indentation forbidden (spaces only)"),
         )?;
     }
-    if !ctx.skip_path_checks && contains_forbidden_absolute_path(ctx.trimmed) {
+    if !ctx.skip_abs_path && contains_forbidden_absolute_path(ctx.trimmed) {
         record_finding(
             findings,
             "HC-ABS-PATH",

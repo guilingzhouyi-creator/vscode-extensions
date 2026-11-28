@@ -52,12 +52,6 @@ pub struct AutoAuditReceipt {
 }
 
 impl AutoAuditReceipt {
-    /// Unpacks the receipt into its underlying audit record and credit score tuple.
-    #[must_use]
-    pub fn into_parts(self) -> (AuditRecord, AgentCreditScore) {
-        (self.record, self.credit)
-    }
-
     /// Verifies that `receipt_digest` matches the SM3 digest of `record.canonical_payload()` in constant time.
     #[must_use]
     pub fn verify_digest(&self) -> bool {
@@ -91,14 +85,6 @@ impl AutoAuditHook {
             require_external_runner: false,
             enforce_credit_threshold: false,
         }
-    }
-
-    /// Configures a custom [`AgentCreditController`] and enforces its `min_credit_threshold`.
-    #[must_use]
-    pub fn with_credit_controller(mut self, credit_controller: AgentCreditController) -> Self {
-        self.credit_controller = credit_controller;
-        self.enforce_credit_threshold = true;
-        self
     }
 
     /// Configures the minimum Jeffreys posterior credit threshold and enforces it during audits.

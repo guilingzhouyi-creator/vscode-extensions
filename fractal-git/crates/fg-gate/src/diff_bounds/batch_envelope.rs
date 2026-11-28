@@ -6,17 +6,19 @@
 use super::micro_envelope::{CROSS_FILE_REFACTOR_DEL_RATIO, CROSS_FILE_REFACTOR_MIN_DEL_ELOC};
 
 /// Macro batch target for total weighted ELOC additions per commit (+50%).
-pub const TARGET_COMMIT_BATCH_ADD_5D_ELOC: f64 = 540.0;
+pub const TARGET_COMMIT_BATCH_ADD_5D_ELOC: f64 =
+    fg_core::constants::policy::TARGET_BATCH_ADD_ELOC_CELL;
 /// Macro batch ceiling for total weighted ELOC additions per pure-growth commit (+50%).
-pub const MAX_COMMIT_BATCH_ADD_5D_ELOC: f64 = 810.0;
+pub const MAX_COMMIT_BATCH_ADD_5D_ELOC: f64 = fg_core::constants::policy::MAX_BATCH_ADD_ELOC_CELL;
 /// Macro batch ceiling for total weighted ELOC additions when cross-file refactor conservation holds (+50%).
-pub const MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC: f64 = 1080.0;
+pub const MAX_COMMIT_BATCH_REFACTOR_ADD_5D_ELOC: f64 =
+    fg_core::constants::policy::MAX_BATCH_REFACTOR_ADD_ELOC_CELL;
 /// Macro batch target for total weighted ELOC deletions per commit.
 pub const TARGET_COMMIT_BATCH_DEL_5D_ELOC: f64 = 180.0;
 /// Macro batch ceiling for total weighted ELOC deletions per commit.
-pub const MAX_COMMIT_BATCH_DEL_5D_ELOC: f64 = 360.0;
+pub const MAX_COMMIT_BATCH_DEL_5D_ELOC: f64 = fg_core::constants::policy::MAX_BATCH_DEL_ELOC_CELL;
 /// Weight applied to deleted weighted ELOC in net batch turnover.
-pub const DELETION_TURNOVER_WEIGHT: f64 = 0.8;
+pub use fg_core::constants::policy::DELETION_TURNOVER_WEIGHT;
 /// Weight applied to test-file additions when checking the macro batch addition ceiling.
 pub const TEST_BATCH_WEIGHT: f64 = 0.5;
 
