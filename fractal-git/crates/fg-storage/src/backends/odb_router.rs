@@ -20,23 +20,24 @@
 //!
 //! Domain Governance Rules: FGT-STO-001 (storage hierarchy), FGT-PRF-001.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use flate2::{Decompress, FlushDecompress, Status};
+use flate2::Decompress;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{compute_object_oid, parse_loose_header, ObjectKind, Oid};
+use fg_core::models::{compute_object_oid, ObjectKind, Oid};
 use fg_pools::{PageBufferPool, ShardedSieveCache};
 
 use crate::backends::idx_file::PackIndex;
 use crate::backends::midx_file::MultiPackIndex;
+use crate::backends::odb_loose_codec::{
+    inflate_loose_header, inflate_loose_into, parse_loose_header_prefix, split_object_header,
+    LOOSE_DECOMPRESSOR,
+};
 use crate::backends::pack_bitmap::PackBitmap;
 use crate::backends::pack_file::{DeltaBaseSource, PackFile, PackedObject, MAX_CHAIN_DEPTH};
 
@@ -54,10 +55,6 @@ const BITMAP_SUFFIX: &str = ".bitmap";
 
 /// Name of the multi-pack index inside `objects/pack`.
 const MIDX_NAME: &str = "multi-pack-index";
-
-thread_local! {
-    static LOOSE_DECOMPRESSOR: RefCell<Decompress> = RefCell::new(Decompress::new(true));
-}
 
 /// Tri-state cache entries for lazy per-shard loose object directory probing.
 const SHARD_UNKNOWN: u8 = 0;
@@ -862,265 +859,10 @@ fn pack_stem(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn inflate_loose_into(raw: &[u8], out: &mut Vec<u8>, path: &Path) -> FractalResult<()> {
-    LOOSE_DECOMPRESSOR.with(|cell| {
-        if let Ok(mut decomp) = cell.try_borrow_mut() {
-            run_loose_inflate(&mut decomp, raw, out, path)
-        } else {
-            let mut decomp = Decompress::new(true);
-            run_loose_inflate(&mut decomp, raw, out, path)
-        }
-    })
-}
-
-fn run_loose_inflate(
-    decomp: &mut Decompress,
-    raw: &[u8],
-    out: &mut Vec<u8>,
-    path: &Path,
-) -> FractalResult<()> {
-    decomp.reset(true);
-    out.clear();
-    let mut in_pos = 0usize;
-    loop {
-        if out.len() == out.capacity() {
-            out.reserve(64 * 1024);
-        }
-        let before_in = decomp.total_in();
-        let before_out = out.len();
-        let status = decomp
-            .decompress_vec(&raw[in_pos..], out, FlushDecompress::None)
-            .map_err(|io_err| err_loose_inflate(path, &io_err.to_string()))?;
-        let used = (decomp.total_in() - before_in) as usize;
-        in_pos += used;
-        if status == Status::StreamEnd {
-            return Ok(());
-        }
-        if used == 0 && out.len() == before_out && out.len() < out.capacity() {
-            return Err(err_loose_inflate(path, "truncated zlib stream"));
-        }
-    }
-}
-
-#[cold]
-fn err_loose_inflate(path: &Path, reason: &str) -> FractalError {
-    FractalError::CorruptStore(format!(
-        "loose object '{}' failed to inflate: {reason}",
-        path.display()
-    ))
-}
-
-#[cold]
-fn err_loose_header(path: &Path, reason: impl fmt::Display) -> FractalError {
-    FractalError::ObjectCodec(format!(
-        "loose object '{}' failed to decode header: {reason}",
-        path.display()
-    ))
-}
-
-fn inflate_loose_header(
-    decomp: &mut Decompress,
-    file: &mut fs::File,
-    path: &Path,
-) -> FractalResult<Option<(usize, [u8; 64])>> {
-    decomp.reset(true);
-    let mut in_buf = [0u8; 256];
-    let mut out_buf = [0u8; 64];
-    let mut out_len = 0usize;
-    loop {
-        let read_len = file.read(&mut in_buf)?;
-        if read_len == 0 {
-            if let Some(nul_pos) = out_buf[..out_len].iter().position(|&byte| byte == 0) {
-                return Ok(Some((nul_pos, out_buf)));
-            }
-            return Err(err_loose_header(path, "truncated zlib stream"));
-        }
-        let mut in_pos = 0usize;
-        while in_pos < read_len {
-            let before_in = decomp.total_in();
-            let before_out = decomp.total_out();
-            let status = decomp
-                .decompress(
-                    &in_buf[in_pos..read_len],
-                    &mut out_buf[out_len..],
-                    FlushDecompress::None,
-                )
-                .map_err(|err| err_loose_header(path, err))?;
-            let used = (decomp.total_in() - before_in) as usize;
-            let produced = (decomp.total_out() - before_out) as usize;
-            in_pos += used;
-            out_len += produced;
-            if let Some(nul_pos) = out_buf[..out_len].iter().position(|&byte| byte == 0) {
-                return Ok(Some((nul_pos, out_buf)));
-            }
-            if status == Status::StreamEnd {
-                return Err(FractalError::ObjectCodec(
-                    "missing NUL delimiter in loose object header".into(),
-                ));
-            }
-            if out_len == out_buf.len() {
-                return Ok(None);
-            }
-            if used == 0 && produced == 0 {
-                return Err(err_loose_header(path, "truncated zlib stream"));
-            }
-        }
-    }
-}
-
-fn parse_loose_header_prefix(header_bytes: &[u8], oid: &Oid) -> FractalResult<u64> {
-    let header = std::str::from_utf8(header_bytes).map_err(|_| {
-        FractalError::ObjectCodec(format!(
-            "loose object {}: invalid UTF-8 header",
-            oid.to_hex()
-        ))
-    })?;
-    let (type_str, len_str) = header.split_once(' ').ok_or_else(|| {
-        FractalError::ObjectCodec(format!(
-            "loose object {}: missing space in header",
-            oid.to_hex()
-        ))
-    })?;
-    if ObjectKind::from_header_name(type_str).is_none() {
-        return Err(FractalError::ObjectCodec(format!(
-            "loose object {}: unknown object type '{type_str}'",
-            oid.to_hex()
-        )));
-    }
-    len_str.parse::<u64>().map_err(|_| {
-        FractalError::ObjectCodec(format!(
-            "loose object {}: invalid header length '{len_str}'",
-            oid.to_hex()
-        ))
-    })
-}
-
-/// Splits `"<type> <len>\0"` from a loose object's uncompressed bytes.
-///
-/// # Errors
-///
-/// Returns [`FractalError::ObjectCodec`] when the header is absent, names an unknown type, declares a
-/// length that disagrees with the payload, or is not NUL-terminated.
-fn split_object_header(raw: &[u8], oid: &Oid) -> FractalResult<(ObjectKind, Vec<u8>)> {
-    let (kind, payload) = parse_loose_header(raw).map_err(|err| {
-        FractalError::ObjectCodec(format!("loose object {}: {err}", oid.to_hex()))
-    })?;
-    Ok((kind, payload.to_vec()))
-}
-
 #[cfg(test)]
 #[path = "odb_router_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-mod lazy_shard_tests {
-    use std::fs;
-    use std::io::Write;
-    use std::path::PathBuf;
-    use std::sync::atomic::Ordering;
-    use std::sync::Arc;
-
-    use flate2::write::ZlibEncoder;
-    use flate2::Compression;
-
-    use fg_core::models::{compute_object_oid, ObjectKind, Oid};
-
-    use super::{OdbRouter, SHARD_ABSENT, SHARD_PRESENT, SHARD_UNKNOWN};
-
-    fn scratch_dir(label: &str) -> PathBuf {
-        let base = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("target")
-            .join("test_tmp")
-            .join("fg-odb-router-lazy");
-        let _ = fs::create_dir_all(&base);
-        let path = base.join(format!("{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create scratch");
-        path
-    }
-
-    fn write_valid_loose(objects_dir: &std::path::Path, content: &[u8]) -> Oid {
-        let oid = compute_object_oid(ObjectKind::Blob, content);
-        let hex = oid.to_hex();
-        let shard = objects_dir.join(&hex[..2]);
-        fs::create_dir_all(&shard).expect("create shard");
-        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-        write!(enc, "blob {}\0", content.len()).expect("hdr");
-        enc.write_all(content).expect("body");
-        let compressed = enc.finish().expect("finish");
-        fs::write(shard.join(&hex[2..]), compressed).expect("write loose");
-        oid
-    }
-
-    #[test]
-    fn odb_router_is_send_and_sync_and_caches_per_shard_lazily() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<OdbRouter>();
-
-        let dir = scratch_dir("lazy_per_shard");
-        let present_a = write_valid_loose(&dir, b"shard-present-a");
-        let present_b = write_valid_loose(&dir, b"shard-present-b");
-        let absent_byte = present_a.as_bytes()[0].wrapping_add(1);
-        let absent_byte = if absent_byte == present_b.as_bytes()[0] {
-            absent_byte.wrapping_add(1)
-        } else {
-            absent_byte
-        };
-        let absent_oid = Oid::from_bytes([absent_byte; 20]);
-
-        let router = Arc::new(OdbRouter::with_cache_budget(&dir, 0).expect("open"));
-
-        // Initially all 256 slots are unknown (0); no upfront 257-read_dir scan occurred.
-        assert_eq!(
-            router.loose_shards[usize::from(present_a.as_bytes()[0])].load(Ordering::Acquire),
-            SHARD_UNKNOWN
-        );
-        assert_eq!(
-            router.loose_shards[usize::from(absent_byte)].load(Ordering::Acquire),
-            SHARD_UNKNOWN
-        );
-
-        // Absent shard lookup caches SHARD_ABSENT (1) without touching other shards.
-        assert!(!router.contains(&absent_oid));
-        assert!(matches!(router.read(&absent_oid), Ok(None)));
-        assert_eq!(
-            router.loose_shards[usize::from(absent_byte)].load(Ordering::Acquire),
-            SHARD_ABSENT
-        );
-        assert_eq!(
-            router.loose_shards[usize::from(present_a.as_bytes()[0])].load(Ordering::Acquire),
-            SHARD_UNKNOWN
-        );
-
-        // Present shard lookup caches SHARD_PRESENT (2) and reads object cleanly.
-        assert_eq!(
-            router.read_required(&present_a).expect("read a").payload,
-            b"shard-present-a"
-        );
-        assert_eq!(
-            router.loose_shards[usize::from(present_a.as_bytes()[0])].load(Ordering::Acquire),
-            SHARD_PRESENT
-        );
-
-        // Concurrent multi-shard reads across threads exercise CAS transition safely.
-        std::thread::scope(|scope| {
-            for _ in 0..4 {
-                let r = Arc::clone(&router);
-                scope.spawn(move || {
-                    assert!(!r.contains(&absent_oid));
-                    assert_eq!(
-                        r.read_required(&present_b).expect("read b").payload,
-                        b"shard-present-b"
-                    );
-                });
-            }
-        });
-        assert_eq!(
-            router.loose_shards[usize::from(present_b.as_bytes()[0])].load(Ordering::Acquire),
-            SHARD_PRESENT
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "odb_router_lazy_tests.rs"]
+mod lazy_shard_tests;

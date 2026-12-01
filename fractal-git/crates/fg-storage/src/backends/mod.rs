@@ -14,6 +14,7 @@ pub mod idx_file;
 pub mod idx_writer;
 pub mod midx_file;
 pub mod midx_writer;
+mod odb_loose_codec;
 pub mod odb_router;
 pub mod pack_bitmap;
 pub mod pack_file;
