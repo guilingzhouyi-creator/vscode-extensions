@@ -260,3 +260,152 @@ fn cross_checks_against_system_git_commit_graph() {
         String::from_utf8_lossy(&verify_out.stderr)
     );
 }
+
+#[test]
+fn bidx_bdat_bloom_interoperates_with_system_git() {
+    use crate::commit_graph_bloom::encode_changed_path_bloom;
+    use std::process::Command;
+
+    let Ok(ver) = Command::new("git").arg("--version").output() else {
+        return;
+    };
+    if !ver.status.success() {
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = dir.path();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo)
+        .status()
+        .expect("git init")
+        .success());
+    for (k, v) in [("user.name", "Taxis"), ("user.email", "taxis@example.com")] {
+        assert!(Command::new("git")
+            .args(["config", k, v])
+            .current_dir(repo)
+            .status()
+            .expect("git config")
+            .success());
+    }
+
+    std::fs::create_dir_all(repo.join("crates/alpha")).expect("mkdir alpha");
+    std::fs::write(
+        repo.join("crates/alpha/one.rs"),
+        "pub fn one() -> i32 { 1 }\n",
+    )
+    .expect("write one");
+    assert!(Command::new("git")
+        .args(["add", "."])
+        .current_dir(repo)
+        .status()
+        .expect("add 1")
+        .success());
+    assert!(Command::new("git")
+        .args(["commit", "-q", "-m", "feat: add alpha"])
+        .current_dir(repo)
+        .status()
+        .expect("commit 1")
+        .success());
+    let c1_hex = String::from_utf8_lossy(
+        &Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo)
+            .output()
+            .expect("rev-parse c1")
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    std::fs::create_dir_all(repo.join("docs/beta")).expect("mkdir beta");
+    std::fs::write(repo.join("docs/beta/two.md"), "# Beta\n").expect("write two");
+    assert!(Command::new("git")
+        .args(["add", "."])
+        .current_dir(repo)
+        .status()
+        .expect("add 2")
+        .success());
+    assert!(Command::new("git")
+        .args(["commit", "-q", "-m", "docs: add beta"])
+        .current_dir(repo)
+        .status()
+        .expect("commit 2")
+        .success());
+    let c2_hex = String::from_utf8_lossy(
+        &Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo)
+            .output()
+            .expect("rev-parse c2")
+            .stdout,
+    )
+    .trim()
+    .to_string();
+
+    assert!(Command::new("git")
+        .args(["commit-graph", "write", "--reachable", "--changed-paths"])
+        .current_dir(repo)
+        .status()
+        .expect("git commit-graph write --changed-paths")
+        .success());
+
+    let graph_path = repo.join(".git/objects/info/commit-graph");
+    let reader = CommitGraphReader::open(&graph_path).expect("open git bloom graph");
+    let c1_oid = Oid::from_hex(&c1_hex).expect("c1 oid");
+    let c2_oid = Oid::from_hex(&c2_hex).expect("c2 oid");
+    let c1_pos = reader.find_position(&c1_oid).expect("c1 pos");
+    let c2_pos = reader.find_position(&c2_oid).expect("c2 pos");
+
+    let c2_bloom = reader
+        .changed_paths_bloom(c2_pos)
+        .expect("git-written BDAT bloom present on c2");
+    assert!(c2_bloom.may_contain_path("docs"));
+    assert!(c2_bloom.may_contain_path("docs/beta"));
+    assert!(c2_bloom.may_contain_path("docs/beta/two.md"));
+    assert!(!c2_bloom.may_contain_path("crates/alpha/one.rs"));
+
+    // Now write a Taxis BIDX/BDAT commit-graph preserving exact entries and verify with git.
+    let e1 = reader.get_entry(c1_pos).expect("e1");
+    let e2 = reader.get_entry(c2_pos).expect("e2");
+    let mut writer = CommitGraphWriter::new();
+    writer.add_commit_with_bloom(
+        e1,
+        Some(encode_changed_path_bloom(
+            &["crates/alpha/one.rs".to_owned()],
+            false,
+        )),
+    );
+    writer.add_commit_with_bloom(
+        e2,
+        Some(encode_changed_path_bloom(
+            &["docs/beta/two.md".to_owned()],
+            false,
+        )),
+    );
+    if crate::reflink::is_readonly(&graph_path) {
+        let _ = crate::reflink::set_readonly(&graph_path, false);
+    }
+    writer
+        .write_to_file(&graph_path)
+        .expect("write taxis bloom commit-graph");
+
+    let verify_out = Command::new("git")
+        .args(["commit-graph", "verify"])
+        .current_dir(repo)
+        .output()
+        .expect("git commit-graph verify");
+    assert!(
+        verify_out.status.success(),
+        "git commit-graph verify failed on Taxis BIDX/BDAT: {}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    let re_read = CommitGraphReader::open(&graph_path).expect("re-open taxis bloom graph");
+    let re_c2 = re_read
+        .changed_paths_bloom(re_read.find_position(&c2_oid).expect("c2 pos"))
+        .expect("taxis bloom on c2");
+    assert!(re_c2.may_contain_path("docs/beta/two.md"));
+    assert!(!re_c2.may_contain_path("crates/alpha/one.rs"));
+}

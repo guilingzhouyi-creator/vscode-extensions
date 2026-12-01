@@ -283,3 +283,62 @@ fn bloom_byte(byte: u8, hash_version: u32) -> u32 {
         u32::from(byte)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_truncated_sentinels_behave_soundly() {
+        let settings = ChangedPathBloomSettings::default();
+        let empty = encode_changed_path_bloom(&[], false);
+        assert_eq!(empty, vec![0x00]);
+        let empty_ref = ChangedPathBloomRef::new(&empty, settings);
+        assert!(empty_ref.is_empty_sentinel());
+        assert!(!empty_ref.may_contain_path("src/lib.rs"));
+        assert!(empty_ref.may_contain_path(""));
+
+        let truncated = encode_changed_path_bloom(&[], true);
+        assert_eq!(truncated, vec![0xff]);
+        let trunc_ref = ChangedPathBloomRef::new(&truncated, settings);
+        assert!(trunc_ref.is_truncated_sentinel());
+        assert!(trunc_ref.may_contain_path("anything/at/all.rs"));
+    }
+
+    #[test]
+    fn prefix_expansion_matches_all_ancestors_without_false_negatives() {
+        let paths = vec![
+            "crates/fg-storage/src/commit_graph.rs".to_owned(),
+            "docs/README.md".to_owned(),
+        ];
+        let encoded = encode_changed_path_bloom(&paths, false);
+        let bloom = ChangedPathBloomRef::new(&encoded, ChangedPathBloomSettings::default());
+        for expected in [
+            "crates",
+            "crates/fg-storage",
+            "crates/fg-storage/src",
+            "crates/fg-storage/src/commit_graph.rs",
+            "docs",
+            "docs/README.md",
+        ] {
+            assert!(bloom.may_contain_path(expected), "must match {expected}");
+        }
+        assert!(pathspecs_may_match_bloom(
+            &["crates/fg-storage".to_owned()],
+            bloom
+        ));
+        assert!(!pathspecs_may_match_bloom(
+            &["completely-unrelated-dir-xyz/file.txt".to_owned()],
+            bloom
+        ));
+    }
+
+    #[test]
+    fn exceeds_max_changed_paths_emits_truncated_sentinel() {
+        let many: Vec<String> = (0..=MAX_CHANGED_PATHS)
+            .map(|idx| format!("f_{idx}.rs"))
+            .collect();
+        let encoded = encode_changed_path_bloom(&many, false);
+        assert_eq!(encoded, vec![SENTINEL_TRUNCATED]);
+    }
+}

@@ -43,9 +43,65 @@ pub struct CommitGraphChain {
 impl CommitGraphChain {
     /// Opens and validates a split commit-graph chain from `<objects>/info`.
     pub fn open(info_dir: &Path, verify_checksums: bool) -> FractalResult<Self> {
-        let _ = (info_dir, verify_checksums);
-        Err(FractalError::ObjectCodec("split chain pending".into()))
+        let graphs_dir = info_dir.join("commit-graphs");
+        let chain_path = graphs_dir.join("commit-graph-chain");
+        let chain_text = fs::read_to_string(&chain_path)?;
+        let parsed_layers = parse_chain_hashes(&chain_text)?;
+
+        let mut layers = Vec::with_capacity(parsed_layers.len());
+        let mut prior_hashes: Vec<[u8; 20]> = Vec::with_capacity(parsed_layers.len());
+        let mut total_bytes = 0usize;
+        let mut total_commits = 0usize;
+        let mut filename_scratch = String::with_capacity(52);
+
+        for (layer_idx, (hex_lower, expected_hash)) in parsed_layers.into_iter().enumerate() {
+            filename_scratch.clear();
+            filename_scratch.push_str("graph-");
+            filename_scratch.push_str(&hex_lower);
+            filename_scratch.push_str(".graph");
+            let layer_path = graphs_dir.join(&filename_scratch);
+            let meta = fs::metadata(&layer_path)?;
+            let file_len = usize::try_from(meta.len()).map_err(|_| {
+                FractalError::ObjectCodec("Split commit-graph layer size overflows usize".into())
+            })?;
+            total_bytes = total_bytes
+                .checked_add(file_len)
+                .filter(|&sum| sum <= MAX_CHAIN_TOTAL_BYTES)
+                .ok_or_else(|| {
+                    FractalError::ObjectCodec(
+                        "Split commit-graph chain exceeds MAX_CHAIN_TOTAL_BYTES".into(),
+                    )
+                })?;
+
+            let raw_bytes = fs::read(&layer_path)?;
+            let reader = CommitGraphReader::from_bytes_with_verify(raw_bytes, verify_checksums)?;
+            validate_chain_layer(&reader, layer_idx, expected_hash, &prior_hashes)?;
+
+            let start_pos = total_commits;
+            let end_pos = start_pos
+                .checked_add(reader.num_commits())
+                .filter(|&end| end <= CommitGraphReader::PARENT_ABSENT_MARKER as usize)
+                .ok_or_else(|| {
+                    FractalError::ObjectCodec(
+                        "Split commit-graph cumulative position exceeds range".into(),
+                    )
+                })?;
+
+            total_commits = end_pos;
+            prior_hashes.push(expected_hash);
+            layers.push(ChainLayer {
+                reader,
+                start_pos,
+                end_pos,
+            });
+        }
+
+        Ok(Self {
+            layers,
+            total_commits,
+        })
     }
+
     /// Total number of commits indexed across all layers in the chain.
     pub fn num_commits(&self) -> usize {
         self.total_commits
@@ -203,4 +259,77 @@ impl CommitGraphIndex {
             Self::Chain(chain) => chain.get_entry(position),
         }
     }
+}
+
+fn parse_chain_hashes(chain_text: &str) -> FractalResult<Vec<(String, [u8; 20])>> {
+    let mut parsed = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_line in chain_text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if parsed.len() >= MAX_CHAIN_LAYERS {
+            return Err(FractalError::ObjectCodec(
+                "Split commit-graph chain exceeds MAX_CHAIN_LAYERS".into(),
+            ));
+        }
+        let hex_lower = validate_strict_sha1_hex(trimmed)?;
+        let oid = Oid::from_hex(&hex_lower)?;
+        let mut bytes = [0u8; 20];
+        bytes.copy_from_slice(oid.as_bytes());
+        if !seen.insert(bytes) {
+            return Err(FractalError::ObjectCodec(
+                "Duplicate layer hash in commit-graph-chain".into(),
+            ));
+        }
+        parsed.push((hex_lower, bytes));
+    }
+    if parsed.is_empty() {
+        return Err(FractalError::ObjectCodec(
+            "Empty commit-graph-chain manifest".into(),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn validate_strict_sha1_hex(raw: &str) -> FractalResult<String> {
+    if raw.len() != 40 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(FractalError::ObjectCodec(
+            "Invalid commit-graph-chain layer hash line".into(),
+        ));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+fn validate_chain_layer(
+    reader: &CommitGraphReader,
+    layer_idx: usize,
+    expected_hash: [u8; 20],
+    prior_hashes: &[[u8; 20]],
+) -> FractalResult<()> {
+    if reader.file_checksum() != Some(expected_hash) {
+        return Err(FractalError::ObjectCodec(
+            "Split commit-graph layer trailer checksum mismatches chain manifest".into(),
+        ));
+    }
+    if usize::from(reader.base_graph_count()) != layer_idx {
+        return Err(FractalError::ObjectCodec(
+            "Split commit-graph layer base_graph_count mismatches position in chain".into(),
+        ));
+    }
+    if layer_idx == 0 {
+        return Ok(());
+    }
+    let Some(base_hashes) = reader.base_graph_hashes() else {
+        return Err(FractalError::ObjectCodec(
+            "Split commit-graph non-base layer missing BASE chunk".into(),
+        ));
+    };
+    if base_hashes.len() != layer_idx || base_hashes.as_slice() != prior_hashes {
+        return Err(FractalError::ObjectCodec(
+            "Split commit-graph BASE chunk hashes mismatch predecessor chain".into(),
+        ));
+    }
+    Ok(())
 }

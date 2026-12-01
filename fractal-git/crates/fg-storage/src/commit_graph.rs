@@ -530,8 +530,13 @@ impl CommitGraphReader {
             20,
             "Commit-graph BASE chunk length is not 20-byte aligned",
         )?;
-        let _ = (bidx_entry, bdat_entry);
-        let bloom = None;
+        let bloom = resolve_bloom_index_meta(
+            &raw_bytes,
+            (bidx_entry, bdat_entry),
+            &chunk_offsets,
+            payload_len,
+            num_commits,
+        )?;
 
         Ok(Self {
             binary_buffer: raw_bytes,
@@ -886,6 +891,95 @@ fn resolve_aligned_chunk_span(
     }
     Ok((Some(chunk_off), span / align))
 }
+
+type ChunkEntryPair = (Option<(usize, usize)>, Option<(usize, usize)>);
+
+fn resolve_bloom_index_meta(
+    raw_bytes: &[u8],
+    entries: ChunkEntryPair,
+    chunk_offsets: &[usize],
+    payload_len: usize,
+    num_commits: usize,
+) -> FractalResult<Option<BloomIndexMeta>> {
+    let (bidx_opt, bdat_opt) = entries;
+    let (Some(bidx_entry), Some(bdat_entry)) = (bidx_opt, bdat_opt) else {
+        return Ok(None);
+    };
+    let (Some(bidx_offset), bidx_words) = resolve_aligned_chunk_span(
+        Some(bidx_entry),
+        chunk_offsets,
+        payload_len,
+        4,
+        "Commit-graph BIDX chunk length is not 4-byte aligned",
+    )?
+    else {
+        return Ok(None);
+    };
+    if bidx_words != num_commits {
+        return Err(codec_err(
+            "Commit-graph BIDX entry count disagrees with commit count",
+        ));
+    }
+    let (Some(bdat_offset), bdat_span) = resolve_aligned_chunk_span(
+        Some(bdat_entry),
+        chunk_offsets,
+        payload_len,
+        1,
+        "Commit-graph BDAT chunk length invalid",
+    )?
+    else {
+        return Ok(None);
+    };
+    if bdat_span < BDAT_HEADER_LEN {
+        return Err(codec_err("Commit-graph BDAT chunk truncated before header"));
+    }
+    let header_slice = raw_bytes
+        .get(bdat_offset..bdat_offset + BDAT_HEADER_LEN)
+        .ok_or_else(|| codec_err("Commit-graph BDAT header out of bounds"))?;
+    let hash_version = u32::from_be_bytes(
+        header_slice[0..4]
+            .try_into()
+            .map_err(|_| codec_err("BDAT hash_version slice"))?,
+    );
+    let num_hashes = u32::from_be_bytes(
+        header_slice[4..8]
+            .try_into()
+            .map_err(|_| codec_err("BDAT num_hashes slice"))?,
+    );
+    let bits_per_entry = u32::from_be_bytes(
+        header_slice[8..12]
+            .try_into()
+            .map_err(|_| codec_err("BDAT bits_per_entry slice"))?,
+    );
+    if !(1..=2).contains(&hash_version) || !(1..=32).contains(&num_hashes) {
+        return Ok(None);
+    }
+    let bdat_data_len = bdat_span - BDAT_HEADER_LEN;
+    if num_commits > 0 {
+        let last_off = bidx_offset + (num_commits - 1) * 4;
+        let last_end_bytes: [u8; 4] = raw_bytes
+            .get(last_off..last_off + 4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| codec_err("Commit-graph BIDX tail out of bounds"))?;
+        let last_end = u32::from_be_bytes(last_end_bytes) as usize;
+        if last_end > bdat_data_len {
+            return Err(codec_err(
+                "Commit-graph BIDX final offset exceeds BDAT payload",
+            ));
+        }
+    }
+    Ok(Some(BloomIndexMeta {
+        bidx_offset,
+        bdat_data_offset: bdat_offset + BDAT_HEADER_LEN,
+        bdat_data_len,
+        settings: ChangedPathBloomSettings {
+            hash_version,
+            num_hashes,
+            bits_per_entry,
+        },
+    }))
+}
+
 #[cold]
 fn codec_err(msg: &'static str) -> FractalError {
     FractalError::ObjectCodec(msg.into())
