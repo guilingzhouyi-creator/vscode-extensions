@@ -15,7 +15,7 @@
 
 use super::{
     branch, commit, diff, doctor, hash_object, index_plumbing, init, inspect, install, list_files,
-    policy, read, refs, relocate, stage, status, uninstall, view_cmd,
+    policy, read, refs, relocate, stage, stage_worktree_ops, status, uninstall, view_cmd,
 };
 
 use super::registry::{cmd, CommandSpec};
@@ -31,8 +31,8 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("status", &["st"], status::handle_status),
     cmd("view", &[], view_cmd::handle_view),
     cmd("add", &[], stage::handle_add),
-    cmd("rm", &[], stage::handle_rm),
-    cmd("mv", &[], stage::handle_mv),
+    cmd("rm", &[], stage_worktree_ops::handle_rm),
+    cmd("mv", &[], stage_worktree_ops::handle_mv),
     cmd("restore", &[], stage::handle_restore),
     cmd("branch", &["br"], branch::handle_branch),
     cmd("commit", &["ci"], commit::handle_commit),

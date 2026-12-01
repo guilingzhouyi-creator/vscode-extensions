@@ -17,8 +17,8 @@
 use super::bench;
 use super::{
     apply, blackboard, checkout, cherry_pick, gate_slice, lineage, log, merge, operation,
-    plumbing_tree, promotion, read, rebase, reset, rev_list, revert, stash, switch, tag, undo,
-    verify, worktree,
+    plumbing_tree, promotion, read, rebase, reset, rev_list, stash, switch, tag, undo, verify,
+    worktree,
 };
 
 use super::registry::{cmd, strict_cmd, CommandSpec};
@@ -35,7 +35,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("reset", &[], reset::handle_reset),
     cmd("tag", &[], tag::handle_tag),
     cmd("cherry-pick", &["cp"], cherry_pick::handle_cherry_pick),
-    cmd("revert", &[], revert::handle_revert),
+    cmd("revert", &[], cherry_pick::handle_revert),
     cmd("apply", &[], apply::handle_apply),
     cmd("range-diff", &[], lineage::handle_range_diff),
     cmd("cherry", &[], lineage::handle_cherry),

@@ -36,6 +36,7 @@ struct RestoreOptions {
 pub fn handle_restore(ctx: &CliContext) {
     let opts = parse_restore_args(&ctx.args);
     let view = RepoView::open_or_exit(ctx);
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "restore");
     let pathspecs = match rebase_specs_to_root(&view, &opts.pathspecs) {
         Ok(rebased) => rebased,
         Err(reason) => fail_fatal(reason),
