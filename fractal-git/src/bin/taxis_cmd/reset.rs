@@ -24,11 +24,10 @@ use fg_index::IndexEntry;
 use fg_native::sections::refs::RefRecord;
 use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::DiskRefStore;
 
 use super::checkout::{
     load_index_entries, materialize_files, plan_worktree_path, preflight_worktree_paths,
-    remove_stale_files, save_staging_index, update_references,
+    remove_stale_files, save_staging_index,
 };
 use super::checkout_refs::build_checkout_patch;
 use super::common::{extract_token_arg, fail_fatal, print_json, reject, CliContext};
@@ -36,10 +35,9 @@ use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
 };
 use super::native_index::StagingIndex;
-use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
-use super::workflow_state::has_native_container;
+use super::workflow_state::assert_native_container_or_reject;
 
 /// Reset mode indicating how much state to reset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +64,7 @@ pub fn handle_reset(ctx: &CliContext) {
         Ok(opened) => opened,
         Err(open_err) => fail_fatal(open_err),
     };
+    assert_native_container_or_reject(view.git_dir(), "reset");
 
     let (commit_spec, path_specs) = split_reset_pathspecs(&view, &ctx.args);
     if !path_specs.is_empty() {
@@ -111,110 +110,83 @@ pub fn handle_reset(ctx: &CliContext) {
     let active_cell_sandbox = effective_ref_name
         .is_some_and(|name| name.starts_with("refs/fractal/cell/"))
         && effective_branch.is_some();
-    if has_native_container(view.git_dir()) {
-        let index_entries = match opts.mode {
-            ResetMode::Soft => None,
-            ResetMode::Mixed => Some(build_mixed_staging_entries(&view, &target_files)),
-            ResetMode::Hard => {
-                remove_stale_files(view.work_root(), &current_files, &target_files);
-                remove_index_only_files(&view, &target_files);
-                Some(materialize_files(&view, &target_files))
-            }
-        };
-        let mut compat_cell = None;
-        let checkout_patch = build_checkout_patch(
-            view.git_dir(),
-            target_commit,
-            effective_branch.as_deref(),
-            index_entries.as_deref(),
-            &mut compat_cell,
-        );
-        let is_linked = checkout_patch.linked_worktree;
-        let reset_desc = format!("reset ({:?}): {}", opts.mode, opts.target);
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            if let Some(prev_oid) = previous_head {
-                if prev_oid != target_commit && txn.oplog()?.is_empty() {
-                    let base_desc = format!("baseline before reset: {}", prev_oid.to_hex());
-                    if let Err(detail) =
-                        record_op_in_txn(txn, prev_oid, "operator", "commit", base_desc)
-                    {
-                        return Ok(MutationOutcome::Unchanged(Err(detail)));
-                    }
+    let index_entries = match opts.mode {
+        ResetMode::Soft => None,
+        ResetMode::Mixed => Some(build_mixed_staging_entries(&view, &target_files)),
+        ResetMode::Hard => {
+            remove_stale_files(view.work_root(), &current_files, &target_files);
+            remove_index_only_files(&view, &target_files);
+            Some(materialize_files(&view, &target_files))
+        }
+    };
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
+        target_commit,
+        effective_branch.as_deref(),
+        index_entries.as_deref(),
+        &mut compat_cell,
+    );
+    let is_linked = checkout_patch.linked_worktree;
+    let reset_desc = format!("reset ({:?}): {}", opts.mode, opts.target);
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        if let Some(prev_oid) = previous_head {
+            if prev_oid != target_commit && txn.oplog()?.is_empty() {
+                let base_desc = format!("baseline before reset: {}", prev_oid.to_hex());
+                if let Err(detail) =
+                    record_op_in_txn(txn, prev_oid, "operator", "commit", base_desc)
+                {
+                    return Ok(MutationOutcome::Unchanged(Err(detail)));
                 }
             }
-            if active_cell_sandbox {
-                // Keep protected HEAD trunk untouched; update only the active sandbox cell ref + INDX.
-                if let Some(cell_ref) = effective_ref_name {
-                    if let Err(err) = txn.refs_mut()?.upsert(RefRecord {
-                        name: cell_ref.to_owned(),
-                        oid: target_commit,
-                        peeled: None,
-                    }) {
-                        return Ok(MutationOutcome::Unchanged(Err(err.to_string())));
-                    }
-                }
-                if !is_linked {
-                    if let Some(entries) = index_entries.as_deref() {
-                        let encoded = match StagingIndex::to_native_section(entries) {
-                            Ok(sec) => sec,
-                            Err(err) => {
-                                return Ok(MutationOutcome::Unchanged(Err(err.to_string())))
-                            }
-                        };
-                        *txn.indx_mut()? = encoded;
-                    }
-                }
-            } else if let Err(detail) = apply_checkout_in_txn(txn, &checkout_patch) {
-                return Ok(MutationOutcome::Unchanged(Err(detail)));
-            }
-            if let Some(prev_oid) = previous_head {
-                txn.refs_mut()?.upsert(RefRecord {
-                    name: "ORIG_HEAD".to_owned(),
-                    oid: prev_oid,
+        }
+        if active_cell_sandbox {
+            // Keep protected HEAD trunk untouched; update only the active sandbox cell ref + INDX.
+            if let Some(cell_ref) = effective_ref_name {
+                if let Err(err) = txn.refs_mut()?.upsert(RefRecord {
+                    name: cell_ref.to_owned(),
+                    oid: target_commit,
                     peeled: None,
-                })?;
-            }
-            if let Err(detail) =
-                record_op_in_txn(txn, target_commit, "operator", "reset", reset_desc)
-            {
-                return Ok(MutationOutcome::Unchanged(Err(detail)));
-            }
-            Ok(MutationOutcome::Commit(Ok(())))
-        }) {
-            fail_fatal(format!("atomic reset failed: {err}"));
-        }
-        if is_linked {
-            if active_cell_sandbox {
-                if let Some(entries) = index_entries.as_deref() {
-                    if let Err(err) = StagingIndex::save_atomic(view.git_dir(), entries) {
-                        fail_fatal(format!("write linked staging index failed: {err}"));
-                    }
+                }) {
+                    return Ok(MutationOutcome::Unchanged(Err(err.to_string())));
                 }
-            } else if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
-                fail_fatal(format!("sync linked reset state failed: {err}"));
             }
-        }
-    } else {
-        if let Some(previous) = previous_head.as_ref() {
-            if let Err(err) = DiskRefStore::new(view.git_dir()).write_orig_head(previous) {
-                fail_fatal(format!("write ORIG_HEAD: {err}"));
+            if !is_linked {
+                if let Some(entries) = index_entries.as_deref() {
+                    let encoded = match StagingIndex::to_native_section(entries) {
+                        Ok(sec) => sec,
+                        Err(err) => return Ok(MutationOutcome::Unchanged(Err(err.to_string()))),
+                    };
+                    *txn.indx_mut()? = encoded;
+                }
             }
+        } else if let Err(detail) = apply_checkout_in_txn(txn, &checkout_patch) {
+            return Ok(MutationOutcome::Unchanged(Err(detail)));
         }
-
-        // Record snapshot to OperationGraph BEFORE state mutation for 100% reliable undo
-        record_reset_operation(
-            &view,
-            previous_head,
-            target_commit,
-            &opts,
-            effective_branch.as_deref(),
-        );
-
-        apply_reset_mode(
-            &view,
-            (opts.mode, target_commit, effective_branch.as_deref()),
-            (&current_files, &target_files),
-        );
+        if let Some(prev_oid) = previous_head {
+            txn.refs_mut()?.upsert(RefRecord {
+                name: "ORIG_HEAD".to_owned(),
+                oid: prev_oid,
+                peeled: None,
+            })?;
+        }
+        if let Err(detail) = record_op_in_txn(txn, target_commit, "operator", "reset", reset_desc) {
+            return Ok(MutationOutcome::Unchanged(Err(detail)));
+        }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_fatal(format!("atomic reset failed: {err}"));
+    }
+    if is_linked {
+        if active_cell_sandbox {
+            if let Some(entries) = index_entries.as_deref() {
+                if let Err(err) = StagingIndex::save_atomic(view.git_dir(), entries) {
+                    fail_fatal(format!("write linked staging index failed: {err}"));
+                }
+            }
+        } else if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+            fail_fatal(format!("sync linked reset state failed: {err}"));
+        }
     }
 
     print_reset_feedback(ctx, &opts, target_commit, effective_branch.as_deref());
@@ -304,11 +276,6 @@ fn assert_reset_trunk_allowed(
     if let Err(err) = fg_gate::BranchGuard::assert_vault_healthy(&floor) {
         reject(CliTag::AUTHORITY_BREACH, err.to_string());
     }
-    if !has_native_container(view.git_dir())
-        && floor.tier != fg_core::models::BranchEnforcementTier::Strict
-    {
-        return;
-    }
     let Some(br) = effective_branch else {
         return;
     };
@@ -332,47 +299,6 @@ fn assert_reset_trunk_allowed(
                  Trunk history is append-only; use 'taxis revert' instead."
             ),
         );
-    }
-}
-
-/// Executes reference, index, and worktree mutations for the selected reset mode.
-fn apply_reset_mode(
-    view: &RepoView,
-    spec: (ResetMode, Oid, Option<&str>),
-    trees: (&BTreeMap<String, TreeEntry>, &BTreeMap<String, TreeEntry>),
-) {
-    let (mode, target_commit, effective_branch) = spec;
-    let (current_files, target_files) = trees;
-    match mode {
-        ResetMode::Soft => {
-            update_references(
-                view.git_dir(),
-                view.work_root(),
-                target_commit,
-                effective_branch,
-            );
-        }
-        ResetMode::Mixed => {
-            update_references(
-                view.git_dir(),
-                view.work_root(),
-                target_commit,
-                effective_branch,
-            );
-            rebuild_mixed_staging_index(view, target_files);
-        }
-        ResetMode::Hard => {
-            remove_stale_files(view.work_root(), current_files, target_files);
-            remove_index_only_files(view, target_files);
-            let index_entries = materialize_files(view, target_files);
-            save_staging_index(view.git_dir(), &index_entries);
-            update_references(
-                view.git_dir(),
-                view.work_root(),
-                target_commit,
-                effective_branch,
-            );
-        }
     }
 }
 
@@ -492,47 +418,6 @@ fn build_mixed_staging_entries(
     }
 
     index_entries
-}
-
-/// Rebuilds staging index entries for mixed reset without touching working files.
-fn rebuild_mixed_staging_index(view: &RepoView, target_files: &BTreeMap<String, TreeEntry>) {
-    let index_entries = build_mixed_staging_entries(view, target_files);
-    save_staging_index(view.git_dir(), &index_entries);
-}
-
-/// Records the reset operation in the OperationGraph for `undo` capability.
-fn record_reset_operation(
-    view: &RepoView,
-    previous_head: Option<Oid>,
-    target_commit: Oid,
-    opts: &ResetOptions,
-    branch_name: Option<&str>,
-) {
-    if let Some(prev_oid) = previous_head {
-        if prev_oid != target_commit {
-            let needs_baseline = fractal_git::OperationGraph::load_or_init(view.git_dir())
-                .map(|g| g.current_head.is_none())
-                .unwrap_or(false);
-            if needs_baseline {
-                record_head_operation(HeadOperationSpec {
-                    git_dir: view.git_dir(),
-                    head_oid: prev_oid,
-                    branch_or_ref: branch_name,
-                    actor: "operator",
-                    command: "commit",
-                    description: format!("baseline before reset: {}", prev_oid.to_hex()),
-                });
-            }
-        }
-    }
-    record_head_operation(HeadOperationSpec {
-        git_dir: view.git_dir(),
-        head_oid: target_commit,
-        branch_or_ref: branch_name,
-        actor: "operator",
-        command: "reset",
-        description: format!("reset ({:?}): {}", opts.mode, opts.target),
-    });
 }
 
 /// Prints formatted human or JSON response for reset.

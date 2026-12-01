@@ -25,11 +25,10 @@ use super::common::{fail_io, fail_usage, print_json, reject, CliContext};
 use super::container_transaction::run_container_txn;
 use super::native_index::StagingIndex;
 use super::repo_view::RepoView;
-use super::workflow_state::has_native_container;
+use super::workflow_state::assert_native_container_or_reject;
 
 /// One entry in the multi-slot `refs/stash` stack (`stash@{0}` is newest).
 pub(crate) struct StashSlot {
-    pub(crate) raw_line: Option<String>,
     pub(crate) oid: Oid,
     pub(crate) message: String,
 }
@@ -64,6 +63,7 @@ pub(crate) fn handle_stash_list(view: &RepoView, ctx: &CliContext) {
 
 /// Drops one stash entry (`stash@{n}`, defaulting to `0`).
 pub(crate) fn handle_stash_drop(view: &RepoView, ctx: &CliContext, args: &[String]) {
+    assert_native_container_or_reject(view.git_dir(), "stash");
     let slot_index = parse_stash_slot_arg(args);
     let stack = read_stash_stack(view);
     if slot_index >= stack.len() {
@@ -93,8 +93,9 @@ pub(crate) fn handle_stash_drop(view: &RepoView, ctx: &CliContext, args: &[Strin
     }
 }
 
-/// Removes all stash entries (`refs/stash` and `logs/refs/stash`).
+/// Removes all stash entries (`refs/stash` and `CONF.stash.entry`).
 pub(crate) fn handle_stash_clear(view: &RepoView, ctx: &CliContext) {
+    assert_native_container_or_reject(view.git_dir(), "stash");
     clear_stash_refs(view.git_dir());
     if ctx.json_mode {
         print_json(&serde_json::json!({
@@ -139,48 +140,6 @@ pub(crate) fn parse_stash_entries_from_conf(conf: &fg_native::ConfSection) -> Ve
     parsed
 }
 
-/// Pushes one newly created stash commit onto `refs/stash` and the ordered stash stack.
-pub(crate) fn push_stash_slot(git_dir: &Path, oid: Oid, message: &str) {
-    if has_native_container(git_dir) {
-        if let Err(err) = run_container_txn(git_dir, |txn| {
-            let mut entries = parse_stash_entries_from_conf(txn.conf()?);
-            entries.insert(0, (oid, message.to_owned()));
-            let refs_arg: Vec<(Oid, &str)> = entries
-                .iter()
-                .map(|(entry_oid, msg)| (*entry_oid, msg.as_str()))
-                .collect();
-            let outcome = mutate_stash_in_txn(txn, Some(&refs_arg), None);
-            Ok(match outcome {
-                Ok(true) => MutationOutcome::Commit(Ok(())),
-                Ok(false) => MutationOutcome::Unchanged(Ok(())),
-                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("record stash slot in repo.txc", err);
-        }
-        return;
-    }
-    let ref_store = DiskRefStore::new(git_dir);
-    if let Err(err) = ref_store.update_ref("refs/stash", &oid, None) {
-        fail_io("update refs/stash", err);
-    }
-    let log_path = git_dir.join("logs/refs/stash");
-    if let Some(parent) = log_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let mut existing = fs::read_to_string(&log_path).unwrap_or_default();
-    let slot = StashSlot {
-        raw_line: None,
-        oid,
-        message: message.to_owned(),
-    };
-    existing.push_str(&format_stash_log_entry(&slot));
-    existing.push('\n');
-    if let Err(err) = fg_core::write_file_atomic(&log_path, existing.as_bytes(), false) {
-        fail_io("append logs/refs/stash", err);
-    }
-}
-
 /// Reads the stash stack in reverse chronological order (`stash@{0}` first).
 pub(crate) fn read_stash_stack(view: &RepoView) -> Vec<StashSlot> {
     let common_dir = super::repo_view_locate::resolve_common_dir(view.git_dir());
@@ -194,7 +153,6 @@ pub(crate) fn read_stash_stack(view: &RepoView) -> Vec<StashSlot> {
                     let (hex, msg) = raw.split_once('\t')?;
                     let oid = Oid::from_hex(hex).ok()?;
                     Some(StashSlot {
-                        raw_line: None,
                         oid,
                         message: msg.to_owned(),
                     })
@@ -225,7 +183,6 @@ pub(crate) fn read_stash_stack(view: &RepoView) -> Vec<StashSlot> {
     };
     let summary = read_stash_commit_subject(view, stash_oid);
     vec![StashSlot {
-        raw_line: None,
         oid: stash_oid,
         message: summary,
     }]
@@ -247,11 +204,7 @@ fn parse_stash_reflog_line(view: &RepoView, line: &str) -> Option<StashSlot> {
     } else {
         msg_part.to_string()
     };
-    Some(StashSlot {
-        raw_line: Some(trimmed.to_string()),
-        oid,
-        message,
-    })
+    Some(StashSlot { oid, message })
 }
 
 /// Reads the subject line of a stash commit object.
@@ -263,75 +216,38 @@ fn read_stash_commit_subject(view: &RepoView, oid: Oid) -> String {
         .unwrap_or_else(|| "WIP".to_string())
 }
 
-/// Removes `index` from `stack`, atomically updating `refs/stash` and the stash stack.
+/// Removes `index` from `stack`, atomically updating `refs/stash` and `CONF.stash.entry`.
 pub(crate) fn remove_stash_slot(git_dir: &Path, mut stack: Vec<StashSlot>, index: usize) -> Oid {
+    assert_native_container_or_reject(git_dir, "stash");
     let removed = stack.remove(index);
-    if has_native_container(git_dir) {
-        let refs_arg: Vec<(Oid, &str)> = stack
-            .iter()
-            .map(|slot| (slot.oid, slot.message.as_str()))
-            .collect();
-        if let Err(err) = run_container_txn(git_dir, |txn| {
-            let outcome = mutate_stash_in_txn(txn, Some(&refs_arg), None);
-            Ok(match outcome {
-                Ok(true) => MutationOutcome::Commit(Ok(())),
-                Ok(false) => MutationOutcome::Unchanged(Ok(())),
-                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("update stash stack in repo.txc", err);
-        }
-        return removed.oid;
-    }
-
-    if stack.is_empty() {
-        clear_stash_refs(git_dir);
-        return removed.oid;
-    }
-
-    let top_oid = stack[0].oid;
-    if let Err(err) = DiskRefStore::new(git_dir).update_ref("refs/stash", &top_oid, None) {
-        fail_io("update refs/stash", err);
-    }
-
-    let log_lines: Vec<String> = stack.iter().rev().map(format_stash_log_entry).collect();
-    let log_path = git_dir.join("logs/refs/stash");
-    let body = format!("{}\n", log_lines.join("\n"));
-    if let Err(err) = fg_core::write_file_atomic(&log_path, body.as_bytes(), false) {
-        fail_io("update logs/refs/stash", err);
+    let refs_arg: Vec<(Oid, &str)> = stack
+        .iter()
+        .map(|slot| (slot.oid, slot.message.as_str()))
+        .collect();
+    if let Err(err) = run_container_txn(git_dir, |txn| {
+        let outcome = mutate_stash_in_txn(txn, Some(&refs_arg), None);
+        Ok(match outcome {
+            Ok(true) => MutationOutcome::Commit(Ok(())),
+            Ok(false) => MutationOutcome::Unchanged(Ok(())),
+            Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io("update stash stack in repo.txc", err);
     }
     removed.oid
 }
 
-/// Formats one reflog line when rewriting `logs/refs/stash`.
-pub(crate) fn format_stash_log_entry(slot: &StashSlot) -> String {
-    if let Some(ref raw) = slot.raw_line {
-        return raw.clone();
-    }
-    let zero = Oid::ZERO.to_hex();
-    let ts = chrono::Utc::now().timestamp();
-    format!(
-        "{zero} {} Taxis Operator <operator@taxis.internal> {ts} +0000\t{}",
-        slot.oid.to_hex(),
-        slot.message
-    )
-}
-
-/// Deletes `refs/stash` and clears all stored stash slots.
+/// Deletes `refs/stash` and clears all stored stash slots inside `repo.txc`.
 pub(crate) fn clear_stash_refs(git_dir: &Path) {
-    if has_native_container(git_dir) {
-        let _ = run_container_txn(git_dir, |txn| {
-            let outcome = mutate_stash_in_txn(txn, Some(&[]), None);
-            Ok(match outcome {
-                Ok(true) => MutationOutcome::Commit(Ok(())),
-                Ok(false) => MutationOutcome::Unchanged(Ok(())),
-                Err(detail) => MutationOutcome::Unchanged(Err(detail)),
-            })
-        });
-        return;
-    }
-    let _ = DiskRefStore::new(git_dir).delete_ref("refs/stash");
-    let _ = fs::remove_file(git_dir.join("logs/refs/stash"));
+    assert_native_container_or_reject(git_dir, "stash");
+    let _ = run_container_txn(git_dir, |txn| {
+        let outcome = mutate_stash_in_txn(txn, Some(&[]), None);
+        Ok(match outcome {
+            Ok(true) => MutationOutcome::Commit(Ok(())),
+            Ok(false) => MutationOutcome::Unchanged(Ok(())),
+            Err(detail) => MutationOutcome::Unchanged(Err(detail)),
+        })
+    });
 }
 
 /// Atomically updates `INDX` and/or `refs/stash` + `CONF.stash.entry` in one transaction.
