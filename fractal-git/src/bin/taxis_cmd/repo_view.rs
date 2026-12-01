@@ -24,9 +24,9 @@ use std::sync::{Arc, OnceLock};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{parse_loose_header, FileMode, ObjectKind, Oid};
-use fg_core::traits::{OdbStore, RefStore};
-use fg_object::GitTreeRef;
+use fg_core::traits::OdbStore;
 use fg_index::{AttributeSet, IgnoreMatcher};
+use fg_object::GitTreeRef;
 use fg_storage::{LooseOdb, OdbRouter, PackedObject};
 use fg_topology::{DiskRefStore, HeadState};
 
@@ -41,7 +41,6 @@ pub use super::repo_view_locate::{
 #[path = "repo_view_rev.rs"]
 mod repo_view_rev;
 pub(crate) use repo_view_rev::parse_commit_tree;
-use repo_view_rev::{reference_candidates, split_ancestry_suffix, AncestryStep};
 
 /// Name of the directory a Taxis-native repository keeps its metadata in.
 const TAXIS_DIR_NAME: &str = ".taxis";
@@ -711,56 +710,6 @@ impl RepoView {
 mod tests;
 
 impl RepoView {
-    /// Resolves a revision expression to an object id.
-    ///
-    /// Accepts `HEAD`, a full reference name, a branch or tag short name, a full 40-character object
-    /// id, and the ancestry suffixes `~N` and `^N`. The suffixes are resolved by walking parents
-    /// from the base expression, so `HEAD~1` and `HEAD^` name the same commit.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FractalError::ObjectCodec`] naming the unresolved input.
-    pub fn resolve(&self, revision: &str) -> FractalResult<Oid> {
-        if let Some(inner) = revision.strip_suffix("^{tree}") {
-            return Ok(self.resolve_tree(inner)?.1);
-        }
-        if let Some(inner) = revision.strip_suffix("^{}") {
-            let resolved = self.resolve(inner)?;
-            return self.peel(&resolved);
-        }
-        if let Some(inner) = revision.strip_suffix("^{commit}") {
-            let peeled = self.peel(&self.resolve(inner)?)?;
-            let kind = self.object(&peeled)?.kind;
-            if kind != ObjectKind::Commit {
-                return Err(FractalError::ObjectCodec(format!(
-                    "'{revision}' resolves to a {}, not a commit",
-                    kind.as_str()
-                )));
-            }
-            return Ok(peeled);
-        }
-        let (base, steps) = split_ancestry_suffix(revision);
-        if steps.is_empty() {
-            return self.resolve_base(base);
-        }
-        let mut current = self.resolve_base(base)?;
-        for step in steps {
-            current = self.walk_parent(current, step)?;
-        }
-        Ok(current)
-    }
-
-    /// Resolves a revision that may carry a ':path' tree suffix.
-    ///
-    /// 'git cat-file' and 'git ls-tree' accept 'rev:path', where the path is walked entry by entry
-    /// inside the tree objects the revision names -- never through the worktree or the index.
-    /// Walking the tree objects is what makes a committed-but-deleted file readable and what keeps
-    /// a worktree edit from changing the answer; a path that only exists on disk stays unresolved.
-    ///
-    /// # Errors
-    ///
-    /// Returns FractalError::ObjectCodec when the revision does not resolve, when it names an
-    /// object with no tree, or when a path component is absent from the tree.
     pub fn resolve_object_spec(&self, spec: &str) -> FractalResult<Oid> {
         let Some((revision, path)) = spec.split_once(':') else {
             return self.resolve(spec);
@@ -817,117 +766,5 @@ impl RepoView {
             tree_payload = self.object(&entry.oid)?.payload;
         }
         Ok(current)
-    }
-
-    /// Resolves the part of a revision that names an object, without ancestry suffixes.
-    fn resolve_base(&self, revision: &str) -> FractalResult<Oid> {
-        if revision == "HEAD" || revision == "@" {
-            if fg_core::constants::Edition::CURRENT == fg_core::constants::Edition::Engineering {
-                if let Some((_, oid)) = self.effective_head_commit()? {
-                    return Ok(oid);
-                }
-            }
-            if let Some(oid) = self.head_commit()? {
-                return Ok(oid);
-            }
-            return Err(FractalError::ObjectCodec(format!(
-                "HEAD is unborn in '{}'; there is no commit to resolve",
-                self.git_dir.display()
-            )));
-        }
-        if let Ok(oid) = Oid::from_hex(revision) {
-            if self.odb.read(&oid)?.is_some()
-                || LooseOdb::without_cache(&self.common_dir).has_object(&oid)
-            {
-                return Ok(oid);
-            }
-            return Err(FractalError::ObjectCodec(format!(
-                "object {revision} is not present in '{}'",
-                self.git_dir.display()
-            )));
-        }
-        for candidate in reference_candidates(revision) {
-            if let Some(found) = self.lookup_reference(&candidate)? {
-                return Ok(found);
-            }
-        }
-        if revision.len() >= 4
-            && revision.len() < 40
-            && revision.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            let matches = self.odb.find_by_hex_prefix(revision)?;
-            match matches.as_slice() {
-                [single] => return Ok(*single),
-                [] => {}
-                many => {
-                    return Err(FractalError::ObjectCodec(format!(
-                        "short object name '{revision}' is ambiguous ({} candidates)",
-                        many.len()
-                    )));
-                }
-            }
-        }
-        Err(FractalError::ObjectCodec(format!(
-            "revision '{revision}' names no reference in '{}'",
-            self.git_dir.display()
-        )))
-    }
-
-    /// Takes one ancestry step: `~` follows the first parent n times, `^` picks the n-th parent.
-    fn walk_parent(&self, start: Oid, step: AncestryStep) -> FractalResult<Oid> {
-        let mut current = start;
-        match step {
-            AncestryStep::FirstParent(times) => {
-                for _ in 0..times {
-                    let parents = self.commit_parents(&current)?;
-                    current = *parents.first().ok_or_else(|| {
-                        FractalError::ObjectCodec(format!(
-                            "{} has no first parent; '~' cannot go further",
-                            current.to_hex()
-                        ))
-                    })?;
-                }
-            }
-            AncestryStep::NthParent(index) => {
-                let parents = self.commit_parents(&current)?;
-                let slot = index.checked_sub(1).ok_or_else(|| {
-                    FractalError::ObjectCodec("'^0' is not an ancestry step".to_string())
-                })?;
-                current = *parents.get(slot).ok_or_else(|| {
-                    FractalError::ObjectCodec(format!(
-                        "{} has {} parent(s); '^{index}' is out of range",
-                        current.to_hex(),
-                        parents.len()
-                    ))
-                })?;
-            }
-        }
-        Ok(current)
-    }
-
-    /// Reads the parent ids of a commit, peeling a tag first.
-    pub(super) fn commit_parents(&self, oid: &Oid) -> FractalResult<Vec<Oid>> {
-        let peeled = self.peel(oid)?;
-        let object = self.object(&peeled)?;
-        if object.kind != ObjectKind::Commit {
-            return Err(FractalError::ObjectCodec(format!(
-                "{} is a {}, which has no parents",
-                peeled.to_hex(),
-                object.kind.as_str()
-            )));
-        }
-        let text = std::str::from_utf8(&object.payload).map_err(|utf_err| {
-            FractalError::ObjectCodec(format!("commit payload is not UTF-8: {utf_err}"))
-        })?;
-        let mut parents = Vec::new();
-        for line in text.lines() {
-            if line.is_empty() {
-                break;
-            }
-            if let Some(value) = line.strip_prefix("parent ") {
-                parents.push(Oid::from_hex(value.trim())?);
-            }
-        }
-        Ok(parents)
     }
 }
