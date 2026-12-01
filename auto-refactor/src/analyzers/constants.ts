@@ -131,6 +131,7 @@ function resolveHardcodedStringMessage(
  */
 export class ConstantsAnalyzer implements Analyzer {
     name = ANALYZER_CONSTANTS;
+    readonly visitKinds = [NodeKind.NumericLiteral, NodeKind.StringLiteral] as const;
 
     private literals: LiteralRecord[] = [];
     private issues: Issue[] = [];

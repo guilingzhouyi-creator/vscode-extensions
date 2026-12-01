@@ -329,6 +329,7 @@ interface ScanSession {
  */
 export class SecurityAnalyzer implements Analyzer {
     name = ANALYZER_SECURITY;
+    readonly visitKinds = [NodeKind.Call] as const;
     private issues: Issue[] = [];
 
     public resetState(): void {

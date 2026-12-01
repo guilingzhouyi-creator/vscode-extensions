@@ -162,6 +162,9 @@ const SHARED_OXC_ADAPTER = new OxcAdapter();
  */
 export class GovernanceAnalyzer implements Analyzer {
     name = 'governance' as const;
+    readonly visitFunctionLikeOnly = true;
+    readonly visitKinds = [NodeKind.Function, NodeKind.Method] as const;
+    readonly skipOtherPlaceholder = true;
 
     private registry: GovernanceRegistry;
     private violations: GovernanceViolation[] = [];

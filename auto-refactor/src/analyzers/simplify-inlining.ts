@@ -16,9 +16,10 @@ import * as ts from 'typescript';
 import type { AnalyzerContext, Issue } from '../core/types';
 import { SEVERITY_INFO } from '../core/types';
 import { createLineIssue } from '../core/rules/diagnostic-catalog';
-import { tokenizeCode } from '../core/intelligence/token-entropy';
+import { extractRawCodeTokens } from '../core/intelligence/token-entropy';
 import {
     extractTokenTrigrams,
+    extractTokenTrigramsInto,
     calculateTrigramCosineSimilarity,
     calculateInliningUtility,
 } from '../core/intelligence/semantic-vector';
@@ -52,15 +53,28 @@ const MAX_ORPHAN_ELOC = 6;
 const MAX_ORPHAN_LINE_SPAN = 8;
 const MIN_INLINING_UTILITY = 0.7;
 const MIN_COS_SIMILARITY = 0.25;
+const MAX_SHARED_VARS = 10;
+const IDENTIFIER_TOKEN_RE = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/;
 
 interface MicroCandidate {
     node: ts.FunctionDeclaration | ts.MethodDeclaration;
     name: string;
     startLine: number;
     endLine: number;
-    childEloc: number;
-    calleeText: string;
 }
+
+interface CachedCallerFeatures {
+    readonly tokens: readonly string[];
+    vec: Map<string, number> | null;
+}
+
+const MULTIPLE_CALL_SITES = Symbol('multiple-call-sites');
+const SCRATCH_CANDIDATE_NAMES = new Set<string>();
+const SCRATCH_CALL_INDEX = new Map<string, ts.Node | typeof MULTIPLE_CALL_SITES>();
+const SCRATCH_CALLEE_IDENTS = new Set<string>();
+const SCRATCH_CALLER_FEATURES = new Map<ts.Node, CachedCallerFeatures>();
+const SCRATCH_CALLER_TRIGRAMS = new Map<string, number>();
+const SCRATCH_CALLEE_TRIGRAMS = new Map<string, number>();
 
 function isExportedNode(node: ts.Node): boolean {
     const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
@@ -89,13 +103,16 @@ function findEnclosingFunction(node: ts.Node): ts.Node | null {
 
 function countEffectiveLines(text: string): number {
     let count = 0;
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i].trim();
-        if (trimmed.length === 0 || trimmed.startsWith('//') || trimmed.startsWith('/*')) {
-            continue;
+    let lineStart = 0;
+    while (lineStart <= text.length) {
+        const nlIdx = text.indexOf('\n', lineStart);
+        const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+        const trimmed = text.slice(lineStart, lineEnd).trim();
+        if (trimmed.length > 0 && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
+            count++;
         }
-        count++;
+        if (nlIdx === -1) break;
+        lineStart = nlIdx + 1;
     }
     return count;
 }
@@ -105,20 +122,30 @@ function countSharedIdentifiers(
     callerTokens: readonly string[],
     candName: string,
 ): number {
-    const calleeIdentSet = new Set<string>();
-    for (let i = 0; i < calleeTokens.length; i++) {
-        const token = calleeTokens[i];
-        if (/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(token) && token !== candName) {
-            calleeIdentSet.add(token);
+    SCRATCH_CALLEE_IDENTS.clear();
+    try {
+        for (let i = 0; i < calleeTokens.length; i++) {
+            const token = calleeTokens[i];
+            if (token !== candName && IDENTIFIER_TOKEN_RE.test(token)) {
+                SCRATCH_CALLEE_IDENTS.add(token);
+            }
         }
-    }
-    let shared = 0;
-    for (let i = 0; i < callerTokens.length; i++) {
-        if (calleeIdentSet.has(callerTokens[i])) {
-            shared++;
+        if (SCRATCH_CALLEE_IDENTS.size === 0) {
+            return 0;
         }
+        let shared = 0;
+        for (let i = 0; i < callerTokens.length; i++) {
+            if (SCRATCH_CALLEE_IDENTS.has(callerTokens[i])) {
+                shared++;
+                if (shared >= MAX_SHARED_VARS) {
+                    return MAX_SHARED_VARS;
+                }
+            }
+        }
+        return shared;
+    } finally {
+        SCRATCH_CALLEE_IDENTS.clear();
     }
-    return Math.min(shared, 10);
 }
 
 function isEligibleTargetNode(
@@ -137,19 +164,14 @@ function isEligibleTargetNode(
 function isEligibleOrphanSpan(
     sourceFile: ts.SourceFile,
     node: ts.Node,
-): { start: number; end: number; childEloc: number; calleeText: string } | null {
+): { start: number; end: number } | null {
     const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
     const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
     const span = end - start + 1;
     if (span > MAX_ORPHAN_LINE_SPAN || span < 2) {
         return null;
     }
-    const calleeText = node.getText(sourceFile);
-    const childEloc = countEffectiveLines(calleeText);
-    if (childEloc > MAX_ORPHAN_ELOC || childEloc < 1) {
-        return null;
-    }
-    return { start, end, childEloc, calleeText };
+    return { start, end };
 }
 
 function tryExtractMicroCandidate(node: ts.Node, sourceFile: ts.SourceFile): MicroCandidate | null {
@@ -166,8 +188,6 @@ function tryExtractMicroCandidate(node: ts.Node, sourceFile: ts.SourceFile): Mic
         name: fnNode.name.text,
         startLine: spanInfo.start,
         endLine: spanInfo.end,
-        childEloc: spanInfo.childEloc,
-        calleeText: spanInfo.calleeText,
     };
 }
 
@@ -184,6 +204,67 @@ function collectMicroCandidates(sourceFile: ts.SourceFile): MicroCandidate[] {
     return candidates;
 }
 
+function resolveNodeCallSite(node: ts.Identifier): ts.Node | null {
+    const parentNode = node.parent;
+    if (!parentNode) return null;
+    if (ts.isCallExpression(parentNode) && parentNode.expression === node) {
+        return parentNode;
+    }
+    return matchPropAccessCall(parentNode);
+}
+
+function indexSingleCandidateCallSite(
+    sourceFile: ts.SourceFile,
+    targetName: string,
+): ts.Node | null {
+    let matched: ts.Node | null = null;
+    let multiple = false;
+    const walk = (node: ts.Node): void => {
+        if (multiple) return;
+        if (ts.isIdentifier(node) && node.text === targetName) {
+            const callSite = resolveNodeCallSite(node);
+            if (callSite) {
+                if (matched === null) {
+                    matched = callSite;
+                } else {
+                    multiple = true;
+                    return;
+                }
+            }
+        }
+        ts.forEachChild(node, walk);
+    };
+    walk(sourceFile);
+    return multiple ? null : matched;
+}
+
+function indexCandidateCallSites(
+    sourceFile: ts.SourceFile,
+    candidates: readonly MicroCandidate[],
+): void {
+    SCRATCH_CANDIDATE_NAMES.clear();
+    SCRATCH_CALL_INDEX.clear();
+    for (let i = 0; i < candidates.length; i++) {
+        SCRATCH_CANDIDATE_NAMES.add(candidates[i].name);
+    }
+    const walk = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && SCRATCH_CANDIDATE_NAMES.has(node.text)) {
+            const callSite = resolveNodeCallSite(node);
+            if (callSite) {
+                const name = node.text;
+                const existing = SCRATCH_CALL_INDEX.get(name);
+                if (existing === undefined) {
+                    SCRATCH_CALL_INDEX.set(name, callSite);
+                } else if (existing !== MULTIPLE_CALL_SITES) {
+                    SCRATCH_CALL_INDEX.set(name, MULTIPLE_CALL_SITES);
+                }
+            }
+        }
+        ts.forEachChild(node, walk);
+    };
+    walk(sourceFile);
+}
+
 function matchPropAccessCall(parentNode: ts.Node): ts.Node | null {
     if (!ts.isPropertyAccessExpression(parentNode)) return null;
     const grandParent = parentNode.parent;
@@ -192,64 +273,82 @@ function matchPropAccessCall(parentNode: ts.Node): ts.Node | null {
         : null;
 }
 
-function matchCallSite(node: ts.Node, targetName: string, targetNode: ts.Node): ts.Node | null {
-    if (!ts.isIdentifier(node)) return null;
-    if (node.text !== targetName || node === targetNode) return null;
-    const parentNode = node.parent;
-    if (!parentNode) return null;
-    if (ts.isCallExpression(parentNode) && parentNode.expression === node) return parentNode;
-    return matchPropAccessCall(parentNode);
-}
-
-function findSingleCallSite(
-    sourceFile: ts.SourceFile,
-    targetName: string,
-    targetNode: ts.Node,
-): ts.Node | null {
-    const callSites: ts.Node[] = [];
-    const findCalls = (node: ts.Node): void => {
-        const site = matchCallSite(node, targetName, targetNode);
-        if (site) {
-            callSites.push(site);
-        }
-        ts.forEachChild(node, findCalls);
-    };
-    findCalls(sourceFile);
-    return callSites.length === 1 ? callSites[0] : null;
-}
-
 function isTestOrFixturePath(filePath: string): boolean {
     return isTestFilePath(filePath) || isFixtureOrMockPath(filePath) || filePath.endsWith('.d.ts');
+}
+
+function getCallerEntry(
+    callerNode: ts.Node,
+    sourceFile: ts.SourceFile,
+    callerCache: Map<ts.Node, CachedCallerFeatures> | null,
+): CachedCallerFeatures {
+    if (callerCache) {
+        const cached = callerCache.get(callerNode);
+        if (cached !== undefined) {
+            return cached;
+        }
+    }
+    const tokens = extractRawCodeTokens(callerNode.getText(sourceFile));
+    const entry: CachedCallerFeatures = { tokens, vec: null };
+    if (callerCache) {
+        callerCache.set(callerNode, entry);
+    }
+    return entry;
+}
+
+function getCallerTrigramMap(entry: CachedCallerFeatures): Map<string, number> {
+    if (entry.vec !== null) {
+        return entry.vec;
+    }
+    const vec = extractTokenTrigrams(entry.tokens);
+    entry.vec = vec;
+    return vec;
 }
 
 function evaluateCandidateInlining(
     cand: MicroCandidate,
     sourceFile: ts.SourceFile,
     filePath: string,
+    callSite: ts.Node | null,
+    callerCache: Map<ts.Node, CachedCallerFeatures> | null,
 ): Issue | null {
-    const callSite = findSingleCallSite(sourceFile, cand.name, cand.node.name ?? cand.node);
     if (!callSite) return null;
 
     const callerNode = findEnclosingFunction(callSite);
     if (!callerNode || callerNode === cand.node) return null;
 
-    const callerText = callerNode.getText(sourceFile);
-    const callerTokens = tokenizeCode(callerText).rawTokens;
-    const calleeTokens = tokenizeCode(cand.calleeText).rawTokens;
+    const calleeText = cand.node.getText(sourceFile);
+    const childEloc = countEffectiveLines(calleeText);
+    if (childEloc > MAX_ORPHAN_ELOC || childEloc < 1) return null;
 
-    if (callerTokens.length < 5 || calleeTokens.length < 3) return null;
+    const childParamCount = cand.node.parameters ? cand.node.parameters.length : 0;
+    if (
+        (1 - childEloc / 8) * ((MAX_SHARED_VARS + 1) / (childParamCount + 1)) <
+        MIN_INLINING_UTILITY
+    ) {
+        return null;
+    }
 
-    const vecA = extractTokenTrigrams(callerTokens);
-    const vecB = extractTokenTrigrams(calleeTokens);
+    const calleeTokens = extractRawCodeTokens(calleeText);
+    if (calleeTokens.length < 3) return null;
+
+    const callerEntry = getCallerEntry(callerNode, sourceFile, callerCache);
+    const callerTokens = callerEntry.tokens;
+    if (callerTokens.length < 5) return null;
+
+    const vecA = callerCache
+        ? getCallerTrigramMap(callerEntry)
+        : extractTokenTrigramsInto(callerTokens, SCRATCH_CALLER_TRIGRAMS);
+    const vecB = extractTokenTrigramsInto(calleeTokens, SCRATCH_CALLEE_TRIGRAMS);
     const cosSim = calculateTrigramCosineSimilarity(vecA, vecB);
     if (cosSim < MIN_COS_SIMILARITY) return null;
 
     const sharedVars = countSharedIdentifiers(calleeTokens, callerTokens, cand.name);
     const inliningUtility = calculateInliningUtility({
         cosSim,
-        childEloc: cand.childEloc,
+        childEloc,
         sharedScopeVarsCount: sharedVars,
-        childParamCount: cand.node.parameters ? cand.node.parameters.length : 0,
+        childParamCount,
     });
 
     if (inliningUtility < MIN_INLINING_UTILITY) return null;
@@ -262,7 +361,7 @@ function evaluateCandidateInlining(
         detail: {
             function: cand.name,
             fanIn: 1,
-            childEloc: cand.childEloc,
+            childEloc,
             cosSim,
             inliningUtility,
         },
@@ -307,10 +406,49 @@ export function auditOrphanInlining(
     const candidates = collectMicroCandidates(sourceFile);
     if (candidates.length === 0) return;
 
-    for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
-        const issue = evaluateCandidateInlining(candidates[cIdx], sourceFile, filePath);
-        if (issue) {
-            issues.push(issue);
+    if (candidates.length === 1) {
+        const cand = candidates[0];
+        try {
+            const issue = evaluateCandidateInlining(
+                cand,
+                sourceFile,
+                filePath,
+                indexSingleCandidateCallSite(sourceFile, cand.name),
+                null,
+            );
+            if (issue) {
+                issues.push(issue);
+            }
+        } finally {
+            SCRATCH_CALLER_TRIGRAMS.clear();
+            SCRATCH_CALLEE_TRIGRAMS.clear();
         }
+        return;
+    }
+
+    try {
+        indexCandidateCallSites(sourceFile, candidates);
+        SCRATCH_CALLER_FEATURES.clear();
+        for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+            const cand = candidates[cIdx];
+            const indexedSite = SCRATCH_CALL_INDEX.get(cand.name);
+            const callSite =
+                indexedSite && indexedSite !== MULTIPLE_CALL_SITES ? indexedSite : null;
+            const issue = evaluateCandidateInlining(
+                cand,
+                sourceFile,
+                filePath,
+                callSite,
+                SCRATCH_CALLER_FEATURES,
+            );
+            if (issue) {
+                issues.push(issue);
+            }
+        }
+    } finally {
+        SCRATCH_CANDIDATE_NAMES.clear();
+        SCRATCH_CALL_INDEX.clear();
+        SCRATCH_CALLER_FEATURES.clear();
+        SCRATCH_CALLEE_TRIGRAMS.clear();
     }
 }

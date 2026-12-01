@@ -125,7 +125,6 @@ const MICROSECONDS_PER_MILLISECOND = 1000;
 export { WarmSession, createWarmSession } from './scanner/cache-key-helper';
 export type { ScanWithCacheOptions } from './scanner/cache-scanner';
 export type { ScanWithDiffOptions } from './scanner/diff-scanner';
-export { summarizeUncertainty } from './reporting/canonical-issue-builder';
 
 /** Files that mark a directory as the owner of the project being scanned. */
 const PROJECT_MANIFESTS = [
@@ -893,5 +892,3 @@ export class Scanner implements ScannerContext {
         });
     }
 }
-
-export { extractGuardedRecursiveSymbols } from './intelligence/semantic-complexity';

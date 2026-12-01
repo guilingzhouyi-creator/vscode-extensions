@@ -135,6 +135,8 @@ export class OxcProjector implements NodeProjector {
      * The map is filled as child sequences are collected, so a projected literal can recover its
      * great-grandparent even though the engine only threads two levels.
      */
+    private projectedRoot: NormalizedNode | null = null;
+    private topLevelChildrenCache: NormalizedNode[] | null = null;
     private readonly parentOf = new WeakMap<OxcNode, OxcNode>();
 
     /**
@@ -227,7 +229,7 @@ export class OxcProjector implements NodeProjector {
         const rawNode = raw as OxcNode;
         const cached = this.subtreeCache.get(rawNode);
         if (cached) return cached;
-        if (this.isSourceFile(rawNode)) return { kind: NodeKind.SourceFile };
+        if (this.isSourceFile(rawNode)) return this.getProjectedSourceFile(rawNode);
 
         const info = this.classifyProjectNode(rawNode, parentRaw);
         if (
@@ -480,6 +482,96 @@ export class OxcProjector implements NodeProjector {
             }
         }
         return outStatements;
+    }
+
+    private getProjectedSourceFile(rawProgram: OxcNode): NormalizedNode {
+        if (this.projectedRoot) return this.projectedRoot;
+        const rootNode: NormalizedNode = {
+            kind: NodeKind.SourceFile,
+            rawKind: AST_NODE_PROGRAM,
+            start:
+                typeof rawProgram.start === TYPEOF_NUMBER
+                    ? oxcPosOf(rawProgram.start, this.ctx)
+                    : undefined,
+            end:
+                typeof rawProgram.end === TYPEOF_NUMBER
+                    ? oxcPosOf(rawProgram.end, this.ctx)
+                    : undefined,
+        };
+        Object.defineProperty(rootNode, 'children', {
+            configurable: true,
+            enumerable: true,
+            get: (): NormalizedNode[] => this.getTopLevelChildren(rawProgram),
+        });
+        this.projectedRoot = rootNode;
+        return rootNode;
+    }
+
+    private getTopLevelChildren(rawProgram: OxcNode): NormalizedNode[] {
+        if (this.topLevelChildrenCache) return this.topLevelChildrenCache;
+        const statements = this.flattenTopLevelExports(rawProgram);
+        const projected: NormalizedNode[] = new Array(statements.length);
+        for (let i = 0; i < statements.length; i++) {
+            projected[i] = this.buildTopLevelShallowNode(statements[i]);
+        }
+        this.topLevelChildrenCache = projected;
+        return projected;
+    }
+
+    private shouldProjectTopLevelPos(kind: NodeKind, fnLike: boolean): boolean {
+        return (
+            fnLike ||
+            kind === NodeKind.NumericLiteral ||
+            kind === NodeKind.StringLiteral ||
+            kind === NodeKind.Call ||
+            kind === NodeKind.Variable ||
+            kind === NodeKind.Constant ||
+            kind === NodeKind.SourceFile ||
+            kind === NodeKind.Class
+        );
+    }
+
+    private resolveTopLevelNodeName(
+        stmt: OxcNode,
+        kind: NodeKind,
+        namedDecl: boolean,
+    ): string | undefined {
+        if (kind === NodeKind.Call) return this.resolveCalleeName(stmt);
+        return namedDecl ? (oxcNameOf(stmt, this.ctx) ?? undefined) : undefined;
+    }
+
+    private buildTopLevelShallowNode(stmt: OxcNode): NormalizedNode {
+        const rawType = stmt.type;
+        const kind = oxcKindOf(stmt);
+        const fnLike = kind === NodeKind.Function || kind === NodeKind.Method;
+        const isClassDefining =
+            rawType === NODE_KIND_CLASS_DECLARATION || rawType === NODE_KIND_CLASS_EXPRESSION;
+        const introducesBinding = oxcIntroducesBinding(stmt);
+        const topLevel = TOP_LEVEL_DECL.has(rawType);
+        const exported =
+            topLevel &&
+            (Boolean(stmt[PROP_EXPORTED]) || rawType === AST_NODE_TS_EXPORT_ASSIGNMENT);
+        const needsPos = this.shouldProjectTopLevelPos(kind, fnLike);
+        const startOffset = this.resolveProjectorStartOffset(stmt, fnLike, isClassDefining);
+        const namedDecl =
+            fnLike ||
+            isClassDefining ||
+            introducesBinding ||
+            kind === NodeKind.Variable ||
+            kind === NodeKind.Constant;
+
+        return {
+            kind,
+            rawKind: rawType,
+            start: needsPos ? oxcPosOf(startOffset, this.ctx) : undefined,
+            end: needsPos ? oxcPosOf(stmt.end, this.ctx) : undefined,
+            name: this.resolveTopLevelNodeName(stmt, kind, namedDecl),
+            functionLike: fnLike,
+            isClassDefining,
+            introducesBinding,
+            topLevel,
+            exported,
+        };
     }
 
     /**

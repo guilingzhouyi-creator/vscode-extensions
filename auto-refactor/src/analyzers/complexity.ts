@@ -317,6 +317,7 @@ function buildComplexityIssue(context: ComplexityIssueContext): Issue {
  */
 export class ComplexityAnalyzer implements Analyzer {
     name = 'complexity' as const;
+    readonly visitFunctionLikeOnly = true;
 
     private issues: Issue[] = [];
     private loopSites: Map<string, LoopSite[]> = new Map();
@@ -457,16 +458,14 @@ export class ComplexityAnalyzer implements Analyzer {
         node: NormalizedNode,
         ctx: AnalyzerContext,
         parent?: NormalizedNode,
-        ...scope: [
-            grandparent?: NormalizedNode,
-            depth?: number,
-            className?: string | null,
-            binding?: string | null,
-        ]
+        _grandparent?: NormalizedNode,
+        _depth?: number,
+        classNameArg?: string | null,
+        bindingArg?: string | null,
     ): void {
         if (!node.functionLike) return;
-        const className = scope[2] ?? null;
-        const binding = scope[3] ?? null;
+        const className = classNameArg ?? null;
+        const binding = bindingArg ?? null;
         const name = getFunctionName(node, className, binding);
 
         // The engine drives visit/finalize directly (only the standalone contract calls

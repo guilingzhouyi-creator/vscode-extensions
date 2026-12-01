@@ -314,6 +314,7 @@ interface FunctionParameterAuditParams {
  */
 export class SimplifyAnalyzer implements Analyzer {
     name = ANALYZER_SIMPLIFY;
+    readonly visitFunctionLikeOnly = true;
 
     private readonly defaultSeverity = SEVERITY_WARNING;
     private longFunctions: Issue[] = [];
@@ -600,12 +601,16 @@ export class SimplifyAnalyzer implements Analyzer {
     visit(
         node: NormalizedNode,
         ctx: AnalyzerContext,
-        ...frame: [NormalizedNode?, NormalizedNode?, number?, (string | null)?, (string | null)?]
+        _parent?: NormalizedNode,
+        _grandparent?: NormalizedNode,
+        _depth?: number,
+        classNameArg?: string | null,
+        bindingArg?: string | null,
     ): void {
         if (!node.functionLike || !node.start || !node.end) return;
         const opts = (ctx.options || {}) as SimplifyOptions;
-        const className = frame[3] ?? null;
-        const binding = frame[4] ?? null;
+        const className = classNameArg ?? null;
+        const binding = bindingArg ?? null;
         const name = this.resolveNameFor(node, className, binding);
         this.checkFunctionLength(node, ctx, opts, name);
         this.checkGuardClauseNesting(node, ctx, opts, name);
