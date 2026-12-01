@@ -11,6 +11,8 @@
 class_name TestEventBus2ZeroGCPipeline
 extends TestCase
 
+const SpatialGridRegressions := preload("res://tests/integration/pipelines/test_event_bus2_spatial_grid_regressions.gd")
+
 static var _test_subscriptions: Array[EventBusSubscriptionToken] = []
 
 static func _track_subscription(token: EventBusSubscriptionToken) -> EventBusSubscriptionToken:
@@ -51,6 +53,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_soa_spatial_linear_hash_parity())
 	results.append(_test_ordered_grid_box_replay())
 	results.append(_test_grid_box_two_slot_dedup_and_adversarial_parity())
+	results.append(SpatialGridRegressions.test_grid_slot_invalidation_releases_retained_refs())
+	results.append(SpatialGridRegressions.test_negative_coords_hash_alias_and_reentry())
 	_release_test_subscriptions()
 
 	return TestCase.pack_results("新一代EventBus 2.0空间分发测试套件", results)
