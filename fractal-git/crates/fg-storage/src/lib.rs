@@ -14,6 +14,8 @@ pub mod backends;
 pub mod bundle;
 pub(crate) mod cache_codec;
 pub mod commit_graph;
+pub mod commit_graph_bloom;
+pub mod commit_graph_chain;
 pub mod commit_materializer;
 pub mod delta_git;
 pub mod env_seed;
@@ -39,7 +41,14 @@ pub use backends::{
     BITMAP_VERSION_1, DEFAULT_ROUTER_CACHE_BYTES, MAX_CHAIN_DEPTH,
 };
 pub use bundle::{BundleEngine, BundleHeader, BundleReport, BUNDLE_V2_MAGIC};
-pub use commit_graph::{CommitGraphEntry, CommitGraphReader, CommitGraphWriter};
+pub use commit_graph::{CommitGraphEntry, CommitGraphMeta, CommitGraphReader, CommitGraphWriter};
+pub use commit_graph_bloom::{
+    encode_changed_path_bloom, pathspecs_may_match_bloom, ChangedPathBloomRef,
+    ChangedPathBloomSettings, MAX_CHANGED_PATHS,
+};
+pub use commit_graph_chain::{
+    CommitGraphChain, CommitGraphIndex, MAX_CHAIN_LAYERS, MAX_CHAIN_TOTAL_BYTES,
+};
 pub use commit_materializer::{
     materialize_commit, persist_commit_object, persist_index_tree, serialize_commit_payload,
     serialize_tree_payload, write_index_commit_objects_with_parents, CommitMaterializationRequest,
