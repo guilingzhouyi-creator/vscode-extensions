@@ -30,7 +30,7 @@ use fractal_git::DiskRefStore;
 use super::checkout::{materialize_files, remove_stale_files, save_staging_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, reject, CliContext};
 use super::config::{
-    read_repo_config as read_config, set_repo_value as set_value, write_config_entry,
+    read_repo_config as read_config, set_repo_value as set_value, write_config_entry, ConfigTarget,
 };
 use super::repo_view::RepoView;
 use super::submodule::collect_head_tree_gitlinks;
@@ -107,7 +107,7 @@ fn execute_submodule_update_in_repo(
     let mut gitlinks = collect_head_tree_gitlinks(view);
     collect_index_gitlinks(view, &mut gitlinks);
 
-    let config_entries = read_config(&view.git_dir().join("config")).unwrap_or_default();
+    let config_entries = read_config(ConfigTarget::RepoDir(view.git_dir())).unwrap_or_default();
     let mut updated_paths = Vec::new();
 
     for entry in gitmodules.entries().values() {
@@ -180,7 +180,7 @@ fn register_submodules_in_config(
     filter_paths: &[&str],
     suppress_print: bool,
 ) {
-    let config_path = view.git_dir().join("config");
+    let repo_dir = view.git_dir();
     for entry in gitmodules.entries().values() {
         if !filter_paths.is_empty()
             && !filter_paths.contains(&entry.path.as_str())
@@ -188,18 +188,14 @@ fn register_submodules_in_config(
         {
             continue;
         }
-        register_single_submodule_config(&config_path, entry, suppress_print);
+        register_single_submodule_config(repo_dir, entry, suppress_print);
     }
 }
 
 /// Persists `submodule.<name>.url` into repository configuration for one `.gitmodules` entry.
-fn register_single_submodule_config(
-    config_path: &Path,
-    entry: &SubmoduleEntry,
-    suppress_print: bool,
-) {
+fn register_single_submodule_config(repo_dir: &Path, entry: &SubmoduleEntry, suppress_print: bool) {
     let section = format!("submodule \"{}\"", entry.name);
-    let _ = write_config_entry(config_path, &section, "url", &entry.url);
+    let _ = write_config_entry(ConfigTarget::RepoDir(repo_dir), &section, "url", &entry.url);
     if !suppress_print {
         println!(
             "Submodule '{}' ({}) registered for path '{}'",
@@ -367,9 +363,13 @@ fn ensure_submodule_git_scaffold(sub_work_root: &Path, sub_git_dir: &Path, url: 
             fail_io("initialize submodule object store", err);
         }
     }
-    let config_path = sub_git_dir.join("config");
     if let Ok(origin_key) = ConfigKey::new("remote", Some("origin"), "url") {
-        let _ = set_value(&config_path, &origin_key, url, ConfigWriteMode::Replace);
+        let _ = set_value(
+            ConfigTarget::RepoDir(sub_git_dir),
+            &origin_key,
+            url,
+            ConfigWriteMode::Replace,
+        );
     }
 }
 

@@ -22,11 +22,11 @@ const MAX_MATERIALIZE_WORKERS: usize = 4;
 #[must_use]
 pub fn open_materialized_pool_for_repo(common_dir: &Path) -> MaterializedBlobPool {
     let resolved_common = super::super::repo_view_locate::resolve_common_dir(common_dir);
-    let cfg_path = resolved_common.join("config");
+    let target = super::super::config::ConfigTarget::RepoDir(&resolved_common);
     let cache_dir = fg_index::config::ConfigKey::parse("core.materializedcachedir")
         .ok()
         .and_then(|key| {
-            super::super::config::read_repo_value(&cfg_path, &key)
+            super::super::config::read_repo_value(target, &key)
                 .ok()
                 .flatten()
         })
@@ -39,7 +39,7 @@ pub fn open_materialized_pool_for_repo(common_dir: &Path) -> MaterializedBlobPoo
     let max_bytes = fg_index::config::ConfigKey::parse("core.materializedcachemaxmb")
         .ok()
         .and_then(|key| {
-            super::super::config::read_repo_value(&cfg_path, &key)
+            super::super::config::read_repo_value(target, &key)
                 .ok()
                 .flatten()
         })

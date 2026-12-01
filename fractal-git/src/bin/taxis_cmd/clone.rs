@@ -32,7 +32,7 @@ use fractal_git::DiskRefStore;
 
 use super::checkout::{materialize_files, save_staging_index};
 use super::common::{fail_fatal, fail_io, fail_usage, print_json, CliContext};
-use super::config::set_repo_value as set_value;
+use super::config::{set_repo_value as set_value, ConfigTarget};
 use super::repo_view::RepoView;
 use super::tree_view::flatten_commit_tree;
 
@@ -265,10 +265,9 @@ fn initialize_clone_git_dir(destination: &Path, bare: bool) -> PathBuf {
             fail_io("initialize clone object directories", err);
         }
     }
-    let config_path = git_dir.join("config");
     if let Ok(bare_key) = ConfigKey::new("core", None, "bare") {
         let _ = set_value(
-            &config_path,
+            ConfigTarget::RepoDir(&git_dir),
             &bare_key,
             if bare { "true" } else { "false" },
             ConfigWriteMode::Replace,
@@ -277,7 +276,7 @@ fn initialize_clone_git_dir(destination: &Path, bare: bool) -> PathBuf {
     #[cfg(windows)]
     if let Ok(filemode_key) = ConfigKey::new("core", None, "filemode") {
         let _ = set_value(
-            &config_path,
+            ConfigTarget::RepoDir(&git_dir),
             &filemode_key,
             "false",
             ConfigWriteMode::Replace,
@@ -300,12 +299,11 @@ fn resolve_source_with_engine(source: &Path, prefer_git: bool) -> PathBuf {
 /// Writes `remote.<origin>.url` and `remote.<origin>.fetch` via `fg_index::config`.
 fn configure_clone_remote(git_dir: &Path, origin_opts: (&str, bool), source_path: &Path) {
     let (origin_name, bare) = origin_opts;
-    let config_path = git_dir.join("config");
     let url_str = source_path.to_string_lossy().replace('\\', "/");
     let stripped_url = url_str.strip_prefix("//?/").unwrap_or(&url_str);
     if let Ok(url_key) = ConfigKey::new("remote", Some(origin_name), "url") {
         let _ = set_value(
-            &config_path,
+            ConfigTarget::RepoDir(git_dir),
             &url_key,
             stripped_url,
             ConfigWriteMode::Replace,
@@ -318,7 +316,7 @@ fn configure_clone_remote(git_dir: &Path, origin_opts: (&str, bool), source_path
     };
     if let Ok(fetch_key) = ConfigKey::new("remote", Some(origin_name), "fetch") {
         let _ = set_value(
-            &config_path,
+            ConfigTarget::RepoDir(git_dir),
             &fetch_key,
             &fetch_spec,
             ConfigWriteMode::Replace,

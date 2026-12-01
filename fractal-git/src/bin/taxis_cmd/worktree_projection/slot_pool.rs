@@ -26,11 +26,11 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 #[must_use]
 pub fn open_warm_slot_ring_for_repo(common_dir: &Path) -> WarmSlotRing {
     let resolved_common = resolve_common_dir(common_dir);
-    let cfg_path = resolved_common.join("config");
+    let target = super::super::config::ConfigTarget::RepoDir(&resolved_common);
     let max_slots = fg_index::config::ConfigKey::parse("core.warmslotcount")
         .ok()
         .and_then(|key| {
-            super::super::config::read_repo_value(&cfg_path, &key)
+            super::super::config::read_repo_value(target, &key)
                 .ok()
                 .flatten()
         })
@@ -46,13 +46,15 @@ pub fn open_warm_slot_ring_for_repo(common_dir: &Path) -> WarmSlotRing {
 #[must_use]
 pub fn is_auto_recycle_enabled(common_dir: &Path) -> bool {
     let resolved_common = resolve_common_dir(common_dir);
-    let cfg_path = resolved_common.join("config");
     fg_index::config::ConfigKey::parse("core.worktreerecycleonremove")
         .ok()
         .and_then(|key| {
-            super::super::config::read_repo_value(&cfg_path, &key)
-                .ok()
-                .flatten()
+            super::super::config::read_repo_value(
+                super::super::config::ConfigTarget::RepoDir(&resolved_common),
+                &key,
+            )
+            .ok()
+            .flatten()
         })
         .is_some_and(|raw| {
             matches!(

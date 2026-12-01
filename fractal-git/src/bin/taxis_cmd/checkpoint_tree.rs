@@ -14,7 +14,7 @@ use fg_core::traits::OdbStore;
 use fg_index::InMemoryIndexTree;
 use fg_object::GitCommit;
 use fg_storage::{persist_commit_object, persist_index_tree, OverlayEntry, OverlayStore};
-use fg_topology::{DiskRefStore, FractalRef, HeadState};
+use fg_topology::{FractalRef, HeadState};
 use fractal_git::LooseOdb;
 
 use super::common::{fail_io, fail_usage, find_arg_value};
@@ -59,7 +59,7 @@ pub(super) fn resolve_coords(view: &RepoView, args: &[String]) -> CheckpointCoor
     let explicit_cell = find_arg_value(args, &["--cell"]);
     let explicit_card = find_arg_value(args, &["--card"]);
     let explicit_agent = find_arg_value(args, &["--agent"]);
-    let head_ref = match DiskRefStore::new(view.git_dir()).head() {
+    let head_ref = match view.head_state() {
         Ok(HeadState::Symbolic { name, .. }) => FractalRef::parse(&name),
         _ => None,
     };

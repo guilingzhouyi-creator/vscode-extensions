@@ -16,7 +16,7 @@ use fg_topology::submodule::SubmoduleController;
 use fractal_git::constants::cli::CliTag;
 
 use super::common::{print_json, reject, CliContext};
-use super::config::write_config_entry;
+use super::config::{write_config_entry, ConfigTarget};
 use super::repo_view::RepoView;
 use super::tree_view::flatten_tree;
 
@@ -124,7 +124,7 @@ fn configure_submodules(
         Err(err) => reject(CliTag::ERROR, format!("load .gitmodules: {err}")),
     };
 
-    let config_path = view.git_dir().join("config");
+    let repo_dir = view.git_dir();
     let mut configured = Vec::new();
     let target_paths: Option<Vec<&str>> = if !args.is_empty() {
         Some(args.iter().map(String::as_str).collect())
@@ -145,14 +145,23 @@ fn configure_submodules(
             &mut section_buf,
             format_args!("submodule \"{}\"", entry.name),
         );
-        let _ = write_config_entry(&config_path, &section_buf, "url", &entry.url);
+        let _ = write_config_entry(
+            ConfigTarget::RepoDir(repo_dir),
+            &section_buf,
+            "url",
+            &entry.url,
+        );
 
         if sync_origin {
             // Also sync origin in nested submodule if present
             let sub_worktree = view.work_root().join(&entry.path);
             if let Some(sub_git) = SubmoduleController::resolve_submodule_git_dir(&sub_worktree) {
-                let sub_cfg = sub_git.join("config");
-                let _ = write_config_entry(&sub_cfg, "remote \"origin\"", "url", &entry.url);
+                let _ = write_config_entry(
+                    ConfigTarget::RepoDir(&sub_git),
+                    "remote \"origin\"",
+                    "url",
+                    &entry.url,
+                );
             }
         }
 
@@ -231,9 +240,8 @@ fn handle_add(ctx: &CliContext, args: &[String]) {
         reject(CliTag::ERROR, format!("write .gitmodules: {write_err}"));
     }
 
-    let config_path = view.git_dir().join("config");
     let section = format!("submodule \"{}\"", candidate_path);
-    let _ = write_config_entry(&config_path, &section, "url", url);
+    let _ = write_config_entry(ConfigTarget::RepoDir(view.git_dir()), &section, "url", url);
 
     if ctx.json_mode {
         print_json(&serde_json::json!({

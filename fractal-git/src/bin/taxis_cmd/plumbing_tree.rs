@@ -14,7 +14,7 @@
 //!
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-OBJ-001`: Tree and tag object serialization byte parity
-//! - `FGT-IDX-001`: DIRC v2 staging index compliance
+//! - `FGT-IDX-001`: TAXC `INDX` / `index.txi` binary staging index compliance
 
 use std::collections::BTreeMap;
 use std::fs;

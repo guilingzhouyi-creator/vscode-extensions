@@ -18,20 +18,16 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 
-use std::collections::BTreeMap;
-use std::path::Path;
-
-use fg_core::models::Oid;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::sections::indx::IndxSection;
 use fg_native::MutationOutcome;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::fractal::refs::validate_ref_name;
 use fractal_git::DiskRefStore;
+use std::collections::BTreeMap;
 
 use super::checkout::{
-    check_switch_conflicts, execute_checkout_or_switch, remove_stale_files, save_staging_index,
-    CheckoutOptions,
+    check_switch_conflicts, execute_checkout_or_switch, remove_stale_files, CheckoutOptions,
 };
 use super::common::{fail_fatal, fail_io, fail_usage, reject, CliContext};
 use super::container_transaction::run_container_txn;
@@ -40,8 +36,7 @@ use super::repo_view::RepoView;
 use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::flatten_commit_tree;
 use super::workflow_state::{
-    has_native_container, mutate_wkfl_section, prev_head_from_disk, prev_head_from_native,
-    read_prev_head, write_prev_head_standalone,
+    mutate_wkfl_section, prev_head_from_disk, prev_head_from_native, read_prev_head,
 };
 
 /// Dispatches the `switch` command (`taxis switch` / `taxis sw`).
@@ -155,6 +150,10 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
         );
     }
 
+    super::workflow_state::assert_native_container_or_reject(
+        view.git_dir(),
+        if opts.is_switch { "switch" } else { "checkout" },
+    );
     if opts.is_switch {
         let head_oid_opt = view
             .head_commit()
@@ -168,66 +167,45 @@ pub(crate) fn execute_orphan_branch(view: &RepoView, opts: &CheckoutOptions, bra
         let empty = BTreeMap::new();
         let _ = check_switch_conflicts(view, &current_files, &empty, opts.force);
         remove_stale_files(view.work_root(), &current_files, &empty);
-        if !has_native_container(view.git_dir()) {
-            save_staging_index(view.git_dir(), &[]);
-        }
     }
 
     let sym_target = format!("refs/heads/{branch}");
-    if has_native_container(view.git_dir()) {
-        let clear_index = opts.is_switch;
-        if is_linked_worktree(view.git_dir()) {
-            let ref_store = DiskRefStore::new(view.git_dir());
-            if let Ok(head) = ref_store.head() {
-                if let Some(prev) = prev_head_from_disk(&head, Some(branch), None) {
-                    if let Err(err) = mutate_wkfl_section(view.git_dir(), |wkfl| {
-                        wkfl.prev_head = Some(prev);
-                        true
-                    }) {
-                        fail_io("update linked workflow prev_head for orphan branch", err);
-                    }
-                }
-            }
-            if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
-                fail_io("update linked symbolic HEAD for orphan branch", err);
-            }
-            if clear_index {
-                if let Err(err) = StagingIndex::save_atomic(view.git_dir(), &[]) {
-                    fail_io("clear linked staging index for orphan branch", err);
-                }
-            }
-        } else if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            if let Some(prev) = prev_head_from_native(txn.head()?, Some(branch), None) {
-                txn.wkfl_mut()?.prev_head = Some(prev);
-            }
-            *txn.head_mut()? = NativeHeadState::Symbolic { target: sym_target };
-            if clear_index {
-                *txn.indx_mut()? = IndxSection::new();
-            }
-            Ok(MutationOutcome::Commit(Ok(())))
-        }) {
-            fail_io("update container for orphan branch", err);
-        }
-    } else {
+    let clear_index = opts.is_switch;
+    if is_linked_worktree(view.git_dir()) {
         let ref_store = DiskRefStore::new(view.git_dir());
-        record_prev_head(view.git_dir(), &ref_store, Some(branch), None);
-        if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
-            fail_io("update symbolic HEAD for orphan branch", err);
+        if let Ok(head) = ref_store.head() {
+            if let Some(prev) = prev_head_from_disk(&head, Some(branch), None) {
+                if let Err(err) = mutate_wkfl_section(view.git_dir(), |wkfl| {
+                    wkfl.prev_head = Some(prev);
+                    true
+                }) {
+                    fail_io("update linked workflow prev_head for orphan branch", err);
+                }
+            }
         }
+        if let Err(err) = ref_store.update_head_symbolic(&sym_target) {
+            fail_io("update linked symbolic HEAD for orphan branch", err);
+        }
+        if clear_index {
+            if let Err(err) = StagingIndex::save_atomic(view.git_dir(), &[]) {
+                fail_io("clear linked staging index for orphan branch", err);
+            }
+        }
+    } else if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        if let Some(prev) = prev_head_from_native(txn.head()?, Some(branch), None) {
+            txn.wkfl_mut()?.prev_head = Some(prev);
+        }
+        *txn.head_mut()? = NativeHeadState::Symbolic { target: sym_target };
+        if clear_index {
+            *txn.indx_mut()? = IndxSection::new();
+        }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_io("update container for orphan branch", err);
     }
     if !opts.quiet {
         eprintln!("Switched to a new branch '{branch}'");
     }
-}
-
-/// Records the active branch or OID into `WKFL.prev_head` / `PREV_HEAD` when switching targets.
-pub(crate) fn record_prev_head(
-    git_dir: &Path,
-    _ref_store: &DiskRefStore,
-    next_branch: Option<&str>,
-    next_oid: Option<Oid>,
-) {
-    write_prev_head_standalone(git_dir, next_branch, next_oid);
 }
 
 /// Consumes a required flag argument, calling `fail_usage` if none follows.

@@ -25,8 +25,10 @@ use super::common::{
 };
 use super::config::{
     read_repo_config as read_config, set_repo_value as set_value, unset_repo_value as unset_value,
+    ConfigTarget,
 };
 use super::repo_view::RepoView;
+use super::workflow_state::assert_native_container_or_reject;
 
 /// Reports that network transport is disabled in this edition, emitting `fallback_hint` JSON when requested.
 pub(crate) fn fail_network_unavailable(
@@ -89,10 +91,10 @@ pub fn print_remote_help() {
 
 /// Dispatches the `taxis remote` command.
 pub fn handle_remote(ctx: &CliContext) {
-    let config_path = ctx.git_dir.join("config");
+    let repo_dir = &ctx.git_dir;
 
     if ctx.args.is_empty() {
-        list_remotes(ctx, &config_path, false);
+        list_remotes(ctx, repo_dir, false);
         return;
     }
 
@@ -101,11 +103,11 @@ pub fn handle_remote(ctx: &CliContext) {
 
     match subcmd {
         "-h" | "--help" | "help" => print_remote_help(),
-        "-v" | "--verbose" => list_remotes(ctx, &config_path, true),
-        "add" => add_remote(ctx, &config_path, rest_args),
-        "remove" | "rm" => remove_remote(ctx, &config_path, rest_args),
-        "get-url" => get_remote_url(ctx, &config_path, rest_args),
-        "set-url" => super::remote_upstream::set_remote_url(ctx, &config_path, rest_args),
+        "-v" | "--verbose" => list_remotes(ctx, repo_dir, true),
+        "add" => add_remote(ctx, repo_dir, rest_args),
+        "remove" | "rm" => remove_remote(ctx, repo_dir, rest_args),
+        "get-url" => get_remote_url(ctx, repo_dir, rest_args),
+        "set-url" => super::remote_upstream::set_remote_url(ctx, repo_dir, rest_args),
         other if other.starts_with('-') => {
             fail_usage(format!("unknown option `{other}` for `remote`"));
         }
@@ -122,6 +124,7 @@ pub fn handle_remote(ctx: &CliContext) {
 
 /// Dispatches the `taxis fetch` command.
 pub fn handle_fetch(ctx: &CliContext) {
+    assert_native_container_or_reject(&ctx.git_dir, "fetch");
     let mut fetch_all = false;
     let mut positional: Vec<&str> = Vec::new();
     for arg in &ctx.args {
@@ -136,9 +139,9 @@ pub fn handle_fetch(ctx: &CliContext) {
         }
     }
 
-    let config_path = ctx.git_dir.join("config");
+    let repo_dir = &ctx.git_dir;
     if fetch_all {
-        let remotes = load_configured_remotes(&config_path);
+        let remotes = load_configured_remotes(repo_dir);
         if remotes.is_empty() {
             fail_fatal("no remotes configured for fetch --all");
         }
@@ -150,7 +153,7 @@ pub fn handle_fetch(ctx: &CliContext) {
     }
 
     let remote_target = positional.first().copied().unwrap_or("origin");
-    let target_url = resolve_remote_url(&config_path, remote_target);
+    let target_url = resolve_remote_url(repo_dir, remote_target);
     require_local_transport(ctx, ("fetch", remote_target), &target_url);
     execute_local_fetch(ctx, remote_target, &target_url);
 }
@@ -179,8 +182,7 @@ pub fn handle_push(ctx: &CliContext) {
         .copied()
         .map(str::to_owned)
         .collect();
-    let config_path = ctx.git_dir.join("config");
-    let target_url = resolve_remote_url(&config_path, remote_target);
+    let target_url = resolve_remote_url(&ctx.git_dir, remote_target);
 
     require_local_transport(ctx, ("push", remote_target), &target_url);
     let Some(dest_git_dir) = super::remote_sync::resolve_source_git_dir(&target_url) else {
@@ -207,6 +209,7 @@ pub fn handle_push(ctx: &CliContext) {
 
 /// Dispatches the `taxis pull` command.
 pub fn handle_pull(ctx: &CliContext) {
+    assert_native_container_or_reject(&ctx.git_dir, "pull");
     let mut merge_flags: Vec<String> = Vec::new();
     let mut positional: Vec<&str> = Vec::new();
     for arg in &ctx.args {
@@ -221,16 +224,15 @@ pub fn handle_pull(ctx: &CliContext) {
         }
     }
     let remote_target = positional.first().copied().unwrap_or("origin");
-    let config_path = ctx.git_dir.join("config");
-    let target_url = resolve_remote_url(&config_path, remote_target);
+    let target_url = resolve_remote_url(&ctx.git_dir, remote_target);
 
     require_local_transport(ctx, ("pull", remote_target), &target_url);
     execute_local_pull_with_flags(ctx, remote_target, &target_url, &merge_flags);
 }
 
-/// Loads all configured remotes from the repository configuration file.
-pub(crate) fn load_configured_remotes(config_path: &Path) -> Vec<ConfiguredRemote> {
-    let entries: Vec<ConfigEntry> = match read_config(config_path) {
+/// Loads all configured remotes from repository configuration (`repo.txc` `CONF` or external `.git/config`).
+pub(crate) fn load_configured_remotes(repo_dir: &Path) -> Vec<ConfiguredRemote> {
+    let entries: Vec<ConfigEntry> = match read_config(ConfigTarget::RepoDir(repo_dir)) {
         Ok(loaded_entries) => loaded_entries,
         Err(_) => return Vec::new(),
     };
@@ -253,8 +255,8 @@ fn push_configured_remote(configured_list: &mut Vec<ConfiguredRemote>, entry: &C
 }
 
 /// Lists all configured remotes in text or JSON format.
-fn list_remotes(ctx: &CliContext, config_path: &Path, verbose: bool) {
-    let remotes = load_configured_remotes(config_path);
+fn list_remotes(ctx: &CliContext, repo_dir: &Path, verbose: bool) {
+    let remotes = load_configured_remotes(repo_dir);
 
     if ctx.json_mode {
         print_json(&json!({ "remotes": remotes }));
@@ -271,8 +273,8 @@ fn list_remotes(ctx: &CliContext, config_path: &Path, verbose: bool) {
     }
 }
 
-/// Adds a new remote entry into the repository configuration.
-fn add_remote(ctx: &CliContext, config_path: &Path, args: &[String]) {
+/// Adds a new remote entry into native repository configuration.
+fn add_remote(ctx: &CliContext, repo_dir: &Path, args: &[String]) {
     if args.len() < 2 {
         reject(CliTag::ERROR, "usage: taxis remote add <name> <url>");
     }
@@ -289,7 +291,7 @@ fn add_remote(ctx: &CliContext, config_path: &Path, args: &[String]) {
     };
 
     if let Err(write_error) = set_value(
-        config_path,
+        ConfigTarget::RepoDir(repo_dir),
         &config_key,
         remote_url,
         ConfigWriteMode::Replace,
@@ -311,8 +313,8 @@ fn add_remote(ctx: &CliContext, config_path: &Path, args: &[String]) {
     }
 }
 
-/// Removes a configured remote from the repository configuration.
-fn remove_remote(ctx: &CliContext, config_path: &Path, args: &[String]) {
+/// Removes a configured remote from native repository configuration.
+fn remove_remote(ctx: &CliContext, repo_dir: &Path, args: &[String]) {
     if args.is_empty() {
         reject(CliTag::ERROR, "usage: taxis remote remove <name>");
     }
@@ -326,7 +328,7 @@ fn remove_remote(ctx: &CliContext, config_path: &Path, args: &[String]) {
         ),
     };
 
-    let removed_count = match unset_value(config_path, &config_key, None) {
+    let removed_count = match unset_value(ConfigTarget::RepoDir(repo_dir), &config_key, None) {
         Ok(count) => count,
         Err(unset_error) => reject(
             CliTag::ERROR,
@@ -352,13 +354,13 @@ fn remove_remote(ctx: &CliContext, config_path: &Path, args: &[String]) {
 }
 
 /// Prints the URL for a specific configured remote.
-fn get_remote_url(ctx: &CliContext, config_path: &Path, args: &[String]) {
+fn get_remote_url(ctx: &CliContext, repo_dir: &Path, args: &[String]) {
     if args.is_empty() {
         reject(CliTag::ERROR, "usage: taxis remote get-url <name>");
     }
 
     let remote_name = &args[0];
-    let remotes = load_configured_remotes(config_path);
+    let remotes = load_configured_remotes(repo_dir);
     let matching_remote = remotes
         .iter()
         .find(|remote_entry| remote_entry.name == *remote_name);
@@ -381,17 +383,8 @@ fn get_remote_url(ctx: &CliContext, config_path: &Path, args: &[String]) {
     }
 }
 
-/// Resolves a remote reference to a URL, or terminates when the name is unknown.
-///
-/// The previous version fell back to returning the input unchanged, so a mistyped remote name was
-/// silently reinterpreted as a URL. That is how `push ghost` reached the transport layer and
-/// reported "not mounted" instead of "no such remote", and it is why a typo could not be
-/// distinguished from an unsupported scheme.
-///
-/// A value that is *visibly* a URL or path (it carries a scheme or a separator) is still accepted
-/// verbatim, because Git allows `git push <url>` without configuring a remote first.
-fn resolve_remote_url(config_path: &Path, remote_target: &str) -> String {
-    let remotes = load_configured_remotes(config_path);
+fn resolve_remote_url(repo_dir: &Path, remote_target: &str) -> String {
+    let remotes = load_configured_remotes(repo_dir);
     if let Some(matching_remote) = remotes
         .iter()
         .find(|remote_entry| remote_entry.name == remote_target)

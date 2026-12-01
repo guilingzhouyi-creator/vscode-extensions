@@ -28,9 +28,7 @@ use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
 pub(crate) use super::checkout_refs::update_references;
-use super::checkout_refs::{
-    print_checkout_verdict, sync_container_index_and_refs, write_references_with_hooks,
-};
+use super::checkout_refs::{print_checkout_verdict, sync_container_index_and_refs};
 use super::common::{fail_io, fail_usage, print_json, reject, CliContext};
 use super::repo_view::RepoView;
 use super::status::collect_status;
@@ -102,6 +100,10 @@ pub fn handle_checkout(ctx: &CliContext) {
 /// Executes parsed `checkout` or `switch` options against the opened repository.
 pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOptions) {
     let view = RepoView::open_or_exit(ctx);
+    super::workflow_state::assert_native_container_or_reject(
+        view.git_dir(),
+        if opts.is_switch { "switch" } else { "checkout" },
+    );
 
     if opts.target == "-" || opts.target == "@{-1}" {
         resolve_previous_head_target(&view, &mut opts);
@@ -245,27 +247,12 @@ pub(crate) fn execute_checkout_or_switch(ctx: &CliContext, mut opts: CheckoutOpt
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(&view, &new_files, &carried, &existing_index);
-    if super::workflow_state::has_native_container(view.git_dir()) {
-        sync_container_index_and_refs(
-            view.git_dir(),
-            &index_entries,
-            target_commit,
-            effective_branch.as_deref(),
-        );
-    } else {
-        write_references_with_hooks(
-            view.git_dir(),
-            view.work_root(),
-            target_commit,
-            effective_branch.as_deref(),
-        );
-        sync_container_index_and_refs(
-            view.git_dir(),
-            &index_entries,
-            target_commit,
-            effective_branch.as_deref(),
-        );
-    }
+    sync_container_index_and_refs(
+        view.git_dir(),
+        &index_entries,
+        target_commit,
+        effective_branch.as_deref(),
+    );
 
     let _ = previous_head;
     let target_subject = view
@@ -820,6 +807,7 @@ pub(crate) fn save_staging_index(git_dir: &Path, entries: &[IndexEntry]) {
 
 /// Restores paths in the working tree from the specified tree or the index.
 fn handle_path_restore(view: &RepoView, tree_spec: Option<&str>, paths: &[&str]) {
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "checkout");
     let source_files: BTreeMap<String, TreeEntry> = if let Some(spec) = tree_spec {
         let (_, tree_oid) = match view.resolve_tree(spec) {
             Ok(resolved) => resolved,

@@ -19,7 +19,6 @@ use fg_core::models::{FastOidSet, FileMode, ObjectKind, Oid};
 use fg_object::GitTreeRef;
 use fg_storage::bundle::BundleEngine;
 use fg_storage::in_place::{BundleConsumeOptions, InPlaceBundleConsumer};
-use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::commit_walk::parse_commit_record;
@@ -453,7 +452,7 @@ fn canonical_bundle_ref_name(view: &RepoView, revision: &str) -> FractalResult<S
     if revision == "HEAD" {
         return Ok("HEAD".to_string());
     }
-    let references = DiskRefStore::new(view.git_dir()).list_all()?;
+    let references = view.list_all_refs()?;
     if revision.starts_with("refs/") {
         if references.iter().any(|(name, _)| name == revision) {
             return Ok(revision.to_string());

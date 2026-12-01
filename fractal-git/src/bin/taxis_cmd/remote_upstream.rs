@@ -23,7 +23,7 @@ use fractal_git::constants::cli::CliTag;
 use serde_json::json;
 
 use super::common::{print_json, reject, CliContext};
-use super::config::set_repo_value as set_value;
+use super::config::{set_repo_value as set_value, ConfigTarget};
 use super::remote::load_configured_remotes;
 use super::repo_view::RepoView;
 
@@ -63,10 +63,9 @@ pub(crate) fn configure_upstream_tracking(
         .and_then(|spec| refspec_branch(spec.split_once(':').map_or(spec, |(_, dst)| dst)))
         .unwrap_or_else(|| local_branch.clone());
 
-    let config_path = ctx.git_dir.join("config");
     if let Ok(remote_key) = ConfigKey::new("branch", Some(&local_branch), "remote") {
         let _ = set_value(
-            &config_path,
+            ConfigTarget::RepoDir(&ctx.git_dir),
             &remote_key,
             remote_target,
             ConfigWriteMode::Replace,
@@ -75,7 +74,7 @@ pub(crate) fn configure_upstream_tracking(
     let merge_ref = format!("refs/heads/{remote_branch}");
     if let Ok(merge_key) = ConfigKey::new("branch", Some(&local_branch), "merge") {
         let _ = set_value(
-            &config_path,
+            ConfigTarget::RepoDir(&ctx.git_dir),
             &merge_key,
             &merge_ref,
             ConfigWriteMode::Replace,
@@ -87,13 +86,13 @@ pub(crate) fn configure_upstream_tracking(
 }
 
 /// Updates the configured URL of an existing remote (`taxis remote set-url <name> <url>`).
-pub(crate) fn set_remote_url(ctx: &CliContext, config_path: &Path, args: &[String]) {
+pub(crate) fn set_remote_url(ctx: &CliContext, repo_dir: &Path, args: &[String]) {
     if args.len() < 2 {
         reject(CliTag::ERROR, "usage: taxis remote set-url <name> <newurl>");
     }
     let remote_name = &args[0];
     let new_url = &args[1];
-    let remotes = load_configured_remotes(config_path);
+    let remotes = load_configured_remotes(repo_dir);
     if !remotes.iter().any(|r| r.name == *remote_name) {
         reject(
             CliTag::ERROR,
@@ -107,8 +106,12 @@ pub(crate) fn set_remote_url(ctx: &CliContext, config_path: &Path, args: &[Strin
             format!("invalid remote name '{remote_name}': {err}"),
         ),
     };
-    if let Err(write_error) = set_value(config_path, &config_key, new_url, ConfigWriteMode::Replace)
-    {
+    if let Err(write_error) = set_value(
+        ConfigTarget::RepoDir(repo_dir),
+        &config_key,
+        new_url,
+        ConfigWriteMode::Replace,
+    ) {
         reject(
             CliTag::ERROR,
             format!("failed to update remote configuration: {write_error}"),
