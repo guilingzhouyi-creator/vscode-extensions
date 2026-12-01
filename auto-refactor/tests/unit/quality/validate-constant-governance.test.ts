@@ -36,7 +36,7 @@ import { RuleCatalogIntegrityRule } from '../../../src/core/governance/rules/sta
 import { generateSemanticConstantName } from '../../../src/core/governance/semantic-naming-engine';
 import type { RuleEvaluationContext } from '../../../src/core/governance/types';
 import {
-    areSemanticallyEqual,
+    compareSemanticEquality,
     computeConstantFingerprint,
     normalizeLiteralValue,
 } from '../../../src/core/intelligence/constant-identity';
@@ -90,8 +90,8 @@ describe('Constant Semantic Governance & Position Tracking Suite', () => {
 
         expect(fp1.semanticHash).toBe(fp2.semanticHash);
         expect(fp1.semanticHash).not.toBe(fp3.semanticHash);
-        expect(areSemanticallyEqual(fp1, fp2)).toBe(true);
-        expect(areSemanticallyEqual(fp1, fp3)).toBe(false);
+        expect(compareSemanticEquality(fp1, fp2)).toBe(true);
+        expect(compareSemanticEquality(fp1, fp3)).toBe(false);
 
         expect(normalizeLiteralValue("'hello'", false)).toBe('hello');
         expect(normalizeLiteralValue('"hello"', false)).toBe('hello');

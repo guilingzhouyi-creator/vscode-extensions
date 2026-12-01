@@ -48,8 +48,8 @@ const fn build_first_byte_table() -> [u8; 256] {
     let mut table = [0u8; 256];
     mark(&mut table, b"tkspabcg", BIT_SECRETS, true);
     mark(&mut table, b"/#\"'<{-epdfc", BIT_COMMENTS, false);
-    mark(&mut table, b"fwdscie?&|l", BIT_COMPLEXITY, false);
-    mark(&mut table, b"aPg.lMm", BIT_CONCURRENCY, false);
+    mark(&mut table, b"fwdscie?&|lm", BIT_COMPLEXITY, false);
+    mark(&mut table, b"aPg.lMmLA", BIT_CONCURRENCY, false);
     mark(&mut table, b"<PHEe1ta@", BIT_FRONTEND, false);
     mark(&mut table, b"vw<t:", BIT_VSCODE, true);
     mark(&mut table, b"rSEolfs", BIT_VSCODE, false);

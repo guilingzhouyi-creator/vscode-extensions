@@ -22,7 +22,7 @@ import * as crypto from 'crypto';
 import * as path from 'path';
 import type { ScanConfig, ParserKind } from './types';
 import { TOOL_VERSION } from './config/config';
-import { policyFromAnalyzers, fastPathEnabled, FAST_PATH_ANALYZERS } from './ast/traverse';
+import { getPolicyFromAnalyzers, fastPathEnabled, FAST_PATH_ANALYZERS } from './ast/traverse';
 // Blocking reads of compiled modules are funneled through the sanctioned barrier so the fingerprint
 // does not add a new direct `fs.*Sync` call site on the hot path (PRF-IO-001).
 import { SyncIoBarrier } from './cache-persistence';
@@ -541,7 +541,7 @@ export function buildFingerprintPayload(
             : getFingerprintAnalyzerDescs(config);
     const legacyCount = resolved.filter((desc) => desc.legacy).length;
     const streamingNames = resolved.filter((desc) => !desc.legacy).map((desc) => desc.name);
-    const policy = policyFromAnalyzers(streamingNames);
+    const policy = getPolicyFromAnalyzers(streamingNames);
     const fastPath = isFastPathEligible(legacyCount, streamingNames, adapterId);
 
     const analyzers = resolved.map((desc) => ({

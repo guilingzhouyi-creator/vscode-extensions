@@ -229,9 +229,6 @@ export function compareSemanticEquality(
     );
 }
 
-/** Backward compatibility alias for compareSemanticEquality. */
-export const areSemanticallyEqual = compareSemanticEquality;
-
 /** Directory pattern matching constant, token, or dictionary directories. */
 const RE_CONSTANT_DIR = /(?:^|[\\/])(?:constants?|tokens?|dictionary|dictionaries)[\\/]/;
 

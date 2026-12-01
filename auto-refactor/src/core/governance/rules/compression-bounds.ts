@@ -745,7 +745,7 @@ function countOperators(code: string): number {
     const len = code.length;
     for (let i = 0; i < len; i++) {
         const c = code.charCodeAt(i);
-        if (c < 128 && SINGLE_CHAR_OPERATOR_LUT[c] === 1) {
+        if (c < SINGLE_CHAR_OPERATOR_LUT.length && SINGLE_CHAR_OPERATOR_LUT[c] === 1) {
             count++;
         } else if (
             (c === 60 /* < */ || c === 62) /* > */ &&

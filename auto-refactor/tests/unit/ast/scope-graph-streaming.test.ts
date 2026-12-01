@@ -140,8 +140,8 @@ describe('ScopeGraphStreamer & runStreaming integration', () => {
         const innerS = standalone.getRoot()!.children[0].children[0].children[0];
         const innerSt = streaming.getRoot()!.children[0].children[0].children[0];
 
-        const resS = standalone.lookup('x', innerS);
-        const resSt = streaming.lookup('x', innerSt);
+        const resS = standalone.lookupBinding('x', innerS);
+        const resSt = streaming.lookupBinding('x', innerSt);
         expect(resS.all).toHaveLength(resSt.all.length);
         expect(resS.shadowed).toBe(resSt.shadowed);
         expect(resS.binding?.name).toBe(resSt.binding?.name);

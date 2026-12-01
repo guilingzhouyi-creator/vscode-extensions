@@ -169,11 +169,6 @@ export class ScopeGraph {
         };
     }
 
-    /** Compatibility alias for lookupBinding. */
-    lookup(name: string, fromScope?: Scope | null): LookupResult {
-        return this.lookupBinding(name, fromScope);
-    }
-
     /**
      * Check if a name is shadowed — i.e., an inner scope declares the same name
      * as an outer scope, hiding the outer one.

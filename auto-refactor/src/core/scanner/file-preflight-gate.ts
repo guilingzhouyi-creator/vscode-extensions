@@ -61,12 +61,19 @@ const TEST_MODERNITY_PATH_RE =
 const EMBEDDED_TEST_CALL_RE =
     /(?:^|[;{}\s])(?:await\s+)?(?:describe|it|test)(?:\.(?:each|skip|only|concurrent|todo|failing|serial))?\s*\(/m;
 const EMBEDDED_RUST_PY_TEST_RE = /test|__main__/i;
+const SECURITY_LEVEL_FULL = 'full';
+
+interface SecretsPreflightOptions {
+    readonly level?: unknown;
+    readonly patterns?: unknown;
+    readonly extraPatterns?: unknown;
+    readonly entropy?: { readonly enabled?: unknown };
+}
 
 const FRONTEND_TEMPLATE_MARKER = '<template>';
 
 /** Bit flags emitted by Rust `ops_pattern::scan_builtin_preflight`. */
 const PREFLIGHT_BIT_SECRETS = 1 << 0;
-const PREFLIGHT_BIT_COMMENTS = 1 << 1;
 const PREFLIGHT_BIT_COMPLEXITY = 1 << 2;
 const PREFLIGHT_BIT_CONCURRENCY = 1 << 3;
 const PREFLIGHT_BIT_FRONTEND = 1 << 4;
@@ -76,7 +83,6 @@ const PREFLIGHT_BIT_DATA_ARCHITECTURE = 1 << 7;
 
 const PREFLIGHT_TRIGGER_MAPPINGS: ReadonlyArray<readonly [number, number]> = [
     [PREFLIGHT_BIT_SECRETS, AnalyzerBit.SECRETS],
-    [PREFLIGHT_BIT_COMMENTS, AnalyzerBit.COMMENTS],
     [PREFLIGHT_BIT_COMPLEXITY, AnalyzerBit.COMPLEXITY],
     [PREFLIGHT_BIT_CONCURRENCY, AnalyzerBit.CONCURRENCY],
     [PREFLIGHT_BIT_VSCODE, AnalyzerBit.VSCODE_EXTENSION],
@@ -157,11 +163,33 @@ function applyDomainPathMask(
     return next;
 }
 
-function applyContentTriggerMask(mask: number, triggerBits: number): number {
+function secretsNeedsFallback(config?: ScanConfig): boolean {
+    if (config?.securityLevel === SECURITY_LEVEL_FULL) {
+        return true;
+    }
+    const opts = config?.analyzers?.secrets?.options as SecretsPreflightOptions | undefined;
+    if (!opts) {
+        return false;
+    }
+    if (opts.level === SECURITY_LEVEL_FULL || opts.entropy?.enabled === true) {
+        return true;
+    }
+    return (
+        (Array.isArray(opts.patterns) && opts.patterns.length > 0) ||
+        (Array.isArray(opts.extraPatterns) && opts.extraPatterns.length > 0)
+    );
+}
+
+function applyContentTriggerMask(mask: number, triggerBits: number, config?: ScanConfig): number {
     let next = mask;
+    const retainSecrets =
+        (triggerBits & PREFLIGHT_BIT_SECRETS) === 0 && secretsNeedsFallback(config);
     for (let i = 0; i < PREFLIGHT_TRIGGER_MAPPINGS.length; i++) {
         const [preflightBit, analyzerBit] = PREFLIGHT_TRIGGER_MAPPINGS[i];
         if ((triggerBits & preflightBit) === 0) {
+            if (analyzerBit === AnalyzerBit.SECRETS && retainSecrets) {
+                continue;
+            }
             next &= ~analyzerBit;
         }
     }
@@ -196,7 +224,11 @@ export function evaluateFilePreflightWithStats(
 
     let mask = applyLanguageExtensionMask(ALL_ANALYZERS_MASK, ext);
     mask = applyDomainPathMask(mask, normPath, ext, content, preflight.triggerBits);
-    mask = applyContentTriggerMask(mask, preflight.triggerBits);
+    mask = applyContentTriggerMask(mask, preflight.triggerBits, config);
+    // Missing-header diagnostics can fire without any positive comment trigger.
+    if (content.length === 0 || normPath.endsWith('.md')) {
+        mask &= ~AnalyzerBit.COMMENTS;
+    }
     return { mask, lineStats };
 }
 

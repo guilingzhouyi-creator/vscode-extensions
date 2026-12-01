@@ -86,7 +86,16 @@ fn trigger_bits_cover_every_builtin_category_and_ci_fallbacks() {
     }
 
     // Complexity
-    for sample in ["if (a) {}", "for (;;) {}", "a ? b : c", "a && b", "loop {}"] {
+    for sample in [
+        "if (a) {}",
+        "for (;;) {}",
+        "a ? b : c",
+        "a && b",
+        "loop {}",
+        "match x { _ => 0 }",
+        "except Exception:",
+        "elif cond:",
+    ] {
         assert_ne!(
             scan_builtin_preflight(sample).trigger_bits & PREFLIGHT_BIT_COMPLEXITY,
             0,
@@ -99,6 +108,9 @@ fn trigger_bits_cover_every_builtin_category_and_ci_fallbacks() {
         "async function f() { await g(); }",
         "emitter.addEventListener('x', cb);",
         "let m = Mutex::new(0);",
+        "mu.LOCK();\nawait\tp();",
+        "mu.LOCK();\nawait\u{00A0}p();",
+        "mu.Acquire();",
     ] {
         assert_ne!(
             scan_builtin_preflight(sample).trigger_bits & PREFLIGHT_BIT_CONCURRENCY,
@@ -112,7 +124,9 @@ fn trigger_bits_cover_every_builtin_category_and_ci_fallbacks() {
         "const el = '<div></div>';",
         "interface ButtonProps {}",
         "const css = '@media (min-width: 10px) {}';",
+        "const cssUpper = '@MEDIA (min-width: 10px) {}';",
         "if (e.key === 'Enter') {}",
+        "if (e.key === 'ENTER') {}",
     ] {
         assert_ne!(
             scan_builtin_preflight(sample).trigger_bits & PREFLIGHT_BIT_FRONTEND,

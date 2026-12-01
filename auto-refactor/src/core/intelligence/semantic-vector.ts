@@ -35,25 +35,41 @@ function formatSimHash64Hex(hash: bigint): string {
 }
 
 /**
+ * Populate an existing 3-gram frequency map from a token array after clearing it.
+ *
+ * Emits the exact same `"t0 t1 t2"` string keys and insertion order as `extractTokenTrigrams`.
+ *
+ * @param tokens - Ordered array of token strings.
+ * @param targetMap - Destination map to clear and populate.
+ * @returns The populated `targetMap`.
+ */
+export function extractTokenTrigramsInto(
+    tokens: readonly string[],
+    targetMap: Map<string, number>,
+): Map<string, number> {
+    targetMap.clear();
+    const len = tokens.length;
+    if (len < 3) {
+        return targetMap;
+    }
+
+    const bound = len - 2;
+    for (let i = 0; i < bound; i++) {
+        const key = `${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`;
+        targetMap.set(key, (targetMap.get(key) ?? 0) + 1);
+    }
+
+    return targetMap;
+}
+
+/**
  * Extract 3-gram sparse token frequency feature vector.
  *
  * @param tokens - Ordered array of token strings.
  * @returns Map of trigram string keys to occurrences count.
  */
 export function extractTokenTrigrams(tokens: readonly string[]): Map<string, number> {
-    const trigramMap = new Map<string, number>();
-    const len = tokens.length;
-    if (len < 3) {
-        return trigramMap;
-    }
-
-    const bound = len - 2;
-    for (let i = 0; i < bound; i++) {
-        const key = `${tokens[i]} ${tokens[i + 1]} ${tokens[i + 2]}`;
-        trigramMap.set(key, (trigramMap.get(key) ?? 0) + 1);
-    }
-
-    return trigramMap;
+    return extractTokenTrigramsInto(tokens, new Map<string, number>());
 }
 
 function calculateTrigramMapCosineSimilarity(
@@ -64,7 +80,8 @@ function calculateTrigramMapCosineSimilarity(
         return 0;
     }
 
-    const [smaller, larger] = vecA.size <= vecB.size ? [vecA, vecB] : [vecB, vecA];
+    const smaller = vecA.size <= vecB.size ? vecA : vecB;
+    const larger = smaller === vecA ? vecB : vecA;
 
     let dotProduct = 0;
     for (const [key, countA] of smaller.entries()) {

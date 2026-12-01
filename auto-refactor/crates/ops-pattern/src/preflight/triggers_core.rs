@@ -98,7 +98,12 @@ pub(super) fn match_complexity_at(rest: &[u8], first: u8) -> bool {
         b's' => starts_with_exact(rest, b"switch"),
         b'c' => starts_with_exact(rest, b"case") || starts_with_exact(rest, b"catch"),
         b'i' => starts_with_exact(rest, b"if"),
-        b'e' => starts_with_exact(rest, b"else"),
+        b'e' => {
+            starts_with_exact(rest, b"else")
+                || starts_with_exact(rest, b"except")
+                || starts_with_exact(rest, b"elif")
+        }
+        b'm' => starts_with_exact(rest, b"match"),
         b'&' => starts_with_exact(rest, b"&&"),
         b'|' => starts_with_exact(rest, b"||"),
         b'l' => starts_with_exact(rest, b"loop"),
@@ -107,13 +112,26 @@ pub(super) fn match_complexity_at(rest: &[u8], first: u8) -> bool {
 }
 
 #[inline]
+fn is_trim_whitespace_after(tail: &[u8]) -> bool {
+    let Some(&next) = tail.first() else {
+        return false;
+    };
+    if next < 0x80 {
+        return super::is_ascii_trim_whitespace(next);
+    }
+    let step = super::utf8_char_len(next);
+    tail.len() >= step && super::is_unicode_trim_whitespace(&tail[..step])
+}
+
+#[inline]
 pub(super) fn match_concurrency_at(rest: &[u8], first: u8) -> bool {
     match first {
         b'a' => {
             starts_with_exact(rest, b"async ")
-                || starts_with_exact(rest, b"await ")
-                || starts_with_exact(rest, b"acquire")
+                || (starts_with_exact(rest, b"await") && is_trim_whitespace_after(&rest[5..]))
+                || starts_with_ascii_ci(rest, b"acquire")
         }
+        b'A' => starts_with_ascii_ci(rest, b"acquire"),
         b'P' => starts_with_exact(rest, b"Promise"),
         b'g' => starts_with_exact(rest, b"go "),
         b'.' => {
@@ -122,7 +140,7 @@ pub(super) fn match_concurrency_at(rest: &[u8], first: u8) -> bool {
                 || starts_with_exact(rest, b".addEventListener")
                 || starts_with_exact(rest, b".subscribe")
         }
-        b'l' => starts_with_exact(rest, b"lock"),
+        b'l' | b'L' => starts_with_ascii_ci(rest, b"lock"),
         b'M' => starts_with_exact(rest, b"Mutex"),
         b'm' => starts_with_exact(rest, b"mutex"),
         _ => false,
@@ -135,12 +153,11 @@ pub(super) fn match_frontend_at(rest: &[u8], first: u8) -> bool {
         b'<' => true,
         b'P' => starts_with_exact(rest, b"Props"),
         b'H' => starts_with_exact(rest, b"Hook") || starts_with_exact(rest, b"Handler"),
-        b'E' => starts_with_exact(rest, b"Enter"),
-        b'e' => starts_with_exact(rest, b"enter"),
+        b'E' | b'e' => starts_with_ascii_ci(rest, b"enter"),
         b'1' => starts_with_exact(rest, b"13"),
         b't' => starts_with_exact(rest, b"transition"),
         b'a' => starts_with_exact(rest, b"animation"),
-        b'@' => starts_with_exact(rest, b"@media"),
+        b'@' => starts_with_ascii_ci(rest, b"@media"),
         _ => false,
     }
 }

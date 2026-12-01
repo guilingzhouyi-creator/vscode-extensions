@@ -13,6 +13,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     tokenizeCode,
+    extractRawCodeTokens,
     calculateTokenShannonEntropy,
     calculateGoldilocksEntropyFactor,
     calculateColumnDensity,
@@ -92,12 +93,12 @@ describe('token-entropy: Tokenizer & Shannon Entropy', () => {
         // string that only closed at the next quote, swallowing the rest of the file into one
         // token. tau then collapsed and every density index built on it reported dilution.
         const code = [
-            "const QUOTES_RE = /['\"]+/g;",
+            'const QUOTES_RE = /[\'"]+/g;',
             'const after = compute(alpha, beta);',
             'export function tail(delta: number): number { return delta + 1; }',
         ].join('\n');
         const stream = tokenizeCode(code, 'ts');
-        expect(stream.rawTokens).toContain("/['\"]+/g");
+        expect(stream.rawTokens).toContain('/[\'"]+/g');
         expect(stream.rawTokens).toContain('tail');
         expect(stream.rawTokens.length).toBeGreaterThan(15);
         for (const token of stream.rawTokens) {
@@ -127,6 +128,18 @@ describe('token-entropy: Tokenizer & Shannon Entropy', () => {
         const stream = tokenizeCode('const bad = /abc\nconst next = 1;', 'ts');
         expect(stream.rawTokens).toContain('/');
         expect(stream.rawTokens).toContain('next');
+    });
+
+    it('extractRawCodeTokens matches tokenizeCode().rawTokens across edge inputs', () => {
+        expect(extractRawCodeTokens('')).toEqual([]);
+        const samples = [
+            'const q = /[/]/; const y = total / count;',
+            'import { foo } from "./bar"; export function baz(变量: number) { return /a\\/b/g.test(String(变量)); }',
+            '# python comment\ndef fn(a, b):\n    return a + b * 0xff',
+        ];
+        for (const sample of samples) {
+            expect(extractRawCodeTokens(sample)).toEqual(tokenizeCode(sample).rawTokens);
+        }
     });
 
     it('calculates Shannon entropy and normalized entropy correctly', () => {
@@ -237,12 +250,14 @@ describe('semantic-vector: Trigrams, SWAR SimHash & Inlining Utility', () => {
         });
         expect(negativePayoff).toBeLessThan(0);
 
-        expect(calculateInliningUtility({
-            cosSim: 0,
-            childEloc: 2,
-            sharedScopeVarsCount: 2,
-            childParamCount: 1,
-        })).toBe(0);
+        expect(
+            calculateInliningUtility({
+                cosSim: 0,
+                childEloc: 2,
+                sharedScopeVarsCount: 2,
+                childParamCount: 1,
+            }),
+        ).toBe(0);
     });
 });
 
@@ -300,7 +315,7 @@ describe('payload-density: TSPR, Function Reuse & Composite Tensor', () => {
 
         const sideEffectLoop = calculateLoopStateEntropy(50, 0, true);
         expect(sideEffectLoop.isTautological).toBe(false);
-        expect(sideEffectLoop.deltaEntropy).toBeGreaterThanOrEqual(0.20);
+        expect(sideEffectLoop.deltaEntropy).toBeGreaterThanOrEqual(0.2);
     });
 
     it('computes composite five-dimensional effective density tensor index', () => {

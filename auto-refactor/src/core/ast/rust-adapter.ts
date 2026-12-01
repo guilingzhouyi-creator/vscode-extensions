@@ -480,9 +480,6 @@ export class RustAdapter extends BaseAstAdapter {
     }
 }
 
-/** Architectural alias preserving contract parity across naming conventions. */
-export { RustAdapter as RustAstAdapter };
-
 function checkRustExported(
     syntaxNode: TreeSitterNode,
     parent: TreeSitterNode | undefined,

@@ -184,8 +184,9 @@ interface PrepareParseOptions {
  * Prepare the lazy projector or the materialized AST for one file.
  *
  * When eligible, a NodeProjector is built (no normalized tree) and the shared traversal runs
- * over it; on ANY projector failure the caller falls back to the materialized path. The gate is
- * closed by default (AR_FASTPATH unset/0). A line-level incremental seed FORCES the materialized
+ * over it; on ANY projector failure the caller falls back to the materialized path. The fast path
+ * is enabled by default (`AR_FASTPATH !== '0'`; set `AR_FASTPATH=0` to force materialized oracle).
+ * A line-level incremental seed FORCES the materialized
  * path: subtree reuse happens inside `adapter.parse(content, rel, seed)`, which the raw-driven
  * projector cannot do cross-parse (new raw nodes have no identity across scans).
  *
