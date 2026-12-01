@@ -20,10 +20,7 @@
 use super::common::fail_fatal;
 use std::collections::{BTreeMap, BTreeSet};
 
-use fg_algorithms::merge::{
-    evaluate_lww_eligibility, select_lww_winner, BlockThreeWayMerge, ConflictEntry, LwwDecision,
-    LwwRuleSet, TextThreeWayMerge, ThreeWayMerge, ThreeWayMergeResult,
-};
+use fg_algorithms::merge::{ThreeWayMerge, ThreeWayMergeResult};
 use fg_core::constants::git::OBJ_BLOB;
 use fg_core::models::{
     ConflictPresentationMode, EnforcementTier, FileArtifactKind, FileMode, FileTaxonomyPolicy,
@@ -32,36 +29,38 @@ use fg_core::models::{
 use fg_core::traits::OdbStore;
 use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
 use fg_gate::audit_engine::{scan_content_secrets, scan_destructive_taint};
-use fg_gate::{BranchGovernanceFloor, BranchGuard, ConflictGuard, PolicyFloor};
+use fg_gate::ConflictGuard;
 use fg_index::InMemoryIndexTree;
 use fg_object::GitCommit;
 use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree};
 use fg_storage::LooseOdb;
+use fg_gate::{BranchGovernanceFloor, BranchGuard, PolicyFloor};
 use fg_topology::DiskBlackboardStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::checkout::{
     assert_worktree_cleanliness_for, load_index_entries, materialize_files,
-    materialize_files_preserving, preflight_worktree_paths, remove_stale_files, save_staging_index,
-    update_references,
+    materialize_files_preserving, preflight_worktree_paths, remove_stale_files,
 };
 use super::checkout_refs::build_checkout_patch;
 use super::common::{fail_io, find_arg_value, print_json, reject, CliContext};
+use super::workflow_state::{clear_merge_and_transplant_wkfl, mutate_wkfl_section};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
 };
-use super::merge_finish::{
-    finish_conflicted_merge, record_merge_operation, ConflictedMergeContext,
-};
+use super::merge_finish::{finish_conflicted_merge, ConflictedMergeContext};
 use super::merge_lineage::{
     maybe_reclaim_merged_source, record_merge_lineage, MergeLineageContext,
 };
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, flatten_tree, TreeEntry};
 use super::workflow_state::{
-    clear_merge_and_transplant_wkfl, clear_merge_state, has_merge_in_progress,
-    has_native_container, mutate_wkfl_section, persist_index_and_wkfl,
+    assert_native_container_or_reject, has_merge_in_progress, persist_index_and_wkfl,
 };
+
+#[path = "merge_clean.rs"]
+mod merge_clean;
+use merge_clean::resolve_auto_mergable_conflicts;
 
 /// Options for `taxis merge`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +78,7 @@ pub(super) struct MergeOptions {
 pub fn handle_merge(ctx: &CliContext) {
     let opts = parse_merge_options(&ctx.args);
     let view = RepoView::open_or_exit(ctx);
+    assert_native_container_or_reject(view.git_dir(), "merge");
 
     if opts.abort {
         handle_merge_abort(&view);
@@ -336,18 +336,11 @@ fn handle_merge_abort(view: &RepoView) {
 
     let index_entries =
         (!current_files.is_empty()).then(|| materialize_files(view, &current_files));
-    if has_native_container(view.git_dir()) {
-        if let Err(err) = persist_index_and_wkfl(view.git_dir(), index_entries.as_deref(), |wkfl| {
-            wkfl.clear_merge();
-            true
-        }) {
-            fail_io("abort merge container transaction", err);
-        }
-    } else {
-        clear_merge_state(view.git_dir(), true);
-        if let Some(ref entries) = index_entries {
-            save_staging_index(view.git_dir(), entries);
-        }
+    if let Err(err) = persist_index_and_wkfl(view.git_dir(), index_entries.as_deref(), |wkfl| {
+        wkfl.clear_merge();
+        true
+    }) {
+        fail_io("abort merge container transaction", err);
     }
 
     println!("Merge aborted.");
@@ -355,7 +348,7 @@ fn handle_merge_abort(view: &RepoView) {
 
 /// Asserts in one batch that none of the modified/added/deleted merge files collide with active
 /// blackboard leases, and returns `(carried, changed_paths)`.
-fn compute_carried_and_check_blackboard(
+pub(super) fn compute_carried_and_check_blackboard(
     git_dir: &std::path::Path,
     current_files: &BTreeMap<String, TreeEntry>,
     new_files: &BTreeMap<String, TreeEntry>,
@@ -480,43 +473,37 @@ fn execute_fast_forward(
     remove_stale_files(view.work_root(), &current_files, &new_files);
     let existing_index = load_index_entries(view.git_dir());
     let index_entries = materialize_files_preserving(view, &new_files, &carried, &existing_index);
-    if has_native_container(view.git_dir()) {
-        let mut compat_cell = None;
-        let checkout_patch = build_checkout_patch(
-            view.git_dir(),
-            theirs_commit,
-            branch_name,
-            Some(&index_entries),
-            &mut compat_cell,
-        );
-        let desc = format!("merge: {}", opts.target);
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
-                record_op_in_txn(txn, theirs_commit, "operator", "merge", desc).map(|_| ())
-            });
-            Ok(match outcome {
-                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("finalize fast-forward merge", err);
-        }
-        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
-            fail_io("sync linked fast-forward merge state", err);
-        }
-        record_merge_lineage(
-            view,
-            &MergeLineageContext {
-                source_raw: &opts.target,
-                dest_branch: branch_name,
-                merged_commit: theirs_commit,
-            },
-        );
-    } else {
-        save_staging_index(view.git_dir(), &index_entries);
-        update_references(view.git_dir(), view.work_root(), theirs_commit, branch_name);
-        record_merge_operation(view, theirs_commit, &opts.target, branch_name);
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
+        theirs_commit,
+        branch_name,
+        Some(&index_entries),
+        &mut compat_cell,
+    );
+    let desc = format!("merge: {}", opts.target);
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+            record_op_in_txn(txn, theirs_commit, "operator", "merge", desc).map(|_| ())
+        });
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io("finalize fast-forward merge", err);
     }
+    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+        fail_io("sync linked fast-forward merge state", err);
+    }
+    record_merge_lineage(
+        view,
+        &MergeLineageContext {
+            source_raw: &opts.target,
+            dest_branch: branch_name,
+            merged_commit: theirs_commit,
+        },
+    );
     if opts.reclaim {
         maybe_reclaim_merged_source(
             view,
@@ -724,154 +711,23 @@ fn execute_three_way_merge(
     }
 }
 
-/// Attempts text 3-way merge, semantic block fallback, and policy-gated `.taxis-lww` resolution.
-fn resolve_auto_mergable_conflicts(
-    view: &RepoView,
-    target_label: &str,
-    commits: (&Oid, &Oid),
-    tree_and_conflicts: (&mut BTreeMap<String, Oid>, Vec<ConflictEntry>),
-) -> Vec<ConflictEntry> {
-    let (ours_commit, theirs_commit) = commits;
-    let (merged_tree, conflicts) = tree_and_conflicts;
-    let mut remaining_conflicts = Vec::new();
-    let odb = LooseOdb::new(view.git_dir());
-    let lww_ctx = load_lww_merge_context(view, ours_commit, theirs_commit);
-
-    for conflict in conflicts {
-        if let Some(new_oid) = try_auto_merge_conflict_blob(view, &odb, (&conflict, target_label)) {
-            merged_tree.insert(conflict.path.clone(), new_oid);
-        } else if let Some(lww_oid) = try_lww_conflict_resolution(&lww_ctx, &conflict) {
-            merged_tree.insert(conflict.path.clone(), lww_oid);
-        } else {
-            remaining_conflicts.push(conflict);
-        }
-    }
-    remaining_conflicts
-}
-
-struct LwwMergeContext {
-    rules: LwwRuleSet,
-    policy_enabled: bool,
-    taxonomy: FileTaxonomyPolicy,
-    ours_epoch: i64,
-    theirs_epoch: i64,
-}
-
-fn load_lww_merge_context(
-    view: &RepoView,
-    ours_commit: &Oid,
-    theirs_commit: &Oid,
-) -> LwwMergeContext {
-    let common_dir = super::repo_view_locate::resolve_common_dir(view.git_dir());
-    let policy_enabled = super::config::load_repo_config(view.git_dir()).allow_lww();
-    let lww_path = view.work_root().join(".taxis-lww");
-    let rules = std::fs::read_to_string(&lww_path)
-        .map(|text| LwwRuleSet::parse(&text))
-        .unwrap_or_default();
-    let (taxonomy, _) = super::worktree_projection::load_policy_taxonomy_and_limits(&common_dir);
-    let ours_epoch = read_commit_epoch(view, ours_commit);
-    let theirs_epoch = read_commit_epoch(view, theirs_commit);
-    LwwMergeContext {
-        rules,
-        policy_enabled,
-        taxonomy,
-        ours_epoch,
-        theirs_epoch,
-    }
-}
-
-fn read_commit_epoch(view: &RepoView, commit_oid: &Oid) -> i64 {
-    view.object(commit_oid)
-        .ok()
-        .filter(|obj| obj.kind == ObjectKind::Commit)
-        .and_then(|obj| {
-            fg_object::borrowed::GitCommitRef::parse(&obj.payload)
-                .ok()
-                .and_then(|commit| {
-                    commit
-                        .committer()
-                        .rsplit_once('>')
-                        .and_then(|(_, ts_text)| ts_text.split_whitespace().next())
-                        .and_then(|seconds| seconds.parse::<i64>().ok())
-                })
+/// Computes repository-relative paths added, modified, or deleted between two flattened trees.
+pub(super) fn collect_tree_changed_paths(
+    ours: &BTreeMap<String, TreeEntry>,
+    next: &BTreeMap<String, TreeEntry>,
+) -> Vec<String> {
+    next.iter()
+        .filter(|(path, entry)| {
+            ours.get(*path)
+                .is_none_or(|prev| prev.oid != entry.oid || prev.mode != entry.mode)
         })
-        .unwrap_or(0)
-}
-
-fn try_lww_conflict_resolution(ctx: &LwwMergeContext, conflict: &ConflictEntry) -> Option<Oid> {
-    let (ours_oid, theirs_oid) = (conflict.ours_oid?, conflict.theirs_oid?);
-    let kind = ctx.taxonomy.classify_path(&conflict.path, false).kind;
-    match evaluate_lww_eligibility(&conflict.path, kind, &ctx.rules, ctx.policy_enabled) {
-        LwwDecision::Admitted => {
-            let (winner_oid, winner_side) =
-                select_lww_winner(ours_oid, theirs_oid, ctx.ours_epoch, ctx.theirs_epoch);
-            fg_core::diag_info!(
-                "merge",
-                "resolved '{}' via .taxis-lww winner={} (ours_epoch={}, theirs_epoch={})",
-                conflict.path,
-                winner_side,
-                ctx.ours_epoch,
-                ctx.theirs_epoch
-            );
-            Some(winner_oid)
-        }
-        LwwDecision::ForbiddenSourceCode => {
-            fg_core::diag_warn!(
-                "merge",
-                ".taxis-lww refused SourceCode file '{}'; keeping explicit conflict",
-                conflict.path
-            );
-            None
-        }
-        LwwDecision::DisabledByPolicy => {
-            fg_core::diag_warn!(
-                "merge",
-                ".taxis-lww matched '{}' but merge.allowlww=true is not enabled",
-                conflict.path
-            );
-            None
-        }
-        LwwDecision::NotMatched => None,
-    }
-}
-
-/// Attempts text or block-level 3-way merge for a single conflicting file.
-fn try_auto_merge_conflict_blob(
-    view: &RepoView,
-    odb: &LooseOdb,
-    conflict_and_label: (&ConflictEntry, &str),
-) -> Option<Oid> {
-    let (conflict, target_label) = conflict_and_label;
-    let (ours_oid, theirs_oid) = (conflict.ours_oid?, conflict.theirs_oid?);
-    let base_payload = conflict
-        .base_oid
-        .and_then(|oid| view.blob_payload(&oid).ok())
-        .unwrap_or_default();
-    let ours_payload = view.blob_payload(&ours_oid).unwrap_or_default();
-    let theirs_payload = view.blob_payload(&theirs_oid).unwrap_or_default();
-
-    let merge_res = TextThreeWayMerge::merge(
-        &base_payload,
-        &ours_payload,
-        &theirs_payload,
-        "HEAD",
-        target_label,
-    );
-    if merge_res.is_clean {
-        return odb.write_object(OBJ_BLOB, &merge_res.content).ok();
-    }
-
-    let block_res = BlockThreeWayMerge::merge(
-        &base_payload,
-        &ours_payload,
-        &theirs_payload,
-        "HEAD",
-        target_label,
-    );
-    if block_res.is_clean {
-        return odb.write_object(OBJ_BLOB, &block_res.content).ok();
-    }
-    None
+        .map(|(path, _)| path.clone())
+        .chain(
+            ours.keys()
+                .filter(|path| !next.contains_key(*path))
+                .cloned(),
+        )
+        .collect()
 }
 
 /// Context parameter object for completing a clean merge.
@@ -887,7 +743,10 @@ struct CleanMergeContext<'a> {
 }
 
 /// Completes a clean merge: synthesizes trees and creates 2-parent merge commit.
-fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<String, Oid>) {
+fn finish_clean_merge(
+    m_ctx: &CleanMergeContext<'_>,
+    merged_tree: &BTreeMap<String, Oid>,
+) {
     let mut in_mem_index = InMemoryIndexTree::new();
     let mut new_files = BTreeMap::new();
 
@@ -982,67 +841,49 @@ fn finish_clean_merge(m_ctx: &CleanMergeContext<'_>, merged_tree: &BTreeMap<Stri
     let existing_index = load_index_entries(m_ctx.view.git_dir());
     let index_entries =
         materialize_files_preserving(m_ctx.view, &new_files, &carried, &existing_index);
-    if has_native_container(m_ctx.view.git_dir()) {
-        let mut compat_cell = None;
-        let checkout_patch = build_checkout_patch(
-            m_ctx.view.git_dir(),
-            commit_oid,
-            m_ctx.branch_name,
-            Some(&index_entries),
-            &mut compat_cell,
-        );
-        let is_linked = checkout_patch.linked_worktree;
-        let desc = format!("merge: {}", m_ctx.opts.target);
-        if let Err(err) = run_container_txn(m_ctx.view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
-                if !is_linked {
-                    clear_merge_and_transplant_wkfl(
-                        txn.wkfl_mut().map_err(|e| format!("write WKFL: {e}"))?,
-                    );
-                }
-                record_op_in_txn(txn, commit_oid, "operator", "merge", desc).map(|_| ())
-            });
-            Ok(match outcome {
-                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("finalize clean merge", err);
-        }
-        if is_linked {
-            if let Err(err) = sync_linked_checkout_state(m_ctx.view.git_dir(), &checkout_patch) {
-                fail_io("sync linked clean merge state", err);
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        m_ctx.view.git_dir(),
+        commit_oid,
+        m_ctx.branch_name,
+        Some(&index_entries),
+        &mut compat_cell,
+    );
+    let is_linked = checkout_patch.linked_worktree;
+    let desc = format!("merge: {}", m_ctx.opts.target);
+    if let Err(err) = run_container_txn(m_ctx.view.git_dir(), |txn| {
+        let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+            if !is_linked {
+                clear_merge_and_transplant_wkfl(
+                    txn.wkfl_mut().map_err(|e| format!("write WKFL: {e}"))?,
+                );
             }
-            if let Err(err) =
-                mutate_wkfl_section(m_ctx.view.git_dir(), clear_merge_and_transplant_wkfl)
-            {
-                fail_io("clear linked workflow state after clean merge", err);
-            }
-        }
-        record_merge_lineage(
-            m_ctx.view,
-            &MergeLineageContext {
-                source_raw: &m_ctx.opts.target,
-                dest_branch: m_ctx.branch_name,
-                merged_commit: commit_oid,
-            },
-        );
-    } else {
-        save_staging_index(m_ctx.view.git_dir(), &index_entries);
-        update_references(
-            m_ctx.view.git_dir(),
-            m_ctx.view.work_root(),
-            commit_oid,
-            m_ctx.branch_name,
-        );
-
-        record_merge_operation(
-            m_ctx.view,
-            commit_oid,
-            &m_ctx.opts.target,
-            m_ctx.branch_name,
-        );
+            record_op_in_txn(txn, commit_oid, "operator", "merge", desc).map(|_| ())
+        });
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io("finalize clean merge", err);
     }
+    if is_linked {
+        if let Err(err) = sync_linked_checkout_state(m_ctx.view.git_dir(), &checkout_patch) {
+            fail_io("sync linked clean merge state", err);
+        }
+        if let Err(err) = mutate_wkfl_section(m_ctx.view.git_dir(), clear_merge_and_transplant_wkfl)
+        {
+            fail_io("clear linked workflow state after clean merge", err);
+        }
+    }
+    record_merge_lineage(
+        m_ctx.view,
+        &MergeLineageContext {
+            source_raw: &m_ctx.opts.target,
+            dest_branch: m_ctx.branch_name,
+            merged_commit: commit_oid,
+        },
+    );
     if m_ctx.opts.reclaim {
         maybe_reclaim_merged_source(
             m_ctx.view,
@@ -1166,25 +1007,6 @@ fn check_single_merge_blob(view: &RepoView, path: &str, oid: &Oid) -> Option<Str
         }
     }
     None
-}
-
-/// Computes repository-relative paths added, modified, or deleted between two flattened trees.
-fn collect_tree_changed_paths(
-    ours: &BTreeMap<String, TreeEntry>,
-    next: &BTreeMap<String, TreeEntry>,
-) -> Vec<String> {
-    next.iter()
-        .filter(|(path, entry)| {
-            ours.get(*path)
-                .is_none_or(|prev| prev.oid != entry.oid || prev.mode != entry.mode)
-        })
-        .map(|(path, _)| path.clone())
-        .chain(
-            ours.keys()
-                .filter(|path| !next.contains_key(*path))
-                .cloned(),
-        )
-        .collect()
 }
 
 #[cold]
