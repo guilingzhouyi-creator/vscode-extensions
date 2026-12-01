@@ -28,10 +28,7 @@ use fg_storage::commit_materializer::{persist_commit_object, persist_index_tree}
 use fg_storage::LooseOdb;
 use fractal_git::constants::cli::CliTag;
 
-use super::checkout::{
-    assert_worktree_cleanliness, materialize_files, remove_stale_files, save_staging_index,
-    update_references,
-};
+use super::checkout::{assert_worktree_cleanliness, materialize_files, remove_stale_files};
 use super::checkout_refs::build_checkout_patch;
 use super::cherry_pick_state::{
     format_conflict_target_label, handle_transplant_abort, persist_conflicted_transplant_state,
@@ -42,10 +39,9 @@ use super::common::{extract_token_arg, fail_io, print_json, reject, CliContext};
 use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
 };
-use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
-use super::workflow_state::has_native_container;
+use super::workflow_state::assert_native_container_or_reject;
 
 fn assert_cherry_pick_branch_allowed(
     view: &RepoView,
@@ -119,6 +115,18 @@ pub fn handle_cherry_pick(ctx: &CliContext) {
     );
 }
 
+/// Dispatches the `revert` command (inverse delta transplant).
+pub fn handle_revert(ctx: &CliContext) {
+    execute_commit_delta_transplant(
+        ctx,
+        &DeltaTransplantSpec {
+            operation: "revert",
+            json_commit_key: "reverted_commit",
+            invert_delta: true,
+        },
+    );
+}
+
 /// Executes a commit delta transplant (`cherry-pick` when `invert_delta == false`, `revert` when `true`).
 pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTransplantSpec) {
     let op = spec.operation;
@@ -132,6 +140,7 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
 
     let target_rev = &ctx.args[0];
     let view = RepoView::open_or_exit(ctx);
+    assert_native_container_or_reject(view.git_dir(), op);
     assert_worktree_cleanliness(&view, false);
 
     let (target_oid, target_record, parent_oid) = resolve_transplant_target(&view, target_rev, op);
@@ -199,47 +208,27 @@ pub(crate) fn execute_commit_delta_transplant(ctx: &CliContext, spec: &DeltaTran
 
     remove_stale_files(view.work_root(), &trees.ours_files, &new_files);
     let index_entries = materialize_files(&view, &new_files);
-    if has_native_container(view.git_dir()) {
-        let mut compat_cell = None;
-        let checkout_patch = build_checkout_patch(
-            view.git_dir(),
-            new_commit_oid,
-            effective_branch.as_deref(),
-            Some(&index_entries),
-            &mut compat_cell,
-        );
-        let desc = format!("{op}: {target_rev}");
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
-                record_op_in_txn(txn, new_commit_oid, "operator", op, desc).map(|_| ())
-            });
-            Ok(match outcome {
-                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io(format!("finalize {op}"), err);
-        }
-        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
-            fail_io(format!("sync linked {op} state"), err);
-        }
-    } else {
-        save_staging_index(view.git_dir(), &index_entries);
-        update_references(
-            view.git_dir(),
-            view.work_root(),
-            new_commit_oid,
-            effective_branch.as_deref(),
-        );
-
-        record_head_operation(HeadOperationSpec {
-            git_dir: view.git_dir(),
-            head_oid: new_commit_oid,
-            branch_or_ref: effective_branch.as_deref(),
-            actor: "operator",
-            command: op,
-            description: format!("{op}: {target_rev}"),
-        });
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
+        new_commit_oid,
+        effective_branch.as_deref(),
+        Some(&index_entries),
+        &mut compat_cell,
+    );
+    let desc = format!("{op}: {target_rev}");
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        let outcome = apply_checkout_in_txn(txn, &checkout_patch)
+            .and_then(|()| record_op_in_txn(txn, new_commit_oid, "operator", op, desc).map(|_| ()));
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io(format!("finalize {op}"), err);
+    }
+    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+        fail_io(format!("sync linked {op} state"), err);
     }
 
     if ctx.json_mode {

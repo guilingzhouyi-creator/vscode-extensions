@@ -9,29 +9,12 @@
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
 
-use fg_core::fs_atomic::write_file_atomic;
-use fg_core::models::Oid;
-use fg_storage::log_gc::{format_compact_utc, truncate_summary, unix_secs_to_day_key};
-use fg_storage::{
-    record_structured_op, run_tiered_disk_gc, LogOutcome, LogRecordClass, LogTimelineItem,
-    StructuredOpLogRecord,
-};
+use fg_storage::log_gc::{format_compact_utc, truncate_summary};
+use fg_storage::LogTimelineItem;
 use fractal_git::Operation;
 
 use super::super::common::{fail_usage, is_compact_output_mode};
-use super::super::pipeline_hooks::load_vault_hook_bundle;
-
-pub(super) struct StructuredOpMeta<'a> {
-    pub(super) git_dir: &'a Path,
-    pub(super) op_id: Oid,
-    pub(super) command: &'a str,
-    pub(super) branch_or_ref: Option<&'a str>,
-    pub(super) summary: &'a str,
-    pub(super) now_secs: i64,
-}
 
 pub(super) struct OperationOptions {
     pub(super) limit: usize,
@@ -47,47 +30,6 @@ enum CombinedOpEntry {
         command: String,
         description: String,
     },
-}
-
-/// Appends a structured operation record and runs daily throttled tiered disk-GC if enabled.
-pub(super) fn record_structured_and_daily_gc(meta: &StructuredOpMeta<'_>) {
-    let bundle = load_vault_hook_bundle(meta.git_dir);
-    let record = StructuredOpLogRecord {
-        ts_secs: meta.now_secs,
-        op_id: meta.op_id.to_hex(),
-        cmd: meta.command.to_owned(),
-        outcome: LogOutcome::Ok,
-        is_mutating: true,
-        rule_id: None,
-        ref_name: meta.branch_or_ref.map(str::to_owned),
-        summary: meta.summary.to_owned(),
-        class: LogRecordClass::Normal,
-    };
-    let _ = record_structured_op(meta.git_dir, &bundle.log_retention, record);
-    if !bundle.log_retention.auto_gc_enabled {
-        return;
-    }
-    let today_key = unix_secs_to_day_key(meta.now_secs);
-    let diag_dir = meta.git_dir.join("diagnostics");
-    let stamp_path = diag_dir.join(".gc-last-day");
-    if fs::read_to_string(&stamp_path)
-        .ok()
-        .is_some_and(|s| s.trim() == today_key)
-    {
-        return;
-    }
-    let _ = fs::create_dir_all(&diag_dir);
-    if run_tiered_disk_gc(
-        meta.git_dir,
-        &bundle.log_retention,
-        meta.now_secs,
-        false,
-        false,
-    )
-    .is_ok()
-    {
-        let _ = write_file_atomic(&stamp_path, today_key.as_bytes(), false);
-    }
 }
 
 pub(super) fn parse_operation_options(args: &[String]) -> OperationOptions {

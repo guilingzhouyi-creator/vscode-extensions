@@ -33,9 +33,7 @@ use fg_topology::conflict_tree::ConflictTreeManager;
 use fractal_git::constants::cli::CliTag;
 use fractal_git::DiskRefStore;
 
-use super::checkout::{
-    materialize_files, preflight_worktree_paths, remove_stale_files, save_staging_index,
-};
+use super::checkout::{materialize_files, preflight_worktree_paths, remove_stale_files};
 use super::cherry_pick::{DeltaTransplantSpec, TransplantTrees};
 use super::commit_walk::CommitRecord;
 use super::common::{fail_io, print_json, reject, CliContext};
@@ -45,13 +43,14 @@ use super::repo_view::RepoView;
 use super::repo_view_locate::is_linked_worktree;
 use super::tree_view::{flatten_commit_tree, TreeEntry};
 use super::workflow_state::{
-    clear_transplant_fallback, clear_transplant_wkfl, has_native_container, persist_index_and_wkfl,
-    read_transplant_head, set_transplant_wkfl, write_transplant_fallback,
+    assert_native_container_or_reject, clear_transplant_wkfl, persist_index_and_wkfl,
+    read_transplant_head, set_transplant_wkfl,
 };
 
 /// Aborts an in-progress cherry-pick or revert, restoring worktree and index to `ORIG_HEAD`.
 pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSpec) {
     let view = RepoView::open_or_exit(ctx);
+    assert_native_container_or_reject(view.git_dir(), spec.operation);
     let pending_oid = match read_transplant_head(view.git_dir(), spec.invert_delta) {
         Ok(Some(oid)) => oid,
         Ok(None) => {
@@ -95,16 +94,11 @@ pub(crate) fn handle_transplant_abort(ctx: &CliContext, spec: &DeltaTransplantSp
     super::blackboard::assert_blackboard_paths_permitted(view.git_dir(), &abort_paths);
     remove_stale_files(view.work_root(), &stale_candidates, &orig_files);
     let restored_entries = materialize_files(&view, &orig_files);
-    if has_native_container(view.git_dir()) {
-        if let Err(err) = persist_index_and_wkfl(view.git_dir(), Some(&restored_entries), |wkfl| {
-            clear_transplant_wkfl(wkfl, spec.invert_delta);
-            true
-        }) {
-            fail_io("abort transplant container transaction", err);
-        }
-    } else {
-        save_staging_index(view.git_dir(), &restored_entries);
-        clear_transplant_fallback(view.git_dir(), spec.invert_delta);
+    if let Err(err) = persist_index_and_wkfl(view.git_dir(), Some(&restored_entries), |wkfl| {
+        clear_transplant_wkfl(wkfl, spec.invert_delta);
+        true
+    }) {
+        fail_io("abort transplant container transaction", err);
     }
 
     if ctx.json_mode {
@@ -188,20 +182,7 @@ pub(crate) fn persist_conflicted_transplant_state(
         target_record.message.trim_end(),
         conflict_paths.join("\n#\t")
     );
-    let native_container = has_native_container(view.git_dir());
-    if !native_container {
-        if let Err(err) = DiskRefStore::new(view.git_dir()).write_orig_head(&ours_commit) {
-            fail_io("write ORIG_HEAD", err);
-        }
-        if let Err(err) = write_transplant_fallback(
-            view.git_dir(),
-            spec.invert_delta,
-            target_record.oid,
-            &merge_msg,
-        ) {
-            fail_io("write transplant marker", err);
-        }
-    }
+    assert_native_container_or_reject(view.git_dir(), spec.operation);
 
     let mut clean_files = BTreeMap::new();
     for (path, oid) in merged_tree {
@@ -239,41 +220,37 @@ pub(crate) fn persist_conflicted_transplant_state(
             &mut index_entries,
         );
     }
-    if native_container {
-        let is_linked = is_linked_worktree(view.git_dir());
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            txn.refs_mut()?.upsert(RefRecord {
-                name: "ORIG_HEAD".to_owned(),
-                oid: ours_commit,
-                peeled: None,
-            })?;
-            if !is_linked {
-                let section = match StagingIndex::to_native_section(&index_entries) {
-                    Ok(s) => s,
-                    Err(detail) => return Ok(MutationOutcome::Unchanged(Err(detail.to_string()))),
-                };
-                *txn.indx_mut()? = section;
-                set_transplant_wkfl(
-                    txn.wkfl_mut()?,
-                    spec.invert_delta,
-                    target_record.oid,
-                    &merge_msg,
-                );
-            }
-            Ok(MutationOutcome::Commit(Ok(())))
+    let is_linked = is_linked_worktree(view.git_dir());
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        txn.refs_mut()?.upsert(RefRecord {
+            name: "ORIG_HEAD".to_owned(),
+            oid: ours_commit,
+            peeled: None,
+        })?;
+        if !is_linked {
+            let section = match StagingIndex::to_native_section(&index_entries) {
+                Ok(s) => s,
+                Err(detail) => return Ok(MutationOutcome::Unchanged(Err(detail.to_string()))),
+            };
+            *txn.indx_mut()? = section;
+            set_transplant_wkfl(
+                txn.wkfl_mut()?,
+                spec.invert_delta,
+                target_record.oid,
+                &merge_msg,
+            );
+        }
+        Ok(MutationOutcome::Commit(Ok(())))
+    }) {
+        fail_io("persist conflicted transplant state", err);
+    }
+    if is_linked {
+        if let Err(err) = persist_index_and_wkfl(view.git_dir(), Some(&index_entries), |wkfl| {
+            set_transplant_wkfl(wkfl, spec.invert_delta, target_record.oid, &merge_msg);
+            true
         }) {
-            fail_io("persist conflicted transplant state", err);
+            fail_io("persist linked conflicted transplant state", err);
         }
-        if is_linked {
-            if let Err(err) = persist_index_and_wkfl(view.git_dir(), Some(&index_entries), |wkfl| {
-                set_transplant_wkfl(wkfl, spec.invert_delta, target_record.oid, &merge_msg);
-                true
-            }) {
-                fail_io("persist linked conflicted transplant state", err);
-            }
-        }
-    } else {
-        save_staging_index(view.git_dir(), &index_entries);
     }
 
     if ctx.json_mode {

@@ -13,107 +13,16 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
-use std::collections::BTreeMap;
-use std::path::Path;
-
-use fg_core::models::{current_unix_seconds, Oid};
-use fg_native::MutationOutcome;
+use fg_storage::query_agent_log_timeline;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{DiskRefStore, OperationGraph, RepoViewSnapshot};
+use fractal_git::OperationGraph;
 
 use super::common::{print_json, CliContext};
-use super::container_transaction::{record_op_in_txn, run_container_txn};
-use super::workflow_state::has_native_container;
 
 #[path = "operation_structured.rs"]
 mod structured;
 
-use fg_storage::query_agent_log_timeline;
-use structured::{
-    parse_operation_options, print_timeline_entry, record_structured_and_daily_gc,
-    render_combined_history, StructuredOpMeta,
-};
-
-/// Parameters for recording a HEAD-advancing repository operation.
-pub(crate) struct HeadOperationSpec<'a> {
-    pub git_dir: &'a Path,
-    pub head_oid: Oid,
-    pub branch_or_ref: Option<&'a str>,
-    pub actor: &'a str,
-    pub command: &'a str,
-    pub description: String,
-}
-
-/// Records a repository state snapshot into the `OperationGraph` and structured log (best-effort).
-pub(crate) fn record_head_operation(spec: HeadOperationSpec<'_>) {
-    let now_secs = current_unix_seconds();
-    let current_time_ms = now_secs.saturating_mul(1000);
-    let git_dir = spec.git_dir;
-    let command = spec.command;
-    let branch_or_ref = spec.branch_or_ref;
-    let summary = spec.description.clone();
-    let persisted_op_id = if has_native_container(git_dir) {
-        let description = spec.description;
-        run_container_txn(git_dir, |txn| {
-            let outcome = record_op_in_txn(txn, spec.head_oid, spec.actor, command, description);
-            Ok(match outcome {
-                Ok(op_id) => MutationOutcome::Commit(Ok(op_id)),
-                Err(err) => MutationOutcome::Unchanged(Err(err)),
-            })
-        })
-        .ok()
-    } else {
-        persist_disk_op_graph(spec, current_time_ms)
-    };
-
-    if let Some(op_id) = persisted_op_id {
-        let meta = StructuredOpMeta {
-            git_dir,
-            op_id,
-            command,
-            branch_or_ref,
-            summary: &summary,
-            now_secs,
-        };
-        record_structured_and_daily_gc(&meta);
-    }
-}
-
-fn persist_disk_op_graph(spec: HeadOperationSpec<'_>, current_time_ms: i64) -> Option<Oid> {
-    let mut op_graph = OperationGraph::load_or_init(spec.git_dir).ok()?;
-    let ref_store = DiskRefStore::new(spec.git_dir);
-    let mut branches = BTreeMap::new();
-    if let Ok(all_refs) = ref_store.list_all() {
-        for (name, oid) in all_refs {
-            branches.insert(name, oid);
-        }
-    }
-    if let Some(ref_or_branch) = spec.branch_or_ref {
-        let full_ref = if ref_or_branch.starts_with("refs/") {
-            ref_or_branch.to_string()
-        } else {
-            format!("refs/heads/{ref_or_branch}")
-        };
-        branches.insert(full_ref, spec.head_oid);
-    }
-
-    let view_snapshot = RepoViewSnapshot {
-        head_oid: Some(spec.head_oid),
-        branches,
-        staged_promotions: Vec::new(),
-        timestamp_ms: current_time_ms,
-    };
-
-    op_graph
-        .record_operation(
-            view_snapshot,
-            spec.actor.to_string(),
-            spec.command,
-            spec.description,
-            current_time_ms,
-        )
-        .ok()
-}
+use structured::{parse_operation_options, print_timeline_entry, render_combined_history};
 
 /// Displays recorded operation log or outputs JSON array of historical operations.
 pub fn handle_operation(ctx: &CliContext) {
