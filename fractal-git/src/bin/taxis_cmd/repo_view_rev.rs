@@ -15,6 +15,7 @@
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{ObjectKind, Oid};
 use fg_core::traits::{OdbStore, RefStore};
+use fg_object::GitTreeRef;
 use fg_storage::LooseOdb;
 
 use super::RepoView;
@@ -75,6 +76,65 @@ impl RepoView {
     /// # Errors
     ///
     /// Returns FractalError::ObjectCodec when the revision does not resolve, when it names an
+    /// object with no tree, or when a path component is absent from the tree.
+    pub fn resolve_object_spec(&self, spec: &str) -> FractalResult<Oid> {
+        let Some((revision, path)) = spec.split_once(':') else {
+            return self.resolve(spec);
+        };
+        if revision.is_empty() {
+            let normalized = path.strip_prefix("0:").unwrap_or(path);
+            let found = self.with_flat_indx(|flat| {
+                let entry = flat
+                    .find_by_path(normalized, fg_core::models::IndexStage::Normal)
+                    .or_else(|| flat.find_by_path(normalized, fg_core::models::IndexStage::Base))
+                    .or_else(|| flat.find_by_path(normalized, fg_core::models::IndexStage::Ours))
+                    .or_else(|| flat.find_by_path(normalized, fg_core::models::IndexStage::Theirs));
+                Ok(entry.map(|rec| Oid::from_bytes(*rec.oid)))
+            })?;
+            return found.flatten().ok_or_else(|| {
+                FractalError::ObjectCodec(format!("path '{normalized}' is not in the index"))
+            });
+        }
+        let mut current = self.peel(&self.resolve(revision)?)?;
+        let mut object = self.object(&current)?;
+        if object.kind == ObjectKind::Commit {
+            current = parse_commit_tree(&object.payload)?;
+            object = self.object(&current)?;
+        }
+        if object.kind != ObjectKind::Tree {
+            return Err(FractalError::ObjectCodec(format!(
+                "'{revision}' resolves to a {}, which has no tree to walk",
+                object.kind.as_str()
+            )));
+        }
+        let segments: Vec<&str> = path
+            .trim_matches('/')
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        if segments.is_empty() {
+            return Ok(current);
+        }
+        let mut tree_payload = object.payload;
+        for (index, segment) in segments.iter().enumerate() {
+            let Some(entry) = GitTreeRef::from_bytes(&tree_payload).find_entry(segment)? else {
+                return Err(FractalError::ObjectCodec(format!(
+                    "path '{path}' does not exist in '{revision}'"
+                )));
+            };
+            if index + 1 == segments.len() {
+                return Ok(entry.oid);
+            }
+            if !entry.mode.is_tree() {
+                return Err(FractalError::ObjectCodec(format!(
+                    "path '{path}' does not exist in '{revision}'"
+                )));
+            }
+            tree_payload = self.object(&entry.oid)?.payload;
+        }
+        Ok(current)
+    }
+
     /// Resolves the part of a revision that names an object, without ancestry suffixes.
     fn resolve_base(&self, revision: &str) -> FractalResult<Oid> {
         if revision == "HEAD" || revision == "@" {

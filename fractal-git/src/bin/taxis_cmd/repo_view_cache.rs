@@ -12,11 +12,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::Oid;
+use fg_core::models::{Oid, RepoMode};
 use fg_index::config::ConfigKey;
 use fg_native::{
     ConfSection, ContainerReader, FlatIndxView, HeadState as NativeHeadState, IndxSection,
-    NativeError, RefsSection, SectionTag, WktrSection,
+    MetaSection, NativeError, RefsSection, SectionTag, WktrSection,
 };
 use fg_topology::HeadState;
 
@@ -28,6 +28,7 @@ static EMPTY_INDX_BYTES: [u8; 4] = [0; 4];
 
 struct SectionCache {
     mtime: Option<(u64, u32)>,
+    meta: OnceLock<Result<MetaSection, String>>,
     head_and_refs: OnceLock<Result<(NativeHeadState, RefsSection), String>>,
     conf: OnceLock<Result<ConfSection, String>>,
     indx_raw: OnceLock<Result<Vec<u8>, String>>,
@@ -148,11 +149,21 @@ impl CachedTaxcState {
             .filter(|rec| rec.name.starts_with("refs/"))
             .map(|rec| (rec.name.clone(), rec.oid))
             .collect();
+        for sym_name in refs.symrefs().keys() {
+            if sym_name.starts_with("refs/") {
+                if let Some(oid) = resolve_in_tables(sym_name, refs, conf, 0)? {
+                    table.insert(sym_name.clone(), oid);
+                }
+            }
+        }
         for entry in conf.entries() {
             let Some(ref sym_name) = entry.subsection else {
                 continue;
             };
-            if entry.section == "symref" && entry.name == "target" && sym_name.starts_with("refs/")
+            if entry.section == "symref"
+                && entry.name == "target"
+                && sym_name.starts_with("refs/")
+                && refs.get_symbolic(sym_name).is_none()
             {
                 if let Some(oid) = resolve_in_tables(sym_name, refs, conf, 0)? {
                     table.insert(sym_name.clone(), oid);
@@ -269,6 +280,13 @@ impl CachedTaxcState {
         FlatIndxView::parse(slice).map_err(map_native_err).map(Some)
     }
 
+    pub(super) fn repo_mode(&self) -> FractalResult<Option<RepoMode>> {
+        let Some(sections) = self.sections()? else {
+            return Ok(None);
+        };
+        sections.meta(self).map(|meta| Some(meta.repo_mode))
+    }
+
     pub(super) fn wktr_section(&self) -> FractalResult<Option<&WktrSection>> {
         let Some(sections) = self.sections()? else {
             return Ok(None);
@@ -286,6 +304,7 @@ impl CachedTaxcState {
                     }
                     let _ = self.sections.set(SectionCache {
                         mtime,
+                        meta: OnceLock::new(),
                         head_and_refs: OnceLock::new(),
                         conf: OnceLock::new(),
                         indx_raw: OnceLock::new(),
@@ -335,6 +354,13 @@ impl SectionCache {
         decoded
             .as_ref()
             .map_err(|msg| FractalError::CorruptStore(msg.clone()))
+    }
+
+    fn meta(&self, owner: &CachedTaxcState) -> FractalResult<&MetaSection> {
+        self.decode_cached(&self.meta, owner, |reader| {
+            let payload = reader.read_section(SectionTag::Meta)?;
+            MetaSection::decode(&payload)
+        })
     }
 
     fn head_and_refs(
@@ -409,7 +435,10 @@ fn resolve_in_tables(
     if let Some(rec) = refs.get(ref_name) {
         return Ok(Some(rec.oid));
     }
-    if let Some(next_target) = conf.get("symref", Some(ref_name), "target") {
+    if let Some(next_target) = refs
+        .get_symbolic(ref_name)
+        .or_else(|| conf.get("symref", Some(ref_name), "target"))
+    {
         return resolve_in_tables(next_target, refs, conf, depth + 1);
     }
     Ok(None)
