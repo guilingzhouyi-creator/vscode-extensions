@@ -964,11 +964,21 @@ fn test_policy_vault_requires_human_proof_and_guards_missing_after_init() {
     let git_dir = root.join(".taxis");
     let auth_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let wrong_hex = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-    fs::write(
-        git_dir.join("config"),
-        format!("[core]\n\tauthoritysecret = {auth_hex}\n"),
-    )
-    .expect("write config");
+    let pin_out = std::process::Command::new(taxis_bin)
+        .args([
+            "config",
+            "core.authoritysecret",
+            auth_hex,
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+        ])
+        .output()
+        .expect("pin core.authoritysecret via native config");
+    assert!(
+        pin_out.status.success(),
+        "taxis config core.authoritysecret must succeed on native repo: {}",
+        String::from_utf8_lossy(&pin_out.stderr)
+    );
 
     // 1. Config-only secret must NOT satisfy `taxis policy unlock`
     let config_only_unlock = std::process::Command::new(taxis_bin)

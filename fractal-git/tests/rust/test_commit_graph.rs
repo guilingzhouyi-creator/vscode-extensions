@@ -545,3 +545,68 @@ fn split_commit_graph_chain_resolves_cross_layer_parents_octopus_and_rejects_tam
     .expect("write mismatched BASE chain");
     assert!(CommitGraphChain::open(&info_dir, true).is_err());
 }
+
+#[test]
+fn split_commit_graph_reads_real_git_split_chain() {
+    use std::process::Command;
+
+    let Ok(ver) = Command::new("git").arg("--version").output() else {
+        return;
+    };
+    if !ver.status.success() {
+        return;
+    }
+
+    let dir = TestDir::new("git_real_split");
+    let repo = dir.path();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo)
+        .status()
+        .expect("git init")
+        .success());
+    let run_git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .env("GIT_AUTHOR_NAME", "T")
+            .env("GIT_AUTHOR_EMAIL", "t@example.test")
+            .env("GIT_COMMITTER_NAME", "T")
+            .env("GIT_COMMITTER_EMAIL", "t@example.test")
+            .output()
+            .expect("run git")
+    };
+    std::fs::write(repo.join("a.txt"), "1\n").expect("write a");
+    assert!(run_git(&["add", "."]).status.success());
+    assert!(run_git(&["commit", "-q", "-m", "c1"]).status.success());
+    assert!(
+        run_git(&["commit-graph", "write", "--reachable", "--split=no-merge"])
+            .status
+            .success()
+    );
+
+    std::fs::write(repo.join("a.txt"), "2\n").expect("write a2");
+    assert!(run_git(&["add", "."]).status.success());
+    assert!(run_git(&["commit", "-q", "-m", "c2"]).status.success());
+    assert!(
+        run_git(&["commit-graph", "write", "--reachable", "--split=no-merge"])
+            .status
+            .success()
+    );
+
+    let head_hex = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD"]).stdout)
+        .trim()
+        .to_string();
+    let parent_hex = String::from_utf8_lossy(&run_git(&["rev-parse", "HEAD~1"]).stdout)
+        .trim()
+        .to_string();
+    let head_oid = Oid::from_hex(&head_hex).expect("head oid");
+    let parent_oid = Oid::from_hex(&parent_hex).expect("parent oid");
+
+    let chain = CommitGraphChain::open(&repo.join(".git/objects/info"), true)
+        .expect("open git split chain");
+    assert!(chain.num_commits() >= 2);
+    let head_pos = chain.find_position(&head_oid).expect("head in split chain");
+    let head_meta = chain.get_meta(head_pos).expect("head meta");
+    assert_eq!(head_meta.parents.as_slice(), &[parent_oid]);
+}

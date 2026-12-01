@@ -274,9 +274,18 @@ fn wave3_undo_restores_symbolic_detached_head_and_reconciles_branches() {
     let branches = run_taxis_ok(repo, &["branch"]);
     assert!(branches.contains("* main") && branches.contains("keep_deleted"));
 
-    // Internal ophead CONF keys must stay hidden from user-facing `taxis config --list`.
+    // Internal ophead CONF keys must stay absent from both `taxis config --list` and raw CONF.
     let listed_cfg = run_taxis_ok(repo, &["config", "--list"]);
     assert!(!listed_cfg.contains("ophead."));
+    let txc_doc = RepoDocument::load(&repo.join(".taxis/repo.txc")).expect("load repo.txc");
+    assert!(
+        txc_doc
+            .conf
+            .entries()
+            .iter()
+            .all(|entry| entry.section != "ophead"),
+        "native v2 OPLG must not pollute CONF with ophead entries"
+    );
 
     // Detached HEAD undo: create source commit on a branch, cherry-pick onto detached HEAD,
     // then switch to main & commit, then undo back to detached HEAD.

@@ -52,6 +52,7 @@ fn test_operation_graph_creation_and_hash_id() {
 
     let view_one = RepoViewSnapshot {
         head_oid: Some(oid_one),
+        head_target: Some("refs/heads/main".to_string()),
         branches: branches_one,
         staged_promotions: Vec::new(),
         timestamp_ms: 1000,
@@ -79,6 +80,7 @@ fn test_operation_graph_creation_and_hash_id() {
 
     let view_two = RepoViewSnapshot {
         head_oid: Some(oid_two),
+        head_target: Some("refs/heads/main".to_string()),
         branches: branches_two,
         staged_promotions: Vec::new(),
         timestamp_ms: 2000,
@@ -110,6 +112,7 @@ fn test_operation_graph_time_travel_undo() {
     branches_init.insert("refs/heads/main".to_string(), oid_initial);
     let view_init = RepoViewSnapshot {
         head_oid: Some(oid_initial),
+        head_target: Some("refs/heads/main".to_string()),
         branches: branches_init,
         staged_promotions: Vec::new(),
         timestamp_ms: 1000,
@@ -123,6 +126,7 @@ fn test_operation_graph_time_travel_undo() {
     branches_sec.insert("refs/heads/main".to_string(), oid_second);
     let view_sec = RepoViewSnapshot {
         head_oid: Some(oid_second),
+        head_target: Some("refs/heads/main".to_string()),
         branches: branches_sec,
         staged_promotions: Vec::new(),
         timestamp_ms: 2000,
@@ -170,6 +174,7 @@ fn test_operation_graph_disk_persistence_roundtrip() {
         let mut graph = OperationGraph::load_or_init(&git_dir).expect("Init graph");
         let view = RepoViewSnapshot {
             head_oid: Some(Oid::from_bytes([5u8; 20])),
+            head_target: None,
             branches: BTreeMap::new(),
             staged_promotions: vec!["prop-001".to_string()],
             timestamp_ms: 12345,
@@ -196,6 +201,7 @@ fn test_operation_graph_refuses_to_persist_without_a_container() {
     let mut graph = OperationGraph::load_or_init(&git_dir).expect("Init graph");
     let view = RepoViewSnapshot {
         head_oid: None,
+        head_target: None,
         branches: BTreeMap::new(),
         staged_promotions: Vec::new(),
         timestamp_ms: 1,

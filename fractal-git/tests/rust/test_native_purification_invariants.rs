@@ -13,7 +13,9 @@
 use std::fs;
 use std::path::Path;
 
-use crate::cli_harness::{compliant_msg, run_taxis, run_taxis_ok, test_temp_dir};
+use crate::cli_harness::{
+    compliant_msg, run_git_ok, run_taxis, run_taxis_ok, system_git_available, test_temp_dir,
+};
 
 const FORBIDDEN_GIT_LAYOUT_ENTRIES: &[&str] = &[
     ".git",
@@ -195,4 +197,94 @@ fn retired_git_projection_and_porcelain_commands_fail_closed() {
             out.status.code()
         );
     }
+}
+
+#[test]
+fn bare_git_repo_allows_read_and_data_exchange_but_refuses_writes() {
+    if !system_git_available() {
+        return;
+    }
+    let tmp = test_temp_dir("a2-bare-git-invariants");
+    let git_repo = tmp.path().join("git-origin");
+    std::fs::create_dir_all(&git_repo).expect("create git repo dir");
+    run_git_ok(&git_repo, &["init", "-b", "main"]);
+    run_git_ok(&git_repo, &["config", "user.name", "Tester"]);
+    run_git_ok(&git_repo, &["config", "user.email", "tester@example.com"]);
+    std::fs::write(git_repo.join("README.md"), "hello a2\n").expect("write readme");
+    run_git_ok(&git_repo, &["add", "README.md"]);
+    run_git_ok(&git_repo, &["commit", "-m", "initial git commit"]);
+
+    let write_cases: &[&[&str]] = &[
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            &compliant_msg("Feat", "try write"),
+        ],
+        &["checkout", "-b", "feat/x"],
+        &["switch", "-c", "feat/y"],
+        &["branch", "feat/z"],
+        &["tag", "v0.1.0"],
+        &["stash", "push"],
+        &["config", "user.name", "Other"],
+        &["remote", "add", "origin", "https://example.com/repo.git"],
+        &["add", "README.md"],
+    ];
+    for args in write_cases {
+        let out = run_taxis(&git_repo, args);
+        assert!(
+            !out.status.success(),
+            "bare .git repo must refuse write `taxis {}`",
+            args.join(" ")
+        );
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            combined.contains("[TAXC_REQUIRED]"),
+            "bare .git write `taxis {}` must report [TAXC_REQUIRED], got: {}",
+            args.join(" "),
+            combined
+        );
+    }
+
+    // Read & data-exchange commands must remain functional on external .git repos.
+    run_taxis_ok(&git_repo, &["status"]);
+    run_taxis_ok(&git_repo, &["log", "-n", "1"]);
+    run_taxis_ok(&git_repo, &["view", "commits"]);
+    run_taxis_ok(&git_repo, &["rev-parse", "HEAD"]);
+    let bundle_path = tmp.path().join("origin.bundle");
+    run_taxis_ok(
+        &git_repo,
+        &[
+            "bundle",
+            "create",
+            bundle_path.to_str().expect("utf8 bundle path"),
+            "main",
+        ],
+    );
+
+    let cloned_native = tmp.path().join("native-clone");
+    run_taxis_ok(
+        tmp.path(),
+        &[
+            "clone",
+            git_repo.to_str().expect("utf8 origin"),
+            cloned_native.to_str().expect("utf8 clone"),
+        ],
+    );
+    assert!(
+        cloned_native.join(".taxis/repo.txc").exists(),
+        "taxis clone must produce a native .taxis/repo.txc container"
+    );
+
+    // Rogue INI authoritysecret in native .taxis/config must be ignored.
+    std::fs::write(
+        cloned_native.join(".taxis/config"),
+        "[core]\n\tauthoritysecret = rogue-secret-123\n",
+    )
+    .expect("write rogue config");
+    run_taxis_ok(&cloned_native, &["status"]);
 }
