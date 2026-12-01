@@ -37,13 +37,10 @@ pub fn read_core_authority_secret(repo_dir: &Path) -> Option<String> {
 }
 
 fn read_core_authority_secret_in_dir(repo_dir: &Path) -> Option<String> {
-    if let Some(value) =
-        fg_topology::read_native_conf_value(repo_dir, "core", None, "authoritysecret")
-    {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
+    if fg_topology::has_native_container(repo_dir) {
+        return fg_topology::read_native_conf_value(repo_dir, "core", None, "authoritysecret")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
     }
     read_legacy_ini_authority_secret(&repo_dir.join("config"))
 }
@@ -289,5 +286,21 @@ mod tests {
 
         std::env::remove_var(AUTHORITY_SECRET_ENV);
         assert!(verify_human_authority(&git_dir, Some(&forged_token)).is_ok());
+    }
+
+    #[test]
+    fn native_container_ignores_rogue_ini_authority_secret() {
+        let dir = TempDir::new().expect("temp dir");
+        let git_dir = dir.path().join(".taxis");
+        std::fs::create_dir_all(&git_dir).expect("mkdir .taxis");
+        std::fs::write(git_dir.join("repo.txc"), b"TAXC").expect("write native sentinel");
+        std::fs::write(
+            git_dir.join("config"),
+            format!("[core]\n\tauthoritysecret = {}\n", "aa".repeat(32)),
+        )
+        .expect("write rogue config");
+
+        assert!(fg_topology::has_native_container(&git_dir));
+        assert_eq!(read_core_authority_secret(&git_dir), None);
     }
 }

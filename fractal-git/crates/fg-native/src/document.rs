@@ -387,6 +387,7 @@ mod tests {
         let op = OpLogEntry::new(OpLogParts {
             parent_ids: Vec::new(),
             head_oid: Some(oid_from(0x11)),
+            head_target: Some("refs/heads/main".to_owned()),
             branches: vec![("refs/heads/main".to_owned(), oid_from(0x11))],
             staged_promotions: Vec::new(),
             timestamp_ms: 1_700_000_000_000,

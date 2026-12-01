@@ -24,8 +24,8 @@ use std::time::SystemTime;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use fg_native::{
-    ConfSection, ContainerView, HeadState as NativeHeadState, MutationOutcome, NativeError,
-    RefRecord, RefsSection, RepoDocument, SectionTag, TRAILER_LEN,
+    ConfSection, ContainerReader, HeadState as NativeHeadState, MutationOutcome, RefRecord,
+    RefsSection, RepoDocument, SectionTag, TRAILER_LEN,
 };
 
 use crate::refs::{DiskRefStore, FractalRef, HeadState};
@@ -61,47 +61,66 @@ fn map_native_err(err: fg_native::NativeError) -> FractalError {
     }
 }
 
-fn decode_section_or_default<T, F>(
-    payload: fg_native::NativeResult<&[u8]>,
-    decoder: F,
-) -> fg_native::NativeResult<T>
-where
-    T: Default,
-    F: FnOnce(&[u8]) -> fg_native::NativeResult<T>,
-{
-    match payload {
-        Ok(bytes) => decoder(bytes),
-        Err(NativeError::MissingSection { .. }) => Ok(T::default()),
-        Err(other) => Err(other),
-    }
-}
-
-fn build_symrefs_map(conf: &ConfSection) -> HashMap<String, String> {
+fn build_symrefs_map(refs: &RefsSection, conf: Option<&ConfSection>) -> HashMap<String, String> {
     let mut symrefs = HashMap::new();
-    for entry in conf.entries() {
-        if entry.section == "symref" && entry.name == "target" {
-            if let Some(ref sym_name) = entry.subsection {
-                symrefs.insert(sym_name.clone(), entry.value.clone());
+    if let Some(legacy_conf) = conf {
+        for entry in legacy_conf.entries() {
+            if entry.section == "symref" && entry.name == "target" {
+                if let Some(ref sym_name) = entry.subsection {
+                    symrefs.insert(sym_name.clone(), entry.value.clone());
+                }
             }
         }
+    }
+    for (sym_name, target) in refs.symrefs() {
+        symrefs.insert(sym_name.clone(), target.clone());
     }
     symrefs
 }
 
-fn decode_snapshot_bytes(bytes: &[u8]) -> FractalResult<NativeRefSnapshot> {
-    let view = ContainerView::parse(bytes).map_err(map_native_err)?;
-    let head = NativeHeadState::decode(view.payload(SectionTag::Head).map_err(map_native_err)?)
+fn read_opt_section_or_default<T: Default>(
+    reader: &mut ContainerReader,
+    tag: SectionTag,
+    decoder: fn(&[u8]) -> fg_native::NativeResult<T>,
+) -> fg_native::NativeResult<T> {
+    match reader.read_optional_section(tag)? {
+        Some(bytes) => decoder(&bytes),
+        None => Ok(T::default()),
+    }
+}
+
+fn decode_snapshot_selective(
+    container: &Path,
+) -> FractalResult<(u64, [u8; TRAILER_LEN], NativeRefSnapshot)> {
+    let mut reader = ContainerReader::open_fast(container).map_err(map_native_err)?;
+    let len = reader.file_len();
+    let tail = reader.trailer_bytes();
+    let head = NativeHeadState::decode(
+        &reader
+            .read_section(SectionTag::Head)
+            .map_err(map_native_err)?,
+    )
+    .map_err(map_native_err)?;
+    let refs = read_opt_section_or_default(&mut reader, SectionTag::Refs, RefsSection::decode)
         .map_err(map_native_err)?;
-    let refs = decode_section_or_default(view.payload(SectionTag::Refs), RefsSection::decode)
-        .map_err(map_native_err)?;
-    let conf = decode_section_or_default(view.payload(SectionTag::Conf), ConfSection::decode)
-        .map_err(map_native_err)?;
-    let symrefs = build_symrefs_map(&conf);
-    Ok(NativeRefSnapshot {
-        head,
-        refs,
-        symrefs,
-    })
+    let conf = if reader.has_section(SectionTag::Conf) {
+        Some(
+            read_opt_section_or_default(&mut reader, SectionTag::Conf, ConfSection::decode)
+                .map_err(map_native_err)?,
+        )
+    } else {
+        None
+    };
+    let symrefs = build_symrefs_map(&refs, conf.as_ref());
+    Ok((
+        len,
+        tail,
+        NativeRefSnapshot {
+            head,
+            refs,
+            symrefs,
+        },
+    ))
 }
 
 fn read_trailer_from_file(
@@ -153,17 +172,13 @@ impl DiskRefStore {
                 }
             }
         }
+        drop(file);
 
-        file.seek(SeekFrom::Start(0)).map_err(FractalError::Io)?;
-        let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(0));
-        file.read_to_end(&mut bytes).map_err(FractalError::Io)?;
-        let snapshot = Arc::new(decode_snapshot_bytes(&bytes)?);
+        let (parsed_len, parsed_tail, raw_snapshot) = decode_snapshot_selective(container)?;
+        let snapshot = Arc::new(raw_snapshot);
 
         if let Some(stamp) = file_stamp {
-            let matches_parsed = bytes.len() as u64 == stamp.1
-                && bytes
-                    .get(bytes.len().saturating_sub(TRAILER_LEN)..)
-                    .is_some_and(|parsed_tail| parsed_tail == stamp.2);
+            let matches_parsed = parsed_len == stamp.1 && parsed_tail == stamp.2;
             if matches_parsed {
                 let mut guard = self
                     .native_cache
@@ -355,11 +370,22 @@ impl DiskRefStore {
             .map_err(map_native_err)
         } else {
             RepoDocument::mutate_sections_atomic(container, |txn| {
-                if txn.conf()?.get("symref", Some(ref_name), "target") == Some(target) {
+                let already_native = txn.refs()?.get_symbolic(ref_name) == Some(target);
+                let has_legacy_conf = txn
+                    .conf()?
+                    .get("symref", Some(ref_name), "target")
+                    .is_some();
+                if already_native && !has_legacy_conf {
                     return Ok(MutationOutcome::Unchanged(()));
                 }
-                txn.conf_mut()?
-                    .set("symref", Some(ref_name), "target", target)?;
+                if !already_native {
+                    txn.refs_mut()?
+                        .upsert_symbolic(ref_name.to_owned(), target.to_owned())?;
+                }
+                if has_legacy_conf {
+                    txn.conf_mut()?
+                        .unset("symref", Some(ref_name), "target", None);
+                }
                 Ok(MutationOutcome::Commit(()))
             })
             .map_err(map_native_err)
@@ -486,17 +512,21 @@ impl DiskRefStore {
                 return Ok(MutationOutcome::Unchanged(Err(err)));
             }
             let has_ref = previous.is_some();
-            let has_sym = txn
+            let has_native_sym = txn.refs()?.get_symbolic(ref_name).is_some();
+            let has_legacy_sym = txn
                 .conf()?
                 .get("symref", Some(ref_name), "target")
                 .is_some();
-            if !has_ref && !has_sym {
+            if !has_ref && !has_native_sym && !has_legacy_sym {
                 return Ok(MutationOutcome::Unchanged(Ok(false)));
             }
             if has_ref {
                 txn.refs_mut()?.remove(ref_name);
             }
-            if has_sym {
+            if has_native_sym {
+                txn.refs_mut()?.remove_symbolic(ref_name);
+            }
+            if has_legacy_sym {
                 txn.conf_mut()?
                     .unset("symref", Some(ref_name), "target", None);
             }

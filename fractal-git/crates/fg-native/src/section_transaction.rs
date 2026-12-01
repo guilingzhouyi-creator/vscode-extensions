@@ -182,10 +182,10 @@ impl<'a> SectionTxn<'a> {
             .load_opt(self.view, SectionTag::Conf, ConfSection::decode)
     }
 
-    /// Lazily reads `OPLG` without marking it dirty.
+    /// Lazily reads `OPLG` without marking it dirty, relying on TAXC section CRC32C.
     pub fn oplog(&mut self) -> NativeResult<&OpLogSection> {
         self.oplog
-            .load_opt(self.view, SectionTag::OpLog, OpLogSection::decode)
+            .load_opt(self.view, SectionTag::OpLog, OpLogSection::decode_fast)
     }
 
     /// Lazily reads `PROM` without marking it dirty.
@@ -250,10 +250,10 @@ impl<'a> SectionTxn<'a> {
             .load_opt_mut(self.view, SectionTag::Conf, ConfSection::decode)
     }
 
-    /// Lazily loads `OPLG` and marks it dirty for publication on commit.
+    /// Lazily loads `OPLG` and marks it dirty for publication on commit, relying on TAXC section CRC32C.
     pub fn oplog_mut(&mut self) -> NativeResult<&mut OpLogSection> {
         self.oplog
-            .load_opt_mut(self.view, SectionTag::OpLog, OpLogSection::decode)
+            .load_opt_mut(self.view, SectionTag::OpLog, OpLogSection::decode_fast)
     }
 
     /// Lazily loads `PROM` and marks it dirty for publication on commit.

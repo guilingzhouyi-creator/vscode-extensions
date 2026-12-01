@@ -118,7 +118,7 @@ impl RepoDocument {
     /// Reads and decodes only the `OPLG` operation log section from disk.
     pub fn load_oplog_section(path: &Path) -> NativeResult<OpLogSection> {
         let mut reader = ContainerReader::open(path)?;
-        read_and_decode_or_default(&mut reader, SectionTag::OpLog, OpLogSection::decode)
+        read_and_decode_or_default(&mut reader, SectionTag::OpLog, OpLogSection::decode_fast)
     }
 
     /// Reads and decodes only the `PROM` promotion ledger section from disk.

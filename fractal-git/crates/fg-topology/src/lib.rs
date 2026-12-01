@@ -68,6 +68,16 @@ pub use telemetry::{
 pub use verifier::TopologyVerifier;
 pub use worktree::{FractalWorktree, PathJail, ScopeProjection};
 
+/// Returns `true` when `<repo_dir>/repo.txc` (or its resolved common repo container) exists.
+#[must_use]
+pub fn has_native_container(repo_dir: &std::path::Path) -> bool {
+    if fg_native::container_path(repo_dir).is_file() {
+        return true;
+    }
+    let common_dir = PolicyVaultStore::resolve_common_repo_dir(repo_dir);
+    common_dir != repo_dir && fg_native::container_path(&common_dir).is_file()
+}
+
 /// Reads one configuration value from a native TAXC container's `CONF` section, if present.
 #[must_use]
 pub fn read_native_conf_value(

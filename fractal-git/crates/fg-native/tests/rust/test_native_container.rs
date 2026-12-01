@@ -150,6 +150,7 @@ fn assemble() -> (Fixture, Vec<u8>) {
     let root_op = OpLogEntry::new(OpLogParts {
         parent_ids: Vec::new(),
         head_oid: Some(oid_from(0x11)),
+        head_target: Some("refs/heads/main".to_owned()),
         branches: vec![("refs/heads/main".to_owned(), oid_from(0x11))],
         staged_promotions: Vec::new(),
         timestamp_ms: 1_726_000_000_000,
@@ -161,6 +162,7 @@ fn assemble() -> (Fixture, Vec<u8>) {
     let tip_op = OpLogEntry::new(OpLogParts {
         parent_ids: vec![root_op.op_id],
         head_oid: Some(oid_from(0x77)),
+        head_target: Some("refs/heads/main".to_owned()),
         branches: vec![("refs/heads/main".to_owned(), oid_from(0x77))],
         staged_promotions: vec!["promo-1".to_owned()],
         timestamp_ms: 1_726_000_060_000,

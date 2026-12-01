@@ -239,6 +239,7 @@ fn selective_loaders_ignore_corrupted_untouched_large_indx_and_round_trip_all_se
     let op = OpLogEntry::new(OpLogParts {
         parent_ids: Vec::new(),
         head_oid: Some(Oid::from_bytes([0x11; 20])),
+        head_target: Some("refs/heads/main".to_owned()),
         branches: vec![("refs/heads/main".to_owned(), Oid::from_bytes([0x11; 20]))],
         staged_promotions: Vec::new(),
         timestamp_ms: 1_700_000_000_123,

@@ -19,7 +19,7 @@
 //!     after the objects it referenced are garbage-collected, otherwise `undo` would fail exactly
 //!     when it is needed.
 
-use fg_core::models::Oid;
+use fg_core::models::{FastOidSet, Oid};
 use sha1::{Digest, Sha1};
 
 use crate::codec::{FieldReader, FieldWriter};
@@ -28,6 +28,9 @@ use crate::error::{NativeError, NativeResult};
 
 /// Tag reported in diagnostics for this section.
 const SECTION_TAG: &str = "OPLG";
+
+/// Leading count sentinel marking `OPLG` v2 payloads carrying per-entry `head_target` strings.
+const OPLG_V2_SENTINEL: u32 = 0xFFFF_FFFE;
 
 /// Default maximum number of operation-log entries retained in `OPLG`.
 pub const MAX_OPLOG_ENTRIES: usize = 4096;
@@ -49,6 +52,8 @@ pub struct OpLogParts {
     pub parent_ids: Vec<Oid>,
     /// Object id the head pointed at when the operation ran, if any.
     pub head_oid: Option<Oid>,
+    /// Symbolic target `HEAD` pointed at when the operation ran (`None` when detached).
+    pub head_target: Option<String>,
     /// Branches and the object each pointed at at that moment.
     pub branches: Vec<(String, Oid)>,
     /// Promotion request ids that were staged at that moment.
@@ -72,6 +77,8 @@ pub struct OpLogEntry {
     pub parent_ids: Vec<Oid>,
     /// Object id the head pointed at when the operation ran, if any.
     pub head_oid: Option<Oid>,
+    /// Symbolic target `HEAD` pointed at when the operation ran (`None` when detached).
+    pub head_target: Option<String>,
     /// Branches and the object each pointed at at that moment.
     pub branches: Vec<(String, Oid)>,
     /// Promotion request ids that were staged at that moment.
@@ -97,6 +104,7 @@ impl OpLogEntry {
             op_id: Oid::ZERO,
             parent_ids: parts.parent_ids,
             head_oid: parts.head_oid,
+            head_target: parts.head_target,
             branches: parts.branches,
             staged_promotions: parts.staged_promotions,
             timestamp_ms: parts.timestamp_ms,
@@ -200,9 +208,16 @@ fn write_strings(
 }
 
 /// Ordered operation log with binary-search lookup by operation id.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpLogSection {
     entries: Vec<OpLogEntry>,
+    native_head_modes: bool,
+}
+
+impl Default for OpLogSection {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl OpLogSection {
@@ -210,7 +225,13 @@ impl OpLogSection {
     pub const fn new() -> Self {
         Self {
             entries: Vec::new(),
+            native_head_modes: true,
         }
+    }
+
+    /// Reports whether every entry in this section carries authoritative `head_target` modes (`OPLG` v2).
+    pub const fn records_head_modes(&self) -> bool {
+        self.native_head_modes
     }
 
     /// Returns the number of operations.
@@ -303,6 +324,22 @@ impl OpLogSection {
             .map(|position| &self.entries[position])
     }
 
+    /// Returns the greatest operation id that no other operation claims as a parent.
+    pub fn latest_head_id(&self) -> Option<Oid> {
+        let mut claimed = FastOidSet::default();
+        claimed.reserve(self.entries.len());
+        for entry in &self.entries {
+            for parent in &entry.parent_ids {
+                claimed.insert(*parent);
+            }
+        }
+        self.entries
+            .iter()
+            .filter(|entry| !claimed.contains(&entry.op_id))
+            .map(|entry| entry.op_id)
+            .max()
+    }
+
     /// Walks the first-parent chain from `start` for at most `limit` operations.
     ///
     /// Returns the chain in newest-to-oldest order, stopping early at a missing parent. A missing
@@ -348,10 +385,16 @@ impl OpLogSection {
                 ceiling: MAX_RECORD_COUNT,
             })?;
 
-        let mut writer = FieldWriter::with_capacity(4 + self.entries.len() * 160);
+        let mut writer = FieldWriter::with_capacity(8 + self.entries.len() * 176);
+        if count_u32 == 0 {
+            writer.write_u32(0);
+            return Ok(writer.finish());
+        }
+        writer.write_u32(OPLG_V2_SENTINEL);
         writer.write_u32(count_u32);
         for entry in &self.entries {
             writer.write_oid(&entry.op_id)?;
+            write_optional_string(&mut writer, "head_target", entry.head_target.as_deref())?;
             entry.write_canonical_into(&mut writer)?;
         }
         Ok(writer.finish())
@@ -367,8 +410,24 @@ impl OpLogSection {
     /// [`NativeError::OpLogCycle`] for a self-parenting node, and field-level errors for a
     /// truncated payload.
     pub fn decode(payload: &[u8]) -> NativeResult<Self> {
+        Self::decode_inner(payload, true)
+    }
+
+    /// Parses the section payload relying on TAXC section CRC32C without recomputing per-entry SHA-1.
+    ///
+    /// Structural bounds, strict ascending `op_id` order, and self-cycle invariants remain enforced.
+    pub fn decode_fast(payload: &[u8]) -> NativeResult<Self> {
+        Self::decode_inner(payload, false)
+    }
+
+    fn decode_inner(payload: &[u8], verify_ids: bool) -> NativeResult<Self> {
         let mut reader = FieldReader::new(payload);
-        let declared = reader.read_u32("oplog_count")? as usize;
+        let first_word = reader.read_u32("oplog_count")?;
+        let (has_head_target, declared) = if first_word == OPLG_V2_SENTINEL {
+            (true, reader.read_u32("oplog_count")? as usize)
+        } else {
+            (false, first_word as usize)
+        };
         if declared > MAX_RECORD_COUNT {
             return Err(NativeError::CountExceeded {
                 field: "oplog",
@@ -382,8 +441,13 @@ impl OpLogSection {
 
         for position in 0..declared {
             let stored_id = reader.read_oid("op_id")?;
+            let head_target = if has_head_target {
+                read_optional_string(&mut reader, "head_target")?
+            } else {
+                None
+            };
             let body_start = reader.offset();
-            let entry = read_entry(&mut reader, stored_id)?;
+            let entry = read_entry(&mut reader, stored_id, head_target)?;
             let body_end = reader.offset();
             let raw_body =
                 payload
@@ -393,17 +457,19 @@ impl OpLogSection {
                         remaining: 0,
                     })?;
 
-            let mut hasher = Sha1::new();
-            hasher.update(OP_ID_DOMAIN);
-            hasher.update(raw_body);
-            let digest: [u8; 20] = hasher.finalize().into();
-            let recomputed = Oid::from_bytes(digest);
-            if recomputed != stored_id {
-                return Err(NativeError::OpIdMismatch {
-                    position,
-                    stored: stored_id.to_hex(),
-                    recomputed: recomputed.to_hex(),
-                });
+            if verify_ids {
+                let mut hasher = Sha1::new();
+                hasher.update(OP_ID_DOMAIN);
+                hasher.update(raw_body);
+                let digest: [u8; 20] = hasher.finalize().into();
+                let recomputed = Oid::from_bytes(digest);
+                if recomputed != stored_id {
+                    return Err(NativeError::OpIdMismatch {
+                        position,
+                        stored: stored_id.to_hex(),
+                        recomputed: recomputed.to_hex(),
+                    });
+                }
             }
             if entry.parent_ids.contains(&stored_id) {
                 return Err(NativeError::OpLogCycle);
@@ -419,7 +485,39 @@ impl OpLogSection {
         }
 
         reader.expect_exhausted(SECTION_TAG)?;
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            native_head_modes: has_head_target || declared == 0,
+        })
+    }
+}
+
+fn write_optional_string(
+    writer: &mut FieldWriter,
+    field: &'static str,
+    value: Option<&str>,
+) -> NativeResult<()> {
+    match value {
+        Some(text) => {
+            writer.write_u8(1);
+            writer.write_string(field, text)?;
+        }
+        None => writer.write_u8(0),
+    }
+    Ok(())
+}
+
+fn read_optional_string(
+    reader: &mut FieldReader<'_>,
+    field: &'static str,
+) -> NativeResult<Option<String>> {
+    match reader.read_u8(field)? {
+        0 => Ok(None),
+        1 => reader.read_string(field).map(Some),
+        other => Err(NativeError::UnknownDiscriminant {
+            field,
+            value: other,
+        }),
     }
 }
 
@@ -429,7 +527,11 @@ impl OpLogSection {
 ///
 /// Propagates field-level failures for a truncated payload and
 /// [`NativeError::CountExceeded`] when a declared list length is implausible.
-fn read_entry(reader: &mut FieldReader<'_>, op_id: Oid) -> NativeResult<OpLogEntry> {
+fn read_entry(
+    reader: &mut FieldReader<'_>,
+    op_id: Oid,
+    head_target: Option<String>,
+) -> NativeResult<OpLogEntry> {
     let parent_count = reader.read_u16("parent_count")? as usize;
     check_list_len("parent_ids", parent_count)?;
     let mut parent_ids = Vec::with_capacity(parent_count.min(8));
@@ -464,6 +566,7 @@ fn read_entry(reader: &mut FieldReader<'_>, op_id: Oid) -> NativeResult<OpLogEnt
         op_id,
         parent_ids,
         head_oid,
+        head_target,
         branches,
         staged_promotions,
         timestamp_ms,
@@ -512,6 +615,7 @@ mod tests {
         OpLogEntry::new(OpLogParts {
             parent_ids: parents,
             head_oid: Some(oid_from(seed.wrapping_add(1))),
+            head_target: Some("refs/heads/main".to_owned()),
             branches: vec![("refs/heads/main".to_owned(), oid_from(seed))],
             staged_promotions: Vec::new(),
             timestamp_ms: 1_700_000_000_000 + seed as i64,
@@ -698,6 +802,7 @@ mod tests {
             let entry = OpLogEntry::new(OpLogParts {
                 parent_ids: Vec::new(),
                 head_oid: Some(oid_from((ts & 0xFF) as u8)),
+                head_target: None,
                 branches: Vec::new(),
                 staged_promotions: Vec::new(),
                 timestamp_ms: ts * 100,
@@ -726,5 +831,45 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn v2_round_trip_preserves_head_target_and_decode_fast_matches() {
+        let mut log = OpLogSection::new();
+        let sym = OpLogEntry::new(OpLogParts {
+            parent_ids: Vec::new(),
+            head_oid: Some(oid_from(1)),
+            head_target: Some("refs/heads/feature".to_owned()),
+            branches: vec![("refs/heads/feature".to_owned(), oid_from(1))],
+            staged_promotions: Vec::new(),
+            timestamp_ms: 1_700_000_001_000,
+            actor: "agent".to_owned(),
+            command: "commit".to_owned(),
+            description: "symbolic op".to_owned(),
+        })
+        .expect("sym");
+        let detached = OpLogEntry::new(OpLogParts {
+            parent_ids: vec![sym.op_id],
+            head_oid: Some(oid_from(2)),
+            head_target: None,
+            branches: vec![("refs/heads/feature".to_owned(), oid_from(1))],
+            staged_promotions: Vec::new(),
+            timestamp_ms: 1_700_000_002_000,
+            actor: "agent".to_owned(),
+            command: "commit".to_owned(),
+            description: "detached op".to_owned(),
+        })
+        .expect("detached");
+        let expected_tip = detached.op_id;
+        log.upsert(sym).expect("upsert sym");
+        log.upsert(detached).expect("upsert detached");
+
+        let bytes = log.encode().expect("encode v2");
+        let strict = OpLogSection::decode(&bytes).expect("decode strict");
+        let fast = OpLogSection::decode_fast(&bytes).expect("decode fast");
+        assert_eq!(strict, log);
+        assert_eq!(fast, strict);
+        assert!(fast.records_head_modes());
+        assert_eq!(fast.latest_head_id(), Some(expected_tip));
     }
 }

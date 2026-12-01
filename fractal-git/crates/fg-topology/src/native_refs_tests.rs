@@ -132,3 +132,55 @@ fn linked_worktree_orig_head_is_isolated_from_shared_container() {
         "linked worktree ORIG_HEAD write must not clobber shared repo.txc ORIG_HEAD"
     );
 }
+
+#[test]
+fn write_symbolic_ref_stores_natively_in_refs_without_polluting_conf() {
+    let dir = TestDir::new("native_symref");
+    let common_dir = dir.path().join(".taxis");
+    std::fs::create_dir_all(&common_dir).expect("mkdir .taxis");
+    let container = fg_native::container_path(&common_dir);
+
+    let tip = Oid::from_bytes([0x55; 20]);
+    let mut doc = RepoDocument::for_new_repository(LayoutMode::Dev).expect("doc");
+    doc.refs
+        .upsert(RefRecord {
+            name: "refs/remotes/origin/main".to_owned(),
+            oid: tip,
+            peeled: None,
+        })
+        .expect("upsert remote main");
+    doc.save_atomic(&container).expect("save doc");
+
+    let store = DiskRefStore::new(&common_dir);
+    store
+        .write_symbolic_ref("refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        .expect("write symbolic ref");
+
+    assert_eq!(
+        store
+            .read_symbolic_ref("refs/remotes/origin/HEAD")
+            .expect("read symbolic ref")
+            .as_deref(),
+        Some("refs/remotes/origin/main")
+    );
+    assert_eq!(
+        store
+            .native_resolve_name(&container, "refs/remotes/origin/HEAD")
+            .expect("resolve symbolic ref"),
+        Some(tip)
+    );
+
+    let reloaded = RepoDocument::load(&container).expect("reload container");
+    assert_eq!(
+        reloaded.refs.get_symbolic("refs/remotes/origin/HEAD"),
+        Some("refs/remotes/origin/main")
+    );
+    assert!(
+        reloaded
+            .conf
+            .entries()
+            .iter()
+            .all(|entry| entry.section != "symref"),
+        "CONF must not accumulate symref entries on native writes"
+    );
+}

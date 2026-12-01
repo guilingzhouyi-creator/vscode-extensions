@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 pub struct RepoViewSnapshot {
     /// Object id the head pointed at, if any.
     pub head_oid: Option<Oid>,
+    /// Symbolic branch target when `HEAD` was symbolic (`None` when detached or unspecified).
+    pub head_target: Option<String>,
     /// Branches and the object each pointed at.
     pub branches: BTreeMap<String, Oid>,
     /// Promotion request ids that were staged.
@@ -77,6 +79,7 @@ impl Operation {
         let parts = OpLogParts {
             parent_ids: parent_ids.clone(),
             head_oid: view.head_oid,
+            head_target: view.head_target.clone(),
             branches: view
                 .branches
                 .iter()
@@ -347,6 +350,7 @@ impl OperationGraph {
             let record = OpLogEntry::new(OpLogParts {
                 parent_ids: operation.parent_ids.clone(),
                 head_oid: operation.view.head_oid,
+                head_target: operation.view.head_target.clone(),
                 branches: operation
                     .view
                     .branches
@@ -373,6 +377,7 @@ fn to_operation(record: &OpLogEntry) -> Operation {
         parent_ids: record.parent_ids.clone(),
         view: RepoViewSnapshot {
             head_oid: record.head_oid,
+            head_target: record.head_target.clone(),
             branches: record
                 .branches
                 .iter()

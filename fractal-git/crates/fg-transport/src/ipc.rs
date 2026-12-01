@@ -169,6 +169,19 @@ pub enum IpcMessage {
         #[serde(default)]
         dirty_dirs: Vec<String>,
     },
+    /// Resolves a single revision expression against the daemon's warm ODB and ref tables.
+    RevParse {
+        rev: String,
+    },
+    /// Evaluates composable revset/fileset queries against the daemon's resident commit-graph and ODB.
+    ViewCommits {
+        revset: String,
+        #[serde(default)]
+        fileset: Option<String>,
+        limit: usize,
+        #[serde(default)]
+        ids_only: bool,
+    },
 }
 
 /// Length-prefixed binary frame encoder/decoder.

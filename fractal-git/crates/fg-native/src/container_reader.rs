@@ -52,6 +52,7 @@ pub struct ContainerReader {
     file: File,
     file_len: u64,
     mtime_nanos: Option<(u64, u32)>,
+    trailer: [u8; TRAILER_LEN],
     header: ContainerHeader,
     entries: [Option<SectionEntry>; SECTION_SLOT_COUNT],
     section_count: usize,
@@ -178,10 +179,21 @@ impl ContainerReader {
             file,
             file_len,
             mtime_nanos,
+            trailer: trailer_buf,
             header,
             entries,
             section_count,
         })
+    }
+
+    /// Returns the total byte length of the open container file.
+    pub const fn file_len(&self) -> u64 {
+        self.file_len
+    }
+
+    /// Returns the validated 8-byte trailer (`table_crc || magic`) read on open.
+    pub const fn trailer_bytes(&self) -> [u8; TRAILER_LEN] {
+        self.trailer
     }
 
     /// Returns the container modification timestamp `(secs, nanos)` captured on open.
