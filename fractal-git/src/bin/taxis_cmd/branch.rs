@@ -74,6 +74,7 @@ pub fn handle_branch(ctx: &CliContext) {
     };
 
     if let Some(ref slug) = opts.cascade {
+        super::workflow_state::assert_native_container_or_reject(view.git_dir(), "branch");
         let base_override = opts
             .base
             .as_deref()
@@ -290,6 +291,7 @@ pub(super) fn create_branch(
     };
 
     let git_dir = view.git_dir();
+    super::workflow_state::assert_native_container_or_reject(git_dir, "branch");
     let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
         .is_some_and(fg_core::models::RepoMode::is_normal);
     let parent_name = if is_normal_mode {
@@ -350,6 +352,7 @@ pub(super) fn create_branch(
 fn delete_branch(view: &RepoView, target: (&str, bool), ctx: &CliContext) {
     let (name, force) = target;
     let git_dir = view.git_dir();
+    super::workflow_state::assert_native_container_or_reject(git_dir, "branch");
     let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
         .is_some_and(fg_core::models::RepoMode::is_normal);
     if !is_normal_mode {
@@ -440,6 +443,7 @@ fn is_branch_merged_into_head(view: &RepoView, branch_oid: &Oid) -> bool {
 fn rename_branch(view: &RepoView, names: (Option<&str>, &str), ctx: &CliContext) {
     let (old_name, new_name) = names;
     let git_dir = view.git_dir();
+    super::workflow_state::assert_native_container_or_reject(git_dir, "branch");
     let is_normal_mode = super::repo_mode::resolve_repo_mode(git_dir)
         .is_some_and(fg_core::models::RepoMode::is_normal);
     if !is_normal_mode {

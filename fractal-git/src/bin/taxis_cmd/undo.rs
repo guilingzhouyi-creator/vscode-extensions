@@ -150,29 +150,44 @@ fn apply_undo_in_txn(txn: &mut SectionTxn<'_>, patch: UndoTxnPatch) -> Result<Op
     *txn.oplog_mut()
         .map_err(|err| format!("write OPLG: {err}"))? = next_oplog;
 
-    let restored_hex = restored_op.op_id.to_hex();
-    let ophead_hint = txn
-        .conf()
-        .map_err(|err| format!("read CONF: {err}"))?
-        .get(OPHEAD_CONF_SECTION, None, &restored_hex)
-        .map(str::to_owned);
-    let stale_opheads: Vec<String> = txn
+    let uses_native_modes = txn
+        .oplog()
+        .map_err(|err| format!("read OPLG: {err}"))?
+        .records_head_modes();
+    let ophead_hint = if restored_op.view.head_target.is_some() || uses_native_modes {
+        None
+    } else {
+        txn.conf()
+            .map_err(|err| format!("read CONF: {err}"))?
+            .get(OPHEAD_CONF_SECTION, None, &restored_op.op_id.to_hex())
+            .map(str::to_owned)
+    };
+    let has_legacy_opheads = txn
         .conf()
         .map_err(|err| format!("read CONF: {err}"))?
         .entries()
         .iter()
-        .filter(|entry| {
-            entry.section == OPHEAD_CONF_SECTION
-                && entry.subsection.is_none()
-                && !Oid::from_hex(&entry.name).is_ok_and(|id| graph.operations.contains_key(&id))
-        })
-        .map(|entry| entry.name.clone())
-        .collect();
-    if !stale_opheads.is_empty() {
-        let conf_mut = txn.conf_mut().map_err(|err| format!("write CONF: {err}"))?;
-        stale_opheads.iter().for_each(|name| {
-            conf_mut.unset(OPHEAD_CONF_SECTION, None, name, None);
-        });
+        .any(|entry| entry.section == OPHEAD_CONF_SECTION);
+    if has_legacy_opheads {
+        let stale_opheads: Vec<String> = txn
+            .conf()
+            .map_err(|err| format!("read CONF: {err}"))?
+            .entries()
+            .iter()
+            .filter(|entry| {
+                entry.section == OPHEAD_CONF_SECTION
+                    && entry.subsection.is_none()
+                    && !Oid::from_hex(&entry.name)
+                        .is_ok_and(|id| graph.operations.contains_key(&id))
+            })
+            .map(|entry| entry.name.clone())
+            .collect();
+        if !stale_opheads.is_empty() {
+            let conf_mut = txn.conf_mut().map_err(|err| format!("write CONF: {err}"))?;
+            stale_opheads.iter().for_each(|name| {
+                conf_mut.unset(OPHEAD_CONF_SECTION, None, name, None);
+            });
+        }
     }
 
     reconcile_refs_in_txn(
@@ -181,7 +196,7 @@ fn apply_undo_in_txn(txn: &mut SectionTxn<'_>, patch: UndoTxnPatch) -> Result<Op
         (&patch.floor, patch.human_authorized),
     )?;
     if !patch.linked_worktree {
-        restore_head_in_txn(txn, &restored_op, ophead_hint.as_deref())?;
+        restore_head_in_txn(txn, &restored_op, uses_native_modes, ophead_hint.as_deref())?;
         if let Some(indx) = patch.prepared_index {
             *txn.indx_mut().map_err(|err| format!("write INDX: {err}"))? = indx;
         }
@@ -281,36 +296,52 @@ fn reconcile_refs_in_txn(
 fn restore_head_in_txn(
     txn: &mut SectionTxn<'_>,
     restored_op: &Operation,
+    uses_native_modes: bool,
     ophead_hint: Option<&str>,
 ) -> Result<(), String> {
-    let next_head = match ophead_hint {
-        Some(hint) if hint.starts_with("sym:") => {
-            let target = &hint["sym:".len()..];
-            if target.is_empty() {
-                None
-            } else {
-                Some(NativeHeadState::Symbolic {
-                    target: target.to_owned(),
-                })
-            }
+    let next_head = if let Some(ref target) = restored_op.view.head_target {
+        if target.is_empty() {
+            None
+        } else {
+            Some(NativeHeadState::Symbolic {
+                target: target.clone(),
+            })
         }
-        Some("detached") => restored_op
+    } else if uses_native_modes {
+        restored_op
             .view
             .head_oid
-            .map(|oid| NativeHeadState::Detached { oid }),
-        _ => restored_op.view.head_oid.map(|oid| {
-            let current = txn.head().ok();
-            match current {
-                Some(NativeHeadState::Symbolic { target })
-                    if restored_op.view.branches.get(target) == Some(&oid) =>
-                {
-                    NativeHeadState::Symbolic {
-                        target: target.clone(),
-                    }
+            .map(|oid| NativeHeadState::Detached { oid })
+    } else {
+        match ophead_hint {
+            Some(hint) if hint.starts_with("sym:") => {
+                let target = &hint["sym:".len()..];
+                if target.is_empty() {
+                    None
+                } else {
+                    Some(NativeHeadState::Symbolic {
+                        target: target.to_owned(),
+                    })
                 }
-                _ => NativeHeadState::Detached { oid },
             }
-        }),
+            Some("detached") => restored_op
+                .view
+                .head_oid
+                .map(|oid| NativeHeadState::Detached { oid }),
+            _ => restored_op.view.head_oid.map(|oid| {
+                let current = txn.head().ok();
+                match current {
+                    Some(NativeHeadState::Symbolic { target })
+                        if restored_op.view.branches.get(target) == Some(&oid) =>
+                    {
+                        NativeHeadState::Symbolic {
+                            target: target.clone(),
+                        }
+                    }
+                    _ => NativeHeadState::Detached { oid },
+                }
+            }),
+        }
     };
     if let Some(target_head) = next_head {
         let already_same = txn.head().map_err(|err| format!("read HEAD: {err}"))? == &target_head;

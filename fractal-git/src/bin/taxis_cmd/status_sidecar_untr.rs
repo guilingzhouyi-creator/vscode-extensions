@@ -53,7 +53,8 @@ pub(in super::super) fn compute_global_exclude_hash(
 
 fn configured_excludes_file(view: &RepoView) -> Option<PathBuf> {
     let key = fg_index::config::ConfigKey::new("core", None, "excludesfile").ok()?;
-    let value = config::read_repo_value(&view.common_dir().join("config"), &key).ok()??;
+    let value =
+        config::read_repo_value(config::ConfigTarget::RepoDir(view.common_dir()), &key).ok()??;
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }

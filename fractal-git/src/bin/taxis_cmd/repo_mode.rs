@@ -9,7 +9,9 @@
 //! Exit Semantics & Design Rationale: Fails closed with `CliTag::ERROR` when a caller invokes a
 //!   strict feature on a `Normal` repo or tries to alter `repo_mode` after `taxis init`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use fg_core::models::RepoMode;
 use fg_native::{container_path, RepoDocument};
@@ -17,6 +19,29 @@ use fractal_git::constants::cli::CliTag;
 
 use super::common::reject;
 use super::repo_view_locate::resolve_common_dir;
+
+#[derive(Clone, PartialEq, Eq)]
+struct CachedModeEntry {
+    container_path: PathBuf,
+    mtime_nanos: Option<(u64, u32)>,
+    file_len: u64,
+    repo_mode: RepoMode,
+}
+
+static MODE_CACHE: OnceLock<Mutex<Option<CachedModeEntry>>> = OnceLock::new();
+
+fn container_stamp(path: &Path) -> Option<(Option<(u64, u32)>, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()));
+    Some((mtime_nanos, meta.len()))
+}
 
 /// Attempts to read the immutable [`RepoMode`] from the repository's native `META` section.
 ///
@@ -29,10 +54,29 @@ use super::repo_view_locate::resolve_common_dir;
 pub(crate) fn try_resolve_repo_mode(git_dir: &Path) -> fg_native::NativeResult<Option<RepoMode>> {
     let common_dir = resolve_common_dir(git_dir);
     let container = container_path(&common_dir);
-    if !container.is_file() {
+    let Some((mtime_nanos, file_len)) = container_stamp(&container) else {
         return Ok(None);
+    };
+    let cache = MODE_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.container_path == container
+                && entry.mtime_nanos == mtime_nanos
+                && entry.file_len == file_len
+            {
+                return Ok(Some(entry.repo_mode));
+            }
+        }
     }
     let meta = RepoDocument::load_meta_section(&container)?;
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(CachedModeEntry {
+            container_path: container,
+            mtime_nanos,
+            file_len,
+            repo_mode: meta.repo_mode,
+        });
+    }
     Ok(Some(meta.repo_mode))
 }
 

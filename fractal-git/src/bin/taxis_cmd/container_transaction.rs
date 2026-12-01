@@ -10,17 +10,16 @@
 //! Exit Semantics & Design Rationale: Propagates `Result<R, String>` cleanly without touching disk
 //!   if validation fails inside a transaction.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use fg_core::models::{current_unix_seconds, Oid};
 use fg_index::IndexEntry;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::sections::indx::IndxSection;
+use fg_native::sections::oplog::{OpLogEntry, OpLogParts};
 use fg_native::sections::refs::{RefRecord, RefsSection};
 use fg_native::{MutationOutcome, RepoDocument, SectionTxn};
 use fg_topology::DiskRefStore;
-use fg_topology::{OperationGraph, RepoViewSnapshot};
 
 use super::native_index::StagingIndex;
 use super::workflow_state::{
@@ -55,7 +54,7 @@ where
         .map_err(|err| format!("container transaction '{}': {err}", container.display()))?
 }
 
-/// Records an operation into `OPLG` and its exact `HEAD` symbolic/detached mode into `CONF`.
+/// Records an operation into native `OPLG` including its exact `HEAD` symbolic target (`None` when detached).
 pub(crate) fn record_op_in_txn(
     txn: &mut SectionTxn<'_>,
     head_oid: Oid,
@@ -63,11 +62,11 @@ pub(crate) fn record_op_in_txn(
     command: &str,
     description: String,
 ) -> Result<Oid, String> {
-    let head_mode = match txn.head().map_err(|e| txn_err("read HEAD", e))? {
-        NativeHeadState::Symbolic { target } => format!("sym:{target}"),
-        NativeHeadState::Detached { .. } => "detached".to_owned(),
+    let head_target = match txn.head().map_err(|e| txn_err("read HEAD", e))? {
+        NativeHeadState::Symbolic { target } => Some(target.clone()),
+        NativeHeadState::Detached { .. } => None,
     };
-    let branches: BTreeMap<String, Oid> = txn
+    let branches: Vec<(String, Oid)> = txn
         .refs()
         .map_err(|e| txn_err("read REFS", e))?
         .records()
@@ -75,25 +74,30 @@ pub(crate) fn record_op_in_txn(
         .filter(|rec| rec.name.starts_with("refs/"))
         .map(|rec| (rec.name.clone(), rec.oid))
         .collect();
-    let ts_ms = current_unix_seconds().saturating_mul(1000);
-    let mut graph =
-        OperationGraph::from_oplog_section(txn.oplog().map_err(|e| txn_err("read OPLG", e))?, None);
-    let view = RepoViewSnapshot {
+    let parent_ids = txn
+        .oplog()
+        .map_err(|e| txn_err("read OPLG", e))?
+        .latest_head_id()
+        .into_iter()
+        .collect();
+    let timestamp_ms = current_unix_seconds().saturating_mul(1000);
+    let entry = OpLogEntry::new(OpLogParts {
+        parent_ids,
         head_oid: Some(head_oid),
+        head_target,
         branches,
         staged_promotions: Vec::new(),
-        timestamp_ms: ts_ms,
-    };
-    let op_id = graph
-        .record_operation_in_memory(view, actor, command, description, ts_ms)
-        .map_err(|e| txn_err("record operation", e))?;
-    *txn.oplog_mut().map_err(|e| txn_err("write OPLG", e))? = graph
-        .to_oplog_section()
-        .map_err(|e| txn_err("encode OPLG", e))?;
-    txn.conf_mut()
-        .map_err(|e| txn_err("write CONF ophead", e))?
-        .set(OPHEAD_CONF_SECTION, None, &op_id.to_hex(), head_mode)
-        .map_err(|e| txn_err("set ophead entry", e))?;
+        timestamp_ms,
+        actor: actor.to_owned(),
+        command: command.to_owned(),
+        description,
+    })
+    .map_err(|e| txn_err("record operation", e))?;
+    let op_id = entry.op_id;
+    txn.oplog_mut()
+        .map_err(|e| txn_err("write OPLG", e))?
+        .upsert(entry)
+        .map_err(|e| txn_err("upsert OPLG", e))?;
     Ok(op_id)
 }
 

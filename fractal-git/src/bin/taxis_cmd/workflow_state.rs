@@ -1,9 +1,10 @@
-//! Module: taxis_cmd::workflow_state — Native TAXC `WKFL` & Git-Dir Fallback Helpers
+//! Module: taxis_cmd::workflow_state — Native TAXC `WKFL` & Read-Only External Ref Inspection
 //! File Path: src/bin/taxis_cmd/workflow_state.rs
 //! Architecture Role: Routes in-progress workflow markers (`MERGE_HEAD`, `MERGE_MSG`,
 //!   `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `REBASE_HEAD`, `rebase-merge`, `PREV_HEAD`) into the
-//!   native TAXC `WKFL` section when `repo.txc` is present, preserving loose-file fallback only
-//!   for non-TAXC repositories.
+//!   native TAXC `WKFL` section (`repo.txc` or linked `workflow.txw`), enforcing fail-closed
+//!   native container guards before any workflow mutation while allowing read-only external
+//!   `.git` inspection.
 //! Dependencies & Triggers: Consumed by `merge`, `merge_finish`, `commit_ops`, `cherry_pick_state`,
 //!   `rebase`, `rebase_state`, `switch`, `checkout_refs`, and `container_txn`.
 //! Responsibilities: Zero-leak `WKFL` state persistence, clean clearing, and previous-head lookup.
@@ -43,6 +44,26 @@ fn native_container(git_dir: &Path) -> Option<PathBuf> {
     container.is_file().then_some(container)
 }
 
+/// Returns the container path when `<common_dir>/repo.txc` exists, or a fail-closed A2 error.
+pub(crate) fn require_native_container(git_dir: &Path, operation: &str) -> Result<PathBuf, String> {
+    let common_dir = super::repo_view_locate::resolve_common_dir(git_dir);
+    let container = fg_native::container_path(&common_dir);
+    if container.is_file() {
+        Ok(container)
+    } else {
+        Err(format!(
+            "[TAXC_REQUIRED] '{operation}' requires a native Taxis repository (.taxis/repo.txc); Taxis does not mutate bare .git repositories outside data/transport exchange (use 'taxis init', 'taxis clone <git-repo>', or 'taxis bundle')."
+        ))
+    }
+}
+
+/// Requires `<common_dir>/repo.txc` before mutating repository state, rejecting bare `.git` targets.
+pub(crate) fn assert_native_container_or_reject(git_dir: &Path, operation: &str) -> PathBuf {
+    require_native_container(git_dir, operation).unwrap_or_else(|detail| {
+        super::common::reject(fractal_git::constants::cli::CliTag::ERROR, detail)
+    })
+}
+
 /// Loads `WkflSection` from `<git_dir>/workflow.txw` (linked) or `<common_dir>/repo.txc` (primary).
 pub(crate) fn load_wkfl_section(git_dir: &Path) -> Result<Option<WkflSection>, String> {
     if !has_native_container(git_dir) {
@@ -74,9 +95,7 @@ pub(crate) fn mutate_wkfl_section(
     git_dir: &Path,
     apply: impl FnOnce(&mut WkflSection) -> bool,
 ) -> Result<bool, String> {
-    if !has_native_container(git_dir) {
-        return Ok(false);
-    }
+    let container = require_native_container(git_dir, "workflow state")?;
     if is_linked_worktree(git_dir) {
         let _worktree_lock =
             fg_native::ContainerFileLock::acquire(&git_dir.join("worktree.lock"), 5000)
@@ -101,9 +120,6 @@ pub(crate) fn mutate_wkfl_section(
             .map_err(|err| format!("write linked WKFL '{}': {err}", path.display()))?;
         return Ok(true);
     }
-    let Some(container) = native_container(git_dir) else {
-        return Ok(false);
-    };
     RepoDocument::mutate_sections_atomic(&container, |txn| {
         let mut next = txn.wkfl()?.clone();
         if !apply(&mut next) {
@@ -121,9 +137,7 @@ pub(crate) fn persist_index_and_wkfl(
     index_entries: Option<&[IndexEntry]>,
     mutate_wkfl: impl FnOnce(&mut WkflSection) -> bool,
 ) -> Result<(), String> {
-    if !has_native_container(git_dir) {
-        return Ok(());
-    }
+    let container = require_native_container(git_dir, "index and workflow state")?;
     if is_linked_worktree(git_dir) {
         if let Some(entries) = index_entries {
             StagingIndex::save_atomic(git_dir, entries).map_err(|err| {
@@ -133,9 +147,6 @@ pub(crate) fn persist_index_and_wkfl(
         mutate_wkfl_section(git_dir, mutate_wkfl)?;
         return Ok(());
     }
-    let Some(container) = native_container(git_dir) else {
-        return Ok(());
-    };
     RepoDocument::mutate_sections_atomic(&container, |txn| {
         if let Some(entries) = index_entries {
             let section = match StagingIndex::to_native_section(entries) {
@@ -199,16 +210,6 @@ pub(crate) fn set_merge_wkfl(wkfl: &mut WkflSection, merge_heads: &[Oid], merge_
     wkfl.merge_msg = Some(merge_msg.to_owned());
 }
 
-/// Writes `MERGE_HEAD` and `MERGE_MSG` loose files for non-TAXC directories.
-pub(crate) fn write_merge_state_fallback(git_dir: &Path, merge_heads: &[Oid], merge_msg: &str) {
-    let heads_text: String = merge_heads
-        .iter()
-        .map(|oid| format!("{}\n", oid.to_hex()))
-        .collect();
-    let _ = fs::write(git_dir.join("MERGE_HEAD"), heads_text);
-    let _ = fs::write(git_dir.join("MERGE_MSG"), merge_msg);
-}
-
 /// Clears merge and transplant state markers in `WKFL`, returning true if any field changed.
 pub(crate) fn clear_merge_and_transplant_wkfl(wkfl: &mut WkflSection) -> bool {
     let dirty = !wkfl.merge_heads.is_empty()
@@ -221,16 +222,6 @@ pub(crate) fn clear_merge_and_transplant_wkfl(wkfl: &mut WkflSection) -> bool {
         wkfl.clear_revert();
     }
     dirty
-}
-
-/// Clears merge state markers inside `WKFL` (TAXC) or loose files (non-TAXC).
-pub(crate) fn clear_merge_state(git_dir: &Path, had_merge_head: bool) {
-    if has_native_container(git_dir) {
-        mutate_wkfl_if(git_dir, clear_merge_and_transplant_wkfl);
-    } else if had_merge_head {
-        let _ = fs::remove_file(git_dir.join("MERGE_HEAD"));
-        let _ = fs::remove_file(git_dir.join("MERGE_MSG"));
-    }
 }
 
 /// Reads an in-progress cherry-pick or revert target OID from `WKFL` (`workflow.txw` / `repo.txc`) or marker file.
@@ -282,26 +273,6 @@ pub(crate) fn clear_transplant_wkfl(wkfl: &mut WkflSection, is_revert: bool) {
     wkfl.merge_msg = None;
 }
 
-/// Writes loose cherry-pick/revert marker files for non-TAXC repositories.
-pub(crate) fn write_transplant_fallback(
-    git_dir: &Path,
-    is_revert: bool,
-    target_oid: Oid,
-    merge_msg: &str,
-) -> Result<(), String> {
-    let marker = transplant_marker_name(is_revert);
-    fs::write(git_dir.join(marker), format!("{}\n", target_oid.to_hex()))
-        .map_err(|err| format!("write {marker}: {err}"))?;
-    let _ = fs::write(git_dir.join("MERGE_MSG"), merge_msg);
-    Ok(())
-}
-
-/// Clears loose cherry-pick/revert marker files for non-TAXC repositories.
-pub(crate) fn clear_transplant_fallback(git_dir: &Path, is_revert: bool) {
-    let _ = fs::remove_file(git_dir.join(transplant_marker_name(is_revert)));
-    let _ = fs::remove_file(git_dir.join("MERGE_MSG"));
-}
-
 /// Reports whether a rebase session is currently in progress.
 pub(crate) fn has_rebase_in_progress(git_dir: &Path) -> bool {
     if has_native_container(git_dir) {
@@ -313,17 +284,13 @@ pub(crate) fn has_rebase_in_progress(git_dir: &Path) -> bool {
     git_dir.join("rebase-merge").is_dir()
 }
 
-/// Records `REBASE_HEAD` in `WKFL.rebase_head` (TAXC) or loose `REBASE_HEAD` (non-TAXC).
+/// Records `REBASE_HEAD` in native `WKFL.rebase_head`.
 pub(crate) fn write_rebase_head(git_dir: &Path, oid: Oid) {
-    if has_native_container(git_dir) {
-        mutate_wkfl_if(git_dir, |wkfl| {
-            let changed = wkfl.rebase_head != Some(oid);
-            wkfl.rebase_head = Some(oid);
-            changed
-        });
-    } else {
-        let _ = fs::write(git_dir.join("REBASE_HEAD"), format!("{}\n", oid.to_hex()));
-    }
+    mutate_wkfl_if(git_dir, |wkfl| {
+        let changed = wkfl.rebase_head != Some(oid);
+        wkfl.rebase_head = Some(oid);
+        changed
+    });
 }
 
 /// Reads the serialized `PREV_HEAD` branch or commit OID from `WKFL` (TAXC) or `PREV_HEAD` file.
@@ -381,47 +348,5 @@ pub(crate) fn prev_head_from_disk(
         }
         DiskHeadState::Detached(oid) => format_prev_head(None, Some(*oid), next_branch, next_oid),
         DiskHeadState::Absent => None,
-    }
-}
-
-/// Records `PREV_HEAD` into `WKFL` (`workflow.txw` / `repo.txc`) or `PREV_HEAD` file (non-TAXC).
-pub(crate) fn write_prev_head_standalone(
-    git_dir: &Path,
-    next_branch: Option<&str>,
-    next_oid: Option<Oid>,
-) {
-    if has_native_container(git_dir) {
-        if is_linked_worktree(git_dir) {
-            if let Ok(head) = fg_topology::DiskRefStore::new(git_dir).head() {
-                if let Some(prev) = prev_head_from_disk(&head, next_branch, next_oid) {
-                    mutate_wkfl_if(git_dir, |wkfl| {
-                        let changed = wkfl.prev_head.as_deref() != Some(prev.as_str());
-                        if changed {
-                            wkfl.prev_head = Some(prev);
-                        }
-                        changed
-                    });
-                }
-            }
-            return;
-        }
-        if let Some(container) = native_container(git_dir) {
-            let _ = RepoDocument::mutate_sections_atomic(&container, |txn| {
-                let Some(prev) = prev_head_from_native(txn.head()?, next_branch, next_oid) else {
-                    return Ok(MutationOutcome::Unchanged(()));
-                };
-                if txn.wkfl()?.prev_head.as_deref() == Some(prev.as_str()) {
-                    return Ok(MutationOutcome::Unchanged(()));
-                }
-                txn.wkfl_mut()?.prev_head = Some(prev);
-                Ok(MutationOutcome::Commit(()))
-            });
-        }
-        return;
-    }
-    if let Ok(head) = fg_topology::DiskRefStore::new(git_dir).head() {
-        if let Some(prev) = prev_head_from_disk(&head, next_branch, next_oid) {
-            let _ = fs::write(git_dir.join("PREV_HEAD"), format!("{prev}\n"));
-        }
     }
 }

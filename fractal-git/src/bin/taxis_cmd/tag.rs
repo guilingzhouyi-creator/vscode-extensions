@@ -57,6 +57,7 @@ pub fn handle_tag(ctx: &CliContext) {
         delete_tag(&view, tag_name, ctx);
         return;
     }
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "tag");
 
     if tag_name == "HEAD" || validate_ref_name(&format!("refs/tags/{tag_name}")).is_err() {
         fail_fatal(format!("'{tag_name}' is not a valid tag name."));
@@ -165,6 +166,7 @@ fn list_all_tags(view: &RepoView, ctx: &CliContext) {
 
 /// Deletes an existing tag reference, whether it is stored loose or only in `packed-refs`.
 fn delete_tag(view: &RepoView, tag_name: &str, ctx: &CliContext) {
+    super::workflow_state::assert_native_container_or_reject(view.git_dir(), "tag");
     let ref_store = DiskRefStore::new(view.git_dir());
     let tag_ref = format!("refs/tags/{tag_name}");
     let existing_oid = match ref_store.get_ref(&tag_ref) {
