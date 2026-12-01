@@ -10,6 +10,8 @@ use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::Oid;
 use roaring::RoaringBitmap;
 
+#[cfg(test)]
+use self::csr::CsrMemoryBreakdown;
 use self::csr::{collect_csr_data, csr_slice, CsrGraphData};
 use super::super::fileset::FilesetExpr;
 use super::{RevsetExpr, RevsetGraph};
@@ -49,8 +51,18 @@ impl GraphIndex {
     }
 
     #[inline]
+    pub(super) fn node_count(&self) -> usize {
+        self.csr_graph.oids.len()
+    }
+
+    #[inline]
     pub(super) fn index_of(&self, oid: &Oid) -> Option<u32> {
-        self.csr_graph.oid_to_idx.get(oid).copied()
+        self.csr_graph.oid_to_idx.as_ref()?.get(oid).copied()
+    }
+
+    #[cfg(test)]
+    pub(super) fn memory_breakdown(&self) -> CsrMemoryBreakdown {
+        self.csr_graph.memory_breakdown()
     }
 
     #[inline]
@@ -188,6 +200,68 @@ pub(super) fn expand_ancestors(index: &GraphIndex, seeds: &RoaringBitmap) -> Roa
         }
     }
     visited
+}
+
+#[inline]
+fn test_and_set_bit(bitset: &mut [u64], idx: u32) -> bool {
+    let slot = (idx as usize) >> 6;
+    let mask = 1u64 << (idx & 63);
+    let Some(word) = bitset.get_mut(slot) else {
+        return false;
+    };
+    let was_unset = (*word & mask) == 0;
+    *word |= mask;
+    was_unset
+}
+
+/// Evaluates `from_seeds..to_seeds` (`ancestors(to) \ ancestors(from)`), marking `ancestors(from)`
+/// in a dense bitset so the `to` walk stops immediately on shared history and pays only $O(1)$
+/// bit checks on disjoint history.
+pub(super) fn eval_half_open_range(
+    index: &GraphIndex,
+    from_seeds: &RoaringBitmap,
+    to_seeds: &RoaringBitmap,
+) -> RoaringBitmap {
+    if to_seeds.is_empty() {
+        return RoaringBitmap::new();
+    }
+    if from_seeds.is_empty() {
+        return expand_ancestors(index, to_seeds);
+    }
+    let node_count = index.node_count();
+    let mut seen = vec![0u64; node_count.div_ceil(64)];
+    let mut stack = Vec::with_capacity(from_seeds.len().max(to_seeds.len()) as usize);
+
+    for idx in from_seeds.iter() {
+        if test_and_set_bit(&mut seen, idx) {
+            stack.push(idx);
+        }
+    }
+    while let Some(idx) = stack.pop() {
+        for &parent_idx in index.parents_of(idx) {
+            if test_and_set_bit(&mut seen, parent_idx) {
+                stack.push(parent_idx);
+            }
+        }
+    }
+
+    let mut out_ids = Vec::with_capacity(to_seeds.len() as usize);
+    for idx in to_seeds.iter() {
+        if test_and_set_bit(&mut seen, idx) {
+            out_ids.push(idx);
+            stack.push(idx);
+        }
+    }
+    while let Some(idx) = stack.pop() {
+        for &parent_idx in index.parents_of(idx) {
+            if test_and_set_bit(&mut seen, parent_idx) {
+                out_ids.push(parent_idx);
+                stack.push(parent_idx);
+            }
+        }
+    }
+    out_ids.sort_unstable();
+    RoaringBitmap::from_sorted_iter(out_ids).unwrap_or_default()
 }
 
 pub(super) fn expand_descendants(index: &GraphIndex, seeds: &RoaringBitmap) -> RoaringBitmap {

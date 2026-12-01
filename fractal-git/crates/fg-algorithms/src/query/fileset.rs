@@ -18,7 +18,7 @@ use fg_core::error::FractalResult;
 use fg_core::models::{path_matches_scope, ProjectionScope, ProjectionTier};
 
 /// Parsed composable fileset expression AST.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FilesetExpr {
     /// Matches every non-empty repository path (`all()`).
     All,

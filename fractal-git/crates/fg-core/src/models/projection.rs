@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 /// A scope answers exactly one question — "is this path visible here?" — and deliberately does not
 /// answer "did this commit touch anything visible?". Keeping the two apart lets a caller report a
 /// commit as present-but-outside-scope instead of having to drop it or lie about it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProjectionScope {
     /// Tier this scope is declared at.
     pub tier: ProjectionTier,

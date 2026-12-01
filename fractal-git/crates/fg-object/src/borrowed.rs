@@ -119,6 +119,14 @@ impl SmallParentList {
     pub fn first(&self) -> Option<&Oid> {
         self.as_slice().first()
     }
+
+    /// Converts this parent list into an owned `Vec<Oid>`, reusing heap storage on 3+ parents.
+    pub fn into_vec(self) -> Vec<Oid> {
+        match self.extra_parents {
+            Some(extra) => extra,
+            None => self.inline_parents[..self.count as usize].to_vec(),
+        }
+    }
 }
 
 impl From<Vec<Oid>> for SmallParentList {

@@ -11,6 +11,9 @@
 
 #[path = "revset_graph.rs"]
 mod graph_ops;
+#[cfg(test)]
+#[path = "revset_opt_tests.rs"]
+mod opt_tests;
 #[path = "revset_parser.rs"]
 mod parser;
 #[cfg(test)]
@@ -22,12 +25,13 @@ mod tests;
 
 use fg_core::error::FractalResult;
 use fg_core::models::Oid;
+use fg_object::SmallParentList;
 use roaring::RoaringBitmap;
 
 use self::graph_ops::{
-    eval_dag_range, eval_merges, eval_roots, eval_tips, expand_ancestors, expand_descendants,
-    expand_direct_children, expand_direct_parents, filter_bitmap_by_fileset, resolve_symbol_bitmap,
-    GraphIndex,
+    eval_dag_range, eval_half_open_range, eval_merges, eval_roots, eval_tips, expand_ancestors,
+    expand_descendants, expand_direct_children, expand_direct_parents, filter_bitmap_by_fileset,
+    resolve_symbol_bitmap, GraphIndex,
 };
 use super::fileset::FilesetExpr;
 
@@ -37,6 +41,10 @@ pub trait RevsetGraph {
     fn resolve_symbol(&self, symbol: &str) -> FractalResult<Option<Oid>>;
     /// Returns direct parent OIDs of `commit` in deterministic parent order.
     fn parents(&self, commit: &Oid) -> Vec<Oid>;
+    /// Returns inline stack-allocated parent OIDs (zero heap allocation for `0..=2` parents).
+    fn parents_small(&self, commit: &Oid) -> SmallParentList {
+        SmallParentList::from(self.parents(commit))
+    }
     /// Returns all known branch/HEAD tips in the graph.
     fn all_heads(&self) -> Vec<Oid>;
     /// Reports whether `commit` touched any path matched by `fileset`.
@@ -155,9 +163,9 @@ impl RevsetExpr {
                 Ok(eval_dag_range(index, &from_seeds, &to_seeds))
             }
             Self::HalfOpenRange(from, to) => {
-                let anc_from = expand_ancestors(index, &from.eval_into_bitmap(graph, index)?);
-                let anc_to = expand_ancestors(index, &to.eval_into_bitmap(graph, index)?);
-                Ok(anc_to - anc_from)
+                let from_seeds = from.eval_into_bitmap(graph, index)?;
+                let to_seeds = to.eval_into_bitmap(graph, index)?;
+                Ok(eval_half_open_range(index, &from_seeds, &to_seeds))
             }
             Self::Not(inner) => match inner.as_ref() {
                 Self::Files(fileset) => {
