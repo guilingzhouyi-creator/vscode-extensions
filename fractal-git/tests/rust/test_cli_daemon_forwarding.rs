@@ -120,7 +120,7 @@ fn cli_forwards_to_live_daemon_and_falls_back_on_stale_meta() {
     assert!(ls_json["cache_generation"].as_u64().unwrap_or(0) >= 2);
     assert_eq!(ls_json["files"], serde_json::json!(["fractal-git/app.rs"]));
 
-    // Verify commit was atomically recorded into OPLG and CONF ophead inside repo.txc
+    // Verify commit was atomically recorded into OPLG inside repo.txc
     let doc = fractal_git::native::RepoDocument::load(&dir.path().join(".taxis/repo.txc"))
         .expect("load repo.txc after daemon commit");
     assert!(
@@ -143,6 +143,39 @@ fn cli_forwards_to_live_daemon_and_falls_back_on_stale_meta() {
             .is_some_and(|arr| arr.iter().any(|entry| entry["command"] == "commit")),
         "taxis --json op must expose commit entry: {op_json}"
     );
+
+    // 3b. Read-only rev-parse and view commits forward through live warm DaemonHotSession
+    let rp_out = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .current_dir(dir.path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("run rev-parse");
+    assert!(rp_out.status.success(), "rev-parse failed: {:?}", rp_out);
+    assert_eq!(
+        String::from_utf8_lossy(&rp_out.stdout).trim(),
+        committed_hex
+    );
+
+    let vc_out = Command::new(env!("CARGO_BIN_EXE_taxis"))
+        .current_dir(dir.path())
+        .args([
+            "--json",
+            "view",
+            "commits",
+            "--revset",
+            "HEAD",
+            "--ids-only",
+        ])
+        .output()
+        .expect("run view commits");
+    assert!(vc_out.status.success(), "view commits failed: {:?}", vc_out);
+    let vc_json: serde_json::Value =
+        serde_json::from_slice(&vc_out.stdout).expect("view commits json");
+    assert_eq!(vc_json["daemon_forwarded"], true);
+    assert_eq!(vc_json["cache_hit"], true);
+    assert_eq!(vc_json["ids_only"], true);
+    assert_eq!(vc_json["commits"][0]["oid"], committed_hex);
+    assert_eq!(vc_json["commits"][0]["subject"], "");
 
     // 4. Hard-kill daemon leaving stale daemon.json, verify transparent fallback
     let _ = daemon.kill();
