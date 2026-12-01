@@ -10,7 +10,6 @@ use fg_core::models::{
 };
 use fg_storage::{BaseTreeEntry, EphemeralOverlay, OverlayStore};
 
-use super::super::repo_mode::resolve_repo_mode;
 use super::super::repo_view::RepoView;
 use super::super::tree_view::flatten_tree;
 
@@ -126,7 +125,7 @@ pub(super) fn load_optional_overlay(
     let Some(session_id) = session else {
         return Ok(None);
     };
-    let mode = resolve_repo_mode(view.git_dir()).unwrap_or(RepoMode::Strict);
+    let mode = view.repo_mode().ok().flatten().unwrap_or(RepoMode::Strict);
     if !mode.is_strict() {
         return Err(
             "ephemeral overlay '--session' inspection is available only in 'strict' repositories"

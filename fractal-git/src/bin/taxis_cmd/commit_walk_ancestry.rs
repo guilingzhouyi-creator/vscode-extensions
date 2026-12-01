@@ -9,10 +9,11 @@
 
 use std::path::Path;
 
+use fg_algorithms::query::FilesetExpr;
 use fg_algorithms::traverse::{DagWalker, SmallParentList};
 use fg_core::models::{FastOidMap, FastOidSet, ObjectKind, Oid};
 use fg_storage::commit_graph::MAX_COMMIT_GRAPH_GENERATION;
-use fg_storage::CommitGraphReader;
+use fg_storage::{ChangedPathBloomRef, CommitGraphChain, CommitGraphIndex, CommitGraphReader};
 
 use super::super::repo_view::RepoView;
 use super::{build_ccd_index, MAX_WALK_COMMITS};
@@ -37,9 +38,9 @@ pub fn is_ancestor_commit(view: &RepoView, ancestor: &Oid, descendant: &Oid) -> 
     DagWalker::is_ancestor(ancestor, descendant, &mut parents_of)
 }
 
-/// Evaluates ancestry against a self-contained commit-graph when generations are valid and finite.
+/// Evaluates ancestry against a validated commit-graph index when generations are finite.
 fn try_is_ancestor_via_commit_graph(
-    reader: &CommitGraphReader,
+    reader: &CommitGraphIndex,
     ancestor: &Oid,
     descendant: &Oid,
 ) -> Option<bool> {
@@ -84,7 +85,7 @@ fn is_prunable_generation(generation: u32) -> bool {
 /// Reads parents of `oid`, consulting `reader` first and falling back to header-only ODB parsing.
 fn read_commit_parents(
     view: &RepoView,
-    reader: Option<&CommitGraphReader>,
+    reader: Option<&CommitGraphIndex>,
     oid: &Oid,
 ) -> SmallParentList {
     if let Some(parents) = reader.and_then(|g| g.get_parents(g.find_position(oid)?)) {
@@ -175,7 +176,7 @@ fn push_unseen_parents(
 /// Collects every locally readable ancestor of `tip`, caching parents in `cache`.
 fn collect_local_ancestors(
     view: &RepoView,
-    reader: Option<&CommitGraphReader>,
+    reader: Option<&CommitGraphIndex>,
     target: (Oid, &mut FastOidMap<SmallParentList>),
 ) -> FastOidSet {
     let (tip, cache) = target;
@@ -197,17 +198,39 @@ fn collect_local_ancestors(
     seen
 }
 
-/// Opens a self-contained `objects/info/commit-graph` from `common_dir` first, falling back to
-/// `git_dir` when absent, unreadable, or chained (`base_graph_count != 0`).
-pub(crate) fn open_commit_graph(view: &RepoView) -> Option<CommitGraphReader> {
-    let common_graph = view.common_dir().join("objects/info/commit-graph");
-    if let Some(reader) = try_open_self_contained_graph(&common_graph) {
-        return Some(reader);
+/// Opens a validated commit-graph index (`Single` monolithic first, then `Chain` split graph)
+/// in `common_dir`, falling back to `git_dir` when different.
+pub(crate) fn open_commit_graph(view: &RepoView) -> Option<CommitGraphIndex> {
+    let common_info = view.common_dir().join("objects/info");
+    if let Some(index) = try_open_graph_in_info_dir(&common_info) {
+        return Some(index);
     }
-    let local_graph = view.git_dir().join("objects/info/commit-graph");
-    (local_graph != common_graph)
-        .then(|| try_open_self_contained_graph(&local_graph))
+    let local_info = view.git_dir().join("objects/info");
+    (local_info != common_info)
+        .then(|| try_open_graph_in_info_dir(&local_info))
         .flatten()
+}
+
+fn try_open_graph_in_info_dir(info_dir: &Path) -> Option<CommitGraphIndex> {
+    let monolithic = info_dir.join("commit-graph");
+    if let Some(reader) = try_open_self_contained_graph(&monolithic) {
+        return Some(CommitGraphIndex::Single(reader));
+    }
+    let chain_manifest = info_dir.join("commit-graphs/commit-graph-chain");
+    if !chain_manifest.is_file() {
+        return None;
+    }
+    match CommitGraphChain::open(info_dir, false) {
+        Ok(chain) => Some(CommitGraphIndex::Chain(chain)),
+        Err(err) => {
+            fg_core::diag_debug!(
+                "commit_walk",
+                "unreadable split commit-graph chain under {}: {err}",
+                info_dir.display()
+            );
+            None
+        }
+    }
 }
 
 /// Attempts to open a commit-graph at `graph_path`, rejecting unreadable or split/chained files.
@@ -234,5 +257,41 @@ fn try_open_self_contained_graph(graph_path: &Path) -> Option<CommitGraphReader>
             );
             None
         }
+    }
+}
+
+/// Conservatively tests whether `expr` can match any path in a single-parent commit's Bloom filter.
+///
+/// Callers MUST ensure `parents.len() <= 1` before pruning with a `false` return, because Git's
+/// `BIDX`/`BDAT` changed-path filters only summarize the diff against `parent[0]`.
+pub(crate) fn fileset_may_match_bloom(expr: &FilesetExpr, bloom: ChangedPathBloomRef<'_>) -> bool {
+    if bloom.is_empty_sentinel() {
+        return matches!(expr, FilesetExpr::Not(_));
+    }
+    if bloom.is_truncated_sentinel() {
+        return true;
+    }
+    match expr {
+        FilesetExpr::None => false,
+        FilesetExpr::File(path) => bloom.may_contain_path(path),
+        FilesetExpr::Root(prefix) | FilesetExpr::Files(prefix) => {
+            if prefix == "." || prefix.is_empty() {
+                true
+            } else {
+                bloom.may_contain_path(prefix)
+            }
+        }
+        FilesetExpr::Union(left, right) => {
+            fileset_may_match_bloom(left, bloom) || fileset_may_match_bloom(right, bloom)
+        }
+        FilesetExpr::And(left, right) => {
+            fileset_may_match_bloom(left, bloom) && fileset_may_match_bloom(right, bloom)
+        }
+        FilesetExpr::Diff(left, _) => fileset_may_match_bloom(left, bloom),
+        FilesetExpr::All
+        | FilesetExpr::Glob(_)
+        | FilesetExpr::Extension(_)
+        | FilesetExpr::ScopePattern(_)
+        | FilesetExpr::Not(_) => true,
     }
 }

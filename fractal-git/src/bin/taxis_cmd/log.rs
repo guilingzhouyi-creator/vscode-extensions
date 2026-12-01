@@ -23,7 +23,6 @@ use std::io::Write;
 
 use fg_core::error::FractalResult;
 use fg_core::models::{FastOidSet, HorizonSpan, ObjectKind, Oid, ProjectionScope};
-use fg_topology::DiskRefStore;
 use fractal_git::constants::cli::CliTag;
 
 use super::commit_walk::{walk_commits, walk_commits_within, CommitRecord, CommitWalk, WalkLimit};
@@ -312,6 +311,12 @@ fn filter_log_records(
     records: Vec<CommitRecord>,
     request: &LogRequest,
 ) -> Vec<CommitRecord> {
+    let commit_graph = if !request.pathspecs.is_empty() || request.fileset.is_some() {
+        super::commit_walk::open_commit_graph(view)
+    } else {
+        None
+    };
+
     let mut current = if request.pathspecs.is_empty() {
         records
     } else if request.follow && request.pathspecs.len() == 1 {
@@ -327,6 +332,16 @@ fn filter_log_records(
         records
             .into_iter()
             .filter(|record| {
+                if record.parents.len() <= 1 {
+                    if let Some(bloom) = commit_graph.as_ref().and_then(|g| {
+                        g.find_position(&record.oid)
+                            .and_then(|p| g.changed_paths_bloom(p))
+                    }) {
+                        if !fg_storage::pathspecs_may_match_bloom(&request.pathspecs, bloom) {
+                            return false;
+                        }
+                    }
+                }
                 super::path_filter::commit_modifies_pathspecs(view, record, &request.pathspecs)
                     .unwrap_or(true)
             })
@@ -336,7 +351,19 @@ fn filter_log_records(
     if let Some(ref fileset) = request.fileset {
         let read_tree =
             |tree_oid: &Oid| -> FractalResult<Vec<u8>> { Ok(view.object(tree_oid)?.payload) };
-        current.retain(|record| commit_matches_fileset(view, record, fileset, &read_tree));
+        current.retain(|record| {
+            if record.parents.len() <= 1 {
+                if let Some(bloom) = commit_graph.as_ref().and_then(|g| {
+                    g.find_position(&record.oid)
+                        .and_then(|p| g.changed_paths_bloom(p))
+                }) {
+                    if !super::commit_walk::fileset_may_match_bloom(fileset, bloom) {
+                        return false;
+                    }
+                }
+            }
+            commit_matches_fileset(view, record, fileset, &read_tree)
+        });
     }
     current
 }
@@ -388,7 +415,7 @@ where
 /// commits they point at and refs that name trees or blobs contribute nothing. HEAD is added even
 /// when it is detached, because a detached checkout is still a tip git log --all shows.
 pub(crate) fn collect_all_starts(view: &RepoView) -> FractalResult<Vec<Oid>> {
-    let references = DiskRefStore::new(view.git_dir()).list_all()?;
+    let references = view.list_all_refs()?;
     let mut starts: Vec<Oid> = Vec::new();
     let mut seen: FastOidSet = FastOidSet::default();
     for (_name, oid) in references {

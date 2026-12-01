@@ -13,7 +13,6 @@ use fg_storage::{vfs_diff_summary, OverlayStore, VfsDiffSummary};
 use fractal_git::constants::cli::CliTag;
 
 use super::super::common::{fail_fatal, print_json, reject, CliContext};
-use super::super::repo_mode::resolve_repo_mode;
 use super::super::repo_view::RepoView;
 use super::scope::load_base_tree_map;
 
@@ -80,7 +79,7 @@ pub(super) fn handle_view_layers(ctx: &CliContext, args: &[String]) {
         Ok(opened) => opened,
         Err(err) => fail_fatal(err),
     };
-    let mode = resolve_repo_mode(view.git_dir()).unwrap_or(RepoMode::Strict);
+    let mode = view.repo_mode().ok().flatten().unwrap_or(RepoMode::Strict);
     if !mode.is_strict() {
         if ctx.json_mode {
             print_json(&ViewLayersJson {

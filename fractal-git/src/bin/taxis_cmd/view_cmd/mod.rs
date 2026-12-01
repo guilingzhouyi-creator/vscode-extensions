@@ -7,11 +7,11 @@
 //! Exit Semantics & Design Rationale: Read-only across both `Normal` and `Strict` repositories; never
 //!   mutates container sections, ODB objects, or overlay sessions.
 
-mod commits;
+pub(crate) mod commits;
 mod explain;
 mod layers;
 mod op_diff;
-mod revset_graph;
+pub(crate) mod revset_graph;
 mod scope;
 mod tree;
 
@@ -20,7 +20,6 @@ use fg_storage::OverlayStore;
 use fg_topology::OperationGraph;
 
 use super::common::{fail_fatal, print_json, reject, CliContext};
-use super::repo_mode::resolve_repo_mode;
 use super::repo_view::RepoView;
 use scope::{relative_worktree_key, resolve_worktree_scope};
 
@@ -100,7 +99,7 @@ fn handle_view_status(ctx: &CliContext, args: &[String]) {
         Ok(opened) => opened,
         Err(err) => fail_fatal(err),
     };
-    let mode = resolve_repo_mode(view.git_dir()).unwrap_or(RepoMode::Strict);
+    let mode = view.repo_mode().ok().flatten().unwrap_or(RepoMode::Strict);
     let head_branch = view.head_branch().ok().flatten().map(|(name, _)| name);
     let head_oid = view.head_commit().ok().flatten().map(|oid| oid.to_hex());
     let worktree_rel = relative_worktree_key(&view);

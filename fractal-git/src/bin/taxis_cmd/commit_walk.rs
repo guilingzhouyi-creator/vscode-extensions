@@ -30,7 +30,7 @@ use super::repo_view::RepoView;
 #[path = "commit_walk_ancestry.rs"]
 mod commit_walk_ancestry;
 
-pub(crate) use commit_walk_ancestry::open_commit_graph;
+pub(crate) use commit_walk_ancestry::{fileset_may_match_bloom, open_commit_graph};
 pub use commit_walk_ancestry::{find_best_common_ancestors, is_ancestor_commit};
 
 /// Suffix that marks an autonomous agent mailbox rather than a human identity.
@@ -324,14 +324,14 @@ fn prime_from_commit_graph(view: &RepoView, tips: &[Oid], table: &mut FastOidMap
         if table.contains_key(&oid) {
             continue;
         }
-        let Some(entry) = reader
+        let Some(meta) = reader
             .find_position(&oid)
-            .and_then(|position| reader.get_entry(position))
+            .and_then(|position| reader.get_meta(position))
         else {
             continue;
         };
-        pending.extend(entry.parent_oids.iter().copied());
-        table.insert(oid, (entry.parent_oids, entry.timestamp_sec));
+        pending.extend(meta.parents.as_slice().iter().copied());
+        table.insert(oid, (meta.parents.into_vec(), meta.timestamp_sec));
     }
     fg_core::diag_trace!(
         "commit_walk",

@@ -5,40 +5,68 @@
 //!   $O(\Delta_{\text{scoped}})$ tree-OID and scope pruning for `taxis view commits`.
 
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use fg_algorithms::query::{FilesetExpr, RevsetGraph};
 use fg_algorithms::traverse::{tree_diff_touches_fileset, tree_diff_touches_scope};
 use fg_core::error::{FractalError, FractalResult};
-use fg_core::models::{FastOidMap, FastOidSet, ObjectKind, Oid, ProjectionScope};
+use fg_core::models::{
+    FastFxHasher, FastFxMap, FastOidMap, FastOidSet, ObjectKind, Oid, ProjectionScope,
+};
 use fg_object::SmallParentList;
-use fg_storage::CommitGraphReader;
+use fg_storage::CommitGraphIndex;
 
 use super::super::commit_walk::open_commit_graph;
 use super::super::repo_view::RepoView;
 
+const MAX_TREE_DIFF_CACHE_ENTRIES: usize = 8192;
+
+type TreeDiffCacheKey = (Option<Oid>, Oid, u64);
+type TreeDiffCache = RefCell<FastFxMap<TreeDiffCacheKey, bool>>;
+
 #[derive(Clone)]
-struct CachedCommitMeta {
-    tree_oid: Oid,
-    parents: SmallParentList,
-    timestamp_sec: Option<u64>,
+pub(crate) struct CachedCommitMeta {
+    pub(crate) tree_oid: Oid,
+    pub(crate) parents: SmallParentList,
+    pub(crate) timestamp_sec: Option<u64>,
+}
+
+fn predicate_cache_key<T: Hash>(tag: u8, predicate: &T) -> u64 {
+    let mut hasher = FastFxHasher::default();
+    tag.hash(&mut hasher);
+    predicate.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Adapts native ODB commits/trees to [`RevsetGraph`].
-pub(super) struct RepoRevsetGraph<'a> {
+pub(crate) struct RepoRevsetGraph<'a> {
     view: &'a RepoView,
-    commit_graph: Option<CommitGraphReader>,
+    commit_graph: Option<Arc<CommitGraphIndex>>,
     meta_cache: RefCell<FastOidMap<CachedCommitMeta>>,
+    tree_diff_cache: TreeDiffCache,
 }
 
 impl<'a> RepoRevsetGraph<'a> {
-    pub(super) fn open(view: &'a RepoView) -> Self {
-        let commit_graph = open_commit_graph(view).filter(|reader| reader.base_graph_count() == 0);
+    pub(crate) fn open(view: &'a RepoView) -> Self {
+        let commit_graph = open_commit_graph(view).map(Arc::new);
+        Self::with_shared_commit_graph(view, commit_graph)
+    }
+
+    pub(crate) fn with_shared_commit_graph(
+        view: &'a RepoView,
+        commit_graph: Option<Arc<CommitGraphIndex>>,
+    ) -> Self {
         Self {
             view,
             commit_graph,
             meta_cache: RefCell::new(FastOidMap::default()),
+            tree_diff_cache: RefCell::new(FastFxMap::default()),
         }
+    }
+
+    pub(crate) fn commit_meta_of(&self, commit: &Oid) -> FractalResult<CachedCommitMeta> {
+        self.commit_meta(commit)
     }
 
     fn read_shared_object(&self, oid: &Oid) -> FractalResult<(ObjectKind, Arc<[u8]>)> {
@@ -55,14 +83,14 @@ impl<'a> RepoRevsetGraph<'a> {
             return Ok(cached);
         }
         if let Some(reader) = &self.commit_graph {
-            if let Some(entry) = reader
+            if let Some(meta_entry) = reader
                 .find_position(commit)
-                .and_then(|pos| reader.get_entry(pos))
+                .and_then(|pos| reader.get_meta(pos))
             {
                 let meta = CachedCommitMeta {
-                    tree_oid: entry.tree_oid,
-                    parents: SmallParentList::from(entry.parent_oids),
-                    timestamp_sec: Some(entry.timestamp_sec),
+                    tree_oid: meta_entry.tree_oid,
+                    parents: meta_entry.parents,
+                    timestamp_sec: Some(meta_entry.timestamp_sec),
                 };
                 self.meta_cache.borrow_mut().insert(*commit, meta.clone());
                 return Ok(meta);
@@ -87,41 +115,65 @@ impl<'a> RepoRevsetGraph<'a> {
     }
 
     /// Reads `(tree_oid, parents, subject)` for display of matched commits.
-    pub(super) fn commit_summary_of(
+    pub(crate) fn commit_summary_of(
         &self,
         commit: &Oid,
     ) -> FractalResult<(Oid, SmallParentList, String)> {
+        let meta = self.commit_meta(commit)?;
         let (kind, payload) = self.read_shared_object(commit)?;
         if kind != ObjectKind::Commit {
             return Err(expected_commit_err(commit));
         }
-        let cached = self.meta_cache.borrow().get(commit).cloned();
-        let meta = match cached {
-            Some(entry) => entry,
-            None => {
-                let parsed = parse_commit_meta(&payload)?;
-                self.meta_cache.borrow_mut().insert(*commit, parsed.clone());
-                parsed
-            }
-        };
         let subject = extract_commit_subject(&payload);
         Ok((meta.tree_oid, meta.parents, subject))
     }
 
-    fn commit_tree_diff_any<F>(&self, commit: &Oid, mut matches_diff: F) -> FractalResult<bool>
+    fn eval_cached_tree_diff<F>(
+        &self,
+        parent_tree: Option<Oid>,
+        tree: Oid,
+        pred_key: u64,
+        mut matches_diff: F,
+    ) -> FractalResult<bool>
+    where
+        F: FnMut(Option<&Oid>, &Oid) -> FractalResult<bool>,
+    {
+        let cache_key = (parent_tree, tree, pred_key);
+        if let Some(&hit) = self.tree_diff_cache.borrow().get(&cache_key) {
+            return Ok(hit);
+        }
+        let matched = matches_diff(parent_tree.as_ref(), &tree)?;
+        let mut cache = self.tree_diff_cache.borrow_mut();
+        if cache.len() < MAX_TREE_DIFF_CACHE_ENTRIES {
+            cache.insert(cache_key, matched);
+        }
+        Ok(matched)
+    }
+
+    fn commit_tree_diff_any<F>(
+        &self,
+        commit: &Oid,
+        pred_key: u64,
+        mut matches_diff: F,
+    ) -> FractalResult<bool>
     where
         F: FnMut(Option<&Oid>, &Oid) -> FractalResult<bool>,
     {
         let meta = self.commit_meta(commit)?;
         if meta.parents.is_empty() {
-            return matches_diff(None, &meta.tree_oid);
+            return self.eval_cached_tree_diff(None, meta.tree_oid, pred_key, &mut matches_diff);
         }
-        for parent in &meta.parents {
+        for &parent in meta.parents.as_slice() {
             let parent_meta = self.commit_meta(&parent)?;
             if meta.parents.len() == 1 && parent_meta.tree_oid == meta.tree_oid {
                 return Ok(false);
             }
-            if matches_diff(Some(&parent_meta.tree_oid), &meta.tree_oid)? {
+            if self.eval_cached_tree_diff(
+                Some(parent_meta.tree_oid),
+                meta.tree_oid,
+                pred_key,
+                &mut matches_diff,
+            )? {
                 return Ok(true);
             }
         }
@@ -133,10 +185,11 @@ impl<'a> RepoRevsetGraph<'a> {
         commit: &Oid,
         scope: &ProjectionScope,
     ) -> FractalResult<bool> {
+        let pred_key = predicate_cache_key(b'S', scope);
         let read_tree = |tree_oid: &Oid| -> FractalResult<Arc<[u8]>> {
             Ok(self.read_shared_object(tree_oid)?.1)
         };
-        self.commit_tree_diff_any(commit, |parent_tree, tree| {
+        self.commit_tree_diff_any(commit, pred_key, |parent_tree, tree| {
             tree_diff_touches_scope(parent_tree, tree, scope, &read_tree)
         })
     }
@@ -151,26 +204,30 @@ impl RevsetGraph for RepoRevsetGraph<'_> {
         }
     }
 
-    fn parents(&self, commit: &Oid) -> Vec<Oid> {
+    fn parents_small(&self, commit: &Oid) -> SmallParentList {
         if let Some(reader) = &self.commit_graph {
             if let Some(parents) = reader
                 .find_position(commit)
                 .and_then(|pos| reader.get_parents(pos))
             {
-                return parents.as_slice().to_vec();
+                return parents;
             }
         }
         if let Some(parents) = self
             .meta_cache
             .borrow()
             .get(commit)
-            .map(|meta| meta.parents.as_slice().to_vec())
+            .map(|meta| meta.parents.clone())
         {
             return parents;
         }
         self.commit_meta(commit)
-            .map(|meta| meta.parents.as_slice().to_vec())
+            .map(|meta| meta.parents)
             .unwrap_or_default()
+    }
+
+    fn parents(&self, commit: &Oid) -> Vec<Oid> {
+        self.parents_small(commit).into_vec()
     }
 
     fn all_heads(&self) -> Vec<Oid> {
@@ -193,10 +250,23 @@ impl RevsetGraph for RepoRevsetGraph<'_> {
     }
 
     fn commit_touches_fileset(&self, commit: &Oid, fileset: &FilesetExpr) -> FractalResult<bool> {
+        if let Some(ref reader) = self.commit_graph {
+            if let Some(pos) = reader.find_position(commit) {
+                let meta = self.commit_meta(commit)?;
+                if meta.parents.len() <= 1 {
+                    if let Some(bloom) = reader.changed_paths_bloom(pos) {
+                        if !super::super::commit_walk::fileset_may_match_bloom(fileset, bloom) {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
+        let pred_key = predicate_cache_key(b'F', fileset);
         let read_tree = |tree_oid: &Oid| -> FractalResult<Arc<[u8]>> {
             Ok(self.read_shared_object(tree_oid)?.1)
         };
-        self.commit_tree_diff_any(commit, |parent_tree, tree| {
+        self.commit_tree_diff_any(commit, pred_key, |parent_tree, tree| {
             tree_diff_touches_fileset(parent_tree, tree, fileset, &read_tree)
         })
     }

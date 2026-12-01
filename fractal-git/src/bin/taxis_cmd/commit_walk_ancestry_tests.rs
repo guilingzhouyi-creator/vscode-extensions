@@ -268,3 +268,68 @@ fn shallow_partial_repo_find_best_common_ancestors_still_finds_merge_base() {
     expected.sort();
     assert_eq!(bases, expected);
 }
+
+#[test]
+fn write_commit_graph_for_repo_propagates_write_errors() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (odb, view) = open_test_repo(tmp.path());
+    let tree = Oid::from_hex("4b825dc642cb6eb9a060e54bf8d69288fbee4904").expect("tree");
+    let root = write_loose_commit(&odb, tree, &[], 1_700_000_000, "root");
+    std::fs::write(tmp.path().join(".git/HEAD"), format!("{}\n", root.to_hex())).expect("HEAD");
+
+    let blocked_path = tmp.path().join("blocked_commit_graph_dir");
+    std::fs::create_dir_all(&blocked_path).expect("blocking directory");
+    let res =
+        super::super::super::maintenance_ops::write_commit_graph_for_repo(&view, &blocked_path);
+    assert!(
+        res.is_err(),
+        "write_commit_graph_for_repo must propagate filesystem errors"
+    );
+}
+
+#[test]
+fn open_commit_graph_supports_split_chain_and_falls_back_on_corrupt_chain() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (odb, view) = open_test_repo(tmp.path());
+    let tree = Oid::from_hex("4b825dc642cb6eb9a060e54bf8d69288fbee4904").expect("tree");
+
+    let c1 = write_loose_commit(&odb, tree, &[], 1_700_000_000, "c1");
+    let c2 = write_loose_commit(&odb, tree, &[c1], 1_700_000_010, "c2");
+    std::fs::write(tmp.path().join(".git/HEAD"), format!("{}\n", c2.to_hex())).expect("HEAD");
+
+    let mut w0 = fg_storage::CommitGraphWriter::new();
+    w0.add_commit(fg_storage::CommitGraphEntry {
+        commit_oid: c1,
+        tree_oid: tree,
+        parent_oids: vec![],
+        generation: 1,
+        timestamp_sec: 1_700_000_000,
+    });
+    let b0 = w0.build_bytes().expect("l0");
+    let h0 = &b0[b0.len() - 20..];
+    let h0_hex: String = h0.iter().map(|b| format!("{b:02x}")).collect();
+
+    let graphs_dir = tmp.path().join(".git/objects/info/commit-graphs");
+    std::fs::create_dir_all(&graphs_dir).expect("mkdir");
+    std::fs::write(graphs_dir.join(format!("graph-{h0_hex}.graph")), &b0).expect("write l0");
+    std::fs::write(graphs_dir.join("commit-graph-chain"), format!("{h0_hex}\n")).expect("chain");
+
+    assert!(
+        matches!(
+            open_commit_graph(&view),
+            Some(fg_storage::CommitGraphIndex::Chain(_))
+        ),
+        "valid commit-graph-chain must load as CommitGraphIndex::Chain"
+    );
+    assert!(is_ancestor_commit(&view, &c1, &c2));
+
+    // When commit-graph-chain points to missing layer, open_commit_graph returns None and ODB still answers
+    std::fs::write(
+        graphs_dir.join("commit-graph-chain"),
+        "0000000000000000000000000000000000000000\n",
+    )
+    .expect("corrupt chain");
+    assert!(open_commit_graph(&view).is_none());
+    assert!(is_ancestor_commit(&view, &c1, &c2));
+    assert!(!is_ancestor_commit(&view, &c2, &c1));
+}
