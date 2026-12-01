@@ -39,7 +39,7 @@ use fractal_git::{DiskRefStore, LooseOdb};
 
 use super::super::daemon_hot_cache::DaemonHotCaches;
 
-pub(super) const MAX_DAEMON_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DAEMON_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
 
 pub(super) struct DaemonGuardEntry<'a> {
     pub(super) path: &'a str,
@@ -102,7 +102,153 @@ pub(super) fn resolve_daemon_ref_oid(git_dir: &Path, ref_name: &str) -> Option<O
     DiskRefStore::new(git_dir).get_ref(ref_name).ok().flatten()
 }
 
-pub(super) fn reject_daemon_oversize_entry(path: &str, byte_len: usize) -> FractalResult<()> {
+pub(super) fn enforce_staged_payload_hygiene(
+    git_dir: &Path,
+    tier_cfg: (fg_core::models::ProjectionTier, &str, bool),
+    entries: &[DaemonGuardEntry<'_>],
+) -> FractalResult<()> {
+    let (tier, commit_type, is_strict) = tier_cfg;
+    let (taxonomy, overrides) =
+        crate::taxis_cmd::worktree_projection::load_policy_taxonomy_and_limits(git_dir);
+    let vault_bundle = crate::taxis_cmd::pipeline_hooks::load_vault_hook_bundle(git_dir);
+    let hygiene_caps = vault_bundle.hygiene.unwrap_or_else(|| {
+        if is_strict {
+            fg_core::models::HygieneProfile::Strict.default_capabilities()
+        } else {
+            fg_core::models::HygieneProfile::Standard.default_capabilities()
+        }
+    });
+    let mut bounds_store: Vec<SingleFile5dBounds> = Vec::with_capacity(entries.len());
+    let mut meta_store: Vec<(&str, u64, bool, fg_core::models::ResolvedFilePolicy, usize)> =
+        Vec::with_capacity(entries.len());
+    let mut total_phys_add = 0usize;
+    let mut total_phys_del = 0usize;
+    let mut total_eloc_add = 0.0f64;
+    let mut total_eloc_del = 0.0f64;
+
+    for entry in entries {
+        let bytes = entry.bytes.as_ref();
+        if is_strict
+            && bytes.len() > MAX_DAEMON_HOOK_BLOB_BYTES
+            && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
+                entry.path,
+                &vault_bundle.taxonomy,
+                hygiene_caps,
+            )
+        {
+            return reject_daemon_oversize_entry(entry.path, bytes.len());
+        }
+        let is_binary = bytes.iter().take(8000).any(|b| *b == 0);
+        let resolved = taxonomy.classify_path(entry.path, is_binary);
+        let needs_text_audit = !is_binary
+            && (matches!(
+                resolved.kind,
+                fg_core::models::FileArtifactKind::SourceCode
+                    | fg_core::models::FileArtifactKind::Documentation
+            ) || fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
+                entry.path,
+                &vault_bundle.taxonomy,
+                hygiene_caps,
+            ));
+        if needs_text_audit {
+            ConflictGuard::assert_clean_content(entry.path, bytes)?;
+            match std::str::from_utf8(bytes) {
+                Ok(content) => {
+                    if !is_test_or_fixture_path(entry.path) {
+                        check_inline_security_guards(entry.path, content)?;
+                    }
+                    if matches!(
+                        resolved.kind,
+                        fg_core::models::FileArtifactKind::SourceCode
+                            | fg_core::models::FileArtifactKind::Documentation
+                    ) {
+                        let delta = evaluate_file_diff_5d_eloc_for_path(entry.path, "", content);
+                        let bounds = SingleFile5dBounds::new(
+                            true,
+                            delta.physical_lines_added,
+                            delta.physical_lines_deleted,
+                            delta.effective_lines_added,
+                            delta.effective_lines_deleted,
+                            delta.substantive_ratio_added,
+                            delta.preservation_ratio_added,
+                        );
+                        total_phys_add += bounds.physical_lines_added;
+                        total_phys_del += bounds.physical_lines_deleted;
+                        total_eloc_add += bounds.effective_lines_added;
+                        total_eloc_del += bounds.effective_lines_deleted;
+                        let idx = bounds_store.len();
+                        bounds_store.push(bounds);
+                        meta_store.push((entry.path, bytes.len() as u64, is_binary, resolved, idx));
+                        continue;
+                    }
+                }
+                Err(_) if is_strict => {
+                    return reject_daemon_invalid_utf8(entry.path);
+                }
+                Err(_) => {}
+            }
+        }
+        meta_store.push((
+            entry.path,
+            bytes.len() as u64,
+            is_binary,
+            resolved,
+            usize::MAX,
+        ));
+    }
+    if meta_store.is_empty() {
+        return Ok(());
+    }
+    let turnover =
+        ((total_eloc_add + total_eloc_del * DELETION_TURNOVER_WEIGHT) * 100.0).round() / 100.0;
+    let totals = CommitBatchTotals::new(
+        total_phys_add,
+        total_phys_del,
+        total_eloc_add,
+        total_eloc_del,
+        turnover,
+    );
+    let mut evaluated = Vec::with_capacity(meta_store.len());
+    for &(path, file_bytes, is_binary, resolved_policy, bounds_idx) in &meta_store {
+        evaluated.push(fg_gate::EvaluatedArtifactEntry {
+            path,
+            file_bytes,
+            is_binary,
+            resolved_policy,
+            bounds: bounds_store.get(bounds_idx).copied(),
+            is_refactor_witness: false,
+            is_deleted: false,
+        });
+    }
+    let verdict = DiffBoundsGovernor::evaluate_for_tier(&fg_gate::TierBatchInput {
+        tier,
+        commit_type,
+        is_strict,
+        entries: &evaluated,
+        totals: &totals,
+        history_samples: &[],
+        consecutive_low_turnover_commits: 0,
+        overrides: &overrides,
+    });
+    let has_admission_block = is_strict && verdict.admission_violation.is_some();
+    if !verdict.file_violations.is_empty()
+        || verdict.batch_violation.is_some()
+        || has_admission_block
+    {
+        return Err(FractalError::GateRejection {
+            score: 0.0,
+            violations: vec![format!(
+                "FGT-GAT-001: inline commit exceeded differential/taxonomy bounds (files={}, batch={}, admission={})",
+                verdict.file_violations.len(),
+                verdict.batch_violation.is_some(),
+                has_admission_block
+            )],
+        });
+    }
+    Ok(())
+}
+
+fn reject_daemon_oversize_entry(path: &str, byte_len: usize) -> FractalResult<()> {
     Err(FractalError::GateRejection {
         score: 0.0,
         violations: vec![format!(
@@ -111,7 +257,7 @@ pub(super) fn reject_daemon_oversize_entry(path: &str, byte_len: usize) -> Fract
     })
 }
 
-pub(super) fn reject_daemon_invalid_utf8(path: &str) -> FractalResult<()> {
+fn reject_daemon_invalid_utf8(path: &str) -> FractalResult<()> {
     Err(FractalError::GateRejection {
         score: 0.0,
         violations: vec![format!(
@@ -121,7 +267,7 @@ pub(super) fn reject_daemon_invalid_utf8(path: &str) -> FractalResult<()> {
 }
 
 /// Audits one inline staged text entry under strict enforcement for credential leaks and shell taint.
-pub(super) fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> {
+fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> {
     if let Some((line, reason)) = scan_content_secrets(content).into_iter().next() {
         return Err(FractalError::GateRejection {
             score: 0.0,

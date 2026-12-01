@@ -29,26 +29,27 @@ use fg_core::models::{
     TaxisPolicy,
 };
 use fg_core::traits::{OdbStore, RefStore};
-use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
-use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
-use fg_gate::diff_bounds::{
-    CommitBatchTotals, DiffBoundsGovernor, SingleFile5dBounds, DELETION_TURNOVER_WEIGHT,
-};
-use fg_gate::{BranchGovernanceFloor, BranchGuard, CommitMessageGuard, ConflictGuard, PolicyFloor};
+use fg_gate::{BranchGovernanceFloor, BranchGuard, CommitMessageGuard, PolicyFloor};
 use fg_index::InMemoryIndexTree;
 use fg_native::sections::head::HeadState as NativeHeadState;
-use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, IndxSection};
+use fg_native::sections::indx::IndxSection;
 use fg_native::sections::refs::RefRecord;
 use fg_native::{MutationOutcome, RepoDocument};
-use fg_storage::OdbRouter;
+use fg_storage::{CommitGraphIndex, OdbRouter};
 use fg_topology::DiskBlackboardStore;
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 use fractal_git::{DiskRefStore, LooseOdb};
 
 #[path = "daemon_runtime_helpers.rs"]
 mod daemon_runtime_helpers;
+#[path = "daemon_runtime_query.rs"]
+mod daemon_runtime_query;
 use daemon_runtime_helpers::*;
 pub(crate) use daemon_runtime_helpers::{empty_receipt, finalize_receipt, scoped_tree};
+use daemon_runtime_query::{
+    commit_graph_signature_changed, compute_commit_graph_signature, exec_rev_parse_in_core,
+    exec_view_commits_in_core, open_cached_commit_graph,
+};
 
 /// Lightweight immutable snapshot extracted under a brief `DaemonHotSession` lock.
 pub(crate) struct AuditSessionSnapshot {
@@ -64,7 +65,9 @@ struct DaemonHotCore {
     request_count: AtomicU64,
     container_mtime: Option<SystemTime>,
     pack_sig: (Option<SystemTime>, Option<SystemTime>),
+    commit_graph_sig: (Option<SystemTime>, Option<SystemTime>),
     odb_router: Option<Arc<OdbRouter>>,
+    commit_graph: Option<Arc<CommitGraphIndex>>,
     hot_caches: DaemonHotCaches,
 }
 
@@ -93,7 +96,9 @@ impl DaemonHotSession {
                 request_count: AtomicU64::new(0),
                 container_mtime,
                 pack_sig: compute_pack_dir_signature(git_dir),
+                commit_graph_sig: compute_commit_graph_signature(git_dir),
                 odb_router: OdbRouter::open(git_dir.join("objects")).ok().map(Arc::new),
+                commit_graph: open_cached_commit_graph(git_dir),
                 hot_caches: DaemonHotCaches::open(git_dir),
             })),
             fsmonitor,
@@ -192,9 +197,20 @@ impl DaemonHotSession {
                     base_oid: b,
                     head_oid: h,
                 } => Ok(g.exec_diff_slice(s.as_deref(), b.as_deref(), h.as_deref())),
-                IpcMessage::RevParse { .. } | IpcMessage::ViewCommits { .. } => {
-                    Err(FractalError::ObjectCodec("query ipc pending".into()))
+                IpcMessage::RevParse { rev } => {
+                    exec_rev_parse_in_core(&g.git_dir, g.odb_router.as_ref(), rev)
                 }
+                IpcMessage::ViewCommits {
+                    revset,
+                    fileset,
+                    limit,
+                    ids_only,
+                } => exec_view_commits_in_core(
+                    &g.git_dir,
+                    g.odb_router.as_ref(),
+                    g.commit_graph.as_ref(),
+                    (revset, fileset.as_deref(), *limit, *ids_only),
+                ),
                 _ => Err(poisoned_err()),
             };
             return finalize_receipt(out, started, g.cache_generation, hit);
@@ -382,7 +398,8 @@ impl DaemonHotCore {
     }
 
     fn staleness_flags(&self) -> (bool, bool) {
-        let pack_changed = pack_dir_signature_changed(&self.git_dir, self.pack_sig);
+        let pack_changed = pack_dir_signature_changed(&self.git_dir, self.pack_sig)
+            || commit_graph_signature_changed(&self.git_dir, self.commit_graph_sig);
         (
             path_mtime(&fg_native::container_path(&self.git_dir)) != self.container_mtime,
             pack_changed,
@@ -399,7 +416,10 @@ impl DaemonHotCore {
                     .map(Arc::new);
                 self.hot_caches.clear_on_pack_refresh();
             }
-
+            if commit_graph_signature_changed(&self.git_dir, self.commit_graph_sig) {
+                self.commit_graph_sig = compute_commit_graph_signature(&self.git_dir);
+                self.commit_graph = open_cached_commit_graph(&self.git_dir);
+            }
         }
         if !txc_changed {
             return false;
@@ -612,149 +632,3 @@ impl DaemonHotCore {
 #[cfg(test)]
 #[path = "daemon_runtime_tests.rs"]
 mod tests;
-
-fn enforce_staged_payload_hygiene(
-    git_dir: &Path,
-    tier_cfg: (fg_core::models::ProjectionTier, &str, bool),
-    entries: &[DaemonGuardEntry<'_>],
-) -> FractalResult<()> {
-    let (tier, commit_type, is_strict) = tier_cfg;
-    let (taxonomy, overrides) =
-        crate::taxis_cmd::worktree_projection::load_policy_taxonomy_and_limits(git_dir);
-    let vault_bundle = crate::taxis_cmd::pipeline_hooks::load_vault_hook_bundle(git_dir);
-    let hygiene_caps = vault_bundle.hygiene.unwrap_or_else(|| {
-        if is_strict {
-            fg_core::models::HygieneProfile::Strict.default_capabilities()
-        } else {
-            fg_core::models::HygieneProfile::Standard.default_capabilities()
-        }
-    });
-    let mut bounds_store: Vec<SingleFile5dBounds> = Vec::with_capacity(entries.len());
-    let mut meta_store: Vec<(&str, u64, bool, fg_core::models::ResolvedFilePolicy, usize)> =
-        Vec::with_capacity(entries.len());
-    let mut total_phys_add = 0usize;
-    let mut total_phys_del = 0usize;
-    let mut total_eloc_add = 0.0f64;
-    let mut total_eloc_del = 0.0f64;
-
-    for entry in entries {
-        let bytes = entry.bytes.as_ref();
-        if is_strict
-            && bytes.len() > MAX_DAEMON_HOOK_BLOB_BYTES
-            && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
-                entry.path,
-                &vault_bundle.taxonomy,
-                hygiene_caps,
-            )
-        {
-            return reject_daemon_oversize_entry(entry.path, bytes.len());
-        }
-        let is_binary = bytes.iter().take(8000).any(|b| *b == 0);
-        let resolved = taxonomy.classify_path(entry.path, is_binary);
-        let needs_text_audit = !is_binary
-            && (matches!(
-                resolved.kind,
-                fg_core::models::FileArtifactKind::SourceCode
-                    | fg_core::models::FileArtifactKind::Documentation
-            ) || fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
-                entry.path,
-                &vault_bundle.taxonomy,
-                hygiene_caps,
-            ));
-        if needs_text_audit {
-            ConflictGuard::assert_clean_content(entry.path, bytes)?;
-            match std::str::from_utf8(bytes) {
-                Ok(content) => {
-                    if !is_test_or_fixture_path(entry.path) {
-                        check_inline_security_guards(entry.path, content)?;
-                    }
-                    if matches!(
-                        resolved.kind,
-                        fg_core::models::FileArtifactKind::SourceCode
-                            | fg_core::models::FileArtifactKind::Documentation
-                    ) {
-                        let delta = evaluate_file_diff_5d_eloc_for_path(entry.path, "", content);
-                        let bounds = SingleFile5dBounds::new(
-                            true,
-                            delta.physical_lines_added,
-                            delta.physical_lines_deleted,
-                            delta.effective_lines_added,
-                            delta.effective_lines_deleted,
-                            delta.substantive_ratio_added,
-                            delta.preservation_ratio_added,
-                        );
-                        total_phys_add += bounds.physical_lines_added;
-                        total_phys_del += bounds.physical_lines_deleted;
-                        total_eloc_add += bounds.effective_lines_added;
-                        total_eloc_del += bounds.effective_lines_deleted;
-                        let idx = bounds_store.len();
-                        bounds_store.push(bounds);
-                        meta_store.push((entry.path, bytes.len() as u64, is_binary, resolved, idx));
-                        continue;
-                    }
-                }
-                Err(_) if is_strict => {
-                    return reject_daemon_invalid_utf8(entry.path);
-                }
-                Err(_) => {}
-            }
-        }
-        meta_store.push((
-            entry.path,
-            bytes.len() as u64,
-            is_binary,
-            resolved,
-            usize::MAX,
-        ));
-    }
-    if meta_store.is_empty() {
-        return Ok(());
-    }
-    let turnover =
-        ((total_eloc_add + total_eloc_del * DELETION_TURNOVER_WEIGHT) * 100.0).round() / 100.0;
-    let totals = CommitBatchTotals::new(
-        total_phys_add,
-        total_phys_del,
-        total_eloc_add,
-        total_eloc_del,
-        turnover,
-    );
-    let mut evaluated = Vec::with_capacity(meta_store.len());
-    for &(path, file_bytes, is_binary, resolved_policy, bounds_idx) in &meta_store {
-        evaluated.push(fg_gate::EvaluatedArtifactEntry {
-            path,
-            file_bytes,
-            is_binary,
-            resolved_policy,
-            bounds: bounds_store.get(bounds_idx).copied(),
-            is_refactor_witness: false,
-            is_deleted: false,
-        });
-    }
-    let verdict = DiffBoundsGovernor::evaluate_for_tier(&fg_gate::TierBatchInput {
-        tier,
-        commit_type,
-        is_strict,
-        entries: &evaluated,
-        totals: &totals,
-        history_samples: &[],
-        consecutive_low_turnover_commits: 0,
-        overrides: &overrides,
-    });
-    let has_admission_block = is_strict && verdict.admission_violation.is_some();
-    if !verdict.file_violations.is_empty()
-        || verdict.batch_violation.is_some()
-        || has_admission_block
-    {
-        return Err(FractalError::GateRejection {
-            score: 0.0,
-            violations: vec![format!(
-                "FGT-GAT-001: inline commit exceeded differential/taxonomy bounds (files={}, batch={}, admission={})",
-                verdict.file_violations.len(),
-                verdict.batch_violation.is_some(),
-                has_admission_block
-            )],
-        });
-    }
-    Ok(())
-}
