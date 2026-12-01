@@ -17,6 +17,9 @@ const DEFAULT_MAX_DISPATCH_RADIUS: float = 256.0
 const MIN_SPATIAL_VALUE: float = 1.0
 const MAX_POOLED_CELL_BUCKETS: int = 256
 const SMALL_LINEAR_THRESHOLD: int = 64
+const MIN_PLAN_CELL_COUNT: int = 16
+const MAX_PLAN_SCAN_CELLS: int = 36000
+const MAX_PLAN_BUCKETS: int = 4096
 const HASH_PRIME_X: int = 73856093
 const HASH_PRIME_Y: int = 19349663
 const HASH_PRIME_Z: int = 83492791
@@ -24,6 +27,21 @@ const HASH_PRIME_Z: int = 83492791
 var _cell_size: float = DEFAULT_CELL_SIZE
 var _max_dispatch_radius: float = DEFAULT_MAX_DISPATCH_RADIUS # 派发半径钳制上限（防超大半径立方遍历冻结总线）
 var _grid: Dictionary = {} # cell_key(int) -> Array[int]（存储 token_id，零嵌套字典包装）
+var _topology_epoch: int = 1
+var _membership_epoch: int = 1
+var _plan_alpha_epoch: int = 0
+var _plan_alpha_min_cell: Vector3i = Vector3i.ZERO
+var _plan_alpha_max_cell: Vector3i = Vector3i.ZERO
+var _plan_alpha_buckets: Array = []
+var _plan_alpha_token_epoch: int = 0
+var _plan_alpha_dense_indices: PackedInt32Array = PackedInt32Array()
+var _plan_beta_epoch: int = 0
+var _plan_beta_min_cell: Vector3i = Vector3i.ZERO
+var _plan_beta_max_cell: Vector3i = Vector3i.ZERO
+var _plan_beta_buckets: Array = []
+var _plan_beta_token_epoch: int = 0
+var _plan_beta_dense_indices: PackedInt32Array = PackedInt32Array()
+var _plan_most_recent_alpha: bool = true
 var _token_to_dense: Dictionary = {} # token_id(int) -> dense_index(int)
 var _dense_tokens: PackedInt32Array = PackedInt32Array()
 var _dense_positions: PackedVector3Array = PackedVector3Array()
@@ -40,9 +58,49 @@ func _init(cell_size: float = DEFAULT_CELL_SIZE, max_dispatch_radius: float = DE
 	_cell_size = maxf(MIN_SPATIAL_VALUE, cell_size)
 	_max_dispatch_radius = maxf(MIN_SPATIAL_VALUE, max_dispatch_radius)
 
-## 将离散三维格网索引散列为单整型哈希桶键
-func _hash_cell_indices(cell_x: int, cell_y: int, cell_z: int) -> int:
-	return (cell_x * HASH_PRIME_X) ^ (cell_y * HASH_PRIME_Y) ^ (cell_z * HASH_PRIME_Z)
+## 立即清空指定缓存槽的去重稠密索引缓冲
+func _clear_slot_dense_indices(is_slot_alpha: bool) -> void:
+	if is_slot_alpha:
+		_plan_alpha_token_epoch = 0
+		if not _plan_alpha_dense_indices.is_empty():
+			_plan_alpha_dense_indices.clear()
+	else:
+		_plan_beta_token_epoch = 0
+		if not _plan_beta_dense_indices.is_empty():
+			_plan_beta_dense_indices.clear()
+
+## 立即清空双槽位桶引用与去重索引缓存，防止拓扑失效或退化后长期持有陈旧引用
+func _clear_plan_slot_caches() -> void:
+	if not _plan_alpha_buckets.is_empty():
+		_plan_alpha_buckets.clear()
+	if not _plan_beta_buckets.is_empty():
+		_plan_beta_buckets.clear()
+	_clear_slot_dense_indices(true)
+	_clear_slot_dense_indices(false)
+	_plan_alpha_epoch = 0
+	_plan_beta_epoch = 0
+
+## 递增桶拓扑代际以在空桶创建或移除时失效并立即释放非空桶缓存
+func _invalidate_topology() -> void:
+	_topology_epoch += 1
+	if _plan_alpha_epoch != 0 or _plan_beta_epoch != 0:
+		_clear_plan_slot_caches()
+	if _topology_epoch >= 0x7FFFFFFF:
+		_topology_epoch = 1
+
+## 递增成员与稠密索引代际以在增删监听器时立即释放失效去重索引缓存
+func _invalidate_membership() -> void:
+	_membership_epoch += 1
+	if _dense_tokens.size() <= SMALL_LINEAR_THRESHOLD:
+		if _plan_alpha_epoch != 0 or _plan_beta_epoch != 0:
+			_clear_plan_slot_caches()
+	else:
+		if _plan_alpha_token_epoch != 0:
+			_clear_slot_dense_indices(true)
+		if _plan_beta_token_epoch != 0:
+			_clear_slot_dense_indices(false)
+	if _membership_epoch >= 0x7FFFFFFF:
+		_membership_epoch = 1
 
 ## 计算中心点偏移后的三维空间格网边界索引
 func _compute_cell_bound(center: Vector3, signed_offset: float) -> Vector3i:
@@ -61,19 +119,49 @@ func _acquire_cell_bucket() -> Array[int]:
 	bucket.clear()
 	return bucket
 
-## 沿 Z 轴区间把监听器令牌登记到对应格网桶
-func _insert_token_z_column(cell_x: int, cell_y: int, z_bounds: Vector2i, token_id: int) -> void:
-	for cell_z in range(z_bounds.x, z_bounds.y + 1):
-		var cell_hash: int = _hash_cell_indices(cell_x, cell_y, cell_z)
-		if not _grid.has(cell_hash):
-			_grid[cell_hash] = _acquire_cell_bucket()
-		(_grid[cell_hash] as Array[int]).append(token_id)
+## 将监听器令牌插入指定 (x, y) 的 Z 轴区间空间桶
+func _insert_token_z_span(xy_hash: int, min_z: int, max_z: int, token_id: int) -> void:
+	for cell_z in range(min_z, max_z + 1):
+		var cell_hash: int = xy_hash ^ (cell_z * HASH_PRIME_Z)
+		var bucket: Variant = _grid.get(cell_hash, null)
+		if bucket == null:
+			var created_bucket: Array[int] = _acquire_cell_bucket()
+			created_bucket.append(token_id)
+			_grid[cell_hash] = created_bucket
+			_invalidate_topology()
+		else:
+			(bucket as Array[int]).append(token_id)
 
-## 沿 Y 轴区间展开并填充单个 X 切片内的所有 Z 柱格网桶
-func _insert_token_y_column(cell_x: int, min_cell: Vector3i, max_cell: Vector3i, token_id: int) -> void:
-	var z_bounds := Vector2i(min_cell.z, max_cell.z)
-	for cell_y in range(min_cell.y, max_cell.y + 1):
-		_insert_token_z_column(cell_x, cell_y, z_bounds, token_id)
+## 将监听器令牌插入指定整数格盒覆盖的全部空间桶
+func _insert_token_box(min_cell: Vector3i, max_cell: Vector3i, token_id: int) -> void:
+	for cell_x in range(min_cell.x, max_cell.x + 1):
+		var x_hash: int = cell_x * HASH_PRIME_X
+		for cell_y in range(min_cell.y, max_cell.y + 1):
+			_insert_token_z_span(x_hash ^ (cell_y * HASH_PRIME_Y), min_cell.z, max_cell.z, token_id)
+
+## 从指定 (x, y) 的 Z 轴区间格网桶中批量移除令牌并回收空桶
+func _remove_token_z_span(xy_hash: int, min_z: int, max_z: int, token_id: int) -> void:
+	for cell_z in range(min_z, max_z + 1):
+		var cell_hash: int = xy_hash ^ (cell_z * HASH_PRIME_Z)
+		var bucket_variant: Variant = _grid.get(cell_hash, null)
+		if bucket_variant == null:
+			continue
+		var cell_tokens: Array[int] = bucket_variant
+		for entry_index in range(cell_tokens.size() - 1, -1, -1):
+			if cell_tokens[entry_index] == token_id:
+				cell_tokens.remove_at(entry_index)
+		if cell_tokens.is_empty():
+			_grid.erase(cell_hash)
+			_invalidate_topology()
+			if _free_cell_buckets.size() < MAX_POOLED_CELL_BUCKETS:
+				_free_cell_buckets.append(cell_tokens)
+
+## 从指定整数格盒覆盖的空间桶批量移除令牌并回收空桶
+func _remove_token_box(min_cell: Vector3i, max_cell: Vector3i, token_id: int) -> void:
+	for cell_x in range(min_cell.x, max_cell.x + 1):
+		var x_hash: int = cell_x * HASH_PRIME_X
+		for cell_y in range(min_cell.y, max_cell.y + 1):
+			_remove_token_z_span(x_hash ^ (cell_y * HASH_PRIME_Y), min_cell.z, max_cell.z, token_id)
 
 ## 在空间哈希网格中注册三维局部侦听器
 func register_listener(token_id: int, center: Vector3, radius: float, callback: Callable) -> void:
@@ -86,11 +174,11 @@ func register_listener(token_id: int, center: Vector3, radius: float, callback: 
 	_dense_positions.append(center)
 	_dense_radii.append(clamped_radius)
 	_dense_callbacks.append(callback)
+	_invalidate_membership()
 
 	var min_cell: Vector3i = _compute_cell_bound(center, -clamped_radius)
 	var max_cell: Vector3i = _compute_cell_bound(center, clamped_radius)
-	for cell_x in range(min_cell.x, max_cell.x + 1):
-		_insert_token_y_column(cell_x, min_cell, max_cell, token_id)
+	_insert_token_box(min_cell, max_cell, token_id)
 
 ## 在空间哈希网格中注册二维局部侦听器
 func register_listener_2d(token_id: int, center_2d: Vector2, radius: float, callback: Callable, is_isometric_xz: bool = false) -> void:
@@ -101,30 +189,6 @@ func register_listener_2d(token_id: int, center_2d: Vector2, radius: float, call
 func update_listener_position(token_id: int, new_center: Vector3, radius: float, callback: Callable) -> void:
 	unregister_listener(token_id)
 	register_listener(token_id, new_center, radius, callback)
-
-## 从单个格网桶移除令牌，桶空则擦除并回收到空闲数组池
-func _remove_token_from_cell(cell_hash: int, token_id: int) -> void:
-	if not _grid.has(cell_hash):
-		return
-	var cell_tokens: Array[int] = _grid[cell_hash]
-	for entry_index in range(cell_tokens.size() - 1, -1, -1):
-		if cell_tokens[entry_index] == token_id:
-			cell_tokens.remove_at(entry_index)
-	if cell_tokens.is_empty():
-		_grid.erase(cell_hash)
-		if _free_cell_buckets.size() < MAX_POOLED_CELL_BUCKETS:
-			_free_cell_buckets.append(cell_tokens)
-
-## 从指定 (x, y) 的 Z 轴区间格网桶中批量移除令牌
-func _remove_token_z_column(cell_x: int, cell_y: int, z_bounds: Vector2i, token_id: int) -> void:
-	for cell_z in range(z_bounds.x, z_bounds.y + 1):
-		_remove_token_from_cell(_hash_cell_indices(cell_x, cell_y, cell_z), token_id)
-
-## 从指定 X 切片覆盖的 Y-Z 区域格网桶中移除令牌
-func _remove_token_y_column(cell_x: int, min_cell: Vector3i, max_cell: Vector3i, token_id: int) -> void:
-	var z_bounds := Vector2i(min_cell.z, max_cell.z)
-	for cell_y in range(min_cell.y, max_cell.y + 1):
-		_remove_token_z_column(cell_x, cell_y, z_bounds, token_id)
 
 ## 以 swap-and-pop 方式从 SoA 稠密数组中 O(1) 删除指定槽位
 func _swap_remove_dense_slot(dense_index: int, token_id: int) -> void:
@@ -144,16 +208,17 @@ func _swap_remove_dense_slot(dense_index: int, token_id: int) -> void:
 
 ## 从空间网格中注销指定令牌的侦听器
 func unregister_listener(token_id: int) -> void:
-	if not _token_to_dense.has(token_id):
+	var dense_variant: Variant = _token_to_dense.get(token_id, null)
+	if dense_variant == null:
 		return
-	var dense_index: int = int(_token_to_dense[token_id])
+	var dense_index: int = int(dense_variant)
 	var center: Vector3 = _dense_positions[dense_index]
 	var clamped_radius: float = _dense_radii[dense_index]
 	_swap_remove_dense_slot(dense_index, token_id)
+	_invalidate_membership()
 	var min_cell: Vector3i = _compute_cell_bound(center, -clamped_radius)
 	var max_cell: Vector3i = _compute_cell_bound(center, clamped_radius)
-	for cell_x in range(min_cell.x, max_cell.x + 1):
-		_remove_token_y_column(cell_x, min_cell, max_cell, token_id)
+	_remove_token_box(min_cell, max_cell, token_id)
 
 ## 小基数快路径：线性遍历稠密 SoA 数组收集距离命中目标与失效令牌
 func _collect_linear_targets(
@@ -172,19 +237,33 @@ func _collect_linear_targets(
 			else:
 				dead_tokens.append(_dense_tokens[dense_index])
 
+## 复用已去重的首次出现稠密索引序列完成回调有效性校验与距离过滤
+func _collect_dedup_targets(
+	dedup_dense_indices: PackedInt32Array,
+	origin: Vector3,
+	query_radius: float,
+	targets: Array,
+	dead_tokens: Array
+) -> void:
+	for dense_index in dedup_dense_indices:
+		var callback: Callable = _dense_callbacks[dense_index]
+		if not callback.is_valid():
+			dead_tokens.append(_dense_tokens[dense_index])
+			continue
+		var combined_radius: float = query_radius + _dense_radii[dense_index]
+		if origin.distance_squared_to(_dense_positions[dense_index]) <= combined_radius * combined_radius:
+			targets.append(callback)
+
 ## 扫描单个格网桶内的监听器令牌，去重并按欧氏距离平方筛选命中目标
 func _collect_cell_targets(
-	cell_hash: int,
+	cell_tokens: Array[int],
 	origin: Vector3,
 	query_radius: float,
 	called_tokens: Dictionary,
 	targets: Array,
-	dead_tokens: Array
+	dead_tokens: Array,
+	dense_slot_target: int
 ) -> void:
-	var cell_tokens_variant: Variant = _grid.get(cell_hash, null)
-	if cell_tokens_variant == null:
-		return
-	var cell_tokens: Array[int] = cell_tokens_variant
 	for token_id in cell_tokens:
 		if called_tokens.has(token_id):
 			continue
@@ -193,6 +272,10 @@ func _collect_cell_targets(
 			continue
 		called_tokens[token_id] = true
 		var dense_index: int = int(dense_variant)
+		if dense_slot_target == 1:
+			_plan_alpha_dense_indices.append(dense_index)
+		elif dense_slot_target == 2:
+			_plan_beta_dense_indices.append(dense_index)
 		var callback: Callable = _dense_callbacks[dense_index]
 		if not callback.is_valid():
 			dead_tokens.append(token_id)
@@ -200,6 +283,77 @@ func _collect_cell_targets(
 		var combined_radius: float = query_radius + _dense_radii[dense_index]
 		if origin.distance_squared_to(_dense_positions[dense_index]) <= combined_radius * combined_radius:
 			targets.append(callback)
+
+## 回放指定缓存槽（成员代际一致时直走去重索引，否则回退桶数组并重建索引）
+func _replay_cached_slot(
+	is_slot_alpha: bool,
+	origin: Vector3,
+	query_radius: float,
+	called_tokens: Dictionary,
+	targets: Array,
+	dead_tokens: Array
+) -> void:
+	_plan_most_recent_alpha = is_slot_alpha
+	var cached_buckets: Array = _plan_alpha_buckets if is_slot_alpha else _plan_beta_buckets
+	if _spatial_reentrancy > 1:
+		for bucket_item in cached_buckets:
+			_collect_cell_targets(bucket_item, origin, query_radius, called_tokens, targets, dead_tokens, 0)
+		return
+	var token_epoch: int = _plan_alpha_token_epoch if is_slot_alpha else _plan_beta_token_epoch
+	if token_epoch == _membership_epoch:
+		var dedup_indices: PackedInt32Array = _plan_alpha_dense_indices if is_slot_alpha else _plan_beta_dense_indices
+		_collect_dedup_targets(dedup_indices, origin, query_radius, targets, dead_tokens)
+		return
+	var dense_slot_target: int = 1 if is_slot_alpha else 2
+	_clear_slot_dense_indices(is_slot_alpha)
+	for bucket_item in cached_buckets:
+		_collect_cell_targets(bucket_item, origin, query_radius, called_tokens, targets, dead_tokens, dense_slot_target)
+	if is_slot_alpha:
+		_plan_alpha_token_epoch = _membership_epoch
+	else:
+		_plan_beta_token_epoch = _membership_epoch
+
+## 检查查询盒是否允许写入二级槽位缓存并准备接收数组
+func _should_record_box_plan(min_cell: Vector3i, max_cell: Vector3i) -> bool:
+	var span_x: int = max_cell.x - min_cell.x + 1
+	var span_y: int = max_cell.y - min_cell.y + 1
+	var span_z: int = max_cell.z - min_cell.z + 1
+	if mini(span_x, mini(span_y, span_z)) <= 0 or maxi(span_x, maxi(span_y, span_z)) > MAX_PLAN_SCAN_CELLS:
+		return false
+	var cell_count: int = span_x * span_y * span_z
+	return cell_count >= MIN_PLAN_CELL_COUNT and cell_count <= MAX_PLAN_SCAN_CELLS
+
+## 扫描单个 X-Y 切片沿 Z 轴区间的空间桶并按需记录到缓存槽
+func _scan_grid_z_span(
+	xy_hash: int,
+	min_z: int,
+	max_z: int,
+	origin: Vector3,
+	query_radius: float,
+	called_tokens: Dictionary,
+	targets: Array,
+	dead_tokens: Array,
+	plan_buckets: Array,
+	record_plan: bool,
+	dense_slot_target: int
+) -> bool:
+	var keep_recording: bool = record_plan
+	var active_dense_target: int = dense_slot_target
+	for cell_z in range(min_z, max_z + 1):
+		var bucket: Variant = _grid.get(xy_hash ^ (cell_z * HASH_PRIME_Z), null)
+		if bucket == null:
+			continue
+		if keep_recording:
+			if plan_buckets.size() < MAX_PLAN_BUCKETS:
+				plan_buckets.append(bucket)
+			else:
+				keep_recording = false
+				active_dense_target = 0
+				plan_buckets.clear()
+				if dense_slot_target != 0:
+					_clear_slot_dense_indices(dense_slot_target == 1)
+		_collect_cell_targets(bucket, origin, query_radius, called_tokens, targets, dead_tokens, active_dense_target)
+	return keep_recording
 
 ## 遍历查询包围盒覆盖的全部空间格网桶并收集命中目标
 func _collect_grid_box_targets(
@@ -211,17 +365,60 @@ func _collect_grid_box_targets(
 ) -> void:
 	var min_cell: Vector3i = _compute_cell_bound(origin, -query_radius)
 	var max_cell: Vector3i = _compute_cell_bound(origin, query_radius)
-	for cell_x in range(min_cell.x, max_cell.x + 1):
-		for cell_y in range(min_cell.y, max_cell.y + 1):
-			for cell_z in range(min_cell.z, max_cell.z + 1):
-				_collect_cell_targets(
-					_hash_cell_indices(cell_x, cell_y, cell_z),
+	if _plan_alpha_epoch == _topology_epoch and min_cell == _plan_alpha_min_cell and max_cell == _plan_alpha_max_cell:
+		_replay_cached_slot(true, origin, query_radius, called_tokens, targets, dead_tokens)
+		return
+	if _plan_beta_epoch == _topology_epoch and min_cell == _plan_beta_min_cell and max_cell == _plan_beta_max_cell:
+		_replay_cached_slot(false, origin, query_radius, called_tokens, targets, dead_tokens)
+		return
+
+	var record_plan: bool = _should_record_box_plan(min_cell, max_cell)
+	var write_to_alpha: bool = not _plan_most_recent_alpha
+	var plan_buckets: Array = _plan_alpha_buckets if write_to_alpha else _plan_beta_buckets
+	var dense_slot_target: int = (1 if write_to_alpha else 2) if (record_plan and _spatial_reentrancy == 1) else 0
+	if record_plan:
+		# 先复位被替换槽位代际与去重索引，防止超过 MAX_PLAN_BUCKETS 中途放弃录制后残留旧盒命中空桶列表
+		if write_to_alpha:
+			_plan_alpha_epoch = 0
+		else:
+			_plan_beta_epoch = 0
+		_clear_slot_dense_indices(write_to_alpha)
+		plan_buckets.clear()
+
+	if not _grid.is_empty():
+		for cell_x in range(min_cell.x, max_cell.x + 1):
+			var x_hash: int = cell_x * HASH_PRIME_X
+			for cell_y in range(min_cell.y, max_cell.y + 1):
+				var keep_recording: bool = _scan_grid_z_span(
+					x_hash ^ (cell_y * HASH_PRIME_Y),
+					min_cell.z,
+					max_cell.z,
 					origin,
 					query_radius,
 					called_tokens,
 					targets,
-					dead_tokens
+					dead_tokens,
+					plan_buckets,
+					record_plan,
+					dense_slot_target
 				)
+				if not keep_recording and record_plan:
+					record_plan = false
+					dense_slot_target = 0
+
+	if record_plan:
+		if write_to_alpha:
+			_plan_alpha_min_cell = min_cell
+			_plan_alpha_max_cell = max_cell
+			_plan_alpha_epoch = _topology_epoch
+			_plan_alpha_token_epoch = _membership_epoch if dense_slot_target == 1 else 0
+			_plan_most_recent_alpha = true
+		else:
+			_plan_beta_min_cell = min_cell
+			_plan_beta_max_cell = max_cell
+			_plan_beta_epoch = _topology_epoch
+			_plan_beta_token_epoch = _membership_epoch if dense_slot_target == 2 else 0
+			_plan_most_recent_alpha = false
 
 ## 逐一调用已筛选的空间目标回调并返回实际触发数量
 func _invoke_spatial_targets(targets: Array, packet: EventPacket) -> int:
@@ -286,13 +483,16 @@ func get_listener_count() -> int:
 
 ## 清空空间哈希网格与所有临时池（供测试隔离与实例复位）
 func clear() -> void:
-	_grid.clear()
-	_token_to_dense.clear()
+	_grid = {}
+	_clear_plan_slot_caches()
+	_invalidate_topology()
+	_invalidate_membership()
+	_token_to_dense = {}
 	_dense_tokens.clear()
 	_dense_positions.clear()
 	_dense_radii.clear()
 	_dense_callbacks.clear()
-	_called_scratch.clear()
+	_called_scratch = {}
 	_targets_scratch.clear()
 	_dead_tokens_scratch.clear()
 	_free_cell_buckets.clear()

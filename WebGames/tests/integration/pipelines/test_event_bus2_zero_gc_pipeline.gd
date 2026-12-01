@@ -49,6 +49,8 @@ static func run_all_tests() -> Dictionary:
 	results.append(_test_config_driven_channel_resolution())
 	results.append(_test_dynamic_channel_isolation_and_mask_routing())
 	results.append(_test_soa_spatial_linear_hash_parity())
+	results.append(_test_ordered_grid_box_replay())
+	results.append(_test_grid_box_two_slot_dedup_and_adversarial_parity())
 	_release_test_subscriptions()
 
 	return TestCase.pack_results("新一代EventBus 2.0空间分发测试套件", results)
@@ -489,3 +491,161 @@ static func _test_soa_spatial_linear_hash_parity() -> Dictionary:
 	if linear_dispatched <= 0 or hit_ids.has(0) or not hit_ids.has(5):
 		return {"name": test_label, "test": test_label, "passed": false, "message": "回落线性扫描不一致 hits=%s" % str(hit_ids)}
 	return {"name": test_label, "test": test_label, "passed": true, "message": "SoA 线性<->哈希自动跃迁及 swap-remove 一致"}
+
+
+## 验证非空桶回放的顺序、实时桶成员与结构失效。
+static func _test_ordered_grid_box_replay() -> Dictionary:
+	var label := "有序格盒回放与桶失效"
+	var grid := HeadlessSpatialHashGrid3D.new(16.0, 256.0)
+	var hits: Array[int] = []
+	var make_callback := func(token_id: int) -> Callable:
+		return func(_packet: EventPacket) -> void: hits.append(token_id)
+	for token_id in range(100, 165):
+		grid.register_listener(token_id, Vector3(1024, 0, 0), 0.0, make_callback.call(token_id))
+	grid.register_listener(2, Vector3(16, 0, 0), 0.0, make_callback.call(2))
+	grid.register_listener(1, Vector3(-16, 0, 0), 0.0, make_callback.call(1))
+	var packet := EventPacket.new()
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var cold: Array[int] = hits.duplicate()
+	hits.clear()
+	grid.register_listener(3, Vector3(16, 0, 0), 0.0, make_callback.call(3))
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var replay: Array[int] = hits.duplicate()
+	hits.clear()
+	grid.unregister_listener(1)
+	grid.register_listener(4, Vector3(-32, 0, 0), 0.0, make_callback.call(4))
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var passed: bool = cold == [1, 2] and replay == [1, 2, 3] and hits == [4, 2, 3]
+	return {"name": label, "test": label, "passed": passed, "message": "cold=%s replay=%s updated=%s" % [cold, replay, hits]}
+
+
+## 验证双槽位去重回放、成员变更、死亡清理、重入安全、NaN 与超大盒回退语义。
+static func _test_grid_box_two_slot_dedup_and_adversarial_parity() -> Dictionary:
+	var label := "TC-EB2-21: 双槽位格盒去重回放与边界重入语义"
+	var grid := HeadlessSpatialHashGrid3D.new(16.0, 256.0)
+	var hits: Array[int] = []
+	var reentrant_hits: Array[int] = []
+	var reenter_flag := {"done": false}
+	var make_callback := func(token_id: int) -> Callable:
+		return func(_packet: EventPacket) -> void: hits.append(token_id)
+
+	for token_id in range(100, 170):
+		grid.register_listener(token_id, Vector3(1024.0 + float(token_id), 0.0, 0.0), 0.0, make_callback.call(token_id))
+	# 跨越多个格网的多实体与共享桶：验证首次出现顺序、双槽位交替命中与成员增删失效
+	grid.register_listener(1, Vector3(0.0, 0.0, 0.0), 12.0, make_callback.call(1))
+	grid.register_listener(2, Vector3(18.0, 0.0, 0.0), 12.0, make_callback.call(2))
+	grid.register_listener(3, Vector3(128.0, 0.0, 0.0), 8.0, make_callback.call(3))
+	grid.register_listener(4, Vector3(140.0, 0.0, 0.0), 8.0, make_callback.call(4))
+	# 构造显式哈希碰撞: (19349663, 0, 0) 与 (0, 0, 0) 同键（19349663 * 73856093 与 0？不，x=0,y=73856093 与 x=19349663,y=0 互消后均与 (0,0,0) 等价：先测纯碰撞单元对）
+	grid.register_listener(5, Vector3(19349663.0 * 16.0, 0.0, 0.0), 0.0, make_callback.call(5))
+	grid.register_listener(6, Vector3(0.0, 73856093.0 * 16.0, 0.0), 0.0, make_callback.call(6))
+
+	var dead_holder := RefCounted.new()
+	grid.register_listener(7, Vector3(4.0, 0.0, 0.0), 4.0, Callable(dead_holder, "get_reference_count").unbind(1))
+
+	var packet := EventPacket.new()
+	# 交替查询 Box A (origin=0, R=32) 与 Box B (origin=128, R=32)，覆盖双槽位命中与二次去重回放
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var first_box_a: Array[int] = hits.duplicate()
+	hits.clear()
+	grid.dispatch_spatial(Vector3(128.0, 0.0, 0.0), 32.0, packet)
+	var first_box_b: Array[int] = hits.duplicate()
+	hits.clear()
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var replay_box_a: Array[int] = hits.duplicate()
+	hits.clear()
+	grid.dispatch_spatial(Vector3(128.0, 0.0, 0.0), 32.0, packet)
+	var replay_box_b: Array[int] = hits.duplicate()
+	hits.clear()
+
+	# 触发死亡监听器清理：先失效引用，再在缓存命中下触发清理并验证后续回放不再命中 7
+	var count_before_dead: int = grid.get_listener_count()
+	dead_holder = null
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var after_dead_first: Array[int] = hits.duplicate()
+	var count_after_dead: int = grid.get_listener_count()
+	hits.clear()
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var after_dead_second: Array[int] = hits.duplicate()
+	hits.clear()
+
+	# 验证大半径 (R=256 => 33x33x33 > 4096 格) 与 NaN/极端坐标回退一致
+	var large_hits: int = grid.dispatch_spatial(Vector3.ZERO, 256.0, packet)
+	hits.clear()
+	var nan_pos_hits: int = grid.dispatch_spatial(Vector3(NAN, 0.0, 0.0), 32.0, packet)
+	var nan_rad_hits: int = grid.dispatch_spatial(Vector3.ZERO, NAN, packet)
+	var far_hits: int = grid.dispatch_spatial(Vector3(1e12, 0.0, 0.0), 32.0, packet)
+	hits.clear()
+
+	# 验证回调内重入派发与动态注销安全：
+	# 外层按桶序收集 [1, 8, 2]，执行 8 时注销 2 并触发内层派发 [1, 8]（此时 8 仍在网格），随后完成外层 2，
+	# 第二次派发时仅余 1 与 8 命中（reentrant_hits 累计三次 8）。
+	grid.register_listener(8, Vector3(0.0, 0.0, 0.0), 4.0, func(inner_packet: EventPacket) -> void:
+		reentrant_hits.append(8)
+		if not reenter_flag["done"]:
+			reenter_flag["done"] = true
+			grid.unregister_listener(2)
+			grid.dispatch_spatial(Vector3.ZERO, 32.0, inner_packet)
+	)
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var post_reentry_outer: Array[int] = hits.duplicate()
+	hits.clear()
+	grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var post_reentry_next: Array[int] = hits.duplicate()
+
+	# 验证超过 MAX_PLAN_BUCKETS (4096 非空桶) 溢出放弃录制时不会污染已有缓存槽位
+	var overflow_grid := HeadlessSpatialHashGrid3D.new(16.0, 256.0)
+	var overflow_hits: Array[int] = []
+	var make_overflow_cb := func(token_id: int) -> Callable:
+		return func(_inner_packet: EventPacket) -> void: overflow_hits.append(token_id)
+	# 在Box C (origin=2000, R=136 => 18x18x18=5832格 <=36000) 内预填充 >4096 个独立非空桶
+	var next_tid: int = 1000
+	for ox in range(17):
+		for oy in range(17):
+			for oz in range(16):
+				if next_tid - 1000 < 4150:
+					overflow_grid.register_listener(next_tid, Vector3(2000.0 + float(ox) * 16.0, float(oy) * 16.0, float(oz) * 16.0), 0.0, make_overflow_cb.call(next_tid))
+					next_tid += 1
+	overflow_grid.register_listener(1, Vector3(0.0, 0.0, 0.0), 8.0, make_overflow_cb.call(1))
+	overflow_grid.register_listener(2, Vector3(128.0, 0.0, 0.0), 8.0, make_overflow_cb.call(2))
+	# 1. 填充 alpha (Box A: origin=0, R=32) 与 beta (Box B: origin=128, R=32)
+	overflow_grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	overflow_grid.dispatch_spatial(Vector3(128.0, 0.0, 0.0), 32.0, packet)
+	overflow_hits.clear()
+	# 2. 查询 Box C 触发 >4096 非空桶溢出并回退不缓存（write_to_alpha 选中 alpha）
+	overflow_grid.dispatch_spatial(Vector3(2128.0, 128.0, 120.0), 136.0, packet)
+	overflow_hits.clear()
+	# 3. 往 Box A 已有桶增加新监听器使 _membership_epoch 递增但 _topology_epoch 不变，再回查 Box A
+	overflow_grid.register_listener(3, Vector3(0.0, 0.0, 0.0), 8.0, make_overflow_cb.call(3))
+	overflow_grid.dispatch_spatial(Vector3.ZERO, 32.0, packet)
+	var after_overflow_a: Array[int] = overflow_hits.duplicate()
+	overflow_grid.clear()
+	grid.clear()
+
+	var passed: bool = (
+		first_box_a == [1, 2]
+		and replay_box_a == [1, 2]
+		and first_box_b == [3, 4]
+		and replay_box_b == [3, 4]
+		and after_dead_first == [1, 2]
+		and after_dead_second == [1, 2]
+		and count_before_dead == 77
+		and count_after_dead == 76
+		and large_hits == 4
+		and nan_pos_hits == 0
+		and nan_rad_hits == 4
+		and far_hits == 0
+		and reentrant_hits == [8, 8, 8]
+		and post_reentry_outer == [1, 1, 2]
+		and post_reentry_next == [1]
+		and after_overflow_a == [1, 3]
+	)
+	return {
+		"name": label,
+		"test": label,
+		"passed": passed,
+		"message": "a=%s/%s b=%s/%s dead=%s/%s large=%d nan=(%d,%d) far=%d re=%s/%s/%s ov=%s" % [
+			first_box_a, replay_box_a, first_box_b, replay_box_b, after_dead_first, after_dead_second,
+			large_hits, nan_pos_hits, nan_rad_hits, far_hits, reentrant_hits, post_reentry_outer, post_reentry_next, after_overflow_a
+		]
+	}
