@@ -376,3 +376,146 @@ fn non_dag_range_queries_skip_poset_timestamp_scan_and_match_oracle() {
         .collect();
     assert_eq!(got, expected);
 }
+
+#[test]
+fn csr_retained_space_drops_unused_reverse_counts_poset_and_oid_map() {
+    const N: u32 = 10_000;
+    let dag = CountingDag::linear_with_branches(N);
+
+    // 1. Range query (`recent..@`): retains `oid_to_idx` for O(1) symbol lookup and forward CSR,
+    //    while skipping reverse CSR, parent_counts, and poset vectors.
+    let range_expr = RevsetExpr::parse("recent..@").expect("parse recent..@");
+    let range_idx = GraphIndex::collect_for_expr(&dag, &range_expr);
+    let range_mem = range_idx.memory_breakdown();
+    assert_eq!(range_mem.reverse_csr_bytes, 0);
+    assert_eq!(range_mem.parent_counts_bytes, 0);
+    assert_eq!(range_mem.poset_bytes, 0);
+    assert!(range_mem.oid_to_idx_bytes > 0);
+    assert!(range_mem.oids_bytes > 0 && range_mem.forward_csr_bytes > 0);
+    assert_eq!(
+        range_mem.retained_bytes,
+        range_mem.oids_bytes + range_mem.oid_to_idx_bytes + range_mem.forward_csr_bytes
+    );
+    assert_eq!(range_expr.evaluate(&dag).expect("eval recent..@").len(), 5);
+
+    // 2. `all()` query (symbol-free): skips forward CSR, reverse CSR, parent_counts, poset,
+    //    `oid_to_idx`, and peak `raw_parent_oids` scratch (`peak_scratch_bytes == 0`).
+    let all_expr = RevsetExpr::parse("all()").expect("parse all()");
+    let all_idx = GraphIndex::collect_for_expr(&dag, &all_expr);
+    let all_mem = all_idx.memory_breakdown();
+    assert_eq!(all_mem.forward_csr_bytes, 0);
+    assert_eq!(all_mem.reverse_csr_bytes, 0);
+    assert_eq!(all_mem.parent_counts_bytes, 0);
+    assert_eq!(all_mem.poset_bytes, 0);
+    assert_eq!(all_mem.oid_to_idx_bytes, 0);
+    assert_eq!(all_mem.peak_scratch_bytes, 0);
+    assert_eq!(all_mem.retained_bytes, all_mem.oids_bytes);
+    assert!(all_idx.index_of(&CountingDag::oid(1)).is_none());
+    assert_eq!(
+        all_expr.evaluate(&dag).expect("eval all()").len(),
+        N as usize
+    );
+
+    // 3. `heads()` (symbol-free): needs reverse CSR (in-place without child_counts), skips
+    //    parent_counts, poset, and drops `oid_to_idx` before reverse CSR build.
+    let heads_expr = RevsetExpr::parse("heads()").expect("parse heads()");
+    let heads_idx = GraphIndex::collect_for_expr(&dag, &heads_expr);
+    let heads_mem = heads_idx.memory_breakdown();
+    assert!(heads_mem.reverse_csr_bytes > 0);
+    assert_eq!(heads_mem.parent_counts_bytes, 0);
+    assert_eq!(heads_mem.poset_bytes, 0);
+    assert_eq!(heads_mem.oid_to_idx_bytes, 0);
+    assert_eq!(
+        heads_expr.evaluate(&dag).expect("eval heads()"),
+        vec![CountingDag::oid(N)]
+    );
+
+    // 4. `roots() | merges()` (symbol-free): needs parent_counts, skips forward/reverse CSR,
+    //    poset, `oid_to_idx`, and peak `raw_parent_oids` (`peak_scratch_bytes == 0`).
+    let rm_expr = RevsetExpr::parse("roots() | merges()").expect("parse roots | merges");
+    let rm_idx = GraphIndex::collect_for_expr(&dag, &rm_expr);
+    let rm_mem = rm_idx.memory_breakdown();
+    assert_eq!(rm_mem.forward_csr_bytes, 0);
+    assert_eq!(rm_mem.reverse_csr_bytes, 0);
+    assert!(rm_mem.parent_counts_bytes > 0);
+    assert_eq!(rm_mem.poset_bytes, 0);
+    assert_eq!(rm_mem.oid_to_idx_bytes, 0);
+    assert_eq!(rm_mem.peak_scratch_bytes, 0);
+
+    // 5. `DagRange` (`mid::@`): needs full poset + reverse CSR + `oid_to_idx` for O(1) symbols;
+    //    without timestamps `ccds` is freed (0 B) instead of retaining 80,000 B capacity.
+    let dag_range_expr = RevsetExpr::parse("mid::@").expect("parse mid::@");
+    let dag_range_idx = GraphIndex::collect_for_expr(&dag, &dag_range_expr);
+    let dag_range_mem = dag_range_idx.memory_breakdown();
+    assert!(dag_range_mem.reverse_csr_bytes > 0);
+    assert!(dag_range_mem.parent_counts_bytes > 0);
+    assert!(dag_range_mem.poset_bytes > 0);
+    assert!(dag_range_mem.oid_to_idx_bytes > 0);
+    assert!(
+        range_mem.retained_bytes < dag_range_mem.retained_bytes,
+        "range retained bytes ({}) should be strictly less than full DagRange retained bytes ({})",
+        range_mem.retained_bytes,
+        dag_range_mem.retained_bytes
+    );
+    assert!(
+        all_mem.retained_bytes < dag_range_mem.retained_bytes / 2,
+        "symbol-free `all()` retained bytes ({}) should be < 50% of full DagRange retained bytes ({})",
+        all_mem.retained_bytes,
+        dag_range_mem.retained_bytes
+    );
+
+    let no_ts_dag = CountingDag {
+        parents: dag.parents.clone(),
+        refs: dag.refs.clone(),
+        timestamps: BTreeMap::new(),
+        heads: dag.heads.clone(),
+        parent_calls: AtomicUsize::new(0),
+        timestamp_calls: AtomicUsize::new(0),
+    };
+    let no_ts_idx = GraphIndex::collect_for_expr(&no_ts_dag, &dag_range_expr);
+    let no_ts_mem = no_ts_idx.memory_breakdown();
+    assert!(
+        no_ts_mem.poset_bytes < dag_range_mem.poset_bytes,
+        "missing-timestamp DagRange must not retain ccds capacity: {:?} vs {:?}",
+        no_ts_mem.poset_bytes,
+        dag_range_mem.poset_bytes
+    );
+
+    // 6. Single-symbol query (`@`) retains `oid_to_idx` for O(1) lookup without forward/reverse CSR.
+    let sym_expr = RevsetExpr::parse("@").expect("parse @");
+    let sym_idx = GraphIndex::collect_for_expr(&dag, &sym_expr);
+    let sym_mem = sym_idx.memory_breakdown();
+    assert!(sym_mem.oid_to_idx_bytes > 0);
+    assert_eq!(sym_mem.forward_csr_bytes, 0);
+    assert_eq!(sym_mem.reverse_csr_bytes, 0);
+    assert_eq!(sym_mem.peak_scratch_bytes, 0);
+    assert_eq!(
+        sym_expr.evaluate(&dag).expect("eval @"),
+        vec![CountingDag::oid(N)]
+    );
+
+    // 7. Measure single cold+eval latency on 10,000-node DAG across `all()`, `roots()|merges()`, `@`, and `recent..@`.
+    let t_all = Instant::now();
+    assert_eq!(all_expr.evaluate(&dag).expect("eval").len(), N as usize);
+    let d_all = t_all.elapsed();
+    let t_rm = Instant::now();
+    assert!(!rm_expr.evaluate(&dag).expect("eval").is_empty());
+    let d_rm = t_rm.elapsed();
+    let t_sym = Instant::now();
+    assert_eq!(sym_expr.evaluate(&dag).expect("eval").len(), 1);
+    let d_sym = t_sym.elapsed();
+    let t_range = Instant::now();
+    assert_eq!(range_expr.evaluate(&dag).expect("eval").len(), 5);
+    let d_range = t_range.elapsed();
+
+    eprintln!(
+        "[csr_space_10k] all_mem={:?} rm_mem={:?} sym_mem={:?} heads_mem={:?} range_mem={:?} dag_range_mem={:?} no_ts_poset_bytes={} eval1=(all={d_all:?}, rm={d_rm:?}, sym={d_sym:?}, range={d_range:?})",
+        all_mem,
+        rm_mem,
+        sym_mem,
+        heads_mem,
+        range_mem,
+        dag_range_mem,
+        no_ts_mem.poset_bytes,
+    );
+}
