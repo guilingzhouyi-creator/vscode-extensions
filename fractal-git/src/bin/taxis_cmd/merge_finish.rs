@@ -26,15 +26,12 @@ use fg_index::IndexEntry;
 use fg_topology::conflict_tree::{ConflictSlice, ConflictTreeManager};
 use fractal_git::constants::cli::CliTag;
 
-use super::checkout::save_staging_index;
 use super::common::{fail_io, print_json, reject, CliContext};
 use super::merge::MergeOptions;
-use super::merge_lineage::{record_merge_lineage, MergeLineageContext};
-use super::operation::{record_head_operation, HeadOperationSpec};
 use super::repo_view::RepoView;
 use super::tree_view::TreeEntry;
 use super::workflow_state::{
-    has_native_container, persist_index_and_wkfl, set_merge_wkfl, write_merge_state_fallback,
+    assert_native_container_or_reject, persist_index_and_wkfl, set_merge_wkfl,
 };
 
 /// Context parameter object for completing a conflicted merge.
@@ -150,18 +147,12 @@ pub(super) fn finish_conflicted_merge(
             .collect::<Vec<_>>()
             .join("\n#\t")
     );
-    if has_native_container(c_ctx.view.git_dir()) {
-        if let Err(err) =
-            persist_index_and_wkfl(c_ctx.view.git_dir(), Some(&index_entries), |wkfl| {
-                set_merge_wkfl(wkfl, &[c_ctx.theirs_commit], &merge_msg);
-                true
-            })
-        {
-            fail_io("persist conflicted merge state", err);
-        }
-    } else {
-        save_staging_index(c_ctx.view.git_dir(), &index_entries);
-        write_merge_state_fallback(c_ctx.view.git_dir(), &[c_ctx.theirs_commit], &merge_msg);
+    assert_native_container_or_reject(c_ctx.view.git_dir(), "merge");
+    if let Err(err) = persist_index_and_wkfl(c_ctx.view.git_dir(), Some(&index_entries), |wkfl| {
+        set_merge_wkfl(wkfl, &[c_ctx.theirs_commit], &merge_msg);
+        true
+    }) {
+        fail_io("persist conflicted merge state", err);
     }
 
     if c_ctx.ctx.json_mode {
@@ -299,31 +290,6 @@ fn build_agent_conflict_slices(
         );
     }
     slices
-}
-
-/// Records merge operation to OperationGraph and cryptographic lineage ledger.
-pub(super) fn record_merge_operation(
-    view: &RepoView,
-    merged_commit: Oid,
-    target: &str,
-    branch_name: Option<&str>,
-) {
-    record_head_operation(HeadOperationSpec {
-        git_dir: view.git_dir(),
-        head_oid: merged_commit,
-        branch_or_ref: branch_name,
-        actor: "operator",
-        command: "merge",
-        description: format!("merge: {target}"),
-    });
-    record_merge_lineage(
-        view,
-        &MergeLineageContext {
-            source_raw: target,
-            dest_branch: branch_name,
-            merged_commit,
-        },
-    );
 }
 
 #[cold]

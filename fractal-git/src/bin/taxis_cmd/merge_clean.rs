@@ -17,16 +17,23 @@
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
 use std::collections::BTreeMap;
+
 use fg_algorithms::merge::{
     evaluate_lww_eligibility, select_lww_winner, BlockThreeWayMerge, ConflictEntry, LwwDecision,
     LwwRuleSet, TextThreeWayMerge,
 };
 use fg_core::constants::git::OBJ_BLOB;
-use fg_core::models::{FileTaxonomyPolicy, ObjectKind, Oid};
+use fg_core::models::{EnforcementTier, FileArtifactKind, FileTaxonomyPolicy, ObjectKind, Oid};
 use fg_core::traits::OdbStore;
+use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
+use fg_gate::audit_engine::{scan_content_secrets, scan_destructive_taint};
+use fg_gate::ConflictGuard;
 use fg_storage::LooseOdb;
+use fractal_git::constants::cli::CliTag;
 
+use super::super::common::reject;
 use super::super::repo_view::RepoView;
+use super::super::tree_view::TreeEntry;
 
 /// Attempts text 3-way merge, semantic block fallback, and policy-gated `.taxis-lww` resolution.
 pub(super) fn resolve_auto_mergable_conflicts(
@@ -177,4 +184,96 @@ fn try_auto_merge_conflict_blob(
         return odb.write_object(OBJ_BLOB, &block_res.content).ok();
     }
     None
+}
+/// Audits changed or added blobs in `merged` for conflict markers, secret leaks, and shell taint
+/// without re-scanning untouched files carried unchanged from `ours`.
+pub(super) fn verify_clean_merge_blobs(
+    view: &RepoView,
+    ours: &BTreeMap<String, TreeEntry>,
+    merged: &BTreeMap<String, Oid>,
+) -> Result<(), String> {
+    for (path, oid) in merged {
+        if ours.get(path).is_some_and(|entry| entry.oid == *oid) {
+            continue;
+        }
+        if let Some(reason) = check_single_merge_blob(view, path, oid) {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
+/// Inspects one changed merge blob payload outside loop bodies to satisfy FGT-PRF-001.
+fn check_single_merge_blob(view: &RepoView, path: &str, oid: &Oid) -> Option<String> {
+    const MAX_MERGE_AUDIT_BLOB_BYTES: u64 = 2 * 1024 * 1024;
+    let is_text_or_code = FileTaxonomyPolicy::default()
+        .classify_path(path, false)
+        .kind
+        != FileArtifactKind::InvalidOther
+        || path.ends_with(".env")
+        || path.ends_with(".json")
+        || path.ends_with(".toml")
+        || path.ends_with(".yaml")
+        || path.ends_with(".yml");
+    match view.object_size(oid) {
+        Ok(Some(len)) if len > MAX_MERGE_AUDIT_BLOB_BYTES => {
+            if is_text_or_code {
+                return Some(format!(
+                    "merge security audit rejected oversized text blob '{path}' ({len} bytes > {MAX_MERGE_AUDIT_BLOB_BYTES})"
+                ));
+            }
+            return None;
+        }
+        Err(err) => {
+            return Some(format!(
+                "merge security audit failed sizing '{path}' ({}): {err}",
+                oid.to_hex()
+            ));
+        }
+        _ => {}
+    }
+    let (kind, payload_arc) = match view.object_shared(oid) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            return Some(format!(
+                "merge security audit missing blob '{path}' ({})",
+                oid.to_hex()
+            ));
+        }
+        Err(err) => {
+            return Some(format!(
+                "merge security audit failed reading '{path}' ({}): {err}",
+                oid.to_hex()
+            ));
+        }
+    };
+    let payload = payload_arc.as_ref();
+    if kind != ObjectKind::Blob || payload.iter().take(8000).any(|&b| b == 0) {
+        return None;
+    }
+    if let Err(err) = ConflictGuard::assert_clean_content(path, payload) {
+        return Some(format!("merge conflict/hygiene failure on '{path}': {err}"));
+    }
+    if !is_test_or_fixture_path(path) {
+        let Ok(text) = std::str::from_utf8(payload) else {
+            if is_text_or_code {
+                return Some(format!(
+                    "merge security audit rejected invalid UTF-8 in text file '{path}'"
+                ));
+            }
+            return None;
+        };
+        if let Some((line, reason)) = scan_content_secrets(text).into_iter().next() {
+            return Some(format!("[HC-SECRET] {path}:{line} {reason}"));
+        }
+        if let Some((line, rule_id, msg)) = scan_destructive_taint(path, text).into_iter().next() {
+            return Some(format!("[{rule_id}] {path}:{line} {msg}"));
+        }
+    }
+    None
+}
+
+#[cold]
+pub(super) fn reject_merge_stage_err(path: &str, stage_err: &dyn std::fmt::Display) -> ! {
+    reject(CliTag::ERROR, format!("cannot stage '{path}': {stage_err}"))
 }
