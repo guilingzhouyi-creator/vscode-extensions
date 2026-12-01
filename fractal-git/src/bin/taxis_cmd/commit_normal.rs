@@ -6,7 +6,7 @@
 
 use fg_core::models::current_unix_seconds;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{ActorIdentity, DiskRefStore, FractalRef, TaxisPolicy};
+use fractal_git::{ActorIdentity, FractalRef, TaxisPolicy};
 
 use super::commit::{collect_staged_snapshot, materialize_staged_files, resolve_active_head_ref};
 use super::commit_amend::load_amend_state;
@@ -16,8 +16,7 @@ use super::commit_flags::{
 };
 use super::commit_identity::unvalidated_witness;
 use super::commit_ops::*;
-use super::common::{fail_io, find_arg_value, reject, CliContext};
-use super::container_transaction::{apply_commit_in_txn, run_container_txn, CommitContainerPatch};
+use super::common::{find_arg_value, reject, CliContext};
 
 /// Executes a Git-equivalent atomic commit without strict governance when initialized in `RepoMode::Normal`.
 pub(super) fn handle_normal_mode_commit(ctx: &CliContext, flags: &CommitCliFlags<'_>) {
@@ -156,12 +155,16 @@ pub(super) fn handle_normal_mode_commit(ctx: &CliContext, flags: &CommitCliFlags
             ),
         ),
     };
-    let common_dir = super::repo_view_locate::resolve_common_dir(&ctx.git_dir);
     let is_linked = super::repo_view_locate::is_linked_worktree(&ctx.git_dir);
-    let has_container = fg_native::container_path(&common_dir).is_file();
+    let common_dir = super::repo_view_locate::resolve_common_dir(&ctx.git_dir);
+    let use_wal = is_linked || !fg_native::container_path(&common_dir).is_file();
 
     let tx_id = format!("tx-normal-{}", current_unix_seconds());
-    let wal = open_and_begin_commit_wal(&ctx.git_dir, &tx_id);
+    let wal = if use_wal {
+        open_and_begin_commit_wal(&ctx.git_dir, &tx_id)
+    } else {
+        None
+    };
     let materialized = materialize_staged_files(
         ctx,
         &staged_files,
@@ -180,76 +183,25 @@ pub(super) fn handle_normal_mode_commit(ctx: &CliContext, flags: &CommitCliFlags
         .as_ref()
         .is_some_and(|state| state.detached_head);
 
-    if has_container {
-        let actor_name = actor.display_name();
-        if let Err(err) = run_container_txn(&ctx.git_dir, |txn| {
-            let replacement_indx = if is_linked {
-                None
-            } else {
-                let base_indx = txn.indx()?.clone();
-                prepare_committed_native_index(
-                    &sync_ctx,
-                    (&tx_id, wal.as_ref()),
-                    (&staged_files, &materialized.blob_oids, &materialized.modes),
-                    cached_index.as_ref(),
-                    repo_view.as_ref(),
-                    &base_indx,
-                )
-            };
-            let outcome = apply_commit_in_txn(
-                txn,
-                CommitContainerPatch {
-                    target_ref: &target_git_ref,
-                    commit_oid: materialized.commit_oid,
-                    active_head_sync: None,
-                    detached_head,
-                    linked_worktree: is_linked,
-                    bypass_audit_ref: None,
-                    replacement_indx,
-                    actor: &actor_name,
-                    description: "commit".to_owned(),
-                },
-            );
-            Ok(match outcome {
-                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("finalize commit container transaction", err);
-        }
-        if is_linked {
-            sync_linked_commit_state(
-                &sync_ctx,
-                (&tx_id, wal.as_ref()),
-                (&staged_files, &materialized.blob_oids, &materialized.modes),
-                cached_index.as_ref(),
-                repo_view.as_ref(),
-                detached_head.then_some(materialized.commit_oid),
-            );
-        }
-        finalize_commit_wal(&tx_id, wal.as_ref(), &target_ref, materialized.commit_oid);
-    } else {
-        sync_committed_index_and_container_cached(
-            &sync_ctx,
-            (&tx_id, wal.as_ref(), &target_ref),
-            (
-                &staged_files,
-                materialized.commit_oid,
-                &materialized.blob_oids,
-                &materialized.modes,
-            ),
-            cached_index.as_ref(),
-            repo_view.as_ref(),
-        );
-        if detached_head {
-            let ref_store = DiskRefStore::new(&ctx.git_dir);
-            if let Err(err) = ref_store.update_head_detached(&materialized.commit_oid) {
-                fail_io("advance detached HEAD", err);
-            }
-        } else {
-            advance_head_after_commit(&ctx.git_dir, &target_ref, &materialized.commit_oid);
-        }
-    }
+    let actor_name = actor.display_name();
+    finalize_native_commit_txn(NativeCommitTxnRequest {
+        sync_ctx: &sync_ctx,
+        tx_id: &tx_id,
+        wal: wal.as_ref(),
+        target_ref: &target_ref,
+        target_git_ref: &target_git_ref,
+        active_head_sync: None,
+        commit_oid: materialized.commit_oid,
+        detached_head,
+        is_linked,
+        actor_name: &actor_name,
+        description: "commit".to_owned(),
+        staged_files: &staged_files,
+        blob_oids: &materialized.blob_oids,
+        modes: &materialized.modes,
+        cached_index: cached_index.as_ref(),
+        repo_view: repo_view.as_ref(),
+    });
 
     if has_opt_in_vault {
         super::pipeline_hooks::dispatch_lifecycle_phase(

@@ -104,6 +104,209 @@ fn diff_index_entries_against_tree(
         .collect()
 }
 
+pub(super) struct HookBlobRequest<'a> {
+    pub(super) ctx: &'a CliContext,
+    pub(super) work_root: &'a Path,
+    pub(super) repo_view: Option<&'a super::super::repo_view::RepoView>,
+    pub(super) cached_index: Option<&'a super::super::native_index::StagingIndex>,
+    pub(super) declared_add: &'a [&'a str],
+    pub(super) strict_source_blobs: bool,
+}
+
+fn find_stage_zero_entry<'a>(
+    entries: &'a [fg_index::IndexEntry],
+    path: &str,
+) -> Option<&'a fg_index::IndexEntry> {
+    let pos = entries.partition_point(|entry| entry.path.as_str() < path);
+    entries[pos..]
+        .iter()
+        .take_while(|entry| entry.path.as_str() == path)
+        .find(|entry| entry.stage == IndexStage::Normal)
+}
+
+pub(super) fn collect_staged_hook_blobs(
+    staged_files: &[String],
+    req: &HookBlobRequest<'_>,
+) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
+    const MAX_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_TOTAL_HOOK_BYTES: usize = 64 * 1024 * 1024;
+    let mut blobs = std::collections::BTreeMap::new();
+    let mut total_bytes: usize = 0;
+    let index_entries: &[fg_index::IndexEntry] = req
+        .cached_index
+        .map_or(&[], super::super::native_index::StagingIndex::entries);
+    let fallback_odb = LooseOdb::new(&req.ctx.git_dir);
+    let vault_bundle = super::super::pipeline_hooks::load_vault_hook_bundle(&req.ctx.git_dir);
+    let hygiene_caps = vault_bundle
+        .hygiene
+        .unwrap_or_else(|| fg_core::models::HygieneProfile::Strict.default_capabilities());
+
+    for path in staged_files {
+        insert_single_staged_blob(
+            path,
+            (
+                index_entries,
+                req,
+                &fallback_odb,
+                (&vault_bundle.taxonomy, hygiene_caps),
+                (MAX_HOOK_BLOB_BYTES, MAX_TOTAL_HOOK_BYTES),
+            ),
+            (&mut blobs, &mut total_bytes),
+        )?;
+    }
+    Ok(blobs)
+}
+
+type HookBlobLookup<'a> = (
+    &'a [fg_index::IndexEntry],
+    &'a HookBlobRequest<'a>,
+    &'a LooseOdb,
+    (
+        &'a fg_core::models::FileTaxonomyPolicy,
+        fg_core::models::HygieneCapabilities,
+    ),
+    (usize, usize),
+);
+
+fn insert_single_staged_blob(
+    path: &str,
+    lookup: HookBlobLookup<'_>,
+    state: (&mut std::collections::BTreeMap<String, Vec<u8>>, &mut usize),
+) -> Result<(), String> {
+    let (index_entries, req, fallback_odb, (taxonomy, hygiene_caps), (max_bytes, max_total_bytes)) =
+        lookup;
+    let (out, total_bytes) = state;
+    let must_inspect = req.strict_source_blobs
+        && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(path, taxonomy, hygiene_caps);
+
+    if let Some(entry) = find_stage_zero_entry(index_entries, path) {
+        if !matches!(
+            entry.mode,
+            fg_core::models::FileMode::RegularFile | fg_core::models::FileMode::ExecutableFile
+        ) {
+            return Ok(());
+        }
+        if let Some(bytes) = read_odb_blob_checked(
+            (path, must_inspect),
+            (req.repo_view, fallback_odb, &entry.oid),
+            max_bytes,
+        )? {
+            push_hook_blob(
+                (path, must_inspect),
+                bytes,
+                (out, total_bytes, max_total_bytes),
+            )?;
+        }
+        return Ok(());
+    }
+
+    let from_worktree = req.declared_add.contains(&path)
+        || (req.cached_index.is_none() && path == DEFAULT_COMMIT_FILE);
+    if !from_worktree {
+        return Ok(());
+    }
+    if let Ok(full_path) = fg_core::safe_join(req.work_root, path) {
+        if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
+            if meta.is_file() {
+                if meta.len() > max_bytes as u64 {
+                    if must_inspect {
+                        return Err(format!(
+                            "FGT-POL-001: staged auditable/config file '{path}' ({} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance",
+                            meta.len()
+                        ));
+                    }
+                    return Ok(());
+                }
+                if let Ok(bytes) = std::fs::read(&full_path) {
+                    push_hook_blob(
+                        (path, must_inspect),
+                        bytes,
+                        (out, total_bytes, max_total_bytes),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_hook_blob(
+    path_and_strict: (&str, bool),
+    bytes: Vec<u8>,
+    state: (
+        &mut std::collections::BTreeMap<String, Vec<u8>>,
+        &mut usize,
+        usize,
+    ),
+) -> Result<(), String> {
+    let (path, must_inspect) = path_and_strict;
+    let (out, total_bytes, max_total_bytes) = state;
+    let next_total = total_bytes.saturating_add(bytes.len());
+    if next_total > max_total_bytes {
+        if must_inspect {
+            return Err(format!(
+                "FGT-POL-001: cumulative staged hook payload exceeds {max_total_bytes} B limit on '{path}' under Strict governance"
+            ));
+        }
+        return Ok(());
+    }
+    *total_bytes = next_total;
+    out.insert(path.to_owned(), bytes);
+    Ok(())
+}
+
+fn read_odb_blob_checked(
+    path_and_strict: (&str, bool),
+    store_and_oid: (
+        Option<&super::super::repo_view::RepoView>,
+        &LooseOdb,
+        &fractal_git::Oid,
+    ),
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
+    let (path, must_inspect) = path_and_strict;
+    let (repo_view, fallback_odb, oid) = store_and_oid;
+    if let Some(view) = repo_view {
+        if let Ok(Some(sz)) = view.object_size(oid) {
+            if sz > max_bytes as u64 {
+                if must_inspect {
+                    return Err(format!(
+                        "FGT-POL-001: staged auditable/config file '{path}' ({sz} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance"
+                    ));
+                }
+                return Ok(None);
+            }
+        }
+        if let Ok(Some((_, shared))) = view.object_shared(oid) {
+            if shared.len() > max_bytes {
+                if must_inspect {
+                    return Err(format!(
+                        "FGT-POL-001: staged auditable/config file '{path}' ({} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance",
+                        shared.len()
+                    ));
+                }
+                return Ok(None);
+            }
+            return Ok(Some(shared.as_ref().to_vec()));
+        }
+    }
+    if let Ok(raw) = fg_core::traits::OdbStore::read_object(fallback_odb, oid) {
+        if let Ok((_, body)) = fg_core::models::parse_loose_header(&raw) {
+            if body.len() > max_bytes {
+                if must_inspect {
+                    return Err(format!(
+                        "FGT-POL-001: staged auditable/config file '{path}' ({} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance",
+                        body.len()
+                    ));
+                }
+                return Ok(None);
+            }
+            return Ok(Some(body.to_vec()));
+        }
+    }
+    Ok(None)
+}
+
 /// Resolves the symbolic reference currently pointed to by HEAD.
 pub(crate) fn resolve_active_head_ref(
     git_dir: &Path,

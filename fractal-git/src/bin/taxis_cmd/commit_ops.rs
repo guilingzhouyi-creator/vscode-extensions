@@ -32,10 +32,8 @@ use fractal_git::{
 
 use super::checkout::worktree_stat;
 use super::common::{fail_io, find_all_arg_values, print_json, reject, CliContext};
-use super::operation::{record_head_operation, HeadOperationSpec};
-use super::workflow_state::{
-    clear_merge_state as clear_workflow_merge_state, read_merge_heads as read_workflow_merge_heads,
-};
+use super::container_transaction::{apply_commit_in_txn, run_container_txn, CommitContainerPatch};
+use super::workflow_state::read_merge_heads as read_workflow_merge_heads;
 
 /// Path handed to the tree builder when the caller supplies no `--file` flag.
 pub(crate) const DEFAULT_COMMIT_FILE: &str = "README.md";
@@ -179,25 +177,92 @@ pub(crate) fn finalize_commit_wal(
     }
 }
 
-/// Synchronizes the native container `INDX` section and WAL records after a commit (non-TAXC fallback).
-pub(crate) fn sync_committed_index_and_container_cached(
-    ctx: &CliContext,
-    tx: (&str, Option<&WalJournal>, &FractalRef),
-    materialized: (&[String], Oid, &[Oid], &[FileMode]),
-    cached_index: Option<&super::native_index::StagingIndex>,
-    repo_view: Option<&super::repo_view::RepoView>,
-) {
-    let (tx_id, wal, target_ref) = tx;
-    let (staged_files, commit_oid, blob_oids, modes) = materialized;
-    let empty_indx = fg_native::IndxSection::new();
-    let _ = prepare_committed_native_index(
-        ctx,
-        (tx_id, wal),
-        (staged_files, blob_oids, modes),
+/// Parameters shared between strict and normal native container commit finalization.
+pub(crate) struct NativeCommitTxnRequest<'a> {
+    pub(crate) sync_ctx: &'a CliContext,
+    pub(crate) tx_id: &'a str,
+    pub(crate) wal: Option<&'a WalJournal>,
+    pub(crate) target_ref: &'a FractalRef,
+    pub(crate) target_git_ref: &'a str,
+    pub(crate) active_head_sync: Option<&'a str>,
+    pub(crate) commit_oid: Oid,
+    pub(crate) detached_head: bool,
+    pub(crate) is_linked: bool,
+    pub(crate) actor_name: &'a str,
+    pub(crate) description: String,
+    pub(crate) staged_files: &'a [String],
+    pub(crate) blob_oids: &'a [Oid],
+    pub(crate) modes: &'a [FileMode],
+    pub(crate) cached_index: Option<&'a super::native_index::StagingIndex>,
+    pub(crate) repo_view: Option<&'a super::repo_view::RepoView>,
+}
+
+/// Atomically commits `REFS`, `HEAD`, `INDX`, and `OPLG` inside `.taxis/repo.txc`, then syncs
+/// linked-worktree sidecars and finalizes the commit WAL.
+pub(crate) fn finalize_native_commit_txn(req: NativeCommitTxnRequest<'_>) {
+    let NativeCommitTxnRequest {
+        sync_ctx,
+        tx_id,
+        wal,
+        target_ref,
+        target_git_ref,
+        active_head_sync,
+        commit_oid,
+        detached_head,
+        is_linked,
+        actor_name,
+        description,
+        staged_files,
+        blob_oids,
+        modes,
         cached_index,
         repo_view,
-        &empty_indx,
-    );
+    } = req;
+    if let Err(err) = run_container_txn(&sync_ctx.git_dir, |txn| {
+        let replacement_indx = if is_linked {
+            None
+        } else {
+            let base_indx = txn.indx()?.clone();
+            prepare_committed_native_index(
+                sync_ctx,
+                (tx_id, wal),
+                (staged_files, blob_oids, modes),
+                cached_index,
+                repo_view,
+                &base_indx,
+            )
+        };
+        let outcome = apply_commit_in_txn(
+            txn,
+            CommitContainerPatch {
+                target_ref: target_git_ref,
+                commit_oid,
+                active_head_sync,
+                detached_head,
+                linked_worktree: is_linked,
+                bypass_audit_ref: None,
+                replacement_indx,
+                actor: actor_name,
+                description,
+            },
+        );
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io("finalize commit container transaction", err);
+    }
+    if is_linked {
+        sync_linked_commit_state(
+            sync_ctx,
+            (tx_id, wal),
+            (staged_files, blob_oids, modes),
+            cached_index,
+            repo_view,
+            detached_head.then_some(commit_oid),
+        );
+    }
     finalize_commit_wal(tx_id, wal, target_ref, commit_oid);
 }
 
@@ -296,36 +361,12 @@ fn reject_upsert_native_index_err(path: &str, err: &dyn std::fmt::Display) -> ! 
     );
 }
 
-/// Ensures `HEAD` exists on disk if absent, or advances commit OID when detached.
-pub(crate) fn advance_head_after_commit(git_dir: &Path, target_ref: &FractalRef, commit_oid: &Oid) {
-    let ref_store = DiskRefStore::new(git_dir);
-    match ref_store.head() {
-        Ok(fg_topology::HeadState::Absent) => {
-            if let Err(err) = ref_store.update_head_symbolic(&target_ref.to_git_ref()) {
-                reject(CliTag::ERROR, format!("initialize symbolic HEAD: {err}"));
-            }
-        }
-        Ok(fg_topology::HeadState::Detached(_)) => {
-            if let Err(err) = ref_store.update_head_detached(commit_oid) {
-                reject(CliTag::ERROR, format!("advance detached HEAD: {err}"));
-            }
-        }
-        Err(err) => reject(CliTag::ERROR, format!("read HEAD state: {err}")),
-        Ok(fg_topology::HeadState::Symbolic { .. }) => {}
-    }
-}
-
 /// Reads every pending `MERGE_HEAD` parent recorded by the three-way merge path.
 pub(crate) fn read_merge_heads(git_dir: &Path) -> Vec<Oid> {
     match read_workflow_merge_heads(git_dir) {
         Ok(heads) => heads,
         Err(detail) => reject(CliTag::ERROR, detail),
     }
-}
-
-/// Removes the merge bookkeeping state once a merge commit is final.
-pub(crate) fn clear_merge_state(git_dir: &Path, had_merge_head: bool) {
-    clear_workflow_merge_state(git_dir, had_merge_head);
 }
 
 /// Outputs commit creation results as JSON or human-readable text.
@@ -377,26 +418,6 @@ pub(crate) fn output_commit_result(
                 .unwrap_or_default()
         );
     }
-}
-
-/// Records the commit operation snapshot into the operation graph.
-pub(crate) fn record_commit_in_operation_graph(
-    ctx: &CliContext,
-    commit_oid: &fractal_git::Oid,
-    target_ref: &FractalRef,
-    actor: &ActorIdentity,
-    witness: &ValidatedCommitWitness,
-) {
-    let git_ref = target_ref.to_git_ref();
-    let actor_name = actor.display_name();
-    record_head_operation(HeadOperationSpec {
-        git_dir: &ctx.git_dir,
-        head_oid: *commit_oid,
-        branch_or_ref: Some(&git_ref),
-        actor: &actor_name,
-        command: "commit",
-        description: format!("commit: {}", witness.commit_type),
-    });
 }
 
 /// Records mechanical block-level provenance with host nanosecond physical timestamps.
@@ -675,16 +696,6 @@ pub(crate) fn try_commit_via_daemon_fast_path(
     else {
         return false;
     };
-    if !fg_native::container_path(&ctx.git_dir).is_file() {
-        advance_head_after_commit(&ctx.git_dir, fast.target_ref, &commit_oid);
-        record_commit_in_operation_graph(
-            ctx,
-            &commit_oid,
-            fast.target_ref,
-            fast.actor,
-            fast.witness,
-        );
-    }
     touch_affected_project_ids(&ctx.git_dir, fast.affected_projects);
     if let Some(turnover) = fast.audited_turnover {
         let work_root = super::repo_view::resolve_work_root(&ctx.git_dir);

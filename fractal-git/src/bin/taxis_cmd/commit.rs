@@ -13,11 +13,10 @@
 //! - `FGT-GAT-001`: Fractal Git domain gate guard
 //! - `FGT-STO-001`: Storage layer crash safety guard
 
-use std::path::Path;
-use fg_core::models::{current_unix_seconds, BranchEnforcementTier, IndexStage};
+use fg_core::models::{current_unix_seconds, BranchEnforcementTier};
 use fg_gate::authority::verify_human_authority;
 use fractal_git::constants::cli::CliTag;
-use fractal_git::{ActorIdentity, FractalRef, LooseOdb, PolicyFloor, PreReceiveGuard, TaxisPolicy};
+use fractal_git::{ActorIdentity, FractalRef, PolicyFloor, PreReceiveGuard, TaxisPolicy};
 
 use super::commit_amend::load_amend_state;
 use super::commit_flags::{
@@ -32,11 +31,12 @@ pub(crate) use super::commit_identity::{is_protected_trunk, resolve_actor_identi
 #[cfg(feature = "archive")]
 pub(crate) use super::commit_ops::verify_project_lease_authorization;
 use super::commit_ops::*;
-use super::common::{fail_io, find_all_arg_values, find_arg_value, reject, CliContext};
+use super::common::{find_all_arg_values, find_arg_value, reject, CliContext};
 use super::workflow_state::assert_native_container_or_reject;
 
 #[path = "commit_staging.rs"]
 mod commit_staging;
+use commit_staging::{collect_staged_hook_blobs, HookBlobRequest};
 pub(super) use commit_staging::{
     collect_staged_snapshot, materialize_staged_files, resolve_active_head_ref,
 };
@@ -599,207 +599,4 @@ fn authorize_commit_actor(
         target_ref.to_git_ref()
     );
     actor
-}
-
-struct HookBlobRequest<'a> {
-    ctx: &'a CliContext,
-    work_root: &'a Path,
-    repo_view: Option<&'a super::repo_view::RepoView>,
-    cached_index: Option<&'a super::native_index::StagingIndex>,
-    declared_add: &'a [&'a str],
-    strict_source_blobs: bool,
-}
-
-fn find_stage_zero_entry<'a>(
-    entries: &'a [fg_index::IndexEntry],
-    path: &str,
-) -> Option<&'a fg_index::IndexEntry> {
-    let pos = entries.partition_point(|entry| entry.path.as_str() < path);
-    entries[pos..]
-        .iter()
-        .take_while(|entry| entry.path.as_str() == path)
-        .find(|entry| entry.stage == IndexStage::Normal)
-}
-
-fn collect_staged_hook_blobs(
-    staged_files: &[String],
-    req: &HookBlobRequest<'_>,
-) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
-    const MAX_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
-    const MAX_TOTAL_HOOK_BYTES: usize = 64 * 1024 * 1024;
-    let mut blobs = std::collections::BTreeMap::new();
-    let mut total_bytes: usize = 0;
-    let index_entries: &[fg_index::IndexEntry] = req
-        .cached_index
-        .map_or(&[], super::native_index::StagingIndex::entries);
-    let fallback_odb = LooseOdb::new(&req.ctx.git_dir);
-    let vault_bundle = super::pipeline_hooks::load_vault_hook_bundle(&req.ctx.git_dir);
-    let hygiene_caps = vault_bundle
-        .hygiene
-        .unwrap_or_else(|| fg_core::models::HygieneProfile::Strict.default_capabilities());
-
-    for path in staged_files {
-        insert_single_staged_blob(
-            path,
-            (
-                index_entries,
-                req,
-                &fallback_odb,
-                (&vault_bundle.taxonomy, hygiene_caps),
-                (MAX_HOOK_BLOB_BYTES, MAX_TOTAL_HOOK_BYTES),
-            ),
-            (&mut blobs, &mut total_bytes),
-        )?;
-    }
-    Ok(blobs)
-}
-
-type HookBlobLookup<'a> = (
-    &'a [fg_index::IndexEntry],
-    &'a HookBlobRequest<'a>,
-    &'a LooseOdb,
-    (
-        &'a fg_core::models::FileTaxonomyPolicy,
-        fg_core::models::HygieneCapabilities,
-    ),
-    (usize, usize),
-);
-
-fn insert_single_staged_blob(
-    path: &str,
-    lookup: HookBlobLookup<'_>,
-    state: (&mut std::collections::BTreeMap<String, Vec<u8>>, &mut usize),
-) -> Result<(), String> {
-    let (index_entries, req, fallback_odb, (taxonomy, hygiene_caps), (max_bytes, max_total_bytes)) =
-        lookup;
-    let (out, total_bytes) = state;
-    let must_inspect = req.strict_source_blobs
-        && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(path, taxonomy, hygiene_caps);
-
-    if let Some(entry) = find_stage_zero_entry(index_entries, path) {
-        if !matches!(
-            entry.mode,
-            fg_core::models::FileMode::RegularFile | fg_core::models::FileMode::ExecutableFile
-        ) {
-            return Ok(());
-        }
-        if let Some(bytes) = read_odb_blob_checked(
-            (path, must_inspect),
-            (req.repo_view, fallback_odb, &entry.oid),
-            max_bytes,
-        )? {
-            push_hook_blob(
-                (path, must_inspect),
-                bytes,
-                (out, total_bytes, max_total_bytes),
-            )?;
-        }
-        return Ok(());
-    }
-
-    let from_worktree = req.declared_add.contains(&path)
-        || (req.cached_index.is_none() && path == DEFAULT_COMMIT_FILE);
-    if !from_worktree {
-        return Ok(());
-    }
-    if let Ok(full_path) = fg_core::safe_join(req.work_root, path) {
-        if let Ok(meta) = std::fs::symlink_metadata(&full_path) {
-            if meta.is_file() {
-                if meta.len() > max_bytes as u64 {
-                    if must_inspect {
-                        return Err(format!(
-                            "FGT-POL-001: staged auditable/config file '{path}' ({} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance",
-                            meta.len()
-                        ));
-                    }
-                    return Ok(());
-                }
-                if let Ok(bytes) = std::fs::read(&full_path) {
-                    push_hook_blob(
-                        (path, must_inspect),
-                        bytes,
-                        (out, total_bytes, max_total_bytes),
-                    )?;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn push_hook_blob(
-    path_and_strict: (&str, bool),
-    bytes: Vec<u8>,
-    state: (
-        &mut std::collections::BTreeMap<String, Vec<u8>>,
-        &mut usize,
-        usize,
-    ),
-) -> Result<(), String> {
-    let (path, must_inspect) = path_and_strict;
-    let (out, total_bytes, max_total_bytes) = state;
-    let next_total = total_bytes.saturating_add(bytes.len());
-    if next_total > max_total_bytes {
-        if must_inspect {
-            return Err(format!(
-                "FGT-POL-001: cumulative staged hook payload exceeds {max_total_bytes} B limit on '{path}' under Strict governance"
-            ));
-        }
-        return Ok(());
-    }
-    *total_bytes = next_total;
-    out.insert(path.to_owned(), bytes);
-    Ok(())
-}
-
-fn read_odb_blob_checked(
-    path_and_strict: (&str, bool),
-    store_and_oid: (
-        Option<&super::repo_view::RepoView>,
-        &LooseOdb,
-        &fractal_git::Oid,
-    ),
-    max_bytes: usize,
-) -> Result<Option<Vec<u8>>, String> {
-    let (path, must_inspect) = path_and_strict;
-    let (repo_view, fallback_odb, oid) = store_and_oid;
-    if let Some(view) = repo_view {
-        if let Ok(Some(sz)) = view.object_size(oid) {
-            if sz > max_bytes as u64 {
-                if must_inspect {
-                    return Err(format!(
-                        "FGT-POL-001: staged auditable/config file '{path}' ({sz} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance"
-                    ));
-                }
-                return Ok(None);
-            }
-        }
-        if let Ok(Some((_, shared))) = view.object_shared(oid) {
-            if shared.len() > max_bytes {
-                if must_inspect {
-                    return Err(format!(
-                        "FGT-POL-001: staged auditable/config file '{path}' ({} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance",
-                        shared.len()
-                    ));
-                }
-                return Ok(None);
-            }
-            return Ok(Some(shared.as_ref().to_vec()));
-        }
-    }
-    if let Ok(raw) = fg_core::traits::OdbStore::read_object(fallback_odb, oid) {
-        if let Ok((_, body)) = fg_core::models::parse_loose_header(&raw) {
-            if body.len() > max_bytes {
-                if must_inspect {
-                    return Err(format!(
-                        "FGT-POL-001: staged auditable/config file '{path}' ({} B) exceeds hook inspection limit ({max_bytes} B) under Strict governance",
-                        body.len()
-                    ));
-                }
-                return Ok(None);
-            }
-            return Ok(Some(body.to_vec()));
-        }
-    }
-    Ok(None)
 }
