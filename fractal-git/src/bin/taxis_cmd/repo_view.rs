@@ -20,13 +20,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{parse_loose_header, FileMode, ObjectKind, Oid};
 use fg_core::traits::{OdbStore, RefStore};
-use fg_index::{AttributeSet, IgnoreMatcher};
 use fg_object::GitTreeRef;
+use fg_index::{AttributeSet, IgnoreMatcher};
 use fg_storage::{LooseOdb, OdbRouter, PackedObject};
 use fg_topology::{DiskRefStore, HeadState};
 
@@ -38,14 +38,13 @@ pub use super::repo_view_locate::{
     locate_git_dir, read_gitdir_pointer, resolve_common_dir, resolve_work_root,
 };
 
+#[path = "repo_view_rev.rs"]
+mod repo_view_rev;
+pub(crate) use repo_view_rev::parse_commit_tree;
+use repo_view_rev::{reference_candidates, split_ancestry_suffix, AncestryStep};
+
 /// Name of the directory a Taxis-native repository keeps its metadata in.
 const TAXIS_DIR_NAME: &str = ".taxis";
-
-/// Prefix that a symbolic reference body carries before its target.
-const SYMBOLIC_PREFIX: &str = "ref:";
-
-/// Maximum number of symbolic reference hops followed before rejecting a cycle.
-const MAX_SYMREF_DEPTH: usize = 32;
 
 /// Filters internal container metadata sections and secret keys from config reads.
 fn is_internal_or_secret_conf(section: &str, subsection: Option<&str>, name: &str) -> bool {
@@ -61,7 +60,7 @@ pub struct RepoView {
     git_dir: PathBuf,
     common_dir: PathBuf,
     work_root: PathBuf,
-    odb: OdbRouter,
+    odb: Arc<OdbRouter>,
     refs: DiskRefStore,
     taxc: CachedTaxcState,
     config: OnceLock<RepoConfig>,
@@ -75,10 +74,21 @@ impl RepoView {
     /// Returns [`FractalError::CorruptStore`] when no repository can be found, and propagates object
     /// store failures.
     pub fn open(ctx: &CliContext) -> FractalResult<Self> {
+        Self::open_with_shared_odb(ctx, None)
+    }
+
+    /// Opens the repository named by `ctx`, reusing an already-warm shared `OdbRouter` when supplied.
+    pub(crate) fn open_with_shared_odb(
+        ctx: &CliContext,
+        shared_odb: Option<Arc<OdbRouter>>,
+    ) -> FractalResult<Self> {
         let git_dir = locate_git_dir(&ctx.git_dir)?;
         let common_dir = resolve_common_dir(&git_dir);
         let work_root = resolve_work_root(&git_dir);
-        let odb = OdbRouter::open(common_dir.join("objects"))?;
+        let odb = match shared_odb {
+            Some(existing) => existing,
+            None => Arc::new(OdbRouter::open(common_dir.join("objects"))?),
+        };
         let refs = DiskRefStore::new(&git_dir);
         let taxc = CachedTaxcState::new(&git_dir);
         Ok(Self {
@@ -122,6 +132,15 @@ impl RepoView {
     /// Borrowed reference to the open shared object database router.
     pub fn odb_router(&self) -> &OdbRouter {
         &self.odb
+    }
+
+    /// Cached immutable repository mode from `repo.txc` `META`, or `None` outside native repos.
+    ///
+    /// # Errors
+    ///
+    /// Propagates native section decode failures.
+    pub fn repo_mode(&self) -> FractalResult<Option<fg_core::models::RepoMode>> {
+        self.taxc.repo_mode()
     }
 
     /// Cached `WKTR` registry section from `repo.txc` when present.
@@ -177,7 +196,8 @@ impl RepoView {
                 })
                 .collect();
         }
-        super::config::read_repo_config(&self.common_dir.join("config")).unwrap_or_default()
+        super::config::read_repo_config(super::config::ConfigTarget::RepoDir(&self.common_dir))
+            .unwrap_or_default()
     }
 
     /// Runs `visitor` against a zero-copy [`fg_native::FlatIndxView`] backed by primary
@@ -213,6 +233,15 @@ impl RepoView {
             }
         }
         Ok(self.index()?.map(std::borrow::Cow::Owned))
+    }
+
+    /// Returns current `HEAD` state from cached container or loose ref store.
+    ///
+    /// # Errors
+    ///
+    /// Propagates reference-store and container decode failures.
+    pub fn head_state(&self) -> FractalResult<HeadState> {
+        self.cached_head_state()
     }
 
     /// Lists all known `(ref_name, oid)` pairs from the cached container or loose ref store.
@@ -545,6 +574,143 @@ impl RepoView {
             .collect()
     }
 
+    /// Loads the staged index from `repo.txc` `INDX` (cached per session), or `None` when absent.
+    ///
+    /// # Errors
+    ///
+    /// Propagates decode failures; a corrupt container is reported, never treated as empty.
+    pub fn index(&self) -> FractalResult<Option<StagingIndex>> {
+        self.taxc.load_index()
+    }
+
+    /// Returns the `repo.txc` modification time in whole seconds since the Unix epoch.
+    ///
+    /// Frames the racy window for stat-cache comparisons against worktree files.
+    pub fn index_file_timestamp(&self) -> Option<u64> {
+        self.index_file_timestamp_nanos().map(|(secs, _)| secs)
+    }
+
+    /// Returns the `repo.txc` modification time as `(seconds, subsec_nanos)` since the Unix epoch.
+    pub fn index_file_timestamp_nanos(&self) -> Option<(u64, u32)> {
+        if let Some(ts) = self.taxc.timestamp_nanos() {
+            return Some(ts);
+        }
+        let metadata = fs::metadata(fg_native::container_path(&self.git_dir)).ok()?;
+        metadata
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| (elapsed.as_secs(), elapsed.subsec_nanos()))
+    }
+
+    /// Loads the ignore rules that apply to this worktree.
+    ///
+    /// # Errors
+    ///
+    /// Propagates read failures; a pattern file that cannot be read is not the same as no rules.
+    pub fn ignore_matcher(&self) -> FractalResult<IgnoreMatcher> {
+        IgnoreMatcher::load(&self.git_dir, &self.work_root)
+    }
+
+    /// Loads the attribute rules that apply to this worktree.
+    ///
+    /// # Errors
+    ///
+    /// Propagates read failures for the same reason [`Self::ignore_matcher`] does: an attribute file
+    /// that cannot be read is not the same as one that declares nothing.
+    pub fn attributes(&self) -> FractalResult<AttributeSet> {
+        AttributeSet::load(&self.git_dir, &self.work_root)
+    }
+
+    /// Reads a worktree file as Git would store it, applying `text`/`eol` conversion.
+    ///
+    /// This is the only correct way to hash or render a worktree file. Reading raw bytes and hashing
+    /// them reports every CRLF file declared `text` as wholly rewritten, because Git's own object ids
+    /// are computed from the normalised bytes. `staged_oid` is the id the index records for the path,
+    /// or `None` when the path is untracked; it lets the `text=auto` rule reproduce Git's refusal to
+    /// convert a file whose stored blob already carries CRLF.
+    ///
+    /// A symlink is read through [`fs::read_link`] and never converted: its payload is a path, and a
+    /// path has no line endings.
+    ///
+    /// # Errors
+    ///
+    /// Propagates worktree I/O and object reads for the staged blob.
+    pub fn worktree_payload(
+        &self,
+        path: &str,
+        mode: FileMode,
+        staged_oid: Option<&Oid>,
+        attributes: &AttributeSet,
+    ) -> FractalResult<Vec<u8>> {
+        let absolute = self.work_root.join(path);
+        if mode == FileMode::Symlink {
+            let target = fs::read_link(&absolute).map_err(FractalError::Io)?;
+            return Ok(target.to_string_lossy().into_owned().into_bytes());
+        }
+        let raw = fs::read(&absolute).map_err(FractalError::Io)?;
+        let action = attributes.crlf_action(path, self.config().auto_crlf());
+        if action == fg_index::CrlfAction::Binary || raw.is_empty() {
+            return Ok(raw);
+        }
+        let needs_index_crlf_check =
+            action == fg_index::CrlfAction::Auto && raw.windows(2).any(|pair| pair == b"\r\n");
+        let index_has_crlf = match staged_oid {
+            Some(oid) if needs_index_crlf_check => self.staged_blob_has_crlf(oid),
+            _ => false,
+        };
+        Ok(fg_index::to_git_bytes(&raw, action, index_has_crlf).into_owned())
+    }
+
+    /// Computes the Git blob OID for a worktree path in O(1) RAM via streaming SHA-1.
+    ///
+    /// Preserves `.gitattributes` / `core.autocrlf` / staged-blob CRLF semantics while avoiding
+    /// full-file buffering and skipping ODB reads unless Pass 1 confirms non-binary CRLF text.
+    ///
+    /// # Errors
+    ///
+    /// Propagates worktree I/O or streaming length-mismatch errors.
+    pub(crate) fn worktree_blob_oid_streaming(
+        &self,
+        rel_path: &str,
+        mode: FileMode,
+        staged_oid: Option<&Oid>,
+        attributes: &AttributeSet,
+    ) -> FractalResult<Oid> {
+        let absolute = self.work_root.join(rel_path);
+        if mode == FileMode::Symlink {
+            let target = fs::read_link(&absolute).map_err(FractalError::Io)?;
+            let target_str = target.to_string_lossy();
+            return Ok(fg_core::models::compute_object_oid(
+                ObjectKind::Blob,
+                target_str.as_bytes(),
+            ));
+        }
+        let stream_mode = match attributes.crlf_action(rel_path, self.config().auto_crlf()) {
+            fg_index::CrlfAction::Binary => fg_core::models::StreamCrlfMode::Raw,
+            fg_index::CrlfAction::Text => fg_core::models::StreamCrlfMode::ForceCrlfToLf,
+            fg_index::CrlfAction::Auto => fg_core::models::StreamCrlfMode::AutoCrlfToLf,
+        };
+        fg_core::models::hash_worktree_file_streaming_with_mode(&absolute, stream_mode, || {
+            Ok(staged_oid.is_some_and(|oid| self.staged_blob_has_crlf(oid)))
+        })
+    }
+
+    fn staged_blob_has_crlf(&self, oid: &Oid) -> bool {
+        // A missing blob cannot argue for deferring, and Git converts when the object is absent.
+        match self.object_shared(oid) {
+            Ok(Some((ObjectKind::Blob, stored))) => fg_index::blob_has_crlf(&stored),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "repo_view_tests.rs"]
+mod tests;
+
+impl RepoView {
     /// Resolves a revision expression to an object id.
     ///
     /// Accepts `HEAD`, a full reference name, a branch or tag short name, a full 40-character object
@@ -740,7 +906,7 @@ impl RepoView {
     }
 
     /// Reads the parent ids of a commit, peeling a tag first.
-    fn commit_parents(&self, oid: &Oid) -> FractalResult<Vec<Oid>> {
+    pub(super) fn commit_parents(&self, oid: &Oid) -> FractalResult<Vec<Oid>> {
         let peeled = self.peel(oid)?;
         let object = self.object(&peeled)?;
         if object.kind != ObjectKind::Commit {
@@ -763,443 +929,5 @@ impl RepoView {
             }
         }
         Ok(parents)
-    }
-
-    /// Returns the id a reference records, or `None` when it does not exist.
-    fn lookup_reference(&self, name: &str) -> FractalResult<Option<Oid>> {
-        self.lookup_reference_depth(name, 0)
-    }
-
-    /// Recursively resolves symbolic references up to [`MAX_SYMREF_DEPTH`] hops.
-    fn lookup_reference_depth(&self, name: &str, depth: usize) -> FractalResult<Option<Oid>> {
-        if depth >= MAX_SYMREF_DEPTH {
-            return Err(FractalError::CorruptStore(format!(
-                "symbolic reference '{name}' exceeds maximum depth ({MAX_SYMREF_DEPTH}) or forms a cycle"
-            )));
-        }
-        if let Some(resolved) = self.taxc.resolve_ref(name)? {
-            return Ok(resolved);
-        }
-        if let Ok(Some(oid)) = self.refs.get_ref(name) {
-            return Ok(Some(oid));
-        }
-        if let Ok(body) = std::fs::read_to_string(self.git_dir.join(name)) {
-            let trimmed = body.trim();
-            if let Some(target) = trimmed.strip_prefix(SYMBOLIC_PREFIX) {
-                return self.lookup_reference_depth(target.trim(), depth + 1);
-            }
-            let first_token = trimmed.split_whitespace().next().unwrap_or(trimmed);
-            if let Ok(oid) = Oid::from_hex(first_token) {
-                return Ok(Some(oid));
-            }
-        }
-        Ok(None)
-    }
-
-    /// Peels tags until a non-tag object is reached.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FractalError::ObjectCodec`] when a tag payload has no `object` header.
-    pub fn peel(&self, oid: &Oid) -> FractalResult<Oid> {
-        let mut current = *oid;
-        for _ in 0..8 {
-            let object = self.object(&current)?;
-            if object.kind != ObjectKind::Tag {
-                return Ok(current);
-            }
-            current = parse_tag_target(&object.payload)?;
-        }
-        Err(FractalError::ObjectCodec(format!(
-            "tag chain starting at {} exceeds 8 links; refusing to follow further",
-            oid.to_hex()
-        )))
-    }
-
-    /// Resolves a revision to the tree it names, following commits and tags.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FractalError::ObjectCodec`] when the object is neither a tree nor a commit.
-    pub fn resolve_tree(&self, revision: &str) -> FractalResult<(Oid, Oid)> {
-        let resolved = self.resolve_object_spec(revision)?;
-        let peeled = self.peel(&resolved)?;
-        let object = self.object(&peeled)?;
-        match object.kind {
-            ObjectKind::Tree => Ok((resolved, peeled)),
-            ObjectKind::Commit => Ok((resolved, parse_commit_tree(&object.payload)?)),
-            other => Err(FractalError::ObjectCodec(format!(
-                "revision '{revision}' resolves to a {}, which has no tree",
-                other.as_str()
-            ))),
-        }
-    }
-
-    /// Resolves a revision to `(optional_commit_oid, tree_oid)` in one pass, peeling tags cleanly.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`FractalError::ObjectCodec`] when the object is neither a tree nor a commit.
-    pub fn resolve_commit_and_tree(&self, revision: &str) -> FractalResult<(Option<Oid>, Oid)> {
-        let resolved = self.resolve_object_spec(revision)?;
-        let peeled = self.peel(&resolved)?;
-        let object = self.object(&peeled)?;
-        match object.kind {
-            ObjectKind::Tree => Ok((None, peeled)),
-            ObjectKind::Commit => Ok((Some(peeled), parse_commit_tree(&object.payload)?)),
-            other => Err(FractalError::ObjectCodec(format!(
-                "revision '{revision}' resolves to a {}, which has no tree",
-                other.as_str()
-            ))),
-        }
-    }
-
-    /// Loads the staged index from `repo.txc` `INDX` (cached per session), or `None` when absent.
-    ///
-    /// # Errors
-    ///
-    /// Propagates decode failures; a corrupt container is reported, never treated as empty.
-    pub fn index(&self) -> FractalResult<Option<StagingIndex>> {
-        self.taxc.load_index()
-    }
-
-    /// Returns the `repo.txc` modification time in whole seconds since the Unix epoch.
-    ///
-    /// Frames the racy window for stat-cache comparisons against worktree files.
-    pub fn index_file_timestamp(&self) -> Option<u64> {
-        self.index_file_timestamp_nanos().map(|(secs, _)| secs)
-    }
-
-    /// Returns the `repo.txc` modification time as `(seconds, subsec_nanos)` since the Unix epoch.
-    pub fn index_file_timestamp_nanos(&self) -> Option<(u64, u32)> {
-        if let Some(ts) = self.taxc.timestamp_nanos() {
-            return Some(ts);
-        }
-        let metadata = fs::metadata(fg_native::container_path(&self.git_dir)).ok()?;
-        metadata
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|elapsed| (elapsed.as_secs(), elapsed.subsec_nanos()))
-    }
-
-    /// Loads the ignore rules that apply to this worktree.
-    ///
-    /// # Errors
-    ///
-    /// Propagates read failures; a pattern file that cannot be read is not the same as no rules.
-    pub fn ignore_matcher(&self) -> FractalResult<IgnoreMatcher> {
-        IgnoreMatcher::load(&self.git_dir, &self.work_root)
-    }
-
-    /// Loads the attribute rules that apply to this worktree.
-    ///
-    /// # Errors
-    ///
-    /// Propagates read failures for the same reason [`Self::ignore_matcher`] does: an attribute file
-    /// that cannot be read is not the same as one that declares nothing.
-    pub fn attributes(&self) -> FractalResult<AttributeSet> {
-        AttributeSet::load(&self.git_dir, &self.work_root)
-    }
-
-    /// Reads a worktree file as Git would store it, applying `text`/`eol` conversion.
-    ///
-    /// This is the only correct way to hash or render a worktree file. Reading raw bytes and hashing
-    /// them reports every CRLF file declared `text` as wholly rewritten, because Git's own object ids
-    /// are computed from the normalised bytes. `staged_oid` is the id the index records for the path,
-    /// or `None` when the path is untracked; it lets the `text=auto` rule reproduce Git's refusal to
-    /// convert a file whose stored blob already carries CRLF.
-    ///
-    /// A symlink is read through [`fs::read_link`] and never converted: its payload is a path, and a
-    /// path has no line endings.
-    ///
-    /// # Errors
-    ///
-    /// Propagates worktree I/O and object reads for the staged blob.
-    pub fn worktree_payload(
-        &self,
-        path: &str,
-        mode: FileMode,
-        staged_oid: Option<&Oid>,
-        attributes: &AttributeSet,
-    ) -> FractalResult<Vec<u8>> {
-        let absolute = self.work_root.join(path);
-        if mode == FileMode::Symlink {
-            let target = fs::read_link(&absolute).map_err(FractalError::Io)?;
-            return Ok(target.to_string_lossy().into_owned().into_bytes());
-        }
-        let raw = fs::read(&absolute).map_err(FractalError::Io)?;
-        let action = attributes.crlf_action(path, self.config().auto_crlf());
-        if action == fg_index::CrlfAction::Binary || raw.is_empty() {
-            return Ok(raw);
-        }
-        let needs_index_crlf_check =
-            action == fg_index::CrlfAction::Auto && raw.windows(2).any(|pair| pair == b"\r\n");
-        let index_has_crlf = match staged_oid {
-            Some(oid) if needs_index_crlf_check => self.staged_blob_has_crlf(oid),
-            _ => false,
-        };
-        Ok(fg_index::to_git_bytes(&raw, action, index_has_crlf).into_owned())
-    }
-
-    /// Computes the Git blob OID for a worktree path in O(1) RAM via streaming SHA-1.
-    ///
-    /// Preserves `.gitattributes` / `core.autocrlf` / staged-blob CRLF semantics while avoiding
-    /// full-file buffering and skipping ODB reads unless Pass 1 confirms non-binary CRLF text.
-    ///
-    /// # Errors
-    ///
-    /// Propagates worktree I/O or streaming length-mismatch errors.
-    pub(crate) fn worktree_blob_oid_streaming(
-        &self,
-        rel_path: &str,
-        mode: FileMode,
-        staged_oid: Option<&Oid>,
-        attributes: &AttributeSet,
-    ) -> FractalResult<Oid> {
-        let absolute = self.work_root.join(rel_path);
-        if mode == FileMode::Symlink {
-            let target = fs::read_link(&absolute).map_err(FractalError::Io)?;
-            let target_str = target.to_string_lossy();
-            return Ok(fg_core::models::compute_object_oid(
-                ObjectKind::Blob,
-                target_str.as_bytes(),
-            ));
-        }
-        let stream_mode = match attributes.crlf_action(rel_path, self.config().auto_crlf()) {
-            fg_index::CrlfAction::Binary => fg_core::models::StreamCrlfMode::Raw,
-            fg_index::CrlfAction::Text => fg_core::models::StreamCrlfMode::ForceCrlfToLf,
-            fg_index::CrlfAction::Auto => fg_core::models::StreamCrlfMode::AutoCrlfToLf,
-        };
-        fg_core::models::hash_worktree_file_streaming_with_mode(&absolute, stream_mode, || {
-            Ok(staged_oid.is_some_and(|oid| self.staged_blob_has_crlf(oid)))
-        })
-    }
-
-    fn staged_blob_has_crlf(&self, oid: &Oid) -> bool {
-        // A missing blob cannot argue for deferring, and Git converts when the object is absent.
-        match self.object_shared(oid) {
-            Ok(Some((ObjectKind::Blob, stored))) => fg_index::blob_has_crlf(&stored),
-            _ => false,
-        }
-    }
-}
-
-/// One ancestry step read from a `~` or `^` suffix.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AncestryStep {
-    /// `~N`: follow the first parent N times; a bare `~` means once.
-    FirstParent(usize),
-    /// `^N`: take the N-th parent; a bare `^` means the first.
-    NthParent(usize),
-}
-
-/// Splits a revision into its object-naming base and the ancestry steps that follow it.
-///
-/// The split point is the first `~` or `^` outside any braces, which is where Git's revision parser
-/// switches from naming an object to walking from it. A revision with no suffix yields the whole
-/// input and no steps.
-fn split_ancestry_suffix(revision: &str) -> (&str, Vec<AncestryStep>) {
-    let mut base_end = revision.len();
-    for (index, character) in revision.char_indices() {
-        if character == '~' || character == '^' {
-            base_end = index;
-            break;
-        }
-    }
-    let base = &revision[..base_end];
-    let mut steps = Vec::new();
-    let mut cursor = base_end;
-    let bytes = revision.as_bytes();
-    while cursor < revision.len() {
-        let marker = bytes[cursor] as char;
-        cursor += 1;
-        let digits_start = cursor;
-        while cursor < revision.len() && bytes[cursor].is_ascii_digit() {
-            cursor += 1;
-        }
-        let count = revision[digits_start..cursor].parse::<usize>().unwrap_or(1);
-        match marker {
-            '~' => steps.push(AncestryStep::FirstParent(count)),
-            '^' => steps.push(AncestryStep::NthParent(count)),
-            _ => break,
-        }
-    }
-    (base, steps)
-}
-
-/// Candidate reference names for a short revision, in Git's resolution order.
-fn reference_candidates(revision: &str) -> Vec<String> {
-    if revision.starts_with("refs/") {
-        return vec![revision.to_string()];
-    }
-    vec![
-        revision.to_string(),
-        format!("refs/{revision}"),
-        format!("refs/tags/{revision}"),
-        format!("refs/heads/{revision}"),
-        format!("refs/remotes/{revision}"),
-        format!("refs/remotes/{revision}/HEAD"),
-        format!("refs/fractal/{revision}"),
-        format!(
-            "refs/fractal/cell/{}/{revision}",
-            fg_core::constants::policy::DEFAULT_CELL_ID
-        ),
-    ]
-}
-
-/// Reads the `object` header out of an annotated tag payload.
-fn parse_tag_target(payload: &[u8]) -> FractalResult<Oid> {
-    let text = std::str::from_utf8(payload).map_err(|utf_err| {
-        FractalError::ObjectCodec(format!("tag payload is not UTF-8: {utf_err}"))
-    })?;
-    for line in text.lines() {
-        if line.is_empty() {
-            break;
-        }
-        if let Some(value) = line.strip_prefix("object ") {
-            return Oid::from_hex(value.trim());
-        }
-    }
-    Err(FractalError::ObjectCodec(
-        "tag payload has no 'object' header".to_string(),
-    ))
-}
-
-/// Reads the `tree` header out of a commit payload.
-pub(crate) fn parse_commit_tree(payload: &[u8]) -> FractalResult<Oid> {
-    let text = std::str::from_utf8(payload).map_err(|utf_err| {
-        FractalError::ObjectCodec(format!("commit payload is not UTF-8: {utf_err}"))
-    })?;
-    for line in text.lines() {
-        if line.is_empty() {
-            break;
-        }
-        if let Some(value) = line.strip_prefix("tree ") {
-            return Oid::from_hex(value.trim());
-        }
-    }
-    Err(FractalError::ObjectCodec(
-        "commit payload has no 'tree' header".to_string(),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        parse_commit_tree, parse_tag_target, reference_candidates, split_ancestry_suffix,
-        AncestryStep,
-    };
-    use fg_core::models::Oid;
-
-    #[test]
-    fn a_revision_without_a_suffix_yields_no_steps() {
-        let (base, steps) = split_ancestry_suffix("HEAD");
-        assert_eq!(base, "HEAD");
-        assert!(steps.is_empty());
-    }
-
-    #[test]
-    fn a_bare_tilde_means_one_first_parent_step() {
-        let (base, steps) = split_ancestry_suffix("HEAD~");
-        assert_eq!(base, "HEAD");
-        assert_eq!(steps, vec![AncestryStep::FirstParent(1)]);
-    }
-
-    #[test]
-    fn a_counted_tilde_is_one_step_with_a_count() {
-        let (base, steps) = split_ancestry_suffix("main~3");
-        assert_eq!(base, "main");
-        assert_eq!(steps, vec![AncestryStep::FirstParent(3)]);
-    }
-
-    #[test]
-    fn a_caret_names_the_nth_parent() {
-        let (base, steps) = split_ancestry_suffix("HEAD^2");
-        assert_eq!(base, "HEAD");
-        assert_eq!(steps, vec![AncestryStep::NthParent(2)]);
-    }
-
-    #[test]
-    fn mixed_suffixes_are_kept_in_order() {
-        let (base, steps) = split_ancestry_suffix("HEAD^2~2");
-        assert_eq!(base, "HEAD");
-        assert_eq!(
-            steps,
-            vec![AncestryStep::NthParent(2), AncestryStep::FirstParent(2)]
-        );
-    }
-
-    #[test]
-    fn resolves_a_short_name_through_the_reference_namespaces() {
-        let candidates = reference_candidates("main");
-        assert!(candidates.contains(&"refs/heads/main".to_string()));
-        assert!(candidates.contains(&"refs/tags/main".to_string()));
-    }
-
-    #[test]
-    fn resolves_short_fractal_coordinates_across_heads_and_fractal_namespaces() {
-        let candidates = reference_candidates("cell/core/card/k1/main");
-        assert!(candidates.contains(&"refs/heads/cell/core/card/k1/main".to_string()));
-        assert!(candidates.contains(&"refs/fractal/cell/core/card/k1/main".to_string()));
-    }
-
-    #[test]
-    fn a_fully_qualified_name_is_not_rewritten() {
-        assert_eq!(
-            reference_candidates("refs/heads/main"),
-            vec!["refs/heads/main".to_string()]
-        );
-    }
-
-    #[test]
-    fn reads_the_tree_header_of_a_commit() {
-        let payload = b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 0000\n\nmessage\n";
-        let tree = parse_commit_tree(payload).expect("parse");
-        assert_eq!(tree.to_hex(), "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
-    }
-
-    #[test]
-    fn rejects_a_commit_without_a_tree_header() {
-        assert!(parse_commit_tree(b"author x\n\nmessage\n").is_err());
-    }
-
-    #[test]
-    fn reads_the_target_of_an_annotated_tag() {
-        let payload =
-            b"object 4b825dc642cb6eb9a060e54bf8d69288fbee4904\ntype commit\ntag v1\n\nnote\n";
-        let target = parse_tag_target(payload).expect("parse");
-        assert_eq!(target.to_hex(), "4b825dc642cb6eb9a060e54bf8d69288fbee4904");
-    }
-
-    #[test]
-    fn a_zero_id_round_trips_through_hex_syntax() {
-        assert_eq!(
-            Oid::from_hex(&Oid::ZERO.to_hex()).expect("parse"),
-            Oid::ZERO
-        );
-    }
-
-    #[test]
-    fn rejects_cyclic_symbolic_reference_without_stack_overflow() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let git_dir = temp_dir.path().join(".git");
-        std::fs::create_dir_all(git_dir.join("objects")).expect("objects");
-        std::fs::create_dir_all(git_dir.join("refs/heads")).expect("refs/heads");
-        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/a\n").expect("write HEAD");
-        std::fs::write(git_dir.join("refs/heads/a"), "ref: refs/heads/b\n").expect("write a");
-        std::fs::write(git_dir.join("refs/heads/b"), "ref: refs/heads/a\n").expect("write b");
-
-        let ctx = super::CliContext {
-            git_dir: temp_dir.path().to_path_buf(),
-            json_mode: false,
-            args: Vec::new(),
-        };
-        let view = super::RepoView::open(&ctx).expect("open repo view");
-        let err = view
-            .lookup_reference("HEAD")
-            .expect_err("cyclic symref must return typed error");
-        assert!(matches!(err, fg_core::error::FractalError::CorruptStore(_)));
     }
 }
