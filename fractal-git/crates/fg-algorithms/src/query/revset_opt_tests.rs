@@ -251,4 +251,128 @@ fn half_open_range_shared_and_disjoint_parity_and_counters() {
     }
     let d_d_opt = t_d_opt.elapsed();
 
+    // 3. Shared-deep (`mid..@`, 1,000 commits) and multi-seed (`(mid | recent)..@`).
+    let from_deep = shared_idx
+        .index_of(&CountingDag::oid(1_000))
+        .expect("mid id");
+    let (base_deep_edges, base_deep_bm) = count_baseline_edges(&shared_idx, from_deep, to_shared);
+    let (opt_deep_edges, opt_deep_bm) = count_pruned_edges(&shared_idx, from_deep, to_shared);
+    assert_eq!(opt_deep_bm, base_deep_bm);
+    assert_eq!(opt_deep_bm.len(), 1_000);
+    assert!(opt_deep_edges < base_deep_edges);
+
+    let mut multi_from = RoaringBitmap::new();
+    multi_from.insert(from_deep);
+    multi_from.insert(from_shared);
+    let mut multi_to = RoaringBitmap::new();
+    multi_to.insert(to_shared);
+    multi_to.insert(
+        shared_idx
+            .index_of(&CountingDag::oid(1_998))
+            .expect("1998 id"),
+    );
+    let multi_base =
+        expand_ancestors(&shared_idx, &multi_to) - expand_ancestors(&shared_idx, &multi_from);
+    let multi_opt = eval_half_open_range(&shared_idx, &multi_from, &multi_to);
+    assert_eq!(multi_opt, multi_base);
+    assert_eq!(multi_opt.len(), 5);
+
+    let mut from_deep_bm = RoaringBitmap::new();
+    from_deep_bm.insert(from_deep);
+    let t_deep_base = Instant::now();
+    for _ in 0..500 {
+        let out =
+            expand_ancestors(&shared_idx, &to_s_bm) - expand_ancestors(&shared_idx, &from_deep_bm);
+        assert_eq!(out.len(), 1_000);
+    }
+    let d_deep_base = t_deep_base.elapsed();
+    let t_deep_opt = Instant::now();
+    for _ in 0..500 {
+        let out = eval_half_open_range(&shared_idx, &from_deep_bm, &to_s_bm);
+        assert_eq!(out.len(), 1_000);
+    }
+    let d_deep_opt = t_deep_opt.elapsed();
+
+    let t_m_base = Instant::now();
+    for _ in 0..500 {
+        let out =
+            expand_ancestors(&shared_idx, &multi_to) - expand_ancestors(&shared_idx, &multi_from);
+        assert_eq!(out.len(), 5);
+    }
+    let d_m_base = t_m_base.elapsed();
+    let t_m_opt = Instant::now();
+    for _ in 0..500 {
+        let out = eval_half_open_range(&shared_idx, &multi_from, &multi_to);
+        assert_eq!(out.len(), 5);
+    }
+    let d_m_opt = t_m_opt.elapsed();
+
+    eprintln!(
+        "[half_open_probe] shared_short_edges=({base_shared_edges}->{opt_shared_edges}) \
+         shared_short_500=(base={d_s_base:?}, opt={d_s_opt:?}) \
+         shared_deep_edges=({base_deep_edges}->{opt_deep_edges}) \
+         shared_deep_500=(base={d_deep_base:?}, opt={d_deep_opt:?}) \
+         disjoint_edges=({base_disj_edges}->{opt_disj_edges}) \
+         disjoint_500=(base={d_d_base:?}, opt={d_d_opt:?}) \
+         multi_seed_500=(base={d_m_base:?}, opt={d_m_opt:?})"
+    );
+}
+
+#[test]
+fn non_dag_range_queries_skip_poset_timestamp_scan_and_match_oracle() {
+    let dag = CountingDag::linear_with_branches(1_500);
+
+    for (expr_str, expected_count) in [
+        ("recent..@", 5usize),
+        ("@..recent", 0usize),
+        ("@..@", 0usize),
+        ("mid..@", 750usize),
+        ("all() ~ ancestors(mid)", 750usize),
+    ] {
+        dag.reset();
+        let expr = RevsetExpr::parse(expr_str).expect("parse");
+        let got: BTreeSet<Oid> = expr.evaluate(&dag).expect("eval").into_iter().collect();
+        assert_eq!(got.len(), expected_count, "unexpected count for {expr_str}");
+        assert_eq!(
+            dag.timestamp_calls.load(Ordering::SeqCst),
+            0,
+            "non-DagRange `{expr_str}` must skip commit_timestamp scans"
+        );
+    }
+
+    // Differential parity against brute-force ancestor set difference on cyclic edges.
+    let mut parents = BTreeMap::new();
+    let a = CountingDag::oid(1);
+    let b = CountingDag::oid(2);
+    let c = CountingDag::oid(3);
+    let d = CountingDag::oid(4);
+    let e = CountingDag::oid(5);
+    parents.insert(a, vec![b]);
+    parents.insert(b, vec![a]);
+    parents.insert(c, vec![b]);
+    parents.insert(d, vec![c]);
+    parents.insert(e, vec![d, a]);
+    let mut refs = BTreeMap::new();
+    refs.insert("c".to_owned(), c);
+    refs.insert("e".to_owned(), e);
+    refs.insert("HEAD".to_owned(), e);
+    let cyc_dag = CountingDag {
+        parents,
+        refs,
+        timestamps: BTreeMap::new(),
+        heads: vec![e],
+        parent_calls: AtomicUsize::new(0),
+        timestamp_calls: AtomicUsize::new(0),
+    };
+    let got: BTreeSet<Oid> = RevsetExpr::parse("c..e")
+        .expect("parse c..e")
+        .evaluate(&cyc_dag)
+        .expect("eval c..e")
+        .into_iter()
+        .collect();
+    let expected: BTreeSet<Oid> = oracle_ancestors(&cyc_dag, &[e])
+        .difference(&oracle_ancestors(&cyc_dag, &[c]))
+        .copied()
+        .collect();
+    assert_eq!(got, expected);
 }
