@@ -37,10 +37,7 @@ use fg_topology::lineage::{LineageEventKind, LineageLedger, LineageRecordParams}
 use fractal_git::constants::cli::CliTag;
 use fractal_git::FractalRef;
 
-use super::checkout::{
-    assert_worktree_cleanliness_for, materialize_files, remove_stale_files, save_staging_index,
-    update_references,
-};
+use super::checkout::{assert_worktree_cleanliness_for, materialize_files, remove_stale_files};
 use super::checkout_refs::build_checkout_patch;
 use super::commit_walk::{parse_commit_record, walk_commits, CommitRecord};
 use super::common::{fail_fatal, fail_io, print_json, reject, CliContext};
@@ -48,7 +45,6 @@ use super::container_transaction::{
     apply_checkout_in_txn, record_op_in_txn, run_container_txn, sync_linked_checkout_state,
 };
 use super::fractal_context::{extract_ref_coordinates, strip_branch_prefixes};
-use super::operation::{record_head_operation, HeadOperationSpec};
 use super::rebase_state::{
     committer_signature, conclude_rebase, format_offset_minutes, handle_rebase_abort,
     handle_rebase_continue, persist_initial_rebase_state, RebaseOutcomeContext, RebaseState,
@@ -56,7 +52,9 @@ use super::rebase_state::{
 };
 use super::repo_view::RepoView;
 use super::tree_view::{flatten_commit_tree, flatten_tree};
-use super::workflow_state::{has_native_container, has_rebase_in_progress, write_rebase_head};
+use super::workflow_state::{
+    assert_native_container_or_reject, has_rebase_in_progress, write_rebase_head,
+};
 
 /// Parsed options for 'taxis rebase'.
 #[derive(Debug, Clone)]
@@ -417,6 +415,7 @@ impl<'a> ReplaySession<'a> {
 
 /// Entry point: dispatches a new rebase, a resume, or an abort.
 pub fn handle_rebase(ctx: &CliContext) {
+    assert_native_container_or_reject(&ctx.git_dir, "rebase");
     let opts = parse_rebase_cli_options(&ctx.args);
 
     if opts.abort {
@@ -606,36 +605,31 @@ fn execute_fast_forward_rebase(
     effective_branch: Option<&str>,
     json_mode: bool,
 ) {
-    if has_native_container(view.git_dir()) {
-        let index_entries = materialize_rebase_worktree(view, ours_commit, upstream_commit);
-        let mut compat_cell = None;
-        let checkout_patch = build_checkout_patch(
-            view.git_dir(),
-            upstream_commit,
-            effective_branch,
-            Some(&index_entries),
-            &mut compat_cell,
-        );
-        let desc = format!("rebase onto {upstream_arg}");
-        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-            let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
-                record_op_in_txn(txn, upstream_commit, "operator", "rebase", desc).map(|_| ())
-            });
-            Ok(match outcome {
-                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-            })
-        }) {
-            fail_io("fast-forward rebase container transaction", err);
-        }
-        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
-            fail_io("sync linked fast-forward rebase state", err);
-        }
-        record_rebase_lineage(view, upstream_commit, upstream_arg, effective_branch);
-    } else {
-        project_worktree(view, ours_commit, upstream_commit, effective_branch);
-        record_rebase_op(view, upstream_commit, upstream_arg, effective_branch);
+    let index_entries = materialize_rebase_worktree(view, ours_commit, upstream_commit);
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
+        upstream_commit,
+        effective_branch,
+        Some(&index_entries),
+        &mut compat_cell,
+    );
+    let desc = format!("rebase onto {upstream_arg}");
+    if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+        let outcome = apply_checkout_in_txn(txn, &checkout_patch).and_then(|()| {
+            record_op_in_txn(txn, upstream_commit, "operator", "rebase", desc).map(|_| ())
+        });
+        Ok(match outcome {
+            Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+            Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+        })
+    }) {
+        fail_io("fast-forward rebase container transaction", err);
     }
+    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+        fail_io("sync linked fast-forward rebase state", err);
+    }
+    record_rebase_lineage(view, upstream_commit, upstream_arg, effective_branch);
     if json_mode {
         print_json(&serde_json::json!({
             "engine": "taxis",
@@ -717,33 +711,28 @@ pub(crate) fn project_worktree(
     branch: Option<&str>,
 ) {
     let index_entries = materialize_rebase_worktree(view, from_commit, target_commit);
-    if has_native_container(view.git_dir()) {
-        let mut compat_cell = None;
-        let checkout_patch = build_checkout_patch(
-            view.git_dir(),
-            target_commit,
-            branch,
-            Some(&index_entries),
-            &mut compat_cell,
-        );
-        if !(checkout_patch.linked_worktree && branch.is_none()) {
-            if let Err(err) = run_container_txn(view.git_dir(), |txn| {
-                let outcome = apply_checkout_in_txn(txn, &checkout_patch);
-                Ok(match outcome {
-                    Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
-                    Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
-                })
-            }) {
-                fail_io("project rebase worktree container", err);
-            }
+    let mut compat_cell = None;
+    let checkout_patch = build_checkout_patch(
+        view.git_dir(),
+        target_commit,
+        branch,
+        Some(&index_entries),
+        &mut compat_cell,
+    );
+    if !(checkout_patch.linked_worktree && branch.is_none()) {
+        if let Err(err) = run_container_txn(view.git_dir(), |txn| {
+            let outcome = apply_checkout_in_txn(txn, &checkout_patch);
+            Ok(match outcome {
+                Ok(()) => fg_native::MutationOutcome::Commit(Ok(())),
+                Err(detail) => fg_native::MutationOutcome::Unchanged(Err(detail)),
+            })
+        }) {
+            fail_io("project rebase worktree container", err);
         }
-        if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
-            fail_io("sync linked rebase worktree state", err);
-        }
-        return;
     }
-    save_staging_index(view.git_dir(), &index_entries);
-    update_references(view.git_dir(), view.work_root(), target_commit, branch);
+    if let Err(err) = sync_linked_checkout_state(view.git_dir(), &checkout_patch) {
+        fail_io("sync linked rebase worktree state", err);
+    }
 }
 
 /// Collects the commits between the merge base and the branch tip, oldest first.
@@ -902,22 +891,4 @@ pub(crate) fn record_rebase_lineage(
             parent_oid_hex: "",
         },
     );
-}
-
-/// Records rebase operation into OperationGraph and cryptographic lineage ledger.
-pub(crate) fn record_rebase_op(
-    view: &RepoView,
-    new_head: Oid,
-    upstream: &str,
-    branch_name: Option<&str>,
-) {
-    record_head_operation(HeadOperationSpec {
-        git_dir: view.git_dir(),
-        head_oid: new_head,
-        branch_or_ref: branch_name,
-        actor: "operator",
-        command: "rebase",
-        description: format!("rebase onto {upstream}"),
-    });
-    record_rebase_lineage(view, new_head, upstream, branch_name);
 }
