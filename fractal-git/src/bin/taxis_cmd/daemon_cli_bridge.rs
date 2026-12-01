@@ -52,6 +52,46 @@ pub(crate) fn try_forward_cached_entries(git_dir: &Path) -> Option<IpcDaemonRece
     forward_daemon_ipc(git_dir, &IpcMessage::Status { scope_prefix: None })
 }
 
+/// Attempts to resolve one revision expression via a live daemon's warm ODB/refs session.
+pub(crate) fn try_forward_rev_parse(git_dir: &Path, rev: &str) -> Option<String> {
+    let resolved_git_dir = super::repo_view_locate::locate_git_dir(git_dir).ok()?;
+    if super::repo_view_locate::is_linked_worktree(&resolved_git_dir)
+        || !fg_native::container_path(&resolved_git_dir).is_file()
+    {
+        return None;
+    }
+    forward_daemon_ipc(
+        &resolved_git_dir,
+        &IpcMessage::RevParse {
+            rev: rev.to_owned(),
+        },
+    )
+    .and_then(|receipt| receipt.commit_oid)
+}
+
+/// Attempts to evaluate `taxis view commits` via a live daemon's resident commit-graph and ODB.
+pub(crate) fn try_forward_view_commits(
+    git_dir: &Path,
+    query: (&str, Option<&str>, usize, bool),
+) -> Option<IpcDaemonReceipt> {
+    let resolved_git_dir = super::repo_view_locate::locate_git_dir(git_dir).ok()?;
+    if super::repo_view_locate::is_linked_worktree(&resolved_git_dir)
+        || !fg_native::container_path(&resolved_git_dir).is_file()
+    {
+        return None;
+    }
+    let (revset, fileset, limit, ids_only) = query;
+    forward_daemon_ipc(
+        &resolved_git_dir,
+        &IpcMessage::ViewCommits {
+            revset: revset.to_owned(),
+            fileset: fileset.map(str::to_owned),
+            limit,
+            ids_only,
+        },
+    )
+}
+
 /// Attempts to stage explicit existing regular files through the active daemon hot session.
 pub(crate) fn try_forward_add(
     view: &RepoView,

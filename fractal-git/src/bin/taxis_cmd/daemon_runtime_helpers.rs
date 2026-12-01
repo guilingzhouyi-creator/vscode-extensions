@@ -18,10 +18,17 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
+use fg_algorithms::diff::eloc_5d::evaluate_file_diff_5d_eloc_for_path;
 use fg_core::constants::git::OBJ_BLOB;
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{current_unix_seconds, FileMode, Oid};
 use fg_core::traits::RefStore;
+use fg_gate::audit_engine::rule_registry::is_test_or_fixture_path;
+use fg_gate::audit_engine::{scan_content_secrets, scan_destructive_taint};
+use fg_gate::diff_bounds::{
+    CommitBatchTotals, DiffBoundsGovernor, SingleFile5dBounds, DELETION_TURNOVER_WEIGHT,
+};
+use fg_gate::ConflictGuard;
 use fg_index::InMemoryIndexTree;
 use fg_native::sections::head::HeadState as NativeHeadState;
 use fg_native::sections::indx::{IndexEntry as NativeIndexEntry, IndxSection};
@@ -30,6 +37,105 @@ use fg_storage::OdbRouter;
 use fractal_git::server::{IpcDaemonReceipt, IpcStageEntry};
 use fractal_git::{DiskRefStore, LooseOdb};
 
+use super::super::daemon_hot_cache::DaemonHotCaches;
+
+pub(super) const MAX_DAEMON_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
+
+pub(super) struct DaemonGuardEntry<'a> {
+    pub(super) path: &'a str,
+    pub(super) bytes: Cow<'a, [u8]>,
+}
+
+pub(super) fn push_oid_guard_payload<'a>(
+    store: (Option<&OdbRouter>, &DaemonHotCaches),
+    entry: &'a IpcStageEntry,
+    out: &mut Vec<DaemonGuardEntry<'a>>,
+) -> FractalResult<()> {
+    let oid_hex = entry.oid.as_deref().ok_or_else(|| {
+        FractalError::ObjectCodec(format!("Missing IPC oid for '{}'", entry.path))
+    })?;
+    let oid = Oid::from_hex(oid_hex)?;
+    let bytes = read_daemon_object_payload(store.0, store.1, &oid)?;
+    out.push(DaemonGuardEntry {
+        path: entry.path.as_str(),
+        bytes: Cow::Owned(bytes),
+    });
+    Ok(())
+}
+
+pub(super) fn push_native_indx_guard_payload<'a>(
+    store: (Option<&OdbRouter>, &DaemonHotCaches),
+    entry: &'a NativeIndexEntry,
+    out: &mut Vec<DaemonGuardEntry<'a>>,
+) -> FractalResult<()> {
+    let bytes = read_daemon_object_payload(store.0, store.1, &entry.oid)?;
+    out.push(DaemonGuardEntry {
+        path: entry.path.as_str(),
+        bytes: Cow::Owned(bytes),
+    });
+    Ok(())
+}
+
+pub(super) fn read_daemon_object_payload(
+    odb_router: Option<&OdbRouter>,
+    hot_caches: &DaemonHotCaches,
+    oid: &Oid,
+) -> FractalResult<Vec<u8>> {
+    hot_caches.get_or_load_blob(odb_router, oid)
+}
+
+pub(super) fn resolve_daemon_ref_oid(git_dir: &Path, ref_name: &str) -> Option<Oid> {
+    let txc_path = fg_native::container_path(git_dir);
+    if txc_path.is_file() {
+        if let Ok((head_state, refs)) = RepoDocument::load_head_and_refs(&txc_path) {
+            if let Some(found) = refs.get(ref_name) {
+                return Some(found.oid);
+            }
+            if ref_name == "HEAD" {
+                return match head_state {
+                    NativeHeadState::Detached { oid } => Some(oid),
+                    NativeHeadState::Symbolic { target } => refs.get(&target).map(|r| r.oid),
+                };
+            }
+        }
+    }
+    DiskRefStore::new(git_dir).get_ref(ref_name).ok().flatten()
+}
+
+pub(super) fn reject_daemon_oversize_entry(path: &str, byte_len: usize) -> FractalResult<()> {
+    Err(FractalError::GateRejection {
+        score: 0.0,
+        violations: vec![format!(
+            "FGT-POL-001: staged auditable/config file '{path}' ({byte_len} B) exceeds hook inspection limit under Strict governance"
+        )],
+    })
+}
+
+pub(super) fn reject_daemon_invalid_utf8(path: &str) -> FractalResult<()> {
+    Err(FractalError::GateRejection {
+        score: 0.0,
+        violations: vec![format!(
+            "[FGT-VRF-001] {path}:1 non-UTF-8 auditable/config content is invalid under Strict governance"
+        )],
+    })
+}
+
+/// Audits one inline staged text entry under strict enforcement for credential leaks and shell taint.
+pub(super) fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> {
+    if let Some((line, reason)) = scan_content_secrets(content).into_iter().next() {
+        return Err(FractalError::GateRejection {
+            score: 0.0,
+            violations: vec![format!("[HC-SECRET] {path}:{line} {reason}")],
+        });
+    }
+    if let Some((line, rule_id, msg)) = scan_destructive_taint(path, content).into_iter().next() {
+        return Err(FractalError::GateRejection {
+            score: 0.0,
+            violations: vec![format!("[{rule_id}] {path}:{line} {msg}")],
+        });
+    }
+    Ok(())
+}
 
 pub(super) fn pack_dir_signature_changed(
     git_dir: &Path,

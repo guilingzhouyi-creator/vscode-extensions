@@ -12,7 +12,7 @@
 //!   - Exits 129 on malformed command-line flags.
 //!
 //! ### Domain Governance Rules (SSOT):
-//! - `FGT-IDX-001`: DIRC v2 index binary framing guard
+//! - `FGT-IDX-001`: TAXC `INDX` / `index.txi` binary staging index framing guard
 //! - `FGT-OBJ-001`: Git tree and commit byte-parity serialization guard
 //! - `FGT-COR-001`: Core data model and error contract guard
 
@@ -391,6 +391,14 @@ fn update_index_path(
 
 /// Dispatches `taxis rev-parse`.
 pub fn handle_rev_parse(ctx: &CliContext) {
+    if ctx.args.len() == 1 && !ctx.args[0].starts_with('-') {
+        if let Some(oid_hex) =
+            super::daemon_cli_bridge::try_forward_rev_parse(&ctx.git_dir, &ctx.args[0])
+        {
+            println!("{oid_hex}");
+            return;
+        }
+    }
     let view = RepoView::open_or_exit(ctx);
     let mut verify = false;
     let mut quiet = false;
