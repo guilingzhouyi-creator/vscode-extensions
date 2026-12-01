@@ -46,6 +46,11 @@ use fg_topology::DiskBlackboardStore;
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 use fractal_git::{DiskRefStore, LooseOdb};
 
+#[path = "daemon_runtime_helpers.rs"]
+mod daemon_runtime_helpers;
+use daemon_runtime_helpers::*;
+pub(crate) use daemon_runtime_helpers::{empty_receipt, finalize_receipt, scoped_tree};
+
 /// Lightweight immutable snapshot extracted under a brief `DaemonHotSession` lock.
 pub(crate) struct AuditSessionSnapshot {
     pub(crate) index_tree: InMemoryIndexTree,
@@ -166,7 +171,11 @@ impl DaemonHotSession {
         let started = Instant::now();
         if matches!(
             message,
-            IpcMessage::Ping { .. } | IpcMessage::Status { .. } | IpcMessage::DiffSlice { .. }
+            IpcMessage::Ping { .. }
+                | IpcMessage::Status { .. }
+                | IpcMessage::DiffSlice { .. }
+                | IpcMessage::RevParse { .. }
+                | IpcMessage::ViewCommits { .. }
         ) {
             let refreshed = self.refresh_from_disk_if_stale();
             let Ok(g) = self.core.read() else {
@@ -184,6 +193,9 @@ impl DaemonHotSession {
                     base_oid: b,
                     head_oid: h,
                 } => Ok(g.exec_diff_slice(s.as_deref(), b.as_deref(), h.as_deref())),
+                IpcMessage::RevParse { .. } | IpcMessage::ViewCommits { .. } => {
+                    Err(FractalError::ObjectCodec("query ipc pending".into()))
+                }
                 _ => Err(poisoned_err()),
             };
             return finalize_receipt(out, started, g.cache_generation, hit);
@@ -379,13 +391,16 @@ impl DaemonHotCore {
     }
 
     fn apply_disk_refresh(&mut self) -> bool {
-        let (txc_changed, pack_changed) = self.staleness_flags();
-        if pack_changed {
-            self.pack_sig = compute_pack_dir_signature(&self.git_dir);
-            self.odb_router = OdbRouter::open(self.git_dir.join("objects"))
-                .ok()
-                .map(Arc::new);
-            self.hot_caches.clear_on_pack_refresh();
+        let (txc_changed, store_changed) = self.staleness_flags();
+        if store_changed {
+            if pack_dir_signature_changed(&self.git_dir, self.pack_sig) {
+                self.pack_sig = compute_pack_dir_signature(&self.git_dir);
+                self.odb_router = OdbRouter::open(self.git_dir.join("objects"))
+                    .ok()
+                    .map(Arc::new);
+                self.hot_caches.clear_on_pack_refresh();
+            }
+
         }
         if !txc_changed {
             return false;
@@ -594,6 +609,10 @@ impl DaemonHotCore {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_runtime_tests.rs"]
+mod tests;
 
 const MAX_DAEMON_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
 
@@ -837,384 +856,4 @@ fn check_inline_security_guards(path: &str, content: &str) -> FractalResult<()> 
         });
     }
     Ok(())
-}
-
-fn pack_dir_signature_changed(
-    git_dir: &Path,
-    cached: (Option<SystemTime>, Option<SystemTime>),
-) -> bool {
-    compute_pack_dir_signature(git_dir) != cached
-}
-
-fn compute_pack_dir_signature(git_dir: &Path) -> (Option<SystemTime>, Option<SystemTime>) {
-    let p = git_dir.join("objects").join("pack");
-    (path_mtime(&p), path_mtime(&p.join("multi-pack-index")))
-}
-
-fn path_mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-}
-
-fn load_session_from_disk(git_dir: &Path) -> (IndxSection, InMemoryIndexTree, Option<SystemTime>) {
-    let txc_path = fg_native::container_path(git_dir);
-    let txc_mtime = path_mtime(&txc_path);
-    let indx = if txc_path.is_file() {
-        RepoDocument::load_indx_section(&txc_path).unwrap_or_default()
-    } else {
-        IndxSection::new()
-    };
-    let mut index_tree = InMemoryIndexTree::new();
-    apply_container_entries(&indx, &mut index_tree);
-    (indx, index_tree, txc_mtime)
-}
-
-fn apply_container_entries(indx: &IndxSection, index_tree: &mut InMemoryIndexTree) {
-    for entry in indx.entries() {
-        let _ = index_tree.stage_oid(&entry.path, entry.mode, entry.oid);
-    }
-}
-
-fn parse_ipc_mode(mode_str: &str) -> FractalResult<FileMode> {
-    match mode_str.trim() {
-        "100644" => Ok(FileMode::RegularFile),
-        "100755" => Ok(FileMode::ExecutableFile),
-        "120000" => Ok(FileMode::Symlink),
-        "160000" => Ok(FileMode::Gitlink),
-        other => Err(FractalError::ObjectCodec(format!(
-            "Unsupported IPC file mode '{other}'"
-        ))),
-    }
-}
-
-fn stage_one_entry(
-    odb: &LooseOdb,
-    tree: &mut InMemoryIndexTree,
-    indx: &mut IndxSection,
-    entry: &IpcStageEntry,
-) -> FractalResult<()> {
-    let mode = parse_ipc_mode(&entry.mode)?;
-    let oid = match (&entry.oid, &entry.content, mode) {
-        (Some(hex), _, _) => Oid::from_hex(hex)?,
-        (None, Some(text), FileMode::Gitlink) => Oid::from_hex(text.trim())?,
-        (None, Some(text), _) => odb.write_object_nosync(OBJ_BLOB, text.as_bytes())?,
-        (None, None, _) => return Err(FractalError::ObjectCodec("Missing IPC oid".to_owned())),
-    };
-    tree.stage_oid(&entry.path, mode, oid)?;
-    let _ = indx.upsert(NativeIndexEntry::new(entry.path.clone(), mode, oid));
-    Ok(())
-}
-
-pub(crate) fn scoped_tree<'a>(
-    tree: &'a InMemoryIndexTree,
-    scope: Option<&str>,
-) -> Cow<'a, InMemoryIndexTree> {
-    match scope {
-        Some(prefix) if !prefix.trim().is_empty() => Cow::Owned(tree.filter_by_scope(&[prefix])),
-        _ => Cow::Borrowed(tree),
-    }
-}
-
-fn format_commit_payload(
-    tree_oid: &Oid,
-    parent_oids: &[String],
-    message: &str,
-    author_meta: (&str, &str, Option<i64>, Option<&str>),
-) -> FractalResult<String> {
-    let (name, email, ts_opt, tz_opt) = author_meta;
-    let ts = ts_opt.unwrap_or_else(current_unix_seconds);
-    let tz = tz_opt.unwrap_or("+0000");
-    let bad =
-        |s: &str| s.trim().is_empty() || s.bytes().any(|b| matches!(b, 0 | 10 | 13 | 60 | 62));
-    let tb = tz.as_bytes();
-    let bad_tz =
-        tb.len() != 5 || !matches!(tb[0], b'+' | b'-') || !tb[1..].iter().all(u8::is_ascii_digit);
-    if bad(name) || bad(email) || message.trim().is_empty() || message.contains('\0') || bad_tz {
-        return Err(FractalError::ObjectCodec(String::from(
-            "Invalid IPC commit metadata",
-        )));
-    }
-    let (clean_name, clean_email) = (name.trim(), email.trim());
-    let mut header = format!("tree {}\n", tree_oid.to_hex());
-    for parent_hex in parent_oids {
-        append_parent_line(&mut header, &Oid::from_hex(parent_hex)?);
-    }
-    Ok(format!(
-        "{header}author {clean_name} <{clean_email}> {ts} {tz}\ncommitter {clean_name} <{clean_email}> {ts} {tz}\n\n{message}"
-    ))
-}
-
-fn append_parent_line(header: &mut String, parent_oid: &Oid) {
-    header.push_str("parent ");
-    header.push_str(&parent_oid.to_hex());
-    header.push('\n');
-}
-
-fn resolve_head_ref(git_dir: &Path) -> Option<String> {
-    let store = DiskRefStore::new(git_dir);
-    match store.head().ok()? {
-        fg_topology::HeadState::Symbolic { name, .. } => Some(name),
-        fg_topology::HeadState::Detached(oid) => Some(oid.to_hex()),
-        fg_topology::HeadState::Absent => None,
-    }
-}
-
-pub(crate) fn empty_receipt(command: &str, entry_count: usize, detail: String) -> IpcDaemonReceipt {
-    IpcDaemonReceipt {
-        command: command.to_owned(),
-        ok: true,
-        latency_us: 1,
-        cache_generation: 1,
-        cache_hit: false,
-        tree_oid: None,
-        commit_oid: None,
-        target_ref: None,
-        entry_count,
-        entries: Vec::new(),
-        detail,
-    }
-}
-
-pub(crate) fn finalize_receipt(
-    outcome: FractalResult<IpcDaemonReceipt>,
-    started: Instant,
-    cache_generation: u64,
-    cache_hit: bool,
-) -> IpcDaemonReceipt {
-    let latency_us = u64::try_from(started.elapsed().as_micros())
-        .unwrap_or(u64::MAX)
-        .max(1);
-    let mut receipt = outcome.unwrap_or_else(|err| {
-        let mut failed = empty_receipt("error", 0, err.to_string());
-        failed.ok = false;
-        failed
-    });
-    receipt.latency_us = latency_us;
-    receipt.cache_generation = cache_generation;
-    receipt.cache_hit = cache_hit;
-    receipt
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use fg_native::{LayoutMode, RepoLayout};
-    use std::time::Duration;
-
-    fn init_dev_repo() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let layout = RepoLayout::dev(dir.path());
-        layout.initialize().expect("init native repo");
-        let taxis_dir = layout.repo_dir().to_path_buf();
-        (dir, taxis_dir)
-    }
-
-    fn stage_entry(path: &str, content: Option<&str>, oid: Option<String>) -> IpcStageEntry {
-        IpcStageEntry {
-            path: path.to_owned(),
-            mode: "100644".to_owned(),
-            content: content.map(str::to_owned),
-            oid,
-        }
-    }
-
-    #[test]
-    fn refresh_from_disk_if_stale_picks_up_external_container_index_write() {
-        let (_dir, taxis_dir) = init_dev_repo();
-        let txc_path = fg_native::container_path(&taxis_dir);
-
-        let blob_a = Oid::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").expect("oid a");
-        let blob_b = Oid::from_hex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").expect("oid b");
-        RepoDocument::update_indx_atomic(&txc_path, |indx| {
-            indx.upsert(NativeIndexEntry::new(
-                "src/a.rs",
-                FileMode::RegularFile,
-                blob_a,
-            ))
-        })
-        .expect("save indx 1");
-
-        let session = DaemonHotSession::open(&taxis_dir);
-        assert_eq!(session.entry_count(), 1);
-        assert!(!session.refresh_from_disk_if_stale());
-
-        std::thread::sleep(Duration::from_millis(25));
-        RepoDocument::update_indx_atomic(&txc_path, |indx| {
-            indx.upsert(NativeIndexEntry::new(
-                "src/b.rs",
-                FileMode::RegularFile,
-                blob_b,
-            ))
-        })
-        .expect("save indx 2");
-
-        assert!(session.refresh_from_disk_if_stale());
-        assert_eq!(session.entry_count(), 2);
-        let core = session.core.read().expect("read");
-        assert!(core.index_tree.entries().contains_key("src/b.rs"));
-        assert!(!taxis_dir.join("index").exists());
-        let _ = LayoutMode::Dev;
-    }
-
-    #[test]
-    fn exec_commit_rejects_header_injection_and_enforces_guards() {
-        let oid = Oid::from_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").expect("oid");
-        let ok = |n, e, tz| format_commit_payload(&oid, &[], "ok", (n, e, None, Some(tz))).is_ok();
-        assert!(!ok("Evil\nRoot", "e@x", "+0000") && !ok("Agent", "a@x>", "+0000"));
-        assert!(!ok("Agent", "a@x", "+0000\nbad") && ok("Agent", "a@x", "+0000"));
-        let dir = tempfile::tempdir().expect("tempdir");
-        let git_dir = dir.path().join(".git");
-        let core = DaemonHotSession::open(&git_dir).core;
-        let g = core.read().expect("read");
-        let chk = |r, m| g.enforce_commit_guards(r, &[], m).is_ok();
-        assert!(chk("refs/heads/main", "ok"));
-        let p = fg_native::container_path(&git_dir);
-        std::fs::create_dir_all(p.parent().expect("p")).expect("mkdir");
-        std::fs::write(&p, b"stub").expect("txc");
-        assert!(!chk("refs/heads/main", "feat: ok"));
-    }
-
-    #[test]
-    fn hot_session_reuses_odb_router_when_pack_sig_is_unchanged() {
-        let (_dir, taxis_dir) = init_dev_repo();
-        let mut session = DaemonHotSession::open(&taxis_dir);
-        let initial_ptr = session.odb_router_ptr().expect("odb router present");
-
-        let ping = session.execute(&IpcMessage::Ping { timestamp_ms: 1 });
-        assert!(ping.ok);
-        let stage = session.execute(&IpcMessage::Stage {
-            entries: vec![stage_entry("src/ok.rs", Some("pub fn ok() {}\n"), None)],
-        });
-        assert!(stage.ok);
-        assert_eq!(session.odb_router_ptr(), Some(initial_ptr));
-    }
-
-    #[test]
-    fn hot_caches_sieve_blob_ring_hits_on_repeated_oid_reads() {
-        let (_dir, taxis_dir) = init_dev_repo();
-        let odb = LooseOdb::new(&taxis_dir);
-        let blob_oid = odb
-            .write_object(OBJ_BLOB, b"pub fn cached_fast() -> u8 { 7 }\n")
-            .expect("write blob");
-
-        let session = DaemonHotSession::open(&taxis_dir);
-        let read_blob = || {
-            let core = session.core.read().expect("read");
-            read_daemon_object_payload(core.odb_router.as_deref(), &core.hot_caches, &blob_oid)
-                .expect("read blob")
-        };
-        assert_eq!(read_blob(), read_blob());
-        let stats = session.hot_cache_stats().expect("stats");
-        assert!(stats.blobs.entries == 1 && stats.blobs.misses >= 1 && stats.blobs.hits >= 1);
-    }
-
-    #[test]
-    fn hot_caches_record_real_blob_and_commit_tree_hits_and_clear_on_refresh() {
-        let (_dir, taxis_dir) = init_dev_repo();
-        let mut session = DaemonHotSession::open(&taxis_dir);
-
-        // Seed an initial commit with one tracked file on refs/heads/dev-cache so HEAD tree exists.
-        let initial_commit = session.execute(&IpcMessage::Commit {
-            target_ref: "refs/heads/dev-cache".to_owned(),
-            parent_oids: Vec::new(),
-            entries: vec![stage_entry(
-                "src/base.rs",
-                Some("pub fn base() -> u32 { 1 }\n"),
-                None,
-            )],
-            message: "feat(cache): seed initial tree".to_owned(),
-            author_name: "Agent".to_owned(),
-            author_email: "agent@example.com".to_owned(),
-            timestamp_sec: Some(1_700_000_000),
-            tz_offset: Some("+0000".to_owned()),
-        });
-        assert!(
-            initial_commit.ok,
-            "initial commit failed: {}",
-            initial_commit.detail
-        );
-
-        // Stage a second file into cached_indx without advancing refs/heads/dev-cache so
-        // collect_guard_payloads reads both the committed HEAD tree (preflight cache) and the
-        // newly staged blob (blobs cache).
-        let stage = session.execute(&IpcMessage::Stage {
-            entries: vec![stage_entry(
-                "src/extra.rs",
-                Some("pub fn extra() -> u32 { 2 }\n"),
-                None,
-            )],
-        });
-        assert!(stage.ok, "stage failed: {}", stage.detail);
-
-        {
-            let core = session.core.read().expect("read");
-            for pass in 0..2 {
-                let collected = core
-                    .collect_guard_payloads("refs/heads/dev-cache", &[])
-                    .expect("guard payload collection");
-                assert_eq!(collected.len(), 1, "pass {pass}");
-                assert_eq!(collected[0].path, "src/extra.rs");
-            }
-        }
-
-        let stats = session.hot_cache_stats().expect("stats");
-        assert!(
-            stats.blobs.entries >= 1 && stats.blobs.hits >= 1,
-            "blobs={:?}",
-            stats.blobs
-        );
-        assert!(
-            stats.preflight.entries == 1
-                && stats.preflight.hits >= 1
-                && stats.preflight.current_bytes > 0,
-            "preflight={:?}",
-            stats.preflight
-        );
-
-        {
-            let core = session.core.read().expect("read");
-            core.hot_caches.clear_on_pack_refresh();
-        }
-        let after_clear = session.hot_cache_stats().expect("stats after clear");
-        assert_eq!(after_clear.preflight.entries, 0);
-        assert_eq!(after_clear.preflight.current_bytes, 0);
-        assert!(after_clear.blobs.entries >= 1);
-    }
-
-    #[test]
-    fn commit_guards_inspect_oid_when_both_oid_and_content_are_supplied() {
-        let (_dir, taxis_dir) = init_dev_repo();
-        let odb = LooseOdb::without_cache(&taxis_dir);
-        let secret_payload = format!("const KEY: &str = \"{}{}\";\n", "AK", "IAIOSFODNN7QWER1234");
-        let secret_oid = odb
-            .write_object(OBJ_BLOB, secret_payload.as_bytes())
-            .expect("write secret blob");
-
-        let session = DaemonHotSession::open(&taxis_dir);
-        let core = session.core.read().expect("read");
-        let dual_entry = vec![stage_entry(
-            "src/config.rs",
-            Some("pub fn benign() {}\n"),
-            Some(secret_oid.to_hex()),
-        )];
-
-        let collected = core
-            .collect_guard_payloads("refs/heads/dev-guard", &dual_entry)
-            .expect("collect guard payloads");
-        assert_eq!(collected.len(), 1);
-        assert_eq!(collected[0].bytes.as_ref(), secret_payload.as_bytes());
-
-        let err = core
-            .enforce_commit_guards(
-                "refs/heads/dev-guard",
-                &dual_entry,
-                "feat(guard): test dual oid and content",
-            )
-            .expect_err("secret-bearing oid must be rejected even with benign inline content");
-        assert!(
-            matches!(err, FractalError::GateRejection { .. }),
-            "expected GateRejection, got {err:?}"
-        );
-    }
 }
