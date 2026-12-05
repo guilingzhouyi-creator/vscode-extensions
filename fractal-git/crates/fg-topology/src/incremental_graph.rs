@@ -96,7 +96,15 @@ pub struct IncrementalQueryGraph {
 
 impl Default for IncrementalQueryGraph {
     fn default() -> Self {
-        Self::new()
+        Self {
+            current_revision: Revision(1),
+            nodes: HashMap::new(),
+            max_nodes: MAX_CACHED_NODES,
+            hits: 0,
+            early_cutoffs: 0,
+            recomputations: 0,
+            evictions: 0,
+        }
     }
 }
 
@@ -104,7 +112,15 @@ impl IncrementalQueryGraph {
     /// Creates an empty query graph initialized at `Revision(1)`.
     #[must_use]
     pub fn new() -> Self {
-        Self::with_capacity(MAX_CACHED_NODES)
+        Self {
+            current_revision: Revision(1),
+            nodes: HashMap::new(),
+            max_nodes: MAX_CACHED_NODES,
+            hits: 0,
+            early_cutoffs: 0,
+            recomputations: 0,
+            evictions: 0,
+        }
     }
 
     /// Creates a query graph enforcing a custom maximum non-input cache capacity.

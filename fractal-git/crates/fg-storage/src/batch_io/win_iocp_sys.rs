@@ -149,11 +149,9 @@ pub(super) fn issue_slot_read(
     let read_offset = slot.base_offset.saturating_add(slot.filled as u64);
     slot.prepare_overlapped(read_offset);
 
-    // SAFETY: Preconditions: `slot` is heap-pinned inside `Box<IoSlot>` whose address remains stable
-    // until completion/CancelIoEx drain, and `slot.buf_ptr[slot.filled..slot.filled+chunk_u32]`
-    // points inside pre-allocated `out[range_idx]` owned exclusively for this call;
-    // Invariants: `slot.ov` stays immutable until IOCP returns it;
-    // Postconditions: returns `Queued` (IOCP packet guaranteed) or `ImmediateEof`/error (no packet).
+    // SAFETY: Preconditions: `slot` is heap-pinned in `Box<IoSlot>` until IOCP drain and `buf_ptr`
+    // owns `target_len` bytes; Invariants: `slot.ov` is untouched until completion;
+    // Postconditions: returns `Queued` (packet guaranteed) or `ImmediateEof`/error.
     unsafe {
         let dst = slot.buf_ptr.add(slot.filled).cast::<core::ffi::c_void>();
         let ok = ReadFile(
