@@ -17,10 +17,11 @@
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
-use crate::constants::Edition;
+use crate::constants::{env as env_keys, Edition};
 use crate::sanitizer::{sanitize_sensitive_tokens, split_rule_id};
 
 pub mod record;
@@ -151,10 +152,42 @@ static THRESHOLD: AtomicU8 = AtomicU8::new(LogLevel::Warn as u8);
 static HAS_FILE_SINK: AtomicBool = AtomicBool::new(false);
 /// Cached diagnostic environment flags (`0` = uninitialized, `1` = false, `2` = true).
 static ENV_DIAGNOSTIC_CACHE: AtomicU8 = AtomicU8::new(0);
+static SEQ_COUNTER: AtomicU64 = AtomicU64::new(1);
+static EMITTED_RECORDS: AtomicU64 = AtomicU64::new(0);
+static DROPPED_RECORDS: AtomicU64 = AtomicU64::new(0);
+
+/// Telemetry snapshot reporting kernel diagnostic pipeline volume and rotation state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct DiagnosticsStats {
+    pub schema: u8,
+    pub level: &'static str,
+    pub has_file_sink: bool,
+    pub emitted: u64,
+    pub dropped: u64,
+    pub rotations: u64,
+}
+
+/// Returns a lockless-friendly snapshot of diagnostic stream counters and rotation count.
+#[must_use]
+pub fn stats() -> DiagnosticsStats {
+    let rotations = FILE_SINK
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(RotatingLogSink::rotations))
+        .unwrap_or(0);
+    DiagnosticsStats {
+        schema: DIAGNOSTIC_SCHEMA_VERSION,
+        level: level().as_str(),
+        has_file_sink: HAS_FILE_SINK.load(Ordering::Acquire),
+        emitted: EMITTED_RECORDS.load(Ordering::Relaxed),
+        dropped: DROPPED_RECORDS.load(Ordering::Relaxed),
+        rotations,
+    }
+}
 
 fn read_env_diagnostic_flags() -> bool {
-    std::env::var_os("TAXIS_DIAGNOSTIC").is_some_and(|val| val == "1" || val == "true")
-        || std::env::var_os("TAXIS_DEV_MODE").is_some_and(|val| val == "1" || val == "true")
+    std::env::var_os(env_keys::ENV_DIAGNOSTIC).is_some_and(|val| val == "1" || val == "true")
+        || std::env::var_os(env_keys::ENV_DEV_MODE).is_some_and(|val| val == "1" || val == "true")
 }
 
 #[inline]
@@ -202,14 +235,19 @@ impl LogLevel {
     }
 }
 
-/// Configures logging from an explicit flag, then the environment, then the default.
+/// Configures logging from an explicit flag, then `TAXIS_LOG_LEVEL` / `TAXIS_LOG`, then default.
 pub fn configure(flag: Option<&str>) {
     let env_diag = read_env_diagnostic_flags();
     ENV_DIAGNOSTIC_CACHE.store(if env_diag { 2 } else { 1 }, Ordering::Relaxed);
     let selected = flag
         .and_then(LogLevel::parse_str)
         .or_else(|| {
-            std::env::var("TAXIS_LOG")
+            std::env::var(env_keys::ENV_LOG_LEVEL)
+                .ok()
+                .and_then(|value| LogLevel::parse_str(&value))
+        })
+        .or_else(|| {
+            std::env::var(env_keys::ENV_LOG)
                 .ok()
                 .and_then(|value| LogLevel::parse_str(&value))
         })
@@ -320,12 +358,22 @@ fn dispatch_emit(level: LogLevel, payload: (&str, &str), sink_flags: (bool, bool
     let (rule_id, _) = split_rule_id(&clean);
 
     if has_sink {
-        write_record_to_sink(level, target, None, &clean, rule_id, None);
+        write_record_to_sink(level, target, None, &clean, rule_id, None, None);
     }
 
     if to_stderr {
         eprintln!("taxis[{}] {target}: {clean}", level.as_str());
     }
+}
+
+struct SinkWriteMeta<'a> {
+    level: LogLevel,
+    target: &'a str,
+    event: Option<&'a str>,
+    clean_message: &'a str,
+    rule_id: Option<&'a str>,
+    duration_us: Option<u64>,
+    attributes: Option<&'a serde_json::Value>,
 }
 
 fn write_record_to_sink(
@@ -334,47 +382,64 @@ fn write_record_to_sink(
     event: Option<&str>,
     clean_message: &str,
     rule_id: Option<&str>,
+    duration_us: Option<u64>,
     attributes: Option<&serde_json::Value>,
 ) {
+    write_record_meta(&SinkWriteMeta {
+        level,
+        target,
+        event,
+        clean_message,
+        rule_id,
+        duration_us,
+        attributes,
+    });
+}
+
+fn write_record_meta(meta: &SinkWriteMeta<'_>) {
     let Ok(mut guard) = FILE_SINK.lock() else {
+        DROPPED_RECORDS.fetch_add(1, Ordering::Relaxed);
         return;
     };
     let Some(ref mut sink) = *guard else {
         return;
     };
-    let timestamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
-    let subcommand = active_subcommand();
+    let mut ts_buf = [0u8; 32];
+    let timestamp = format_utc_rfc3339_micros(&mut ts_buf);
+    let seq = SEQ_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let sub_guard = ACTIVE_SUBCOMMAND.lock().ok();
+    let subcommand = sub_guard.as_ref().and_then(|g| g.as_deref());
     let record = BorrowedDiagnosticRecord {
-        timestamp: &timestamp,
-        level: level.as_upper_str(),
-        target,
-        event,
+        schema: DIAGNOSTIC_SCHEMA_VERSION,
+        seq,
+        timestamp,
+        level: meta.level.as_upper_str(),
+        target: meta.target,
+        event: meta.event,
         trace_id: trace_id(),
         pid: std::process::id(),
         edition: Edition::CURRENT.as_str(),
-        subcommand: subcommand.as_deref(),
-        message: clean_message,
-        rule_id,
-        attributes,
+        subcommand,
+        duration_us: meta.duration_us,
+        message: meta.clean_message,
+        rule_id: meta.rule_id,
+        attributes: meta.attributes,
     };
-    let _ = sink.append_serialized(&record);
+    if sink.append_serialized(&record).is_ok() {
+        EMITTED_RECORDS.fetch_add(1, Ordering::Relaxed);
+    } else {
+        DROPPED_RECORDS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-/// Records an explicit structured audit event to the file sink and terminal (if diagnostic mode is active).
-///
-/// Unlike [`emit`], this entry point is *not* gated by the severity threshold. The two serve
-/// different purposes and conflating them was a mistake worth naming: [`emit`] carries ambient
-/// narration whose volume the operator chooses, while this function records a decision the system
-/// made — a rejection, a bypass, a governance outcome. Suppressing those under `--log-level off`
-/// would let verbosity silently erase the audit trail, leaving a reader unable to tell "nothing
-/// happened" apart from "it happened and was hidden". Terminal echo is still gated by diagnostic
-/// mode, so the default run stays quiet while the durable record stays complete.
-pub fn record_event(
+/// Records an explicit structured audit event with optional execution duration (`duration_us`).
+pub fn record_event_timed(
     level: LogLevel,
     target: &str,
     event: &str,
     message: &str,
     rule_id: Option<&str>,
+    duration_us: Option<u64>,
     attributes: Option<serde_json::Value>,
 ) {
     let to_stderr = is_diagnostic_mode();
@@ -393,6 +458,7 @@ pub fn record_event(
             Some(event),
             &clean,
             effective_rule,
+            duration_us,
             attributes.as_ref(),
         );
     }
@@ -406,6 +472,66 @@ pub fn record_event(
         } else {
             eprintln!("taxis[{}] {target} [{event}]: {clean}", level.as_str());
         }
+    }
+}
+
+/// Records an explicit structured audit event to the file sink and terminal (if diagnostic mode is active).
+///
+/// Unlike [`emit`], this entry point is *not* gated by the severity threshold.
+pub fn record_event(
+    level: LogLevel,
+    target: &str,
+    event: &str,
+    message: &str,
+    rule_id: Option<&str>,
+    attributes: Option<serde_json::Value>,
+) {
+    record_event_timed(level, target, event, message, rule_id, None, attributes);
+}
+
+/// RAII execution span recording completion duration into structured diagnostics when dropped.
+pub struct DiagnosticSpan {
+    target: &'static str,
+    event: &'static str,
+    started_at: Instant,
+    active: bool,
+}
+
+impl DiagnosticSpan {
+    /// Starts a timed span when `Debug` diagnostics or a file sink are active (zero work otherwise).
+    #[must_use]
+    pub fn enter(target: &'static str, event: &'static str) -> Self {
+        let active = is_diagnostic_mode() || HAS_FILE_SINK.load(Ordering::Acquire);
+        Self {
+            target,
+            event,
+            started_at: Instant::now(),
+            active,
+        }
+    }
+
+    /// Elapsed microseconds since span entry.
+    #[must_use]
+    pub fn elapsed_us(&self) -> u64 {
+        u64::try_from(self.started_at.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+}
+
+impl Drop for DiagnosticSpan {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let elapsed_us = self.elapsed_us();
+        record_event_timed(
+            LogLevel::Debug,
+            self.target,
+            self.event,
+            "span completed",
+            None,
+            Some(elapsed_us),
+            None,
+        );
     }
 }
 
@@ -627,8 +753,12 @@ mod tests {
 
         let mut sink = RotatingLogSink::open(log_path.clone(), Some(4096), Some(1)).expect("sink");
         let attrs = serde_json::json!({ "k": 42 });
+        let mut ts_buf = [0u8; 32];
+        let ts = format_utc_rfc3339_micros(&mut ts_buf);
         let rec = BorrowedDiagnosticRecord {
-            timestamp: "2026-11-23T00:00:00.000000Z",
+            schema: DIAGNOSTIC_SCHEMA_VERSION,
+            seq: 1,
+            timestamp: ts,
             level: LogLevel::Warn.as_upper_str(),
             target: "fg_core::test",
             event: Some("unit_probe"),
@@ -636,6 +766,7 @@ mod tests {
             pid: 99,
             edition: "engineering",
             subcommand: Some("status"),
+            duration_us: Some(15),
             message: "FGT-COR-001 probe",
             rule_id: Some("FGT-COR-001"),
             attributes: Some(&attrs),
@@ -644,6 +775,9 @@ mod tests {
 
         let line = std::fs::read_to_string(&log_path).expect("read jsonl");
         let parsed: DiagnosticRecord = serde_json::from_str(line.trim()).expect("deserialize");
+        assert_eq!(parsed.schema, DIAGNOSTIC_SCHEMA_VERSION);
+        assert_eq!(parsed.seq, 1);
+        assert_eq!(parsed.duration_us, Some(15));
         assert_eq!(parsed.level, "WARN");
         assert_eq!(parsed.rule_id.as_deref(), Some("FGT-COR-001"));
         assert_eq!(parsed.event.as_deref(), Some("unit_probe"));

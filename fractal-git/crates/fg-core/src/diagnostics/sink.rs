@@ -24,8 +24,25 @@ pub struct RotatingLogSink {
     max_bytes: u64,
     max_backups: usize,
     current_size: u64,
+    rotations: u64,
     writer: Option<BufWriter<File>>,
     line_buf: Vec<u8>,
+}
+
+fn env_or_default_max_bytes() -> u64 {
+    std::env::var(crate::constants::env::ENV_LOG_MAX_BYTES)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_MAX_LOG_BYTES, |v| {
+            v.clamp(64 * 1024, 256 * 1024 * 1024)
+        })
+}
+
+fn env_or_default_max_backups() -> usize {
+    std::env::var(crate::constants::env::ENV_LOG_MAX_BACKUPS)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(DEFAULT_MAX_BACKUPS, |v| v.min(16))
 }
 
 impl RotatingLogSink {
@@ -42,18 +59,25 @@ impl RotatingLogSink {
         let current_size = fs::metadata(&file_path).map(|m| m.len()).unwrap_or(0);
         Ok(Self {
             file_path,
-            max_bytes: max_bytes.unwrap_or(DEFAULT_MAX_LOG_BYTES),
-            max_backups: max_backups.unwrap_or(DEFAULT_MAX_BACKUPS),
+            max_bytes: max_bytes.unwrap_or_else(env_or_default_max_bytes),
+            max_backups: max_backups.unwrap_or_else(env_or_default_max_backups),
             current_size,
+            rotations: 0,
             writer: None,
             line_buf: Vec::with_capacity(256),
         })
     }
 
+    /// Number of rotations completed by this sink instance.
+    #[must_use]
+    pub const fn rotations(&self) -> u64 {
+        self.rotations
+    }
+
     /// Rotates existing backup files when file size exceeds the ceiling.
-    fn rotate_if_needed(&mut self, next_write_len: usize) -> Result<(), std::io::Error> {
+    fn rotate_if_needed(&mut self, next_write_len: usize) -> Result<bool, std::io::Error> {
         if self.current_size + (next_write_len as u64) <= self.max_bytes {
-            return Ok(());
+            return Ok(false);
         }
 
         if let Some(mut active) = self.writer.take() {
@@ -83,7 +107,8 @@ impl RotatingLogSink {
             let _ = fs::rename(&self.file_path, PathBuf::from(&current_name));
         }
         self.current_size = 0;
-        Ok(())
+        self.rotations = self.rotations.saturating_add(1);
+        Ok(true)
     }
 
     /// Appends one serialized record as a JSONL line using the sink's reusable byte buffer.
