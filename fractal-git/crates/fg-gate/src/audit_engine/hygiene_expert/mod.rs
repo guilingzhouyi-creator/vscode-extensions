@@ -53,17 +53,8 @@ pub fn inspect_file_hygiene(
     language: SourceLanguage,
     findings: &mut Vec<AuditFinding>,
 ) -> FractalResult<HygieneMeasurement> {
-    inspect_file_hygiene_with_masked(slice, language, None, findings)
-}
-
-pub(crate) fn inspect_file_hygiene_with_masked(
-    slice: &SnapshotFileSlice<'_>,
-    language: SourceLanguage,
-    pre_masked: Option<&MaskedSource<'_>>,
-    findings: &mut Vec<AuditFinding>,
-) -> FractalResult<HygieneMeasurement> {
     let source_text = std::str::from_utf8(slice.content).ok();
-    inspect_source_hygiene_with_masked((slice, source_text), language, pre_masked, findings)
+    inspect_source_hygiene_with_masked((slice, source_text), language, None, findings)
 }
 
 pub(crate) fn inspect_source_hygiene_with_masked(

@@ -75,16 +75,8 @@ pub struct TsAstAnalysis {
 /// closure failure, or builds missing the `ast-gate` feature.
 #[cfg(feature = "ast-gate")]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
-    analyze_typescript_ast_with_masked(slice, None)
-}
-
-#[cfg(feature = "ast-gate")]
-pub(crate) fn analyze_typescript_ast_with_masked(
-    slice: &SnapshotFileSlice<'_>,
-    pre_masked: Option<&MaskedSource<'_>>,
-) -> FractalResult<TsAstAnalysis> {
     let pre_utf8 = std::str::from_utf8(slice.content).ok();
-    analyze_typescript_source_with_masked(slice.rel_path, pre_utf8, pre_masked)
+    analyze_typescript_source_with_masked(slice.rel_path, pre_utf8, None)
 }
 
 #[cfg(feature = "ast-gate")]
@@ -216,15 +208,7 @@ pub(crate) fn analyze_typescript_source_with_masked(
 /// silently reports zero defects in slim builds.
 #[cfg(not(feature = "ast-gate"))]
 pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<TsAstAnalysis> {
-    analyze_typescript_ast_with_masked(slice, None)
-}
-
-#[cfg(not(feature = "ast-gate"))]
-pub(crate) fn analyze_typescript_ast_with_masked(
-    slice: &SnapshotFileSlice<'_>,
-    pre_masked: Option<&crate::audit_engine::source_mask::MaskedSource<'_>>,
-) -> FractalResult<TsAstAnalysis> {
-    analyze_typescript_source_with_masked(slice.rel_path, None, pre_masked)
+    analyze_typescript_source_with_masked(slice.rel_path, None, None)
 }
 
 #[cfg(not(feature = "ast-gate"))]

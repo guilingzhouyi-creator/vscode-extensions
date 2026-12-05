@@ -69,16 +69,8 @@ pub fn analyze_polyglot_slice(
     slice: &SnapshotFileSlice<'_>,
     language: SourceLanguage,
 ) -> FractalResult<PolyglotAstAnalysis> {
-    analyze_polyglot_slice_with_masked(slice, language, None)
-}
-
-pub(crate) fn analyze_polyglot_slice_with_masked(
-    slice: &SnapshotFileSlice<'_>,
-    language: SourceLanguage,
-    pre_masked: Option<&MaskedSource<'_>>,
-) -> FractalResult<PolyglotAstAnalysis> {
     let source = std::str::from_utf8(slice.content).unwrap_or("");
-    analyze_polyglot_source_with_masked((slice.rel_path, source), language, pre_masked)
+    analyze_polyglot_source_with_masked((slice.rel_path, source), language, None)
 }
 
 pub(crate) fn analyze_polyglot_source_with_masked(
