@@ -6,11 +6,12 @@
 
 use super::cpu_caps;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(kani)))]
 #[path = "checksum_intel.rs"]
 mod x86;
 
 const CRC32C_POLY_REFL: u32 = 0x82F6_3B78;
+#[cfg(all(target_arch = "x86_64", not(kani)))]
 const PARALLEL_THRESHOLD_BYTES: usize = 1024;
 const CRC32C_TABLES: [[u32; 256]; 8] = build_crc32c_tables();
 
@@ -59,7 +60,7 @@ pub fn crc32c_extend(init_crc: u32, payload: &[u8]) -> u32 {
     }
     let init_raw = !init_crc;
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
     {
         let caps = cpu_caps();
         if caps.sse42 && caps.pclmulqdq && payload.len() >= PARALLEL_THRESHOLD_BYTES {

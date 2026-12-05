@@ -30,7 +30,8 @@ fn all_byte_values_match_scalar_reference() {
 
 #[test]
 fn lengths_and_crlf_lane_boundaries_match_reference() {
-    for len in 0usize..=513 {
+    let max_len = if cfg!(miri) { 72usize } else { 513usize };
+    for len in 0usize..=max_len {
         let mut buf = vec![b'a'; len];
         for (idx, slot) in buf.iter_mut().enumerate() {
             *slot = match idx % 17 {
@@ -94,7 +95,8 @@ fn multi_chunk_crlf_boundary_matches_single_pass() {
 
 #[test]
 fn find_newlines_and_zero_byte_match_scalar() {
-    for len in 0usize..=140 {
+    let max_nl_len = if cfg!(miri) { 72usize } else { 140usize };
+    for len in 0usize..=max_nl_len {
         let mut buf = vec![b'a'; len];
         for idx in (0..len).step_by(7) {
             buf[idx] = b'\n';

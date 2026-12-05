@@ -40,14 +40,21 @@ fn matches_standard_castagnoli_test_vectors() {
 
 #[test]
 fn matches_reference_across_boundary_lengths_and_seeds() {
-    let max_buf = fill_pseudo_random(0xDEAD_BEEF_CAFE_BABEu64, 8193);
-    let mut lengths: Vec<usize> = (0..=513).collect();
-    lengths.extend(767..=770);
-    lengths.extend(1023..=1026);
-    lengths.extend(1535..=1538);
-    lengths.extend(2303..=2306);
-    lengths.extend(3071..=3075);
-    lengths.extend([4095, 4096, 4097, 8192, 8193]);
+    let max_len = if cfg!(miri) { 128 } else { 8193 };
+    let max_buf = fill_pseudo_random(0xDEAD_BEEF_CAFE_BABEu64, max_len);
+    let mut lengths: Vec<usize> = if cfg!(miri) {
+        vec![0, 1, 7, 8, 9, 15, 16, 31, 32, 63, 64, 127, 128]
+    } else {
+        let mut ls: Vec<usize> = (0..=513).collect();
+        ls.extend(767..=770);
+        ls.extend(1023..=1026);
+        ls.extend(1535..=1538);
+        ls.extend(2303..=2306);
+        ls.extend(3071..=3075);
+        ls.extend([4095, 4096, 4097, 8192, 8193]);
+        ls
+    };
+    let _ = &mut lengths;
 
     for len in lengths {
         let slice = &max_buf[..len];
@@ -70,15 +77,31 @@ fn matches_reference_across_boundary_lengths_and_seeds() {
 
 #[test]
 fn matches_reference_for_unaligned_slices_and_streaming_chunks() {
-    let backing = fill_pseudo_random(0x1234_5678_9ABC_DEF0u64, 8224);
-    for align_offset in 0..16 {
-        let slice = &backing[align_offset..align_offset + 3500];
+    let backing_len = if cfg!(miri) { 192 } else { 8224 };
+    let backing = fill_pseudo_random(0x1234_5678_9ABC_DEF0u64, backing_len);
+    let slice_len = if cfg!(miri) { 96 } else { 3500 };
+    let offsets: &[usize] = if cfg!(miri) {
+        &[0, 1, 3, 7, 15]
+    } else {
+        &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    };
+    for &align_offset in offsets {
+        let slice = &backing[align_offset..align_offset + slice_len];
         assert_eq!(crc32c(slice), reference_crc32c(0, slice));
     }
 
-    let full = &backing[..8193];
+    let full = if cfg!(miri) {
+        &backing[..128]
+    } else {
+        &backing[..8193]
+    };
     let expected = reference_crc32c(0, full);
-    for step in [1usize, 7, 63, 256, 769, 1025, 3073] {
+    let steps: &[usize] = if cfg!(miri) {
+        &[1, 7, 31, 64]
+    } else {
+        &[1, 7, 63, 256, 769, 1025, 3073]
+    };
+    for &step in steps {
         let mut hasher = Crc32cHasher::new();
         for chunk in full.chunks(step) {
             hasher.update(chunk);
@@ -95,8 +118,14 @@ fn matches_reference_for_unaligned_slices_and_streaming_chunks() {
 #[test]
 fn x86_single_and_pclmul_paths_match_bit_for_bit() {
     let caps = crate::simd::cpu_caps();
-    let payload = fill_pseudo_random(0xFEED_FACE_1234_5678u64, 8193);
-    for len in [0usize, 1, 7, 8, 255, 768, 1024, 1025, 3072, 8193] {
+    let max_payload = if cfg!(miri) { 128 } else { 8193 };
+    let payload = fill_pseudo_random(0xFEED_FACE_1234_5678u64, max_payload);
+    let lens: &[usize] = if cfg!(miri) {
+        &[0, 1, 7, 8, 31, 64, 128]
+    } else {
+        &[0, 1, 7, 8, 255, 768, 1024, 1025, 3072, 8193]
+    };
+    for &len in lens {
         let slice = &payload[..len];
         let scalar = !crc32c_scalar_raw(!0, slice);
         if caps.sse42 {

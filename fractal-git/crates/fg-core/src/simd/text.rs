@@ -178,6 +178,13 @@ pub fn contains_zero_byte_simd(bytes: &[u8]) -> bool {
     }
 
     let _ = cpu_caps();
+    #[cfg(target_arch = "aarch64")]
+    if cpu_caps().neon && bytes.len() >= 16 {
+        // SAFETY: Preconditions: `cpu_caps().neon` verified and `bytes.len() >= 16`;
+        // Invariants: 16-byte loads check `offset + 16 <= bytes.len()`;
+        // Postconditions: returns `true` iff `bytes` contains `0x00`.
+        return unsafe { contains_zero_neon(bytes) };
+    }
     contains_zero_swar(bytes)
 }
 
@@ -192,6 +199,27 @@ pub(super) fn contains_zero_swar(bytes: &[u8]) -> bool {
         }
     }
     remainder.contains(&0)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+// SAFETY: Preconditions: caller verified `neon` support;
+// Invariants: 16-byte loads check `offset + 16 <= bytes.len()`;
+// Postconditions: returns `true` iff any byte in `bytes` equals `0x00`.
+unsafe fn contains_zero_neon(bytes: &[u8]) -> bool {
+    use std::arch::aarch64::{vld1q_u8, vminvq_u8};
+    let mut offset = 0usize;
+    while offset + 16 <= bytes.len() {
+        // SAFETY: Preconditions: `offset + 16 <= bytes.len()` and NEON verified;
+        // Invariants: 16-byte load stays within `bytes`;
+        // Postconditions: detects minimum byte equal to 0 in lane.
+        let min_val = unsafe { vminvq_u8(vld1q_u8(bytes.as_ptr().add(offset))) };
+        if min_val == 0 {
+            return true;
+        }
+        offset += 16;
+    }
+    contains_zero_swar(&bytes[offset..])
 }
 
 #[cfg(test)]
