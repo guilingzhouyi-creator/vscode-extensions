@@ -9,11 +9,19 @@
 
 pub mod adrq_ratios;
 pub mod adrq_stats;
+pub mod drift;
+pub mod elastic_debt;
 pub mod sqale;
 #[cfg(test)]
 mod unit_tests;
 
+pub use adrq_ratios::{compute_tail_risk_envelope, TailRiskEnvelope};
 pub use adrq_stats::{evaluate_adrq_risk, AdrqInputs, AdrqRiskReport};
+pub use drift::{evaluate_quality_drift, DriftReport, PageHinkleyConfig};
+pub use elastic_debt::{
+    evaluate_elastic_debt_budget, DebtTierCounts, ElasticDebtBudgetConfig, ElasticDebtEvaluation,
+    ElasticDebtVerdict,
+};
 pub use sqale::{
     evaluate_technical_debt, resolve_issue_remediation_minutes, SqaleGrade, TechnicalDebtReport,
     DEFAULT_DEV_MINUTES_PER_ELOC,
