@@ -24,6 +24,7 @@ sha1 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 roaring = "0.10"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3.8"
@@ -39,3 +40,6 @@ libc = "0.2"
 name = "synth_repo_unit"
 path = "tests/synth_repo_unit.rs"
 required-features = ["bench"]
+
+[lints]
+workspace = true

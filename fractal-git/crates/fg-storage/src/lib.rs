@@ -7,10 +7,12 @@
 //! Exit Semantics & Design Rationale:
 //!   - All object persistence speaks canonical Git object/pack/delta wire formats directly,
 //!     eliminating parallel proprietary block stores or bidirectional repository projection layers.
+#![deny(unsafe_code)]
 
 #[cfg(feature = "archive")]
 pub mod archive;
 pub mod backends;
+pub mod batch_io;
 pub mod bundle;
 pub(crate) mod cache_codec;
 pub mod commit_graph;
@@ -20,10 +22,12 @@ pub mod commit_materializer;
 pub mod delta_git;
 pub mod env_seed;
 pub mod ephemeral_overlay;
+pub mod id_dag_store;
 pub mod in_place;
 pub mod log_gc;
 pub mod loose;
 pub mod materialized_cache;
+#[allow(unsafe_code)]
 pub mod reflink;
 pub mod repack;
 #[cfg(any(test, feature = "bench"))]
@@ -40,6 +44,7 @@ pub use backends::{
     PackEntryMeta, PackFile, PackIndex, PackLocation, PackWriter, PackedObject, BITMAP_MAGIC,
     BITMAP_VERSION_1, DEFAULT_ROUTER_CACHE_BYTES, MAX_CHAIN_DEPTH,
 };
+pub use batch_io::{BatchFileIo, BatchIoStats, ReadRange};
 pub use bundle::{BundleEngine, BundleHeader, BundleReport, BUNDLE_V2_MAGIC};
 pub use commit_graph::{CommitGraphEntry, CommitGraphMeta, CommitGraphReader, CommitGraphWriter};
 pub use commit_graph_bloom::{
@@ -69,6 +74,7 @@ pub use ephemeral_overlay::{
     ProjectedOverlayEntry, VfsDiffSummary, VfsEditOutcome, VfsFlushStats, VfsGrepHit, VfsStat,
     OVERLAY_SUBDIR,
 };
+pub use id_dag_store::{IdDagStore, ID_DAG_FILENAME};
 #[cfg(feature = "archive")]
 pub use in_place::{
     extract_tar_in_place, extract_tar_in_place_with_journal, extract_targz_forward_hole_punch,

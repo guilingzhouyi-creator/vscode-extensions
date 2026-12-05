@@ -35,6 +35,9 @@ static WIN_REFLINK_CAPS: OnceLock<RwLock<HashMap<String, bool>>> = OnceLock::new
 #[cfg(target_os = "linux")]
 static LINUX_REFLINK_CAPS: OnceLock<RwLock<HashMap<u64, bool>>> = OnceLock::new();
 
+#[cfg(target_os = "macos")]
+static MACOS_REFLINK_CAPS: OnceLock<RwLock<HashMap<u64, bool>>> = OnceLock::new();
+
 #[cfg(windows)]
 fn win_volume_key(path: &Path) -> String {
     if let Some(Component::Prefix(prefix)) = path.components().next() {
@@ -106,6 +109,41 @@ fn is_linux_unsupported_ioctl(err: &FractalError) -> bool {
             if matches!(
                 io_err.raw_os_error(),
                 Some(code) if code == libc::EOPNOTSUPP || code == libc::ENOTTY || code == libc::ENOSYS
+            )
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn macos_reflink_supported(dev_id: u64) -> Option<bool> {
+    let lock = MACOS_REFLINK_CAPS.get_or_init(|| RwLock::new(HashMap::new()));
+    lock.read()
+        .ok()
+        .and_then(|guard| guard.get(&dev_id).copied())
+}
+
+#[cfg(target_os = "macos")]
+fn cache_macos_reflink(dev_id: u64, supported: bool) {
+    let lock = MACOS_REFLINK_CAPS.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(mut guard) = lock.write() {
+        guard.insert(dev_id, supported);
+    }
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_ENOTSUP: i32 = 45;
+#[cfg(target_os = "macos")]
+const MACOS_EXDEV: i32 = 18;
+#[cfg(target_os = "macos")]
+const MACOS_ENOSYS: i32 = 78;
+
+#[cfg(target_os = "macos")]
+fn is_macos_unsupported_clone(err: &FractalError) -> bool {
+    matches!(
+        err,
+        FractalError::Io(io_err)
+            if matches!(
+                io_err.raw_os_error(),
+                Some(code) if code == MACOS_ENOTSUP || code == MACOS_EXDEV || code == MACOS_ENOSYS
             )
     )
 }
@@ -233,6 +271,26 @@ fn try_block_clone_in_prepared_dir(
                 }
                 Err(err) if is_linux_unsupported_ioctl(&err) => {
                     cache_linux_reflink(dev_id, false);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dev_id = src_meta.dev();
+        if macos_reflink_supported(dev_id) != Some(false) {
+            match macos_block_clone(src, dst) {
+                Ok(()) => {
+                    if macos_reflink_supported(dev_id).is_none() {
+                        cache_macos_reflink(dev_id, true);
+                    }
+                    return Some(ReflinkKind::BlockCloned);
+                }
+                Err(err) if is_macos_unsupported_clone(&err) => {
+                    cache_macos_reflink(dev_id, false);
                 }
                 Err(_) => {}
             }
@@ -512,6 +570,33 @@ fn linux_block_clone(src: &Path, dst: &Path) -> FractalResult<()> {
         return Err(FractalError::Io(std::io::Error::last_os_error()));
     }
 
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_block_clone(src: &Path, dst: &Path) -> FractalResult<()> {
+    use std::ffi::{c_char, c_int, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    extern "C" {
+        fn clonefile(src: *const c_char, dst: *const c_char, flags: u32) -> c_int;
+    }
+
+    let c_src = CString::new(src.as_os_str().as_bytes()).map_err(|err| {
+        FractalError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
+    })?;
+    let c_dst = CString::new(dst.as_os_str().as_bytes()).map_err(|err| {
+        FractalError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, err))
+    })?;
+    let _ = fs::remove_file(dst);
+
+    // SAFETY: Preconditions: `c_src` and `c_dst` are valid NUL-terminated C strings;
+    // Invariants: both `CString` allocations remain live across the `clonefile(2)` syscall;
+    // Postconditions: returns `0` on APFS extent clone or `-1` with `errno` populated.
+    let rc = unsafe { clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) };
+    if rc != 0 {
+        return Err(FractalError::Io(std::io::Error::last_os_error()));
+    }
     Ok(())
 }
 

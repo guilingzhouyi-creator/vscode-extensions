@@ -8,6 +8,7 @@
 
 pub mod bundle_consumer;
 #[cfg(feature = "archive")]
+#[allow(unsafe_code)]
 pub mod hole_puncher;
 #[cfg(feature = "archive")]
 pub mod journal;
