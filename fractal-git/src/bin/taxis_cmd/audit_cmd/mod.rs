@@ -8,16 +8,23 @@
 
 mod ingest_cmd;
 mod ingest_seal;
+#[cfg(feature = "dev-ops")]
 mod kernel_boundary;
+#[cfg(feature = "dev-ops")]
 mod kernel_bridge_audit;
+#[cfg(feature = "dev-ops")]
 mod kernel_contract_sync;
+#[cfg(feature = "dev-ops")]
 mod kernel_git_parity;
+#[cfg(feature = "dev-ops")]
 mod kernel_self_audit;
+#[cfg(feature = "dev-ops")]
 mod kernel_topology;
 mod queries;
 mod run_cmd;
 mod snapshot_preview;
 mod snapshot_walk;
+#[cfg(feature = "dev-ops")]
 mod topology_parse;
 
 use fg_topology::refs::FractalRef;
@@ -33,7 +40,11 @@ use super::daemon::daemon_transport::{
 /// Dispatches `taxis audit {status, pause, resume, latest, trace, run}` commands cleanly.
 pub fn handle_audit(ctx: &CliContext) {
     let subcmd = ctx.args.first().map(String::as_str).unwrap_or("status");
-    if subcmd != "kernel" {
+    #[cfg(feature = "dev-ops")]
+    let is_dev_kernel = crate::IS_DEV_BINARY && subcmd == "kernel";
+    #[cfg(not(feature = "dev-ops"))]
+    let is_dev_kernel = false;
+    if !is_dev_kernel {
         crate::taxis_cmd::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, "audit");
     }
 
@@ -45,14 +56,20 @@ pub fn handle_audit(ctx: &CliContext) {
         "trace" => queries::handle_audit_trace(ctx),
         "run" => run_cmd::handle_audit_run(ctx),
         "ingest" => ingest_cmd::handle_audit_ingest(ctx),
-        "kernel" => kernel_self_audit::handle_audit_kernel(ctx),
+        #[cfg(feature = "dev-ops")]
+        "kernel" if crate::IS_DEV_BINARY => kernel_self_audit::handle_audit_kernel(ctx),
         arg if arg.starts_with("--") => run_cmd::handle_audit_run(ctx),
-        other => reject(
-            CliTag::ERROR,
-            format!(
-                "unknown audit subcommand '{other}'; use status, pause, resume, latest, trace, run, ingest, or kernel"
-            ),
-        ),
+        other => {
+            let valid = if crate::IS_DEV_BINARY && cfg!(feature = "dev-ops") {
+                "status, pause, resume, latest, trace, run, ingest, or kernel"
+            } else {
+                "status, pause, resume, latest, trace, run, or ingest"
+            };
+            reject(
+                CliTag::ERROR,
+                format!("unknown audit subcommand '{other}'; use {valid}"),
+            )
+        }
     }
 }
 

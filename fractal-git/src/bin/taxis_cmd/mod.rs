@@ -15,10 +15,16 @@ pub mod apply;
 #[cfg(feature = "archive")]
 pub mod archive;
 pub mod audit_cmd;
-#[cfg(feature = "bench")]
+#[cfg(feature = "dev-ops")]
 pub mod bench;
-#[cfg(feature = "bench")]
+#[cfg(feature = "dev-ops")]
 pub mod bench_e2e;
+#[cfg(feature = "dev-ops")]
+pub mod bench_gate;
+#[cfg(feature = "dev-ops")]
+mod bench_gate_sandbox;
+#[cfg(feature = "dev-ops")]
+mod bench_gate_stats;
 pub mod bisect;
 pub mod blackboard;
 pub mod blame;
@@ -40,6 +46,9 @@ mod checkpoint_rewind;
 mod checkpoint_tree;
 pub mod cherry_pick;
 pub mod cherry_pick_state;
+pub mod cli_authority;
+pub mod cli_help;
+pub mod cli_root;
 #[cfg(feature = "network")]
 pub mod clone;
 pub mod commit;
@@ -167,6 +176,10 @@ pub mod verify_exec;
 mod verify_exec_isolate;
 mod verify_exec_job;
 mod verify_exec_runner;
+#[cfg(feature = "dev-ops")]
+pub mod verify_prod;
+#[cfg(feature = "dev-ops")]
+mod verify_prod_probes;
 pub mod vfs_cmd;
 mod vfs_ops;
 mod vfs_write;

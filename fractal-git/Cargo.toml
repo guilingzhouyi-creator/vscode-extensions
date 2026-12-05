@@ -40,14 +40,25 @@ license-file = "../LICENSE"
 
 [features]
 default = ["ast-gate", "mimalloc", "network", "archive"]
-# Dual distribution presets excluding benchmark harness bloat while keeping all runtime capabilities:
+# Dual distribution presets excluding dev-ops, testing, bench, and debug symbols:
 dist-ast = ["ast-gate", "mimalloc", "network", "archive"]
 dist-slim = ["mimalloc", "network", "archive"]
+dev-ops = ["bench", "fg-core/dev-ops", "fg-gate/dev-ops"]
+testing = ["fg-core/testing", "fg-gate/testing"]
 bench = ["fg-algorithms/bench", "fg-storage/bench"]
 ast-gate = ["fg-gate/ast-gate"]
 mimalloc = ["dep:mimalloc"]
 network = []
 archive = ["fg-storage/archive"]
+
+[[bin]]
+name = "taxis"
+path = "src/bin/taxis.rs"
+
+[[bin]]
+name = "taxis-dev"
+path = "src/bin/taxis_dev.rs"
+required-features = ["dev-ops"]
 
 [lib]
 # The library is consumed only by this package's own binary and its test targets, all of which link
@@ -143,6 +154,7 @@ opt-level = 2
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+debug = 0
 debug-assertions = false
 overflow-checks = false
 strip = "symbols"
@@ -267,6 +279,10 @@ name = "integration_governance"
 path = "tests/integration_governance.rs"
 
 [[test]]
+name = "integration_ssot_drift"
+path = "tests/integration_ssot_drift.rs"
+
+[[test]]
 name = "test_e2e_clone_benchmark"
 path = "tests/rust/test_e2e_clone_benchmark.rs"
 required-features = ["bench"]
@@ -311,6 +327,15 @@ required-features = ["bench"]
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)', 'cfg(miri)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 [lints]
 workspace = true

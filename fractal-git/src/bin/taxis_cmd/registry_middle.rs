@@ -13,7 +13,7 @@
 //! ### Domain Governance Rules (SSOT):
 //! - `FGT-COR-001`: Core data model and error contract guard
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "dev-ops")]
 use super::bench;
 use super::{
     apply, blackboard, checkout, cherry_pick, gate_slice, lineage, log, merge, operation,
@@ -21,6 +21,8 @@ use super::{
     worktree,
 };
 
+#[cfg(feature = "dev-ops")]
+use super::registry::dev_cmd;
 use super::registry::{cmd, strict_cmd, CommandSpec};
 use crate::handle_authority;
 
@@ -52,8 +54,8 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("worktree", &["wt"], worktree::handle_worktree),
     strict_cmd("blackboard", &["bb"], blackboard::handle_blackboard),
     strict_cmd("promotion", &["pm", "promo"], promotion::handle_promotion),
-    #[cfg(feature = "bench")]
-    cmd("bench", &["benchmark"], bench::handle_bench),
+    #[cfg(feature = "dev-ops")]
+    dev_cmd("bench", &["benchmark"], bench::handle_bench),
     strict_cmd("undo", &[], undo::handle_undo),
     strict_cmd("operation", &["op"], operation::handle_operation),
     cmd("rev-list", &[], rev_list::handle_rev_list),

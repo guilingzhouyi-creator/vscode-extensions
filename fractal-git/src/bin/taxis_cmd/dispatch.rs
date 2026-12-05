@@ -19,14 +19,14 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 
 use super::common::CliContext;
-use super::registry::COMMAND_TABLE;
+use super::registry::visible_commands;
 /// Resolves an alias to its canonical name, leaving an unknown name untouched.
 ///
 /// Unknown names are returned unchanged rather than mapped to a nearest match. The dispatcher then
 /// refuses them by the name the user typed, so a typo is reported as a typo instead of silently
 /// running a different command.
 pub(crate) fn resolve_canonical_subcommand(raw: &str) -> &str {
-    for spec in COMMAND_TABLE {
+    for spec in visible_commands() {
         if spec.canonical == raw || spec.aliases.contains(&raw) {
             return spec.canonical;
         }
@@ -40,7 +40,7 @@ pub(crate) fn resolve_canonical_subcommand(raw: &str) -> &str {
 /// command that fell through here without a handler would otherwise return success having done
 /// nothing.
 pub(crate) fn dispatch_command(effective_subcommand: &str, ctx: &CliContext) {
-    for spec in COMMAND_TABLE {
+    for spec in visible_commands() {
         if spec.canonical == effective_subcommand {
             if spec.mode_scope == super::registry::CommandMode::StrictOnly {
                 super::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, spec.canonical);
@@ -54,12 +54,12 @@ pub(crate) fn dispatch_command(effective_subcommand: &str, ctx: &CliContext) {
 
 /// Refuses a subcommand that has no native implementation.
 ///
-/// The implemented set is derived from [`COMMAND_TABLE`] rather than restated. The previous
+/// The implemented set is derived from [`visible_commands`] rather than restated. The previous
 /// hand-written list had already drifted — it omitted `install` and `uninstall`, the two commands
 /// this build gained most recently — and a restated list will always drift, because adding a command
 /// requires remembering a second place.
 fn reject_unimplemented(subcommand: &str) -> ! {
-    let mut implemented: Vec<&str> = COMMAND_TABLE.iter().map(|spec| spec.canonical).collect();
+    let mut implemented: Vec<&str> = visible_commands().map(|spec| spec.canonical).collect();
     implemented.sort_unstable();
     super::common::reject(
         crate::CliTag::ERROR,
@@ -74,6 +74,7 @@ fn reject_unimplemented(subcommand: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::taxis_cmd::registry::COMMAND_TABLE;
     use std::collections::HashMap;
 
     #[test]
@@ -108,7 +109,7 @@ mod tests {
 
     #[test]
     fn every_canonical_name_resolves_to_itself() {
-        for spec in COMMAND_TABLE {
+        for spec in visible_commands() {
             assert_eq!(
                 resolve_canonical_subcommand(spec.canonical),
                 spec.canonical,
@@ -119,7 +120,7 @@ mod tests {
 
     #[test]
     fn every_alias_resolves_to_its_declared_command() {
-        for spec in COMMAND_TABLE {
+        for spec in visible_commands() {
             for alias in spec.aliases {
                 assert_eq!(
                     resolve_canonical_subcommand(alias),

@@ -41,6 +41,7 @@ pub(crate) const fn cmd(
         aliases,
         handler,
         mode_scope: CommandMode::Any,
+        dev_only: false,
     }
 }
 
@@ -55,6 +56,23 @@ pub(crate) const fn strict_cmd(
         aliases,
         handler,
         mode_scope: CommandMode::StrictOnly,
+        dev_only: false,
+    }
+}
+
+/// Builds a spec restricted to the developer `taxis-dev` binary (`dev-ops` feature).
+#[cfg(feature = "dev-ops")]
+pub(crate) const fn dev_cmd(
+    canonical: &'static str,
+    aliases: &'static [&'static str],
+    handler: fn(&CliContext),
+) -> CommandSpec {
+    CommandSpec {
+        canonical,
+        aliases,
+        handler,
+        mode_scope: CommandMode::Any,
+        dev_only: true,
     }
 }
 
@@ -68,10 +86,18 @@ pub(crate) struct CommandSpec {
     pub(crate) aliases: &'static [&'static str],
     pub(crate) handler: fn(&CliContext),
     pub(crate) mode_scope: CommandMode,
+    pub(crate) dev_only: bool,
 }
 
-/// Every native subcommand, in the order the ranges were written.
+/// Every native subcommand across production and developer builds.
 pub(crate) const COMMAND_TABLE: &[CommandSpec] = &concat_tables();
+
+/// Returns subcommands exposed by the active binary (`taxis` excludes `dev_only`).
+pub(crate) fn visible_commands() -> impl Iterator<Item = &'static CommandSpec> {
+    COMMAND_TABLE
+        .iter()
+        .filter(|spec| crate::IS_DEV_BINARY || !spec.dev_only)
+}
 
 /// Concatenates the three ranges at compile time.
 const fn concat_tables() -> [CommandSpec; TOTAL_COMMANDS] {
@@ -80,6 +106,7 @@ const fn concat_tables() -> [CommandSpec; TOTAL_COMMANDS] {
         aliases: &[],
         handler: placeholder_handler,
         mode_scope: CommandMode::Any,
+        dev_only: false,
     }; TOTAL_COMMANDS];
     let mut i = 0;
     while i < EARLY.len() {

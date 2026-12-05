@@ -9,7 +9,7 @@
 use serde::Serialize;
 
 use super::common::{find_arg_value, print_json, reject, CliContext};
-use super::registry::COMMAND_TABLE;
+use super::registry::visible_commands;
 use fractal_git::constants::cli::CliTag;
 
 #[derive(Serialize)]
@@ -132,12 +132,14 @@ pub fn handle_schema(ctx: &CliContext) {
         }
     }
 
+    let total_commands = visible_commands().count();
     if ctx.json_mode || ctx.args.iter().any(|a| a == "--compact") {
         print_json(&serde_json::json!({
             "engine": "taxis",
             "ok": true,
             "operation": "schema",
-            "total_commands": COMMAND_TABLE.len(),
+            "surface": "cli-only-stub",
+            "total_commands": total_commands,
             "global_flags": ["--json", "--compact", "--git-dir"],
             "commands": entries,
         }));
@@ -146,7 +148,7 @@ pub fn handle_schema(ctx: &CliContext) {
 
     println!(
         "Taxis Agent CLI Schema (total commands: {}, global flags: --json --compact)",
-        COMMAND_TABLE.len()
+        total_commands
     );
     for e in entries {
         println!(

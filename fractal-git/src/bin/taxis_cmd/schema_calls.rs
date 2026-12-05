@@ -8,7 +8,7 @@ use fractal_git::constants::cli::CliTag;
 use serde::Serialize;
 
 use super::common::{print_json, reject, CliContext};
-use super::registry::COMMAND_TABLE;
+use super::registry::visible_commands;
 
 const MERGE_REFUSALS: &[ActionRefusalCode] = &[
     ActionRefusalCode::EphemeralMergeBlocked,
@@ -175,13 +175,14 @@ pub(super) fn render_call_contracts(ctx: &CliContext, group_filter: Option<&str>
         })
         .collect();
 
+    let total_commands = visible_commands().count();
     if ctx.json_mode || ctx.args.iter().any(|arg| arg == "--compact") {
         print_json(&serde_json::json!({
             "engine": "taxis",
             "ok": true,
             "operation": "schema_calls",
             "surface": "cli-only-stub",
-            "total_commands": COMMAND_TABLE.len(),
+            "total_commands": total_commands,
             "contracts": matched,
             "refusal_codes": refusal_codes,
         }));
@@ -190,7 +191,7 @@ pub(super) fn render_call_contracts(ctx: &CliContext, group_filter: Option<&str>
 
     println!(
         "Taxis Call Contracts (surface=cli-only-stub, total commands={})",
-        COMMAND_TABLE.len()
+        total_commands
     );
     for spec in matched {
         println!(

@@ -23,7 +23,13 @@ use super::{
 #[cfg(feature = "network")]
 use super::{clone, remote};
 
+#[cfg(feature = "dev-ops")]
+use super::bench_gate;
+#[cfg(feature = "dev-ops")]
+use super::registry::dev_cmd;
 use super::registry::{cmd, strict_cmd, CommandSpec};
+#[cfg(feature = "dev-ops")]
+use super::verify_prod;
 use crate::{handle_help, handle_version};
 
 /// Commands in this range of the authoritative table.
@@ -72,6 +78,10 @@ pub(crate) const TABLE: &[CommandSpec] = &[
         &["diag"],
         diagnostics_tool::handle_diagnostics,
     ),
+    #[cfg(feature = "dev-ops")]
+    dev_cmd("verify-prod", &[], verify_prod::handle_verify_prod),
+    #[cfg(feature = "dev-ops")]
+    dev_cmd("bench-gate", &[], bench_gate::handle_bench_gate),
     strict_cmd("preflight", &[], preflight::handle_preflight),
     cmd("schema", &[], schema_cmd::handle_schema),
     strict_cmd("changed", &[], changed::handle_changed),
