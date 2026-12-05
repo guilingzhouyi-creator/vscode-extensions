@@ -11,6 +11,7 @@
 
 pub mod fanout;
 pub mod idx_file;
+pub mod idx_mphf;
 pub mod idx_writer;
 pub mod midx_file;
 pub mod midx_writer;
@@ -23,6 +24,7 @@ pub mod pack_window;
 pub mod pack_writer;
 
 pub use idx_file::PackIndex;
+pub use idx_mphf::{idx_mphf_path, PackIdxMphfSidecar};
 pub use idx_writer::IdxWriter;
 pub use midx_file::{MultiPackIndex, PackLocation};
 pub use midx_writer::MidxWriter;

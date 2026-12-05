@@ -63,10 +63,11 @@ pub struct PackIndex {
     oid_table_start: usize,
     offset_table_start: usize,
     large_offset_table_start: usize,
+    mphf_sidecar: Option<super::idx_mphf::PackIdxMphfSidecar>,
 }
 
 impl PackIndex {
-    /// Loads and validates an index file.
+    /// Loads and validates an index file, attaching any CRC-verified `.txmph` O(1) sidecar.
     ///
     /// # Errors
     ///
@@ -75,7 +76,11 @@ impl PackIndex {
     pub fn load(path: impl Into<PathBuf>) -> FractalResult<Self> {
         let path = path.into();
         let bytes = fs::read(&path)?;
-        Self::parse(path, bytes)
+        let mut parsed = Self::parse(path, bytes)?;
+        let idx_crc = fg_core::crc32c(&parsed.bytes);
+        parsed.mphf_sidecar =
+            super::idx_mphf::PackIdxMphfSidecar::load_for_idx(&parsed.path, idx_crc);
+        Ok(parsed)
     }
 
     /// Parses an index already held in memory.
@@ -143,6 +148,7 @@ impl PackIndex {
             oid_table_start,
             offset_table_start,
             large_offset_table_start,
+            mphf_sidecar: None,
         })
     }
 
@@ -181,6 +187,7 @@ impl PackIndex {
             oid_table_start,
             offset_table_start: fanout_bytes,
             large_offset_table_start: end,
+            mphf_sidecar: None,
         })
     }
 
@@ -202,6 +209,13 @@ impl PackIndex {
     /// Returns the byte offset of `oid` inside the pack, or `None` when the id is absent.
     pub fn lookup(&self, oid: &Oid) -> Option<u64> {
         let target = oid.as_bytes();
+        if target.len() == OID_LEN {
+            if let Some(ref sidecar) = self.mphf_sidecar {
+                return sidecar
+                    .lookup_oid_index(target, |idx| self.oid_slice_at(idx))
+                    .map(|found| self.offset_at(found));
+            }
+        }
         let fanout_start = if self.version == 1 { 0 } else { V2_HEADER_LEN };
         let (low, high) = fanout_range(&self.bytes, fanout_start, target[0]);
         let stride = if self.version == 1 {
@@ -212,6 +226,38 @@ impl PackIndex {
         let found =
             binary_search_oid_table(&self.bytes, self.oid_table_start, stride, low, high, target)?;
         Some(self.offset_at(found))
+    }
+
+    #[inline]
+    fn oid_slice_at(&self, index: usize) -> Option<&[u8]> {
+        let start = self.oid_start(index)?;
+        self.bytes.get(start..start + OID_LEN)
+    }
+
+    /// Reports whether an O(1) `.txmph` MPHF sidecar is active for this index.
+    #[inline]
+    #[must_use]
+    pub const fn has_mphf_sidecar(&self) -> bool {
+        self.mphf_sidecar.is_some()
+    }
+
+    /// Builds and atomically writes the companion `<pack>.txmph` sidecar for O(1) lookups.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] if 64-bit prefix keys collide, or propagates I/O errors.
+    pub fn build_and_save_mphf_sidecar(&mut self) -> FractalResult<PathBuf> {
+        let idx_crc = fg_core::crc32c(&self.bytes);
+        let sidecar = super::idx_mphf::PackIdxMphfSidecar::build_from_oids(
+            (idx_crc, self.object_count),
+            |i| self.oid_slice_at(i),
+        )
+        .ok_or_else(|| {
+            FractalError::ObjectCodec("failed to build collision-free .txmph MPHF".to_owned())
+        })?;
+        let out_path = sidecar.save_atomic(&self.path)?;
+        self.mphf_sidecar = Some(sidecar);
+        Ok(out_path)
     }
 
     /// Returns the object id stored at `index`.

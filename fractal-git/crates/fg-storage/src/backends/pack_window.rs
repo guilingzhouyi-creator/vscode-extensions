@@ -307,6 +307,26 @@ impl PackWindowReader {
         }
         Ok(byte[0])
     }
+
+    /// Reads multiple disjoint/overlapping ranges concurrently via OS completion I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::CorruptStore`] on out-of-bounds ranges or propagates I/O errors.
+    pub fn read_ranges_batch(
+        &self,
+        ranges: &[crate::batch_io::ReadRange],
+    ) -> FractalResult<Vec<Vec<u8>>> {
+        if ranges.len() < 4 {
+            let mut out = Vec::with_capacity(ranges.len());
+            for range in ranges {
+                out.push(self.read_exact_at(range.offset, range.len)?);
+            }
+            return Ok(out);
+        }
+        let batch = crate::batch_io::BatchFileIo::open(&self.path)?;
+        batch.read_ranges_batch(ranges)
+    }
 }
 
 #[cfg(test)]
