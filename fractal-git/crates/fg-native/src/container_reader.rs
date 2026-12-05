@@ -29,6 +29,7 @@ use crate::constants::{
 use crate::container::{
     tag_slot, ContainerHeader, ContainerView, SectionEntry, SECTION_SLOT_COUNT,
 };
+use crate::delta_log::{base_crc_from_trailer, read_valid_delta_overlays, DeltaOverlayState};
 use crate::error::{NativeError, NativeResult};
 use crate::section_tag::SectionTag;
 
@@ -56,6 +57,7 @@ pub struct ContainerReader {
     header: ContainerHeader,
     entries: [Option<SectionEntry>; SECTION_SLOT_COUNT],
     section_count: usize,
+    overlays: DeltaOverlayState,
 }
 
 impl ContainerReader {
@@ -174,6 +176,7 @@ impl ContainerReader {
             }
         }
         ContainerView::<'_>::check_mandatory_sections(&entries)?;
+        let overlays = read_valid_delta_overlays(path, base_crc_from_trailer(&trailer_buf))?;
 
         Ok(Self {
             file,
@@ -183,6 +186,7 @@ impl ContainerReader {
             header,
             entries,
             section_count,
+            overlays,
         })
     }
 
@@ -216,12 +220,13 @@ impl ContainerReader {
         self.entries.iter().flatten()
     }
 
-    /// Reports whether a section is present in the section table.
+    /// Reports whether a section is present in the base section table or `.txd` overlay.
     pub fn has_section(&self, tag: SectionTag) -> bool {
-        self.entries[tag_slot(tag)].is_some()
+        self.overlays.section_payload(tag).is_some() || self.entries[tag_slot(tag)].is_some()
     }
 
-    /// Seeks to and reads the payload for `tag`, verifying its CRC32C against the section table.
+    /// Reads the payload for `tag`, checking any valid `.txd` delta overlay before seeking into the
+    /// base container and verifying CRC32C against the section table.
     ///
     /// # Errors
     ///
@@ -229,6 +234,9 @@ impl ContainerReader {
     /// or [`NativeError::SectionOutOfBounds`] on invalid bounds, [`NativeError::SectionCrcMismatch`]
     /// when the payload bytes disagree with the recorded CRC, or [`NativeError::Io`] on read error.
     pub fn read_section(&mut self, tag: SectionTag) -> NativeResult<Vec<u8>> {
+        if let Some(overlay) = self.overlays.section_payload(tag) {
+            return Ok(overlay.to_vec());
+        }
         let entry =
             self.entries[tag_slot(tag)].ok_or(NativeError::MissingSection { tag: tag.as_str() })?;
         if entry.length > MAX_SECTION_PAYLOAD_LEN {

@@ -168,32 +168,51 @@ impl<'a> FieldReader<'a> {
             })
     }
 
+    /// Borrows the next `length` bytes without building a heavy error payload on truncation.
+    pub(crate) fn take_opt(&mut self, length: usize) -> Option<&'a [u8]> {
+        let end = self.cursor.checked_add(length)?;
+        let slice = self.payload.get(self.cursor..end)?;
+        self.cursor = end;
+        Some(slice)
+    }
+
+    pub(crate) fn read_u8_opt(&mut self) -> Option<u8> {
+        Some(self.take_opt(1)?[0])
+    }
+
+    pub(crate) fn read_u16_opt(&mut self) -> Option<u16> {
+        let slice = self.take_opt(2)?;
+        Some(u16::from_le_bytes([slice[0], slice[1]]))
+    }
+
+    pub(crate) fn read_u32_opt(&mut self) -> Option<u32> {
+        let slice = self.take_opt(4)?;
+        Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+
+    pub(crate) fn read_u64_opt(&mut self) -> Option<u64> {
+        let slice = self.take_opt(8)?;
+        let mut word = [0u8; 8];
+        word.copy_from_slice(slice);
+        Some(u64::from_le_bytes(word))
+    }
+
+    pub(crate) fn read_i64_opt(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.read_u64_opt()?.to_le_bytes()))
+    }
+
     /// Borrows the next `length` bytes without copying.
     ///
     /// # Errors
     ///
     /// Returns [`NativeError::FieldOverrun`] naming `field` when fewer than `length` bytes remain.
     pub fn take(&mut self, field: &'static str, length: usize) -> NativeResult<&'a [u8]> {
-        let end = self
-            .cursor
-            .checked_add(length)
-            .ok_or(NativeError::FieldOverrun {
-                field,
-                needed: length,
-                available: self.remaining(),
-            })?;
-
-        let slice = self
-            .payload
-            .get(self.cursor..end)
-            .ok_or(NativeError::FieldOverrun {
-                field,
-                needed: length,
-                available: self.remaining(),
-            })?;
-
-        self.cursor = end;
-        Ok(slice)
+        let available = self.remaining();
+        self.take_opt(length).ok_or(NativeError::FieldOverrun {
+            field,
+            needed: length,
+            available,
+        })
     }
 
     /// Fails when unconsumed bytes remain, naming the section that is over-long.

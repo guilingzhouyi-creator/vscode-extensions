@@ -12,24 +12,31 @@
 //!   - Every fallible entry point returns a strongly-typed NativeError; no production path panics.
 //!
 //! Domain Governance Rules: FGT-COR-001, FGT-PRF-001, FGT-STO-001.
+#![deny(unsafe_code)]
 
 pub mod checksum;
 pub mod codec;
 pub mod constants;
 pub mod container;
+#[allow(unsafe_code)]
 pub mod container_lock;
 pub mod container_reader;
+pub mod delta_log;
 pub mod document;
 pub mod document_patch;
 pub mod error;
+#[allow(unsafe_code)]
 pub mod junction;
 pub mod policy_vault;
 pub mod repo_identity;
+#[allow(unsafe_code)]
 pub mod repo_layout;
 pub mod section_tag;
 pub mod section_transaction;
 pub mod sections;
 
+#[cfg(kani)]
+mod kani_proofs;
 #[cfg(test)]
 pub mod test_support;
 
@@ -45,6 +52,11 @@ pub use container::{
     ContainerBuilder, ContainerFileLock, ContainerHeader, ContainerView, SectionEntry,
 };
 pub use container_reader::{ContainerReader, ContainerVerifyMode};
+pub use delta_log::{
+    delta_log_path, delta_log_stamp, is_hot_delta_tag, read_valid_delta_overlays,
+    DeltaOverlayState, DELTA_COMPACT_MAX_BYTES, DELTA_COMPACT_MAX_FRAMES, TAXD_FORMAT_VERSION,
+    TAXD_MAGIC,
+};
 pub use document::RepoDocument;
 pub use document_patch::{MutationOutcome, SectionPatch, SectionTxn};
 pub use error::{NativeError, NativeResult};

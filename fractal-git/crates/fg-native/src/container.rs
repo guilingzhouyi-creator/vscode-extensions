@@ -468,7 +468,7 @@ impl<'a> ContainerView<'a> {
     }
 
     /// Enforces per-section flags, bounded payload cap, bounds, and alignment.
-    fn check_entry_bounds(
+    pub(crate) fn check_entry_bounds(
         actual_len: u64,
         header: &ContainerHeader,
         entry: &SectionEntry,
@@ -936,7 +936,7 @@ fn check_zero_padding(bytes: &[u8], start: usize, end: usize) -> NativeResult<()
 }
 
 /// Rounds `value` up to the next multiple of the section alignment without wrapping.
-const fn align_up_checked(value: u64) -> NativeResult<u64> {
+pub(crate) const fn align_up_checked(value: u64) -> NativeResult<u64> {
     let remainder = value % SECTION_ALIGNMENT;
     if remainder == 0 {
         Ok(value)

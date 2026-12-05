@@ -11,7 +11,11 @@ fg-core = { path = "../fg-core" }
 getrandom = { version = "0.4", default-features = false }
 sha1 = "0.10"
 thiserror = "1.0"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
 
 [[test]]
 name = "test_native_container"
 path = "tests/rust/test_native_container.rs"
+
+[lints]
+workspace = true
