@@ -67,7 +67,7 @@ fn refresh_from_disk_if_stale_picks_up_external_container_index_write() {
     assert!(session.refresh_from_disk_if_stale());
     assert_eq!(session.entry_count(), 2);
     let core = session.core.read().expect("read");
-    assert!(core.index_tree.entries().contains_key("src/b.rs"));
+    assert!(core.index_tree.contains_path("src/b.rs"));
     assert!(!taxis_dir.join("index").exists());
     let _ = LayoutMode::Dev;
 }
@@ -230,5 +230,21 @@ fn commit_guards_inspect_oid_when_both_oid_and_content_are_supplied() {
     assert!(
         matches!(err, FractalError::GateRejection { .. }),
         "expected GateRejection, got {err:?}"
+    );
+}
+
+#[test]
+fn query_graph_tracks_hits_across_repeated_status_queries() {
+    let (_dir, taxis_dir) = init_dev_repo();
+    let session = DaemonHotSession::open(&taxis_dir);
+    let _ = session.execute_concurrent(&IpcMessage::Status { scope_prefix: None });
+    let _ = session.execute_concurrent(&IpcMessage::Status { scope_prefix: None });
+    let _ = session.execute_concurrent(&IpcMessage::Status { scope_prefix: None });
+    let stats = session.hot_cache_stats().expect("stats");
+    assert_eq!(stats.query_graph.recomputations, 1);
+    assert!(
+        stats.query_graph.hits >= 2,
+        "expected >=2 Salsa revision hits, got {:?}",
+        stats.query_graph
     );
 }

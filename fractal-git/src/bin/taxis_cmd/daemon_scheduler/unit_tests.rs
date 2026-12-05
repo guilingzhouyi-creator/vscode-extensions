@@ -29,7 +29,9 @@ mod tests {
     use fractal_git::LooseOdb;
 
     #[cfg(feature = "ast-gate")]
-    use super::super::cycle::load_committed_ref_snapshot;
+    use super::super::cycle::{
+        dispatch_scheduled_cycle, load_committed_ref_snapshot, CycleDispatchArgs,
+    };
     use super::super::eloc_diff::diff_file_semantic_eloc;
     #[cfg(feature = "ast-gate")]
     use super::super::hydration::bootstrap_scheduler_telemetry;
@@ -37,6 +39,8 @@ mod tests {
     #[cfg(feature = "ast-gate")]
     use super::super::materialize::{materialize_cloned_snapshot, MaterializeArgs};
     use super::super::*;
+    #[cfg(feature = "ast-gate")]
+    use crate::taxis_cmd::daemon::daemon_runtime::DaemonHotSession;
     #[cfg(feature = "ast-gate")]
     use crate::taxis_cmd::daemon::daemon_transport::resolve_taxis_runtime_dir;
 
@@ -136,6 +140,18 @@ mod tests {
         .expect("first audit");
         assert!(first_audit.is_some());
 
+        let session = Arc::new(Mutex::new(DaemonHotSession::open(&git_dir)));
+        let scheduled = CycleDispatchArgs {
+            git_dir: &git_dir,
+            session: &session,
+            telemetry: &telemetry,
+            source_ref: Some("refs/heads/main"),
+            archetype: ProjectArchetype::Library,
+            force: false,
+        };
+        let idle_schedule = dispatch_scheduled_cycle(&scheduled).expect("scheduled idle audit");
+        assert!(idle_schedule.is_none());
+
         let dup_snapshot = load_committed_ref_snapshot(&git_dir, "refs/heads/main")
             .expect("load snap")
             .expect("commit present");
@@ -150,16 +166,9 @@ mod tests {
         .expect("idle dedup check");
         assert!(skipped_idle.is_none());
 
-        let forced_snapshot = load_committed_ref_snapshot(&git_dir, "refs/heads/main")
-            .expect("reload snap")
-            .expect("commit present");
-        let forced_audit = materialize_cloned_snapshot(MaterializeArgs {
-            git_dir: &git_dir,
-            telemetry: &telemetry,
-            source_ref: Some("refs/heads/main"),
-            archetype: ProjectArchetype::Library,
+        let forced_audit = dispatch_scheduled_cycle(&CycleDispatchArgs {
             force: true,
-            cloned: forced_snapshot,
+            ..scheduled
         })
         .expect("forced re-audit");
         assert!(forced_audit.is_some());

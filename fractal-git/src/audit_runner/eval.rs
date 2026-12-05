@@ -9,9 +9,13 @@
 use std::time::Instant;
 
 use fg_algorithms::scoring::{
-    build_quant_metrics_dto, evaluate_adrq_risk, evaluate_anti_gaming_conjunction,
-    evaluate_cai_autonomy_rate, evaluate_project_quality, evaluate_technical_debt, AdrqInputs,
-    AntiGamingInputs, EvaluatedQualityScore, FileMetricSummary, QualityCurveConfig,
+    build_quant_metrics_dto, compute_tail_risk_envelope, evaluate_adrq_risk,
+    evaluate_anti_gaming_conjunction, evaluate_cai_autonomy_rate, evaluate_elastic_debt_budget,
+    evaluate_project_quality_with_mode, evaluate_quality_drift, evaluate_technical_debt,
+    propagate_quality_uncertainty, tune_archetype_weights, AdrqInputs, AntiGamingInputs,
+    DebtTierCounts, ElasticDebtBudgetConfig, EvaluatedQualityScore, FileMetricSummary,
+    PageHinkleyConfig, ProjectAggregationMode, QualityCurveConfig, QualityWeightVector,
+    ALL_DIMENSIONS_MASK,
 };
 use fg_core::error::FractalResult;
 use fg_core::models::quality_encoding::{canonical_review_json, canonical_review_sm3};
@@ -29,13 +33,25 @@ use super::metrics::{
 use super::report::{build_aas_summary, build_markdown_report, SummaryOutputInput};
 use super::{hex_codec, NativeAuditOutcome, SnapshotAuditRequest};
 
-/// Executes full pure-Rust snapshot audit, scoring, anti-gaming check, and HMAC-SM3 signing.
+/// Executes full pure-Rust snapshot audit using default file-weighted aggregation and seals receipt.
 ///
 /// # Errors
 ///
 /// Propagates [`fg_core::error::FractalError`] on rule drift, canonical JSON, or signing errors.
 pub fn evaluate_and_seal_snapshot(
     req: &SnapshotAuditRequest<'_>,
+) -> FractalResult<NativeAuditOutcome> {
+    evaluate_and_seal_snapshot_with_mode(req, ProjectAggregationMode::FileWeightedMean)
+}
+
+/// Executes full pure-Rust snapshot audit with configurable cross-file aggregation discipline.
+///
+/// # Errors
+///
+/// Propagates [`fg_core::error::FractalError`] on rule drift, canonical JSON, or signing errors.
+pub fn evaluate_and_seal_snapshot_with_mode(
+    req: &SnapshotAuditRequest<'_>,
+    scale_mode: ProjectAggregationMode,
 ) -> FractalResult<NativeAuditOutcome> {
     let started = Instant::now();
     let bundle = audit_snapshot_slices_cached(req.slices)?;
@@ -47,7 +63,13 @@ pub fn evaluate_and_seal_snapshot(
         .iter()
         .map(|entry| (&entry.metric_summary, &entry.score))
         .collect();
-    let project_score = evaluate_project_quality(summary_inputs.as_slice(), req.archetype, &curve);
+    let project_score = evaluate_project_quality_with_mode(
+        summary_inputs.as_slice(),
+        req.archetype,
+        &curve,
+        scale_mode,
+        ALL_DIMENSIONS_MASK,
+    );
 
     let mut scoring_findings = Vec::with_capacity(per_file.all_findings.len());
     for finding in &per_file.all_findings {
@@ -80,6 +102,22 @@ pub fn evaluate_and_seal_snapshot(
         refactoring_yield_minutes,
         debt_accrual_minutes,
     });
+    let tail_risk = compute_tail_risk_envelope(req.previous_scores);
+    let drift_report = evaluate_quality_drift(req.previous_scores, &PageHinkleyConfig::default());
+
+    let project_scale = ((per_file.total_eloc.max(1) as f64) / 100.0).max(1.0);
+    let tuned_weights = tune_archetype_weights(req.archetype, QualityWeightVector::default());
+    let uncertainty = propagate_quality_uncertainty(
+        &scoring_findings,
+        &project_score.indices,
+        &project_score.linear_points,
+        &tuned_weights,
+        project_score.composite_score,
+        project_scale,
+        ALL_DIMENSIONS_MASK,
+        &curve,
+        |_| None,
+    );
 
     let polyglot = evaluate_snapshot_polyglot(&bundle, &per_file.records);
     let cai_inputs = build_cai_inputs(&bundle, &per_file.all_findings, per_file.total_eloc);
@@ -117,6 +155,34 @@ pub fn evaluate_and_seal_snapshot(
 
     let elapsed_ms = (started.elapsed().as_secs_f64() * 1000.0).max(0.01);
     let (error_count, warning_count, info_count) = count_severities(&per_file.all_findings);
+    let (mut high_warn_count, mut med_warn_count) = (0usize, 0usize);
+    for finding in &scoring_findings {
+        if matches!(
+            finding.severity,
+            fg_algorithms::scoring::FindingSeverity::Warning
+        ) {
+            if fg_algorithms::scoring::resolve_issue_remediation_minutes(finding) >= 20.0 {
+                high_warn_count += 1;
+            } else {
+                med_warn_count += 1;
+            }
+        }
+    }
+    let elastic_debt = evaluate_elastic_debt_budget(
+        DebtTierCounts {
+            critical: error_count,
+            high: high_warn_count,
+            medium: med_warn_count,
+            low: info_count,
+        },
+        DebtTierCounts::default(),
+        &ElasticDebtBudgetConfig {
+            total_files: per_file.records.len().max(1),
+            composite_score: project_score.composite_score,
+            cumulative: req.previous_sqale_minutes.is_none(),
+            ..ElasticDebtBudgetConfig::default()
+        },
+    );
     let ten_dimensions = project_score.to_contract_dto();
 
     let evidence = build_analysis_evidence(&EvidenceBuildInput {
@@ -166,5 +232,9 @@ pub fn evaluate_and_seal_snapshot(
         warning_count,
         info_count,
         total_eloc: per_file.total_eloc,
+        uncertainty,
+        tail_risk,
+        drift_report,
+        elastic_debt,
     })
 }

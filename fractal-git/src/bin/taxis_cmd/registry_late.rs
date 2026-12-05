@@ -48,7 +48,7 @@ pub(crate) const TABLE: &[CommandSpec] = &[
     cmd("submodule", &["sub"], submodule::handle_submodule),
     strict_cmd("project", &["pj"], project::handle_project),
     strict_cmd("quality", &["trace"], quality::handle_quality),
-    strict_cmd("audit", &["aud"], audit_cmd::handle_audit),
+    cmd("audit", &["aud"], audit_cmd::handle_audit),
     strict_cmd("quarantine", &["quar"], quarantine::handle_quarantine),
     #[cfg(feature = "archive")]
     cmd("archive", &[], archive::handle_archive),

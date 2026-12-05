@@ -137,10 +137,8 @@ fn test_scoped_index_filtering_and_parent_grafting() {
     // 1. Filter by scope: only pull out auto-refactor/src/
     let scoped = parent_index.filter_by_scope(&["auto-refactor/src".to_string()]);
     assert_eq!(scoped.entry_count(), 1);
-    assert!(scoped.entries().contains_key("auto-refactor/src/lib.rs"));
-    assert!(!scoped
-        .entries()
-        .contains_key("workspace-timing/src/main.ts"));
+    assert!(scoped.contains_path("auto-refactor/src/lib.rs"));
+    assert!(!scoped.contains_path("workspace-timing/src/main.ts"));
 
     // 2. Modify within scoped index
     let mut worktree_index = scoped;
@@ -151,24 +149,19 @@ fn test_scoped_index_filtering_and_parent_grafting() {
 
     // 3. Graft onto parent entries
     let mut parent_map = std::collections::BTreeMap::new();
-    for (k, v) in parent_index.entries() {
-        parent_map.insert(k.clone(), (v.mode, v.oid));
+    for entry in parent_index.iter_entries() {
+        parent_map.insert(entry.path_key.to_owned(), (entry.mode, entry.oid));
     }
     let grafted = worktree_index.graft_onto_parent(&parent_map);
 
     assert_eq!(grafted.entry_count(), 3);
     assert_eq!(
-        grafted
-            .entries()
-            .get("auto-refactor/src/lib.rs")
-            .unwrap()
-            .oid,
+        grafted.get_entry("auto-refactor/src/lib.rs").unwrap().oid,
         oid_a_mod
     );
     assert_eq!(
         grafted
-            .entries()
-            .get("workspace-timing/src/main.ts")
+            .get_entry("workspace-timing/src/main.ts")
             .unwrap()
             .oid,
         oid_c
@@ -207,9 +200,9 @@ fn test_first_class_conflict_management() {
 
     assert!(tree.has_conflicts());
     assert_eq!(tree.conflict_count(), 1);
-    assert!(tree.conflicts().contains_key("src/state.rs"));
+    assert!(tree.get_conflict("src/state.rs").is_some());
 
-    let slot = tree.conflicts().get("src/state.rs").unwrap();
+    let slot = tree.get_conflict("src/state.rs").unwrap().clone();
     assert_eq!(slot.base.as_ref().map(|entry| entry.oid), Some(base_oid));
     assert_eq!(slot.ours.as_ref().map(|entry| entry.oid), Some(our_oid));
     assert_eq!(slot.theirs.as_ref().map(|entry| entry.oid), Some(their_oid));
@@ -220,7 +213,7 @@ fn test_first_class_conflict_management() {
 
     assert!(!tree.has_conflicts());
     assert_eq!(tree.conflict_count(), 0);
-    assert_eq!(tree.entries().get("src/state.rs").unwrap().oid, our_oid);
+    assert_eq!(tree.get_entry("src/state.rs").unwrap().oid, our_oid);
 }
 
 #[test]
@@ -240,12 +233,12 @@ fn test_sparse_directory_collapsing_and_reconstruction() {
         .expect("Stage sparse directory succeeds");
 
     assert_eq!(index.entry_count(), 2);
-    // The map key is the address form (no trailing separator); the entry keeps the trailing `/`
+    // The map key is the address form (no trailing separator); `StagingEntry` preserves the trailing `/`
     // that marks it collapsed.
     let vendor_entry = index
-        .entries()
-        .get("vendor")
-        .expect("collapsed vendor entry exists");
+        .get_entry("vendor")
+        .expect("collapsed vendor entry exists")
+        .to_staging_entry();
     assert_eq!(vendor_entry.path, "vendor/");
     assert!(vendor_entry.is_sparse_directory());
     assert_eq!(vendor_entry.oid, vendor_subtree_oid);

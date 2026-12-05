@@ -17,11 +17,12 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Instant, SystemTime};
 
 use super::super::daemon_fsmonitor::{resolve_worktree_root_for_monitor, DaemonFsMonitor};
 use super::daemon_hot_cache::{DaemonHotCacheStats, DaemonHotCaches};
+use fg_core::blake3_hash;
 use fg_core::constants::git::{OBJ_COMMIT, OBJ_TREE};
 use fg_core::error::{FractalError, FractalResult};
 use fg_core::models::{
@@ -36,7 +37,7 @@ use fg_native::sections::indx::IndxSection;
 use fg_native::sections::refs::RefRecord;
 use fg_native::{MutationOutcome, RepoDocument};
 use fg_storage::{CommitGraphIndex, OdbRouter};
-use fg_topology::DiskBlackboardStore;
+use fg_topology::{DiskBlackboardStore, IncrementalQueryGraph, QueryKey};
 use fractal_git::server::{IpcDaemonReceipt, IpcMessage, IpcStageEntry};
 use fractal_git::{DiskRefStore, LooseOdb};
 
@@ -69,6 +70,7 @@ struct DaemonHotCore {
     odb_router: Option<Arc<OdbRouter>>,
     commit_graph: Option<Arc<CommitGraphIndex>>,
     hot_caches: DaemonHotCaches,
+    query_graph: Mutex<IncrementalQueryGraph>,
 }
 
 /// In-memory resident daemon session caching `IndxSection`, `InMemoryIndexTree`, and `OdbRouter`.
@@ -83,6 +85,9 @@ impl DaemonHotSession {
     #[must_use]
     pub fn open(git_dir: &Path) -> Self {
         let (cached_indx, index_tree, container_mtime) = load_session_from_disk(git_dir);
+        let mut query_graph = IncrementalQueryGraph::new();
+        let init_digest = compute_index_tree_digest(&index_tree, 1);
+        query_graph.set_input_digest(QueryKey::IndexTreeDigest, init_digest);
         let fsmonitor = match resolve_worktree_root_for_monitor(git_dir) {
             Some(worktree_root) => DaemonFsMonitor::start(&worktree_root),
             None => DaemonFsMonitor::inactive(),
@@ -100,6 +105,7 @@ impl DaemonHotSession {
                 odb_router: OdbRouter::open(git_dir.join("objects")).ok().map(Arc::new),
                 commit_graph: open_cached_commit_graph(git_dir),
                 hot_caches: DaemonHotCaches::open(git_dir),
+                query_graph: Mutex::new(query_graph),
             })),
             fsmonitor,
         }
@@ -123,10 +129,16 @@ impl DaemonHotSession {
         }
     }
 
-    /// Returns telemetry counters for the session's L3 blob and preflight SIEVE rings.
+    /// Returns telemetry counters for the session's L3 blob, preflight SIEVE rings, and Salsa query graph.
     #[must_use]
     pub fn hot_cache_stats(&self) -> Option<DaemonHotCacheStats> {
-        self.core.read().ok().map(|g| g.hot_caches.stats())
+        self.core.read().ok().map(|g| {
+            let mut stats = g.hot_caches.stats();
+            if let Ok(qg) = g.query_graph.lock() {
+                stats.query_graph = qg.stats();
+            }
+            stats
+        })
     }
 
     /// Reloads `.taxis/repo.txc` and `objects/pack` if disk signatures changed.
@@ -255,11 +267,30 @@ fn commit_op_description(message: &str) -> String {
 }
 
 impl DaemonHotCore {
+    fn sync_query_graph_index(&self) {
+        if let Ok(mut qg) = self.query_graph.lock() {
+            let digest = compute_index_tree_digest(&self.index_tree, self.cache_generation);
+            let _ = qg.set_input_digest(QueryKey::IndexTreeDigest, digest);
+        }
+    }
+
     fn exec_status(&self, scope_prefix: Option<&str>) -> IpcDaemonReceipt {
         let scoped = scoped_tree(&self.index_tree, scope_prefix);
+        if let Ok(mut qg) = self.query_graph.lock() {
+            let key = match scope_prefix {
+                None => QueryKey::RepoStatusSnapshot,
+                Some(prefix) => QueryKey::WorktreeFingerprint(fnv1a64(prefix.as_bytes())),
+            };
+            let _ = qg.verify_or_compute(key, &[QueryKey::IndexTreeDigest], || {
+                compute_index_tree_digest(&scoped, self.cache_generation)
+            });
+        }
         let mut receipt =
             empty_receipt("status", scoped.entry_count(), "hot_index_ready".to_owned());
-        receipt.entries = scoped.entries().keys().cloned().collect();
+        receipt.entries = scoped
+            .iter_entries()
+            .map(|entry| entry.path_key.to_owned())
+            .collect();
         receipt.target_ref = resolve_head_ref(&self.git_dir);
         receipt
     }
@@ -272,10 +303,15 @@ impl DaemonHotCore {
         let tree_oid = self.stage_and_persist_tree(&odb, entries)?;
         self.flush_indx_atomic();
         self.cache_generation += 1;
+        self.sync_query_graph_index();
         let mut receipt =
             empty_receipt("stage", self.index_tree.entry_count(), "staged".to_owned());
         receipt.tree_oid = Some(tree_oid.to_hex());
-        receipt.entries = self.index_tree.entries().keys().cloned().collect();
+        receipt.entries = self
+            .index_tree
+            .iter_entries()
+            .map(|entry| entry.path_key.to_owned())
+            .collect();
         Ok(receipt)
     }
 
@@ -337,6 +373,7 @@ impl DaemonHotCore {
             DiskRefStore::new(&self.git_dir).update_ref(target_ref, &commit_oid, None)?;
         }
         self.cache_generation += 1;
+        self.sync_query_graph_index();
         let mut receipt = empty_receipt(
             "commit",
             self.index_tree.entry_count(),
@@ -345,7 +382,11 @@ impl DaemonHotCore {
         receipt.tree_oid = Some(tree_oid.to_hex());
         receipt.commit_oid = Some(commit_oid.to_hex());
         receipt.target_ref = Some(target_ref.to_owned());
-        receipt.entries = self.index_tree.entries().keys().cloned().collect();
+        receipt.entries = self
+            .index_tree
+            .iter_entries()
+            .map(|entry| entry.path_key.to_owned())
+            .collect();
         Ok(receipt)
     }
 
@@ -356,7 +397,10 @@ impl DaemonHotCore {
         head: Option<&str>,
     ) -> IpcDaemonReceipt {
         let scoped = scoped_tree(&self.index_tree, scope);
-        let entries: Vec<String> = scoped.entries().keys().cloned().collect();
+        let entries: Vec<String> = scoped
+            .iter_entries()
+            .map(|entry| entry.path_key.to_owned())
+            .collect();
         let detail = format!(
             "slice {}..{} ({})",
             base.unwrap_or("INDEX"),
@@ -428,6 +472,7 @@ impl DaemonHotCore {
             load_session_from_disk(&self.git_dir);
         self.hot_caches.clear_on_pack_refresh();
         self.cache_generation += 1;
+        self.sync_query_graph_index();
         true
     }
 
@@ -468,7 +513,10 @@ impl DaemonHotCore {
         };
         BranchGuard::check_ref_mutation(&branch_floor, resolved_ref.as_ref(), false, false)?;
         let touched: Vec<String> = if e.is_empty() {
-            self.index_tree.entries().keys().cloned().collect()
+            self.index_tree
+                .iter_entries()
+                .map(|entry| entry.path_key.to_owned())
+                .collect()
         } else {
             e.iter().map(|entry| entry.path.clone()).collect()
         };
@@ -632,3 +680,21 @@ impl DaemonHotCore {
 #[cfg(test)]
 #[path = "daemon_runtime_tests.rs"]
 mod tests;
+
+fn compute_index_tree_digest(tree: &InMemoryIndexTree, generation: u64) -> [u8; 32] {
+    let mut header = [0u8; 16];
+    header[0..8].copy_from_slice(&(tree.entry_count() as u64).to_le_bytes());
+    header[8..16].copy_from_slice(&generation.to_le_bytes());
+    blake3_hash(&header)
+}
+
+const fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        hash ^= bytes[idx] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3u64);
+        idx += 1;
+    }
+    hash
+}

@@ -118,40 +118,59 @@ pub fn query_available_free_space(target_path: &Path) -> FractalResult<u64> {
         Err(FractalError::Io(std::io::Error::last_os_error()))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        parse_df_available_bytes(&probe_path)
+        query_unix_statvfs_bytes(&probe_path)
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    {
+        Err(FractalError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "free-space probe unsupported on this platform for '{}'",
+                probe_path.display()
+            ),
+        )))
     }
 }
 
-/// Parses the available-block column of POSIX `df -P -k` output for `path`.
-#[cfg(not(windows))]
-fn parse_df_available_bytes(path: &Path) -> FractalResult<u64> {
-    let output = std::process::Command::new("df")
-        .arg("-Pk")
-        .arg(path)
-        .output()
-        .map_err(FractalError::Io)?;
-    if !output.status.success() {
-        return Err(FractalError::Io(std::io::Error::other(format!(
-            "df -Pk failed for '{}'",
-            path.display()
-        ))));
+#[cfg(unix)]
+#[inline]
+fn statvfs_u64<T: TryInto<u64>>(val: T) -> u64 {
+    val.try_into().unwrap_or(0)
+}
+
+/// Queries free disk bytes via POSIX `libc::statvfs` without spawning an external subprocess.
+#[cfg(unix)]
+fn query_unix_statvfs_bytes(path: &Path) -> FractalResult<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
+        FractalError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "interior NUL byte in target path",
+        ))
+    })?;
+    let mut vfs = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    // SAFETY:
+    // 1. Non-null & alignment: `c_path.as_ptr()` is a valid NUL-terminated buffer and `vfs.as_mut_ptr()` is aligned to `libc::statvfs`.
+    // 2. Lifetime & aliasing: both pointers remain valid and uniquely accessed across the synchronous `statvfs` call.
+    // 3. Bounds: POSIX `statvfs` initializes the caller-provided `libc::statvfs` struct when returning `0`.
+    let rc = unsafe { libc::statvfs(c_path.as_ptr(), vfs.as_mut_ptr()) };
+    if rc != 0 {
+        return Err(FractalError::Io(std::io::Error::last_os_error()));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines().skip(1) {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 4 {
-            continue;
-        }
-        if let Ok(blocks) = fields[3].parse::<u64>() {
-            return Ok(blocks.saturating_mul(1024));
-        }
-    }
-    Err(FractalError::Io(std::io::Error::other(format!(
-        "cannot parse available space from df output for '{}'",
-        path.display()
-    ))))
+    // SAFETY: `libc::statvfs` returned `0`, proving full initialization of `vfs`.
+    let info = unsafe { vfs.assume_init() };
+    let fr = statvfs_u64(info.f_frsize);
+    let block_size = if fr > 0 {
+        fr
+    } else {
+        statvfs_u64(info.f_bsize)
+    };
+    Ok(statvfs_u64(info.f_bavail).saturating_mul(block_size))
 }
 
 /// Builds the preflight SpacePlan report for the selected family and execution mode.

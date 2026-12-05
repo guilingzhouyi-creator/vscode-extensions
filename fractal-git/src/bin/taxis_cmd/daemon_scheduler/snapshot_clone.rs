@@ -50,9 +50,8 @@ pub(super) fn build_snapshot_outside_lock(
 
     let mut ordered: BTreeMap<String, Oid> = snap
         .index_tree
-        .entries()
-        .iter()
-        .map(|(path, entry)| (path.clone(), entry.oid))
+        .iter_entries()
+        .map(|entry| (entry.path_key.to_owned(), entry.oid))
         .collect();
     if ordered.is_empty() {
         if let Some(commit_oid) = head_commit_oid {

@@ -6,10 +6,9 @@
 //! Responsibilities: Preserve deterministic SHA1/SM3 manifest hashing and zero-panic counts.
 //! Exit Semantics & Design Rationale: Keeps `eval.rs` short and focused on orchestration.
 
-use std::collections::BTreeSet;
-
 use fg_algorithms::scoring::CaiInputs;
 use fg_core::crypto::sm3_hash;
+use fg_core::{FastFxBuildHasher, FastFxMap};
 use fg_gate::audit_engine::{
     is_test_code_path, AuditFinding, AuditSeverity, SnapshotAuditBundle, SnapshotFileSlice,
 };
@@ -54,13 +53,14 @@ pub(super) fn build_cai_inputs(
     let mut domain_eloc = 0usize;
     let mut crit_int = 0usize;
     let mut crit_ext = 0usize;
-    let mut unique_pkgs = BTreeSet::new();
+    let mut unique_pkgs: FastFxMap<&str, ()> =
+        FastFxMap::with_capacity_and_hasher(16, FastFxBuildHasher::default());
 
     for outcome in &bundle.file_outcomes {
         internal_calls += outcome.internal_imports.len();
         external_calls += outcome.external_packages.len();
         for pkg in &outcome.external_packages {
-            unique_pkgs.insert(pkg.as_str());
+            unique_pkgs.insert(pkg.as_str(), ());
         }
         let lower = outcome.file.as_str();
         if !is_test_code_path(lower) {

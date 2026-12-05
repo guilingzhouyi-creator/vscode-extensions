@@ -14,6 +14,7 @@ use fg_core::models::{ObjectKind, Oid};
 use fg_core::traits::OdbStore;
 use fg_pools::{ShardedSieveCache, SieveCacheStats};
 use fg_storage::OdbRouter;
+use fg_topology::IncrementalGraphStats;
 use fractal_git::LooseOdb;
 
 /// Byte budget for small-blob caching inside the persistent daemon (64 MiB).
@@ -33,6 +34,7 @@ pub(crate) type FlattenedCommitTree = Arc<BTreeMap<String, FlattenedTreeEntry>>;
 pub struct DaemonHotCacheStats {
     pub blobs: SieveCacheStats,
     pub preflight: SieveCacheStats,
+    pub query_graph: IncrementalGraphStats,
 }
 
 /// Resident L3 sharded SIEVE ring caches owned by a `DaemonHotCore`.
@@ -112,6 +114,7 @@ impl DaemonHotCaches {
         DaemonHotCacheStats {
             blobs: self.blobs.stats(),
             preflight: self.preflight.stats(),
+            query_graph: IncrementalGraphStats::default(),
         }
     }
 }

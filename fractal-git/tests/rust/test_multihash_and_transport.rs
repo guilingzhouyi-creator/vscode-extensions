@@ -37,6 +37,19 @@ fn test_multihash_oid_lifecycle_and_zero_truncation() {
     assert_eq!(typed.algorithm(), HashAlgorithm::Sm3);
     let converted_back = Oid::from(typed);
     assert_eq!(converted_back, oid_sm3);
+
+    // Native pure-Rust BLAKE3 Oid round-trip
+    let blake3_digest = fg_core::blake3_hash(b"taxis-blake3-integration");
+    let oid_b3 = Oid::from_blake3(blake3_digest);
+    assert_eq!(oid_b3.algorithm(), HashAlgorithm::Blake3);
+    assert_eq!(oid_b3.as_slice(), &blake3_digest);
+    assert_eq!(
+        Oid::from_blake3_hex(&oid_b3.to_hex()).expect("parse blake3 hex"),
+        oid_b3
+    );
+    let typed_b3 = TypedOid::from(oid_b3);
+    assert_eq!(typed_b3.algorithm(), HashAlgorithm::Blake3);
+    assert_eq!(Oid::from(typed_b3), oid_b3);
 }
 
 #[test]

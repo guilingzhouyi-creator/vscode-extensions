@@ -34,6 +34,25 @@ pub(super) struct TelemetryUpdate<'a> {
     pub(super) outcome: &'a NativeAuditOutcome,
 }
 
+/// Checks the tree identity under the telemetry lock, touching the same LRU as a full read.
+pub(super) fn touch_matching_tree_baseline(
+    telemetry: &Arc<Mutex<SchedulerTelemetry>>,
+    audit_ref_key: &str,
+    tree_oid: Oid,
+) -> bool {
+    let Ok(guard) = telemetry.lock() else {
+        return false;
+    };
+    let matches = guard
+        .audited_baselines
+        .get(audit_ref_key)
+        .is_some_and(|baseline| baseline.tree_oid == tree_oid);
+    if matches {
+        touch_lru_key(Arc::as_ptr(telemetry) as usize, audit_ref_key);
+    }
+    matches
+}
+
 pub(super) fn read_telemetry_inputs(
     telemetry: &Arc<Mutex<SchedulerTelemetry>>,
     audit_ref_key: &str,

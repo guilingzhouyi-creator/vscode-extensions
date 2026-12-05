@@ -10,9 +10,17 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use fg_algorithms::diff::{bit_parallel_wide_diff, AdvancedDiffEngine, AdvancedDiffOptions};
-use fg_core::simd::{common_prefix_len_simd, cpu_caps, crc32c, scan_text_stats_simd, CpuCaps};
+use fg_algorithms::{FilesetExpr, IdDag, IdSpanSet, PtrHashMphf, RevsetGraph};
+use fg_core::blake3_hash;
+use fg_core::error::FractalResult;
+use fg_core::models::{FileMode, Oid};
+use fg_core::simd::{
+    common_prefix_len_simd, cpu_caps, crc32c, encode_hex_20_simd, scan_text_stats_simd,
+    validate_utf8_no_nul_simd, CpuCaps,
+};
 use fg_gate::audit_engine::scan_content_secrets;
-use fg_native::FlatIndxView;
+use fg_index::InMemoryIndexTree;
+use fg_native::{FlatIndxView, LayoutMode, MutationOutcome, RefRecord, RepoDocument};
 use fractal_git::bench::{BenchmarkMetric, BenchmarkProfile, TaxisBenchmarkSuite};
 use fractal_git::constants::cli::CliTag;
 use serde::{Deserialize, Serialize};
@@ -60,15 +68,28 @@ struct CpuCapsJson {
     sse42: bool,
     pclmulqdq: bool,
     avx2: bool,
+    #[serde(default)]
+    avx512f: bool,
+    #[serde(default)]
+    avx512bw: bool,
     neon: bool,
 }
 
-/// Executes all 8 SIMD and advanced-diff micro-benchmarks with optional baseline save/verify.
+/// Executes all 8 SIMD and advanced-diff micro-benchmarks (plus `--extended` M1-M3 probes).
 pub fn handle_simd_bench(ctx: &CliContext) {
     let c = cpu_caps();
+    let extended = ctx.args.iter().any(|arg| arg == "--extended");
+    let mut metrics = collect_simd_metrics();
+    if extended {
+        metrics.extend(collect_extended_metrics());
+    }
     let report = SimdBenchReport {
         engine: "taxis".to_owned(),
-        operation: "simd_bench".to_owned(),
+        operation: if extended {
+            "simd_bench_extended".to_owned()
+        } else {
+            "simd_bench".to_owned()
+        },
         profile: BenchmarkProfile::current(),
         cpu_caps: CpuCapsJson {
             sse2: c.sse2,
@@ -76,9 +97,11 @@ pub fn handle_simd_bench(ctx: &CliContext) {
             sse42: c.sse42,
             pclmulqdq: c.pclmulqdq,
             avx2: c.avx2,
+            avx512f: c.avx512f,
+            avx512bw: c.avx512bw,
             neon: c.neon,
         },
-        metrics: collect_simd_metrics(),
+        metrics,
     };
     if let Some(save_file) = find_arg_value(&ctx.args, &["--save-baseline"]).map(PathBuf::from) {
         save_simd_baseline(&save_file, &report);
@@ -165,6 +188,161 @@ fn collect_simd_metrics() -> Vec<SimdBenchMetric> {
         |n| format!("entries={n}, bytes={}", indx.len()),
     );
     vec![m1, m2, m3, m4, m5, m6, m7, m8]
+}
+
+fn collect_extended_metrics() -> Vec<SimdBenchMetric> {
+    let ascii_64k = "crates/fg-index/src/dense_index_entry_sample_path.rs\n".repeat(1200);
+    let sha1_raw = [0xA5u8; 20];
+    let mut hex_out = [0u8; 40];
+
+    let e1 = bench(
+        ("utf8_no_nul_64k_simd", 2048, ascii_64k.len(), true),
+        || validate_utf8_no_nul_simd(black_box(ascii_64k.as_bytes())).map_or(0, |s| s.len() as u64),
+        |n| format!("buf_bytes={n}"),
+    );
+    let e2 = bench(
+        ("hex_encode_40_simd", 16_384, 20, true),
+        || encode_hex_20_simd(black_box(&sha1_raw), black_box(&mut hex_out)).len() as u64,
+        |_| "digest_bytes=20 -> hex_bytes=40".to_owned(),
+    );
+
+    let sample_paths: Vec<String> = (0..10_000usize)
+        .map(|idx| {
+            format!(
+                "crates/mod_{:02}/sub_{:02}/file_{idx:05}.rs",
+                idx % 16,
+                (idx / 16) % 16
+            )
+        })
+        .collect();
+    let sample_oid = Oid::from_bytes([0x42u8; 20]);
+    let e3 = bench(
+        ("dense_index_10k_build_lookup", 16, 0, false),
+        || {
+            let mut tree =
+                InMemoryIndexTree::with_capacity(sample_paths.len(), sample_paths.len() * 36);
+            for path in &sample_paths {
+                let _ = tree.stage_oid(path, FileMode::RegularFile, sample_oid);
+            }
+            let hits = sample_paths
+                .iter()
+                .step_by(20)
+                .filter(|p| tree.get_entry(p).is_some())
+                .count();
+            (tree.entry_count() + hits) as u64
+        },
+        |_| "entries=10000, lookups=500".to_owned(),
+    );
+    let e4 = bench_taxd_hot_ref_append();
+    let e5 = bench_id_dag_ancestors_100k();
+    let e6 = bench_mphf_lookup_100k();
+    let e7 = bench_blake3_64k_simd();
+    vec![e1, e2, e3, e4, e5, e6, e7]
+}
+
+struct ChainBenchGraph {
+    total: u32,
+}
+
+impl RevsetGraph for ChainBenchGraph {
+    fn resolve_symbol(&self, _symbol: &str) -> FractalResult<Option<Oid>> {
+        Ok(None)
+    }
+
+    fn parents(&self, commit: &Oid) -> Vec<Oid> {
+        let raw = commit.as_bytes();
+        let idx = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        if idx <= 1 {
+            Vec::new()
+        } else {
+            vec![bench_oid(idx - 1)]
+        }
+    }
+
+    fn all_heads(&self) -> Vec<Oid> {
+        vec![bench_oid(self.total)]
+    }
+
+    fn commit_touches_fileset(&self, _commit: &Oid, _fileset: &FilesetExpr) -> FractalResult<bool> {
+        Ok(false)
+    }
+}
+
+fn bench_oid(v: u32) -> Oid {
+    let mut raw = [0u8; 20];
+    raw[..4].copy_from_slice(&v.to_le_bytes());
+    Oid::from_bytes(raw)
+}
+
+fn bench_taxd_hot_ref_append() -> SimdBenchMetric {
+    let scratch = std::env::temp_dir().join(format!("taxis_bench_taxd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::create_dir_all(&scratch);
+    let txc_path = scratch.join("repo.txc");
+    if let Ok(doc) = RepoDocument::for_new_repository(LayoutMode::Dev) {
+        let _ = doc.publish_new(&txc_path);
+    }
+    let mut seq = 0u64;
+    let fixed_oid = Oid::from_bytes([0x5A; 20]);
+    let metric = bench(
+        ("taxd_hot_ref_append", 32, 0, false),
+        || {
+            seq = seq.wrapping_add(1);
+            let _ = RepoDocument::mutate_sections_atomic(&txc_path, |txn| {
+                if let Ok(refs) = txn.refs_mut() {
+                    let _ = refs.upsert(RefRecord {
+                        name: "refs/heads/bench_hot".to_owned(),
+                        oid: fixed_oid,
+                        peeled: None,
+                    });
+                }
+                Ok(MutationOutcome::Commit(()))
+            });
+            seq
+        },
+        |_| "txc_base+txd_hot_append".to_owned(),
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+    metric
+}
+
+fn bench_id_dag_ancestors_100k() -> SimdBenchMetric {
+    let graph = ChainBenchGraph { total: 100_000 };
+    let dag = IdDag::build_from_graph(&graph, &[bench_oid(100_000)]);
+    let tip = dag
+        .vertex_of(&bench_oid(100_000))
+        .map(IdSpanSet::singleton)
+        .unwrap_or_default();
+    bench(
+        ("id_dag_ancestors_100k", 2048, 0, false),
+        || dag.ancestors(black_box(&tip)).count() as u64,
+        |n| format!("commits={n}, segments={}", dag.segment_count()),
+    )
+}
+
+fn bench_mphf_lookup_100k() -> SimdBenchMetric {
+    let keys: Vec<u64> = (0..100_000u64)
+        .map(|k| k.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xA5A5_5A5A_u64)
+        .collect();
+    let mphf = PtrHashMphf::build(&keys).unwrap_or_default();
+    let mut slots = vec![0usize; keys.len()];
+    bench(
+        ("mphf_lookup_100k", 32, keys.len() * 8, true),
+        || {
+            mphf.lookup_batch(black_box(&keys), &mut slots);
+            slots[99_999] as u64
+        },
+        |_| format!("keys={}", keys.len()),
+    )
+}
+
+fn bench_blake3_64k_simd() -> SimdBenchMetric {
+    let payload: Vec<u8> = (0..65_536usize).map(|i| (i % 251) as u8).collect();
+    bench(
+        ("blake3_64k_simd", 512, payload.len(), true),
+        || u64::from(blake3_hash(black_box(&payload))[0]),
+        |_| "buf_bytes=65536".to_owned(),
+    )
 }
 
 fn bench(
