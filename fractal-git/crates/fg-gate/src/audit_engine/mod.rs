@@ -59,9 +59,9 @@ pub fn audit_snapshot_slices(
         audit_slices_serial(slices)?
     };
 
-    let import_map = group_ts_imports(&file_outcomes);
+    let import_map = group_cross_language_imports(&file_outcomes);
     let import_pairs: Vec<(&str, &[String])> = import_map.into_iter().collect();
-    let cross_file_findings = analyze_ts_dependency_cycles(&import_pairs)?;
+    let cross_file_findings = analyze_dependency_cycles(&import_pairs)?;
 
     Ok(SnapshotAuditBundle {
         file_outcomes,

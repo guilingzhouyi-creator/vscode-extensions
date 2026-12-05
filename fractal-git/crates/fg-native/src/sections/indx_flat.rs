@@ -17,12 +17,13 @@ use crate::codec::FieldReader;
 use crate::constants::{MAX_FIELD_LEN, MAX_RECORD_COUNT};
 use crate::error::{NativeError, NativeResult};
 use crate::sections::indx::{
-    decode_mode, decode_stage, read_stat, validate_flags, validate_path, FLAG_ASSUME_VALID,
+    decode_mode, decode_stage, validate_flags, validate_path, FLAG_ASSUME_VALID,
     FLAG_INTENT_TO_ADD, FLAG_SKIP_WORKTREE, STAT_LEN,
 };
 use crate::sections::StatCache;
 
 const SECTION_TAG: &str = "INDX";
+const MIN_FLAT_INDX_RECORD_BYTES: usize = 2 + 4 + 20 + 1 + 1 + STAT_LEN;
 
 /// Borrowed view of a single entry inside a validated [`FlatIndxView`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +88,8 @@ impl<'a> FlatIndxView<'a> {
             });
         }
 
-        let mut offsets = Vec::with_capacity(declared.min(65_536));
+        let max_possible = reader.remaining() / MIN_FLAT_INDX_RECORD_BYTES;
+        let mut offsets = Vec::with_capacity(declared.min(max_possible).min(65_536));
         let mut previous_key: Option<(&'a str, IndexStage)> = None;
 
         for position in 0..declared {
@@ -217,44 +219,53 @@ fn validate_next_record<'a>(
 }
 
 fn validate_borrowed_str<'a>(field: &'static str, bytes: &'a [u8]) -> NativeResult<&'a str> {
-    if let Some(index) = bytes.iter().position(|byte| *byte == 0) {
-        return Err(NativeError::InteriorNul { field, index });
-    }
-    std::str::from_utf8(bytes).map_err(|parse_err| invalid_utf8_error(field, parse_err))
-}
-
-#[cold]
-fn invalid_utf8_error(field: &'static str, parse_err: std::str::Utf8Error) -> NativeError {
-    NativeError::InvalidUtf8 {
-        field,
-        reason: format!("invalid byte sequence at index {}", parse_err.valid_up_to()),
-    }
+    fg_core::simd::validate_utf8_no_nul_simd(bytes).map_err(|err| match err {
+        fg_core::simd::Utf8NoNulError::InteriorNul { index } => {
+            NativeError::InteriorNul { field, index }
+        }
+        fg_core::simd::Utf8NoNulError::InvalidUtf8 { valid_up_to } => NativeError::InvalidUtf8 {
+            field,
+            reason: format!("invalid byte sequence at index {valid_up_to}"),
+        },
+    })
 }
 
 fn read_validated_path<'a>(reader: &mut FieldReader<'a>) -> Option<&'a str> {
-    let path_len = reader.read_u16("entry_path").ok()? as usize;
-    let path_bytes = reader.take("entry_path", path_len).ok()?;
-    // SAFETY: Preconditions: `reader` wraps a `FlatIndxView::parse`-validated buffer at record offset;
-    // Invariants: `validate_next_record` verified `path_bytes` is UTF-8; Postconditions: valid `&str`.
-    Some(unsafe { std::str::from_utf8_unchecked(path_bytes) })
+    let path_len = reader.read_u16_opt()? as usize;
+    let path_bytes = reader.take_opt(path_len)?;
+    std::str::from_utf8(path_bytes).ok()
+}
+
+fn read_stat_opt(reader: &mut FieldReader<'_>) -> Option<StatCache> {
+    Some(StatCache {
+        mtime_secs: reader.read_i64_opt()?,
+        mtime_nanos: reader.read_u32_opt()?,
+        ctime_secs: reader.read_i64_opt()?,
+        ctime_nanos: reader.read_u32_opt()?,
+        size: reader.read_u64_opt()?,
+        dev: reader.read_u64_opt()?,
+        ino: reader.read_u64_opt()?,
+        uid: reader.read_u32_opt()?,
+        gid: reader.read_u32_opt()?,
+    })
 }
 
 fn decode_key_at(raw: &[u8], offset: usize) -> Option<(&str, IndexStage)> {
     let mut reader = FieldReader::new(raw.get(offset..)?);
     let path = read_validated_path(&mut reader)?;
-    let _ = reader.take("tail_prefix", 24).ok()?;
-    let stage = IndexStage::from_u8(reader.read_u8("entry_stage").ok()?).ok()?;
+    let _ = reader.take_opt(24)?;
+    let stage = IndexStage::try_from_u8(reader.read_u8_opt()?)?;
     Some((path, stage))
 }
 
-fn decode_entry_at(raw: &[u8], offset: usize) -> Option<FlatIndxEntryRef<'_>> {
+pub(crate) fn decode_entry_at(raw: &[u8], offset: usize) -> Option<FlatIndxEntryRef<'_>> {
     let mut reader = FieldReader::new(raw.get(offset..)?);
     let path = read_validated_path(&mut reader)?;
-    let mode = FileMode::from_u32(reader.read_u32("entry_mode").ok()?).ok()?;
-    let oid: &[u8; 20] = reader.take("entry_oid", 20).ok()?.try_into().ok()?;
-    let stage = IndexStage::from_u8(reader.read_u8("entry_stage").ok()?).ok()?;
-    let flags = reader.read_u8("entry_flags").ok()?;
-    let stat = read_stat(&mut reader).ok()?;
+    let mode = FileMode::try_from_u32(reader.read_u32_opt()?)?;
+    let oid: &[u8; 20] = reader.take_opt(20)?.try_into().ok()?;
+    let stage = IndexStage::try_from_u8(reader.read_u8_opt()?)?;
+    let flags = reader.read_u8_opt()?;
+    let stat = read_stat_opt(&mut reader)?;
     Some(FlatIndxEntryRef {
         path,
         mode,

@@ -9,6 +9,7 @@
 //! Exit Semantics & Design Rationale: Exposes high-level state machine interfaces cleanly.
 //!
 //! Domain Governance Rules: FGT-TOP-001 (topology state machine facade), FGT-COR-001, FGT-LCK-001.
+#![forbid(unsafe_code)]
 
 pub mod acceptance;
 pub mod audit_tree;
@@ -20,6 +21,7 @@ pub mod conflict_tree;
 pub mod fanout;
 mod fractal_ref_ext;
 pub mod history_rollup;
+pub mod incremental_graph;
 pub mod lineage;
 pub mod manifold;
 mod native_refs;
@@ -53,6 +55,10 @@ pub use conflict_tree::{AgentConflictSliceReport, ConflictSlice, ConflictTreeMan
 pub use fanout::{assert_fanout_available, assert_fanout_available_in};
 pub use fg_native::policy_vault::{LoadedPolicyVault, PolicyVaultState, PolicyVaultStore};
 pub use history_rollup::{HierarchicalHistoryRollup, MilestoneRollupEntry};
+pub use incremental_graph::{
+    IncrementalGraphStats, IncrementalQueryGraph, QueryEvalKind, QueryEvalOutcome, QueryKey,
+    Revision, MAX_CACHED_NODES,
+};
 pub use lineage::{FractalLineageReceipt, LineageEventKind, LineageLedger, LineageRecordParams};
 pub use manifold::{Riemann5DPhaseVector, TrinityManifoldEvaluator, TrinityManifoldSnapshot};
 pub use operation::{Operation, OperationGraph, OperationMetadata, RepoViewSnapshot};

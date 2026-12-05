@@ -8,6 +8,7 @@
 //! Exit Semantics & Design Rationale: Fail-closed verification preventing policy-violating commits.
 //!
 //! Domain Governance Rules: FGT-GAT-001 (protocol gate facade), FGT-COR-001.
+#![forbid(unsafe_code)]
 
 pub mod audit_engine;
 pub mod authority;

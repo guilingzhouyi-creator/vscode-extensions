@@ -6,7 +6,7 @@
 //! Responsibilities: Group internal imports cleanly and detect circular dependency SCCs.
 //! Exit Semantics & Design Rationale: Operates strictly over immutable snapshot maps in memory.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeMap;
 
 use fg_core::error::FractalResult;
 use fg_core::{FastFxBuildHasher, FastFxMap};
@@ -55,11 +55,9 @@ impl CsrGraph {
 
 impl<'a> GraphIndex<'a> {
     fn from_imports(file_imports: &[(&'a str, &[String])]) -> Self {
-        let mut node_set = BTreeSet::new();
-        for &(path, _) in file_imports {
-            node_set.insert(path);
-        }
-        let nodes: Vec<&'a str> = node_set.into_iter().collect();
+        let mut nodes: Vec<&'a str> = file_imports.iter().map(|&(path, _)| path).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
         let mut node_ids: FastFxMap<&'a str, usize> =
             FastFxMap::with_capacity_and_hasher(nodes.len(), FastFxBuildHasher::default());
         for (id, &path) in nodes.iter().enumerate() {
@@ -72,20 +70,16 @@ impl<'a> GraphIndex<'a> {
         &self,
         source_file: &str,
         imports: &[String],
-        legacy_known: &mut Option<HashSet<&'a str>>,
+        scratch: &mut String,
         raw_edges: &mut Vec<(usize, usize)>,
     ) {
         let Some(&src_id) = self.node_ids.get(source_file) else {
             return;
         };
-        let mut scratch = String::with_capacity(128);
         for specifier in imports {
-            let Some(target_file) = self.resolve_cross_language_import(
-                source_file,
-                specifier,
-                legacy_known,
-                &mut scratch,
-            ) else {
+            let Some(target_file) =
+                self.resolve_cross_language_import(source_file, specifier, scratch)
+            else {
                 continue;
             };
             if let Some(&dst_id) = self.node_ids.get(target_file) {
@@ -98,7 +92,6 @@ impl<'a> GraphIndex<'a> {
         &self,
         from_file: &str,
         specifier: &str,
-        legacy_known: &mut Option<HashSet<&'a str>>,
         scratch: &mut String,
     ) -> Option<&'a str> {
         let lang = SourceLanguage::detect(from_file);
@@ -106,16 +99,13 @@ impl<'a> GraphIndex<'a> {
             SourceLanguage::TypeScript => {
                 resolve_relative_ts_import(from_file, specifier, &self.node_ids, scratch)
             }
-            SourceLanguage::Rust | SourceLanguage::Python | SourceLanguage::Go => {
-                let known =
-                    legacy_known.get_or_insert_with(|| self.nodes.iter().copied().collect());
-                match lang {
-                    SourceLanguage::Rust => resolve_rust_import(from_file, specifier, known),
-                    SourceLanguage::Python => resolve_python_import(from_file, specifier, known),
-                    SourceLanguage::Go => resolve_go_import(from_file, specifier, known),
-                    _ => None,
-                }
+            SourceLanguage::Rust => {
+                resolve_rust_import(from_file, specifier, &self.node_ids, scratch)
             }
+            SourceLanguage::Python => {
+                resolve_python_import(from_file, specifier, &self.node_ids, scratch)
+            }
+            SourceLanguage::Go => resolve_go_import(from_file, specifier, &self.node_ids),
             _ => None,
         }
     }
@@ -206,9 +196,9 @@ pub fn analyze_ts_dependency_cycles(
     }
 
     let mut raw_edges = Vec::with_capacity(file_imports.len());
-    let mut legacy_known = None;
+    let mut scratch = String::with_capacity(128);
     for &(source_file, imports) in file_imports {
-        index.collect_edges_for_source(source_file, imports, &mut legacy_known, &mut raw_edges);
+        index.collect_edges_for_source(source_file, imports, &mut scratch, &mut raw_edges);
     }
     let graph = CsrGraph::from_raw_edges(index.nodes.len(), raw_edges);
 

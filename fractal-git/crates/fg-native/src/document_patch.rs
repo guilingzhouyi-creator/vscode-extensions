@@ -190,7 +190,11 @@ impl RepoDocument {
             let existing = MetaSection::decode(view.payload(SectionTag::Meta)?)?;
             existing.assert_immutable_match(next_meta)?;
         }
-        republish_with_overrides(path, &view, &overrides, &lock_guard)
+        let base_crc = crate::delta_log::base_crc_from_container_bytes(&bytes).unwrap_or(0);
+        let overlays = crate::delta_log::read_valid_delta_overlays(path, base_crc)?;
+        let merged = merge_overlay_and_overrides(overlays, overrides);
+        republish_with_overrides(path, &view, &merged, &lock_guard)?;
+        crate::delta_log::remove_delta_log_if_exists(path)
     }
 
     /// Atomically mutates `HEAD` and `REFS` under the container file lock.
@@ -274,7 +278,9 @@ where
 {
     let bytes = std::fs::read(path)?;
     let view = ContainerView::parse(&bytes)?;
-    let mut txn = SectionTxn::new(&view);
+    let base_crc = crate::delta_log::base_crc_from_container_bytes(&bytes).unwrap_or(0);
+    let initial_overlays = crate::delta_log::read_valid_delta_overlays(path, base_crc)?;
+    let mut txn = SectionTxn::with_overlays(&view, initial_overlays);
     let value = match mutate(&mut txn)? {
         MutationOutcome::Unchanged(value) => return Ok(value),
         MutationOutcome::Commit(value) => value,
@@ -283,8 +289,63 @@ where
     if overrides.is_empty() {
         return Ok(value);
     }
-    republish_with_overrides(path, &view, &overrides, lock_guard)?;
+    let overlays = txn.into_overlays();
+    let hot_only = overrides
+        .iter()
+        .all(|(tag, _)| crate::delta_log::is_hot_delta_tag(*tag));
+    let incoming_bytes: u64 = overrides
+        .iter()
+        .map(|(_, payload)| payload.len() as u64 + 8)
+        .sum();
+    let within_ceiling = !overlays.should_compact()
+        && overlays
+            .file_bytes
+            .saturating_add(incoming_bytes)
+            .saturating_add(32)
+            < crate::delta_log::DELTA_COMPACT_MAX_BYTES;
+    if hot_only && within_ceiling {
+        let truncate_to_len = if overlays.stale_base_ignored {
+            Some(0)
+        } else if overlays.torn_tail_bytes > 0 {
+            Some(overlays.valid_bytes)
+        } else {
+            None
+        };
+        let next_seq = overlays.last_seq.saturating_add(1);
+        crate::delta_log::append_delta_frame(
+            crate::delta_log::DeltaAppendParams {
+                txc_path: path,
+                base_txc_crc: base_crc,
+                seq: next_seq,
+            },
+            &overrides,
+            truncate_to_len,
+        )?;
+        return Ok(value);
+    }
+
+    let merged = merge_overlay_and_overrides(overlays, overrides);
+    republish_with_overrides(path, &view, &merged, lock_guard)?;
+    crate::delta_log::remove_delta_log_if_exists(path)?;
     Ok(value)
+}
+
+fn merge_overlay_and_overrides(
+    mut overlays: crate::delta_log::DeltaOverlayState,
+    overrides: Vec<(SectionTag, Vec<u8>)>,
+) -> Vec<(SectionTag, Vec<u8>)> {
+    if overlays.is_empty() {
+        return overrides;
+    }
+    let mut merged = overlays.drain_pairs();
+    for (tag, payload) in overrides {
+        if let Some(existing) = merged.iter_mut().find(|(t, _)| *t == tag) {
+            existing.1 = payload;
+        } else {
+            merged.push((tag, payload));
+        }
+    }
+    merged
 }
 
 /// Rebuilds and atomically publishes a container using `overrides` while copying untouched

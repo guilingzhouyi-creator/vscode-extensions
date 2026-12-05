@@ -47,9 +47,17 @@ pub(crate) struct NativeRefSnapshot {
     pub(crate) symrefs: HashMap<String, String>,
 }
 
-/// Cached native container snapshot stamped with `(modified, len, trailer)` of `repo.txc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NativeRefCacheStamp {
+    modified: SystemTime,
+    len: u64,
+    trailer: [u8; TRAILER_LEN],
+    delta_log: Option<(u64, u32)>,
+}
+
+/// Cached native container snapshot stamped with `repo.txc` metadata plus `.txd` delta-log stamp.
 pub(crate) struct NativeRefCache {
-    stamp: (SystemTime, u64, [u8; TRAILER_LEN]),
+    stamp: NativeRefCacheStamp,
     snapshot: Arc<NativeRefSnapshot>,
 }
 
@@ -159,7 +167,12 @@ impl DiskRefStore {
         let trailer = read_trailer_from_file(&mut file, file_len)?;
         let file_stamp = modified
             .zip(trailer)
-            .map(|(mtime, tail)| (mtime, file_len, tail));
+            .map(|(mtime, tail)| NativeRefCacheStamp {
+                modified: mtime,
+                len: file_len,
+                trailer: tail,
+                delta_log: fg_native::delta_log_stamp(container),
+            });
 
         if let Some(stamp) = file_stamp {
             let guard = self
@@ -178,7 +191,9 @@ impl DiskRefStore {
         let snapshot = Arc::new(raw_snapshot);
 
         if let Some(stamp) = file_stamp {
-            let matches_parsed = parsed_len == stamp.1 && parsed_tail == stamp.2;
+            let matches_parsed = parsed_len == stamp.len
+                && parsed_tail == stamp.trailer
+                && fg_native::delta_log_stamp(container) == stamp.delta_log;
             if matches_parsed {
                 let mut guard = self
                     .native_cache

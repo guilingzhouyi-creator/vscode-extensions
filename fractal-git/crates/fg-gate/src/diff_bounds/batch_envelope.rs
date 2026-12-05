@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn test_batch_matches_ssot_json_contract() {
-        let raw = include_str!("../../../../../scripts/common/diff-bounds-contract.json");
+        let raw = include_str!("../../../../contracts/diff-bounds-contract.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid SSOT json");
         let batch = &parsed["batchBands"];
         assert_eq!(

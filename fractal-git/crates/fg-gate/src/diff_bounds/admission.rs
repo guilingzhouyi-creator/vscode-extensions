@@ -103,14 +103,11 @@ pub fn calculate_empirical_admission_threshold(recent_turnovers: &[f64]) -> f64 
         .len()
         .saturating_sub(DEFAULT_TRAJECTORY_WINDOW_SIZE);
     let window = &recent_turnovers[window_start..];
-    let mut samples = Vec::with_capacity(window.len());
-    for &turnover_val in window {
-        samples.push(AdmissionSample::new(
-            turnover_val,
-            turnover_val >= ADMISSION_TURNOVER_FLOOR,
-        ));
+    let mut samples = [AdmissionSample::new(0.0, false); DEFAULT_TRAJECTORY_WINDOW_SIZE];
+    for (dst, &turnover_val) in samples.iter_mut().zip(window.iter()) {
+        *dst = AdmissionSample::new(turnover_val, turnover_val >= ADMISSION_TURNOVER_FLOOR);
     }
-    calculate_empirical_admission_threshold_samples(&samples, 0.0, 1.0)
+    calculate_empirical_admission_threshold_samples(&samples[..window.len()], 0.0, 1.0)
 }
 
 /// A structured violation of the minimum admission turnover.
@@ -168,14 +165,11 @@ pub fn verify_admission_turnover(
         .len()
         .saturating_sub(DEFAULT_TRAJECTORY_WINDOW_SIZE);
     let window = &recent_turnovers[window_start..];
-    let mut samples = Vec::with_capacity(window.len());
-    for &turnover_val in window {
-        samples.push(AdmissionSample::new(
-            turnover_val,
-            turnover_val >= ADMISSION_TURNOVER_FLOOR,
-        ));
+    let mut samples = [AdmissionSample::new(0.0, false); DEFAULT_TRAJECTORY_WINDOW_SIZE];
+    for (dst, &turnover_val) in samples.iter_mut().zip(window.iter()) {
+        *dst = AdmissionSample::new(turnover_val, turnover_val >= ADMISSION_TURNOVER_FLOOR);
     }
-    verify_admission_turnover_samples(batch_turnover, &samples, 0.0, 1.0)
+    verify_admission_turnover_samples(batch_turnover, &samples[..window.len()], 0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -219,7 +213,7 @@ mod tests {
 
     #[test]
     fn test_admission_matches_ssot_json_contract() {
-        let raw = include_str!("../../../../../scripts/common/diff-bounds-contract.json");
+        let raw = include_str!("../../../../contracts/diff-bounds-contract.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid SSOT json");
         let empirical = &parsed["empiricalAdmission"];
         assert_eq!(

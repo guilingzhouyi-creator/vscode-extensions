@@ -125,7 +125,7 @@ impl RepoDocument {
         self.save_atomic(path)
     }
 
-    /// Reads and decodes a container from disk.
+    /// Reads and decodes a container from disk, transparently folding any valid `.txd` hot delta overlays.
     ///
     /// # Errors
     ///
@@ -134,7 +134,9 @@ impl RepoDocument {
     /// replaced by an empty default: doing so would present a repository whose history vanished.
     pub fn load(path: &Path) -> NativeResult<Self> {
         let bytes = std::fs::read(path)?;
-        Self::from_bytes(&bytes)
+        let base_crc = crate::delta_log::base_crc_from_container_bytes(&bytes).unwrap_or(0);
+        let overlays = crate::delta_log::read_valid_delta_overlays(path, base_crc)?;
+        Self::from_bytes_with_overlays(&bytes, &overlays)
     }
 
     /// Decodes a container from an in-memory byte slice.
@@ -143,20 +145,33 @@ impl RepoDocument {
     ///
     /// Same failure set as [`RepoDocument::load`], minus I/O.
     pub fn from_bytes(bytes: &[u8]) -> NativeResult<Self> {
+        Self::from_bytes_with_overlays(bytes, &crate::delta_log::DeltaOverlayState::default())
+    }
+
+    fn from_bytes_with_overlays(
+        bytes: &[u8],
+        overlays: &crate::delta_log::DeltaOverlayState,
+    ) -> NativeResult<Self> {
         let view = ContainerView::parse(bytes)?;
+        let section = |tag: SectionTag| -> NativeResult<&[u8]> {
+            if let Some(overlay) = overlays.section_payload(tag) {
+                return Ok(overlay);
+            }
+            view.payload(tag)
+        };
 
-        let meta = MetaSection::decode(view.payload(SectionTag::Meta)?)?;
-        let head = HeadState::decode(view.payload(SectionTag::Head)?)?;
+        let meta = MetaSection::decode(section(SectionTag::Meta)?)?;
+        let head = HeadState::decode(section(SectionTag::Head)?)?;
 
-        let refs = decode_or_default(view.payload(SectionTag::Refs), RefsSection::decode)?;
-        let indx = decode_or_default(view.payload(SectionTag::Indx), IndxSection::decode)?;
-        let conf = decode_or_default(view.payload(SectionTag::Conf), ConfSection::decode)?;
-        let oplog = decode_or_default(view.payload(SectionTag::OpLog), OpLogSection::decode)?;
-        let prom = decode_or_default(view.payload(SectionTag::Prom), PromSection::decode)?;
-        let wktr = decode_or_default(view.payload(SectionTag::Wktr), WktrSection::decode)?;
-        let wkfl = decode_or_default(view.payload(SectionTag::Wkfl), WkflSection::decode)?;
+        let refs = decode_or_default(section(SectionTag::Refs), RefsSection::decode)?;
+        let indx = decode_or_default(section(SectionTag::Indx), IndxSection::decode)?;
+        let conf = decode_or_default(section(SectionTag::Conf), ConfSection::decode)?;
+        let oplog = decode_or_default(section(SectionTag::OpLog), OpLogSection::decode)?;
+        let prom = decode_or_default(section(SectionTag::Prom), PromSection::decode)?;
+        let wktr = decode_or_default(section(SectionTag::Wktr), WktrSection::decode)?;
+        let wkfl = decode_or_default(section(SectionTag::Wkfl), WkflSection::decode)?;
 
-        let idmp = view.payload(SectionTag::Idmp).ok().map(<[u8]>::to_vec);
+        let idmp = section(SectionTag::Idmp).ok().map(<[u8]>::to_vec);
 
         Ok(Self {
             meta,
@@ -203,7 +218,8 @@ impl RepoDocument {
             Err(err) => return Err(err),
         }
         self.build_container()?
-            .write_atomic_with_lock(path, &lock_guard)
+            .write_atomic_with_lock(path, &lock_guard)?;
+        crate::delta_log::remove_delta_log_if_exists(path)
     }
 
     /// Assembles every section into a container builder in the mandated tag order.
