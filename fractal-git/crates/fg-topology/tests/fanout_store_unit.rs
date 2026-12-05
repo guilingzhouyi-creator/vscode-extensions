@@ -10,6 +10,8 @@
 //!   this test drives it through a store rather than through an in-memory slice. A version that
 //!   counted only the caller's own nodes would pass every list-based test and fail this one.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use fg_core::error::FractalError;
 use fg_core::models::Oid;
 use fg_core::traits::RefStore;

@@ -1147,14 +1147,15 @@ fn test_verify_without_targets_skips_synthetic_receipt_and_rejects_unbound_candi
     let _ = fs::remove_dir_all(&root);
 }
 
+#[cfg(feature = "dev-ops")]
 #[test]
 fn test_audit_kernel_git_parity_flags() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let taxis_bin = env!("CARGO_BIN_EXE_taxis");
+    let taxis_dev_bin = env!("CARGO_BIN_EXE_taxis-dev");
     let isolated_git_dir = test_temp_path("taxis_kernel_git_parity_ctx");
     let _ = fs::remove_dir_all(&isolated_git_dir);
 
-    let out = std::process::Command::new(taxis_bin)
+    let out = std::process::Command::new(taxis_dev_bin)
         .args(["--json", "--git-dir"])
         .arg(&isolated_git_dir)
         .args([
@@ -1167,10 +1168,10 @@ fn test_audit_kernel_git_parity_flags() {
         ])
         .arg(&manifest_dir)
         .output()
-        .expect("run taxis audit kernel --git-parity");
+        .expect("run taxis-dev audit kernel --git-parity");
     assert!(
         out.status.success(),
-        "taxis audit kernel --git-parity failed: stdout={}, stderr={}",
+        "taxis-dev audit kernel --git-parity failed: stdout={}, stderr={}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );

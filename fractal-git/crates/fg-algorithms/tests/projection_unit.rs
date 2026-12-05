@@ -5,6 +5,8 @@
 //! *exists*. Every test below checks one half of that, because an implementation that splices
 //! invisible commits out would pass a "shows the right files" test and fail all of these.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::HashMap;
 
 use fg_algorithms::traverse::{project_history, CommitSource, Projection, ProjectionVerdict};

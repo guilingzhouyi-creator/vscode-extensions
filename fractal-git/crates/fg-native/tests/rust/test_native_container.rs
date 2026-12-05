@@ -9,6 +9,8 @@
 //!   tests inside the crate could mask through access to private helpers. Every section is
 //!   populated with non-trivial content — an empty section would pass even if its codec were a stub.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 

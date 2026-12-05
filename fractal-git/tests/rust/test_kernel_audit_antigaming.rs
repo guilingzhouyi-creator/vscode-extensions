@@ -325,17 +325,20 @@ fn masked_kernel_boundary_ignores_unsafe_string_literals_via_cli() {
     )
     .expect("lib.rs");
 
-    let output = Command::new(env!("CARGO_BIN_EXE_taxis"))
-        .args(["audit", "kernel", "--boundary", "--project-root"])
-        .arg(dir.path())
-        .output()
-        .expect("run taxis audit kernel --boundary");
-    assert!(
-        output.status.success(),
-        "expected boundary pass, stdout={}, stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    #[cfg(feature = "dev-ops")]
+    {
+        let output = Command::new(env!("CARGO_BIN_EXE_taxis-dev"))
+            .args(["audit", "kernel", "--boundary", "--project-root"])
+            .arg(dir.path())
+            .output()
+            .expect("run taxis-dev audit kernel --boundary");
+        assert!(
+            output.status.success(),
+            "expected boundary pass, stdout={}, stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

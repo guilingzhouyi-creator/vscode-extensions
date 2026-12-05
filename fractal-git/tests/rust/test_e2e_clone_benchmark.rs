@@ -6,6 +6,8 @@
 //!
 //! Domain Governance Rules: FGT-COR-001, FGT-PRF-001, FGT-STO-001, FGT-ALG-001, TST-DEN-001, TB-REGRESSION.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use fractal_git::bench::{
     E2eBenchmarkOptions, E2eBenchmarkReport, E2eBenchmarkRunner, E2eWorkload,
 };

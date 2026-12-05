@@ -385,9 +385,26 @@ fn projection_quota_fails_closed_before_creating_worktree_directory() {
 }
 
 #[test]
+fn production_taxis_rejects_dev_ops_subcommands_fail_closed() {
+    for args in [
+        &["bench", "--level", "1"][..],
+        &["audit", "kernel", "--topology"][..],
+        &["verify-prod"][..],
+        &["bench-gate"][..],
+    ] {
+        let out = Command::new(taxis_bin())
+            .args(args)
+            .output()
+            .expect("run taxis");
+        assert_err(&out, "production taxis must reject dev-ops route");
+    }
+}
+
+#[cfg(feature = "dev-ops")]
+#[test]
 fn native_kernel_self_audit_passes_on_workspace_without_node() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let out = Command::new(taxis_bin())
+    let out = Command::new(env!("CARGO_BIN_EXE_taxis-dev"))
         .args([
             "audit",
             "kernel",
@@ -398,8 +415,11 @@ fn native_kernel_self_audit_passes_on_workspace_without_node() {
         .arg(&manifest_dir)
         .env("PATH", "")
         .output()
-        .expect("run node-less taxis audit kernel");
-    assert_ok(&out, "node-less taxis audit kernel --topology --boundary");
+        .expect("run node-less taxis-dev audit kernel");
+    assert_ok(
+        &out,
+        "node-less taxis-dev audit kernel --topology --boundary",
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("PASS"));
 }

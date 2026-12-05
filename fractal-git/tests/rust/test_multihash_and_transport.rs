@@ -1,6 +1,8 @@
 //! Integration Test: Multi-Hash OID Evolution and Transport Subsystem
 //! Path: tests/rust/test_multihash_and_transport.rs
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use fg_core::models::{HashAlgorithm, Oid, TypedOid};
 use fg_transport::{
     validate_ipc_frame_bounds, validate_packetline_bounds, validate_protocol_version,

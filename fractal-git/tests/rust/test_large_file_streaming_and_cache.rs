@@ -4,6 +4,8 @@
 //!   refresh, `worktree.txw` fail-closed corruption recovery, and `TREE` cache-tree invalidation.
 //! Domain Governance Rules: FGT-COR-001, FGT-IDX-001, FGT-STO-001.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "support/cli_harness.rs"]
 mod cli_harness;
 

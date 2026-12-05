@@ -6,7 +6,11 @@
 //! as if it were a file, ordering an unchecked pattern pair as if it were ordered, letting an
 //! extension pattern escape a directory-scoped parent, or reporting a widened child as contained.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use fg_core::models::{ProjectionScope, ProjectionTier};
+
+#[allow(clippy::expect_used)]
 fn scope(tier: ProjectionTier, include: &[&str]) -> ProjectionScope {
     ProjectionScope::restricted(
         tier,

@@ -10,6 +10,8 @@
 //!   reset guard so concurrent `libtest` harness and sibling test threads cannot cross-contaminate
 //!   the measured thread's allocation counts.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;

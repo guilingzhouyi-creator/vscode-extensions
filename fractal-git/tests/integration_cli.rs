@@ -3,6 +3,8 @@
 //! Architecture Role: Consolidates CLI read/write, plumbing parity, Git differential,
 //!   and hook pipeline integration tests into a single compiled binary harness.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "rust/support/branch_test_fixtures.rs"]
 pub mod branch_test_fixtures;
 #[path = "rust/support/cli_harness.rs"]

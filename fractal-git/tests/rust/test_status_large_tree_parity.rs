@@ -4,6 +4,8 @@
 //!   across mixed `.gitignore` negation, pathspec pruning, `-u` modes, racy edits, and CRLF sniff.
 //! Domain Governance Rules: FGT-COR-001 (differential parity), FGT-CLI-001, FGT-IDX-001.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "support/cli_harness.rs"]
 mod cli_harness;
 

@@ -3,6 +3,8 @@
 //! Architecture Role: Consolidates diff algorithms, graph traversals, algebraic merge,
 //!   and performance ratchet tests into a single compiled binary harness.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "rust/test_algorithms.rs"]
 mod test_algorithms;
 

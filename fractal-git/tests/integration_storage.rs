@@ -3,6 +3,8 @@
 //! Architecture Role: Consolidates storage, memory pool, and TIPSE in-place engine
 //!   integration tests into a single compiled binary harness, eliminating cargo linker sprawl.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "rust/support/cli_harness.rs"]
 pub mod cli_harness;
 

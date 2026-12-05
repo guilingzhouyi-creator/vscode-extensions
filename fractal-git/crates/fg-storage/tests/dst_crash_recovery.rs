@@ -1,6 +1,8 @@
 //! Deterministic Simulation Testing (DST) for WAL torn tails, bit-flips, TAXC atomic renames,
 //! and multi-thread `ContainerFileLock` durability.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;

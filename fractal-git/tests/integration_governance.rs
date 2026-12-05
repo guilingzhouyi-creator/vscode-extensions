@@ -3,6 +3,8 @@
 //! Architecture Role: Consolidates governance rules, project lease, worktree boundary,
 //!   and references integration tests into a single compiled binary harness.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 #[path = "rust/support/cli_harness.rs"]
 pub mod cli_harness;
 
