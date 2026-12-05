@@ -99,6 +99,18 @@ pub(super) fn resolve_cli_probe_binary(dist_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn push_sandbox_outcome(
+    name: &str,
+    res: Result<TimingSummary, String>,
+    sandbox_cases: &mut Vec<(String, TimingSummary)>,
+    violations: &mut Vec<String>,
+) {
+    match res {
+        Ok(summary) => sandbox_cases.push((name.to_string(), summary)),
+        Err(err) => violations.push(format!("{name}: {err}")),
+    }
+}
+
 pub(super) fn measure_sandbox_cli_suite(
     cli_bin: &Path,
     warmup: usize,
@@ -218,10 +230,7 @@ pub(super) fn measure_sandbox_cli_suite(
         ),
     ];
     for (name, res) in specs {
-        match res {
-            Ok(summary) => sandbox_cases.push((name.to_string(), summary)),
-            Err(err) => violations.push(format!("{name}: {err}")),
-        }
+        push_sandbox_outcome(name, res, &mut sandbox_cases, violations);
     }
     sandbox_cases
 }

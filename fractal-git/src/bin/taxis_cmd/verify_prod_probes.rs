@@ -81,6 +81,92 @@ pub(super) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     false
 }
 
+fn check_version_marker(
+    stdout: &str,
+    label: &str,
+    marker: &str,
+    violations: &mut Vec<String>,
+) -> bool {
+    if stdout.contains(marker) {
+        return true;
+    }
+    violations.push(format!(
+        "VERIFY-05: {label} version output missing '{marker}'"
+    ));
+    false
+}
+
+fn check_forbidden_subcommand(
+    bin_path: &Path,
+    label: &str,
+    forbidden_cmd: &[&str],
+    violations: &mut Vec<String>,
+) -> bool {
+    match Command::new(bin_path).args(forbidden_cmd).output() {
+        Ok(out) if !out.status.success() => true,
+        Ok(_) => {
+            violations.push(format!(
+                "VERIFY-05: {label} unexpectedly accepted dev-ops command {:?}",
+                forbidden_cmd
+            ));
+            false
+        }
+        Err(err) => {
+            violations.push(format!(
+                "VERIFY-05: failed spawning {label} {:?}: {err}",
+                forbidden_cmd
+            ));
+            false
+        }
+    }
+}
+
+fn run_sandbox_repo_cmd(
+    bin_path: &Path,
+    repo: &Path,
+    args: &[&str],
+    label: &str,
+    violations: &mut Vec<String>,
+) -> bool {
+    let out = Command::new(bin_path)
+        .current_dir(repo)
+        .args(args)
+        .env("TAXIS_NO_DAEMON", "1")
+        .env("GIT_AUTHOR_NAME", "Taxis Verify")
+        .env("GIT_AUTHOR_EMAIL", "verify@taxis.local")
+        .env("GIT_COMMITTER_NAME", "Taxis Verify")
+        .env("GIT_COMMITTER_EMAIL", "verify@taxis.local")
+        .output();
+    match out {
+        Ok(ref output) if output.status.success() => true,
+        Ok(output) => {
+            violations.push(format!(
+                "VERIFY-06: {label} {:?} failed in sandbox: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+            false
+        }
+        Err(err) => {
+            violations.push(format!("VERIFY-06: {label} {:?} spawn failed: {err}", args));
+            false
+        }
+    }
+}
+
+fn check_diag_json_line(line: &str, label: &str, violations: &mut Vec<String>) -> Result<bool, ()> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
+        violations.push(format!(
+            "VERIFY-06: {label} emitted invalid JSONL diagnostic line"
+        ));
+        return Err(());
+    };
+    Ok(
+        parsed["level"].as_str() == Some("DEBUG")
+            && parsed["subcommand"].as_str() == Some("status"),
+    )
+}
+
 pub(super) fn verify_runtime_cli_isolation(
     bin_path: &Path,
     label: &str,
@@ -96,10 +182,7 @@ pub(super) fn verify_runtime_cli_isolation(
                 "dev_ops=false",
                 "testing=false",
             ] {
-                if !stdout.contains(required) {
-                    violations.push(format!(
-                        "VERIFY-05: {label} version output missing '{required}'"
-                    ));
+                if !check_version_marker(&stdout, label, required, violations) {
                     passed = false;
                 }
             }
@@ -123,22 +206,8 @@ pub(super) fn verify_runtime_cli_isolation(
         &["bench-gate"][..],
         &["audit", "kernel", "--topology"][..],
     ] {
-        match Command::new(bin_path).args(forbidden_cmd).output() {
-            Ok(out) if !out.status.success() => {}
-            Ok(_) => {
-                violations.push(format!(
-                    "VERIFY-05: {label} unexpectedly accepted dev-ops command {:?}",
-                    forbidden_cmd
-                ));
-                passed = false;
-            }
-            Err(err) => {
-                violations.push(format!(
-                    "VERIFY-05: failed spawning {label} {:?}: {err}",
-                    forbidden_cmd
-                ));
-                passed = false;
-            }
+        if !check_forbidden_subcommand(bin_path, label, forbidden_cmd, violations) {
+            passed = false;
         }
     }
     passed
@@ -185,29 +254,8 @@ pub(super) fn verify_sandbox_diagnostics_probe(
             "chore(sample.txt): record sandbox diagnostics probe\n\n[Why]\n- Verify commit path in stripped production binary.\n\n[Verification]\n- Executed in isolated sandbox probe.\n",
         ][..],
     ] {
-        let out = Command::new(bin_path)
-            .current_dir(&repo)
-            .args(args)
-            .env("TAXIS_NO_DAEMON", "1")
-            .env("GIT_AUTHOR_NAME", "Taxis Verify")
-            .env("GIT_AUTHOR_EMAIL", "verify@taxis.local")
-            .env("GIT_COMMITTER_NAME", "Taxis Verify")
-            .env("GIT_COMMITTER_EMAIL", "verify@taxis.local")
-            .output();
-        match out {
-            Ok(ref output) if output.status.success() => {}
-            Ok(output) => {
-                violations.push(format!(
-                    "VERIFY-06: {label} {:?} failed in sandbox: {}",
-                    args,
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-                return false;
-            }
-            Err(err) => {
-                violations.push(format!("VERIFY-06: {label} {:?} spawn failed: {err}", args));
-                return false;
-            }
+        if !run_sandbox_repo_cmd(bin_path, &repo, args, label, violations) {
+            return false;
         }
     }
 
@@ -237,16 +285,10 @@ pub(super) fn verify_sandbox_diagnostics_probe(
     };
     let mut found_status_debug = false;
     for line in diag_content.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(line) else {
-            violations.push(format!(
-                "VERIFY-06: {label} emitted invalid JSONL diagnostic line"
-            ));
-            return false;
-        };
-        if parsed["level"].as_str() == Some("DEBUG")
-            && parsed["subcommand"].as_str() == Some("status")
-        {
-            found_status_debug = true;
+        match check_diag_json_line(line, label, violations) {
+            Ok(true) => found_status_debug = true,
+            Ok(false) => {}
+            Err(()) => return false,
         }
     }
     if !found_status_debug {

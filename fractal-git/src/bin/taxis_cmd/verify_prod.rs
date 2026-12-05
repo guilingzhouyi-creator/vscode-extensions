@@ -82,6 +82,81 @@ fn load_binary_max_bytes(path: &Path) -> Result<BTreeMap<String, u64>, String> {
     Ok(map)
 }
 
+struct VerifyArtifactSpec<'a> {
+    dist_dir: &'a Path,
+    name: &'a str,
+    max_bytes_map: &'a BTreeMap<String, u64>,
+    skip_sandbox: bool,
+}
+
+fn verify_single_artifact(
+    spec: &VerifyArtifactSpec<'_>,
+    violations: &mut Vec<String>,
+) -> Option<VerifiedArtifactReport> {
+    let bin_path = spec.dist_dir.join(spec.name);
+    if !bin_path.is_file() {
+        return None;
+    }
+    let Ok(bytes) = fs::read(&bin_path) else {
+        violations.push(format!("VERIFY-02: failed reading {}", bin_path.display()));
+        return None;
+    };
+    let actual_bytes = bytes.len() as u64;
+    let header_clean = match verify_stripped_binary_bytes(&bytes, spec.name) {
+        Ok(_) => true,
+        Err(err) => {
+            violations.push(format!("VERIFY-02: {err}"));
+            false
+        }
+    };
+    let leaked: Vec<&str> = FORBIDDEN_DEV_MARKERS
+        .iter()
+        .copied()
+        .filter(|marker| contains_bytes(&bytes, marker.as_bytes()))
+        .collect();
+    let zero_dev_leaks = leaked.is_empty();
+    if !zero_dev_leaks {
+        violations.push(format!(
+            "VERIFY-03: {} leaked dev/test markers: {}",
+            spec.name,
+            leaked.join(", ")
+        ));
+    }
+
+    let stem = spec.name.trim_end_matches(".exe");
+    let max_bytes = spec
+        .max_bytes_map
+        .get(spec.name)
+        .or_else(|| spec.max_bytes_map.get(stem))
+        .copied();
+    if let Some(ceiling) = max_bytes {
+        if actual_bytes > ceiling {
+            violations.push(format!(
+                "VERIFY-04: {} size {} bytes exceeds maxBytes {} bytes",
+                spec.name, actual_bytes, ceiling
+            ));
+        }
+    }
+
+    let runtime_isolated = verify_runtime_cli_isolation(&bin_path, spec.name, violations);
+    let diagnostics_verified = if spec.skip_sandbox {
+        true
+    } else {
+        verify_sandbox_diagnostics_probe(&bin_path, spec.name, violations)
+    };
+
+    Some(VerifiedArtifactReport {
+        name: spec.name.to_string(),
+        path: bin_path.to_string_lossy().into_owned(),
+        bytes: actual_bytes,
+        max_bytes,
+        header_clean,
+        zero_dev_leaks,
+        runtime_isolated,
+        diagnostics_verified,
+    })
+}
+
 /// Dispatches `taxis-dev verify-prod [--dist-dir <dir>] [--baseline <file>] [--skip-sandbox] [--allow-missing-baseline]`.
 pub(crate) fn handle_verify_prod(ctx: &CliContext) {
     let project_root = find_arg_value(&ctx.args, &["--project-root"])
@@ -130,67 +205,15 @@ pub(crate) fn handle_verify_prod(ctx: &CliContext) {
 
     let mut artifacts = Vec::new();
     for name in expected_production_binary_names() {
-        let bin_path = dist_dir.join(name);
-        if !bin_path.is_file() {
-            continue;
-        }
-        let Ok(bytes) = fs::read(&bin_path) else {
-            violations.push(format!("VERIFY-02: failed reading {}", bin_path.display()));
-            continue;
+        let spec = VerifyArtifactSpec {
+            dist_dir: &dist_dir,
+            name,
+            max_bytes_map: &max_bytes_map,
+            skip_sandbox,
         };
-        let actual_bytes = bytes.len() as u64;
-        let header_clean = match verify_stripped_binary_bytes(&bytes, name) {
-            Ok(_) => true,
-            Err(err) => {
-                violations.push(format!("VERIFY-02: {err}"));
-                false
-            }
-        };
-        let leaked: Vec<&str> = FORBIDDEN_DEV_MARKERS
-            .iter()
-            .copied()
-            .filter(|marker| contains_bytes(&bytes, marker.as_bytes()))
-            .collect();
-        let zero_dev_leaks = leaked.is_empty();
-        if !zero_dev_leaks {
-            violations.push(format!(
-                "VERIFY-03: {} leaked dev/test markers: {}",
-                name,
-                leaked.join(", ")
-            ));
+        if let Some(report) = verify_single_artifact(&spec, &mut violations) {
+            artifacts.push(report);
         }
-
-        let stem = name.trim_end_matches(".exe");
-        let max_bytes = max_bytes_map
-            .get(*name)
-            .or_else(|| max_bytes_map.get(stem))
-            .copied();
-        if let Some(ceiling) = max_bytes {
-            if actual_bytes > ceiling {
-                violations.push(format!(
-                    "VERIFY-04: {} size {} bytes exceeds maxBytes {} bytes",
-                    name, actual_bytes, ceiling
-                ));
-            }
-        }
-
-        let runtime_isolated = verify_runtime_cli_isolation(&bin_path, name, &mut violations);
-        let diagnostics_verified = if skip_sandbox {
-            true
-        } else {
-            verify_sandbox_diagnostics_probe(&bin_path, name, &mut violations)
-        };
-
-        artifacts.push(VerifiedArtifactReport {
-            name: (*name).to_string(),
-            path: bin_path.to_string_lossy().into_owned(),
-            bytes: actual_bytes,
-            max_bytes,
-            header_clean,
-            zero_dev_leaks,
-            runtime_isolated,
-            diagnostics_verified,
-        });
     }
 
     if artifacts.is_empty() {

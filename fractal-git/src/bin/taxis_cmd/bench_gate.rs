@@ -44,6 +44,45 @@ struct BenchGateReport {
     violations: Vec<String>,
 }
 
+fn audit_binary_budget_item(
+    dist_dir: &std::path::Path,
+    name: &str,
+    record_mode: bool,
+    doc: &mut SlaBaselineDoc,
+    violations: &mut Vec<String>,
+) -> Option<BinaryMeasurement> {
+    let path = dist_dir.join(name);
+    let actual = fs::metadata(&path).ok()?.len();
+    let stem = name.trim_end_matches(".exe");
+    let mut passed = true;
+    if record_mode {
+        let entry = doc
+            .binaries
+            .entry(stem.to_string())
+            .or_insert(BinaryBudget {
+                baseline_bytes: actual,
+                max_bytes: actual.saturating_add((actual / 10).max(524_288)),
+            });
+        entry.baseline_bytes = actual;
+        if entry.max_bytes == 0 {
+            entry.max_bytes = actual.saturating_add((actual / 10).max(524_288));
+        }
+    } else if let Some(&budget) = doc.binaries.get(stem).or_else(|| doc.binaries.get(name)) {
+        if let Some(msg) = evaluate_binary_budget(name, actual, budget, &doc.tolerance) {
+            violations.push(msg);
+            passed = false;
+        }
+    } else {
+        violations.push(format!("{name}: unbaselined binary artifact"));
+        passed = false;
+    }
+    Some(BinaryMeasurement {
+        name: name.to_string(),
+        bytes: actual,
+        passed,
+    })
+}
+
 /// Dispatches `taxis-dev bench-gate [--project-root <dir>] [--dist-dir <dir>] [--baseline <file>]`.
 pub(crate) fn handle_bench_gate(ctx: &CliContext) {
     let project_root = find_arg_value(&ctx.args, &["--project-root"])
@@ -90,40 +129,11 @@ pub(crate) fn handle_bench_gate(ctx: &CliContext) {
     let mut binary_results = Vec::new();
     if !skip_binaries {
         for name in expected_binary_names() {
-            let path = dist_dir.join(name);
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            let actual = meta.len();
-            let stem = name.trim_end_matches(".exe");
-            let mut passed = true;
-            if record_mode {
-                let entry = doc
-                    .binaries
-                    .entry(stem.to_string())
-                    .or_insert(BinaryBudget {
-                        baseline_bytes: actual,
-                        max_bytes: actual.saturating_add((actual / 10).max(524_288)),
-                    });
-                entry.baseline_bytes = actual;
-                if entry.max_bytes == 0 {
-                    entry.max_bytes = actual.saturating_add((actual / 10).max(524_288));
-                }
-            } else if let Some(&budget) = doc.binaries.get(stem).or_else(|| doc.binaries.get(*name))
+            if let Some(meas) =
+                audit_binary_budget_item(&dist_dir, name, record_mode, &mut doc, &mut violations)
             {
-                if let Some(msg) = evaluate_binary_budget(name, actual, budget, &doc.tolerance) {
-                    violations.push(msg);
-                    passed = false;
-                }
-            } else {
-                violations.push(format!("{name}: unbaselined binary artifact"));
-                passed = false;
+                binary_results.push(meas);
             }
-            binary_results.push(BinaryMeasurement {
-                name: (*name).to_string(),
-                bytes: actual,
-                passed,
-            });
         }
         if binary_results.is_empty() {
             violations.push(format!(

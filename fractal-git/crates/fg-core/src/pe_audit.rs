@@ -128,9 +128,15 @@ fn parse_pe_header_layout(bytes: &[u8], label: &str) -> FractalResult<(PeAuditIn
     Ok((info, opt_off + opt_size, num_sections))
 }
 
-fn rva_to_file_offset(bytes: &[u8], sec_off: usize, num_sections: u16, rva: u32) -> Option<usize> {
-    for idx in 0..usize::from(num_sections) {
-        let entry = sec_off.checked_add(idx * 40)?;
+#[derive(Clone, Copy)]
+struct SectionTableSpec {
+    sec_off: usize,
+    num_sections: u16,
+}
+
+fn rva_to_file_offset(bytes: &[u8], sections: SectionTableSpec, rva: u32) -> Option<usize> {
+    for idx in 0..usize::from(sections.num_sections) {
+        let entry = sections.sec_off.checked_add(idx * 40)?;
         if entry.checked_add(40)? > bytes.len() {
             return None;
         }
@@ -148,37 +154,42 @@ fn rva_to_file_offset(bytes: &[u8], sec_off: usize, num_sections: u16, rva: u32)
 
 fn verify_debug_directory_clean(
     bytes: &[u8],
-    sec_off: usize,
-    num_sections: u16,
-    debug_rva: u32,
-    debug_size: u32,
+    sections: SectionTableSpec,
+    info: &PeAuditInfo,
     label: &str,
 ) -> FractalResult<()> {
-    if debug_rva == 0 || debug_size == 0 {
+    if info.debug_rva == 0 || info.debug_size == 0 {
         return Ok(());
     }
-    if !debug_size.is_multiple_of(28) {
+    if !info.debug_size.is_multiple_of(28) {
         return Err(FractalError::InvalidReviewEvidence {
-            reason: format!("{label}: DebugDirectory size {debug_size} is not a multiple of 28"),
+            reason: format!(
+                "{label}: DebugDirectory size {} is not a multiple of 28",
+                info.debug_size
+            ),
         });
     }
-    let file_off =
-        rva_to_file_offset(bytes, sec_off, num_sections, debug_rva).ok_or_else(|| {
-            FractalError::InvalidReviewEvidence {
-                reason: format!("{label}: unmapped DebugDirectory RVA {debug_rva:#x}"),
-            }
-        })?;
-    let entry_count = usize::try_from(debug_size / 28).unwrap_or(usize::MAX);
+    let file_off = rva_to_file_offset(bytes, sections, info.debug_rva).ok_or_else(|| {
+        FractalError::InvalidReviewEvidence {
+            reason: format!("{label}: unmapped DebugDirectory RVA {:#x}", info.debug_rva),
+        }
+    })?;
+    let entry_count = usize::try_from(info.debug_size / 28).unwrap_or(usize::MAX);
+    let mut forbidden: Option<(usize, u32)> = None;
     for idx in 0..entry_count {
         let off = file_off.saturating_add(idx * 28);
         let entry_type = read_le_u32(bytes, off + 12, label)?;
         if !ALLOWED_STRUCTURAL_DEBUG_TYPES.contains(&entry_type) {
-            return Err(FractalError::InvalidReviewEvidence {
-                reason: format!(
-                    "{label}: forbidden PE DebugDirectory entry type {entry_type} at index {idx}"
-                ),
-            });
+            forbidden = Some((idx, entry_type));
+            break;
         }
+    }
+    if let Some((idx, entry_type)) = forbidden {
+        return Err(FractalError::InvalidReviewEvidence {
+            reason: format!(
+                "{label}: forbidden PE DebugDirectory entry type {entry_type} at index {idx}"
+            ),
+        });
     }
     Ok(())
 }
@@ -202,10 +213,11 @@ pub fn verify_stripped_pe32_plus_bytes(bytes: &[u8], label: &str) -> FractalResu
     }
     verify_debug_directory_clean(
         bytes,
-        sec_off,
-        num_sections,
-        info.debug_rva,
-        info.debug_size,
+        SectionTableSpec {
+            sec_off,
+            num_sections,
+        },
+        &info,
         label,
     )?;
     Ok(info)

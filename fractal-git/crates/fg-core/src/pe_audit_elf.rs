@@ -73,27 +73,37 @@ pub fn verify_stripped_elf64_bytes(bytes: &[u8], label: &str) -> FractalResult<u
         None
     };
 
+    let mut symtab_idx: Option<usize> = None;
+    let mut bad_debug_section: Option<&str> = None;
     for idx in 0..shnum {
         let hdr = shoff.saturating_add(idx * shentsize);
         let sh_name = usize::try_from(read_le_u32(bytes, hdr, label)?).unwrap_or(usize::MAX);
         let sh_type = read_le_u32(bytes, hdr + 4, label)?;
         if sh_type == ELF_SHT_SYMTAB {
-            return Err(FractalError::InvalidReviewEvidence {
-                reason: format!("{label}: unstripped ELF SHT_SYMTAB section at index {idx}"),
-            });
+            symtab_idx = Some(idx);
+            break;
         }
         if let Some(tbl) = shstrtab_slice {
             if let Some(rest) = tbl.get(sh_name..) {
                 let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
                 if let Ok(sec_name) = std::str::from_utf8(&rest[..end]) {
                     if sec_name.starts_with(".debug_") || sec_name == ".symtab" {
-                        return Err(FractalError::InvalidReviewEvidence {
-                            reason: format!("{label}: unstripped ELF section '{sec_name}'"),
-                        });
+                        bad_debug_section = Some(sec_name);
+                        break;
                     }
                 }
             }
         }
+    }
+    if let Some(idx) = symtab_idx {
+        return Err(FractalError::InvalidReviewEvidence {
+            reason: format!("{label}: unstripped ELF SHT_SYMTAB section at index {idx}"),
+        });
+    }
+    if let Some(sec_name) = bad_debug_section {
+        return Err(FractalError::InvalidReviewEvidence {
+            reason: format!("{label}: unstripped ELF section '{sec_name}'"),
+        });
     }
     Ok(bytes.len() as u64)
 }
