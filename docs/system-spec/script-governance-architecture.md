@@ -78,7 +78,7 @@ gate_write_failure_envelope --gate "pre-push" --step-id "STEP-ID" --exit-code 1 
 
 ## 3. Cross-Platform Isomorphism (`validate-script-isomorphism.js`)
 
-The workspace maintains <!-- METRICS:BEGIN iso-pairs -->**31 对跨平台同构脚本**<!-- METRICS:END iso-pairs --> (including <!-- METRICS:BEGIN iso-pairs-root -->**11 对同构脚本**<!-- METRICS:END iso-pairs-root --> in root `scripts/ps1/` $\leftrightarrow$ `scripts/sh/`):
+The workspace maintains <!-- METRICS:BEGIN iso-pairs -->**34 对跨平台同构脚本**<!-- METRICS:END iso-pairs --> (including <!-- METRICS:BEGIN iso-pairs-root -->**12 对同构脚本**<!-- METRICS:END iso-pairs-root --> in root `scripts/ps1/` $\leftrightarrow$ `scripts/sh/`):
 1. **1:1 Basename Pairing**: Every root gate/packaging `.ps1` script pairs with a matching `.sh` script.
 2. **Universal Root Gate CLI Flag Parity**: All root gate pairs (`pre-commit-gate`, `commit-msg-gate`, `pre-push-gate`, `audit-all`) implement consistent `-Help`/`--help`, `-Agent`/`--agent`, `-Json`/`--json`, and `-ViewLog`/`--view-log` options across PowerShell and Bash.
 3. **Closed Verdict Vocabulary (`validate-gate-ordering.js` & `validate-gate-verdicts.js`)**: Every step announced in `gate-step-registry.json` emits a single banner and resolves to the closed 4-state verdict vocabulary (`PASS`, `BLOCK`, `WARN`, `SKIP`).
