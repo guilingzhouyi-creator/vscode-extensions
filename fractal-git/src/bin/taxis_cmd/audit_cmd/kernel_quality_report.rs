@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use crate::taxis_cmd::common::{print_json, reject, CliContext, EXIT_REJECTED};
 
 use super::super::kernel_boundary::BoundaryAuditReport;
+use super::super::kernel_bridge_audit::BridgeAuditReport;
+use super::super::kernel_contract_sync::ContractSyncReport;
 use super::super::kernel_git_parity::GitParityReport;
 use super::super::kernel_topology::TopologyAuditReport;
 use super::kernel_ast_quality::evaluate_native_ast_quality;
@@ -19,27 +21,37 @@ use super::kernel_cargo_summary::{
     compute_jeffreys_metrics, load_precomputed_cargo_summary, run_native_cargo_check_or_test,
 };
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn execute_quality_report_mode(
-    ctx: &CliContext,
-    project_root: &Path,
-    topology: &TopologyAuditReport,
-    boundary: &BoundaryAuditReport,
-    git_parity: Option<&GitParityReport>,
-    cargo_summary_path: Option<&str>,
-    fast_mode: bool,
-    perf_preverified: bool,
-) {
+pub(super) struct QualityReportInputs<'a> {
+    pub(super) project_root: &'a Path,
+    pub(super) topology: &'a TopologyAuditReport,
+    pub(super) boundary: &'a BoundaryAuditReport,
+    pub(super) git_parity: Option<&'a GitParityReport>,
+    pub(super) contract_sync: Option<&'a ContractSyncReport>,
+    pub(super) gate_bridge: Option<&'a BridgeAuditReport>,
+    pub(super) cargo_summary_path: Option<&'a str>,
+    pub(super) fast_mode: bool,
+    pub(super) perf_preverified: bool,
+    pub(super) archetype: &'a str,
+    pub(super) scale_mode: &'a str,
+}
+
+pub(super) fn execute_quality_report_mode(ctx: &CliContext, req: &QualityReportInputs<'_>) {
     let mut violations = Vec::new();
     let warnings: Vec<String> = Vec::new();
-    violations.extend(topology.violations.iter().cloned());
-    violations.extend(boundary.violations.iter().cloned());
-    if let Some(parity) = git_parity {
+    violations.extend(req.topology.violations.iter().cloned());
+    violations.extend(req.boundary.violations.iter().cloned());
+    if let Some(parity) = req.git_parity {
         violations.extend(parity.violations.iter().cloned());
     }
+    if let Some(contract) = req.contract_sync {
+        violations.extend(contract.violations.iter().cloned());
+    }
+    if let Some(bridge) = req.gate_bridge {
+        violations.extend(bridge.violations.iter().cloned());
+    }
 
-    let cargo_summary = load_precomputed_cargo_summary(cargo_summary_path)
-        .unwrap_or_else(|| run_native_cargo_check_or_test(project_root, fast_mode));
+    let cargo_summary = load_precomputed_cargo_summary(req.cargo_summary_path)
+        .unwrap_or_else(|| run_native_cargo_check_or_test(req.project_root, req.fast_mode));
     if !cargo_summary.is_clean {
         violations.push(format!(
             "Cargo workspace verification failed (passed={}, failed={})",
@@ -47,7 +59,7 @@ pub(super) fn execute_quality_report_mode(
         ));
     }
 
-    let ast = evaluate_native_ast_quality(ctx, project_root);
+    let ast = evaluate_native_ast_quality(ctx, req.project_root, req.archetype, req.scale_mode);
     if !ast.available {
         violations.push(
             ast.failure_reason
@@ -66,10 +78,15 @@ pub(super) fn execute_quality_report_mode(
         }
     }
 
-    let static_total = 2usize + usize::from(git_parity.is_some());
-    let static_pass = usize::from(topology.passed)
-        + usize::from(boundary.passed)
-        + git_parity.map_or(0, |p| usize::from(p.passed));
+    let static_total = 2usize
+        + usize::from(req.git_parity.is_some())
+        + usize::from(req.contract_sync.is_some())
+        + usize::from(req.gate_bridge.is_some());
+    let static_pass = usize::from(req.topology.passed)
+        + usize::from(req.boundary.passed)
+        + req.git_parity.map_or(0, |p| usize::from(p.passed))
+        + req.contract_sync.map_or(0, |c| usize::from(c.passed))
+        + req.gate_bridge.map_or(0, |b| usize::from(b.passed));
     let ast_pass = usize::from(
         ast.available
             && ast.anti_gaming_passed != Some(false)
@@ -91,7 +108,7 @@ pub(super) fn execute_quality_report_mode(
         ((final_composite * ratio * 0.5) * 100.0).round() / 100.0
     };
 
-    let reports_dir = project_root.join("reports");
+    let reports_dir = req.project_root.join("reports");
     let report_path = reports_dir.join("audit-latest.json");
     let generated_at = chrono::Utc::now().to_rfc3339();
     let payload = json!({
@@ -124,6 +141,11 @@ pub(super) fn execute_quality_report_mode(
             },
         },
         "tenDimensions": ast.ten_dimensions,
+        "uncertainty": ast.uncertainty,
+        "adrq": ast.adrq,
+        "tailRisk": ast.tail_risk,
+        "driftReport": ast.drift_report,
+        "elasticDebtBudget": ast.elastic_debt,
         "qualityEnvelope": {
             "composite_score": final_composite,
             "cai_score": ast.cai_index,
@@ -140,19 +162,21 @@ pub(super) fn execute_quality_report_mode(
         "taxisVerification": {
             "tkcvInvariantsClean": static_pass == static_total,
             "ikceSuitePassed": cargo_summary.is_clean,
-            "perfPreverified": perf_preverified,
-            "gitParityPassed": git_parity.map(|p| p.passed),
+            "perfPreverified": req.perf_preverified,
+            "gitParityPassed": req.git_parity.map(|p| p.passed),
+            "contractSyncPassed": req.contract_sync.map(|c| c.passed),
+            "gateBridgePassed": req.gate_bridge.map(|b| b.passed),
             "bayesianCreditScore": credible_score,
             "bayesianCiLower": final_ci,
             "auditRecordByteCeiling": 350,
         },
         "topology": {
-            "passed": topology.passed,
-            "crates_checked": topology.crates_checked,
+            "passed": req.topology.passed,
+            "crates_checked": req.topology.crates_checked,
         },
         "boundary": {
-            "passed": boundary.passed,
-            "files_scanned": boundary.files_scanned,
+            "passed": req.boundary.passed,
+            "files_scanned": req.boundary.files_scanned,
         },
         "violations": violations,
         "warnings": warnings,

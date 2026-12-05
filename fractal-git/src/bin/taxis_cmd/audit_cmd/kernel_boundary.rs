@@ -37,21 +37,30 @@ pub(super) struct BoundaryAuditReport {
     pub(super) violations: Vec<String>,
 }
 
-/// Scans all production Rust sources in `project_root` for safety, doc, naming, and zero-alloc rules.
+/// Scans all production Rust sources in `project_root` for safety, doc, naming, self-containment, and zero-alloc rules.
 pub(super) fn audit_zero_alloc_boundary(project_root: &Path) -> BoundaryAuditReport {
     let mut rust_files = Vec::new();
-    for sub in ["crates", "src/bin", "src/audit_runner", "src/bench"] {
-        collect_rust_sources(&project_root.join(sub), &mut rust_files);
-    }
-    for root_file in ["src/lib.rs", "src/pathspec.rs", "src/bench.rs"] {
-        let candidate = project_root.join(root_file);
-        if candidate.is_file() {
-            rust_files.push(candidate);
+    let workspace_members = project_root
+        .join("Cargo.toml")
+        .is_file()
+        .then(|| std::fs::read_to_string(project_root.join("Cargo.toml")).ok())
+        .flatten()
+        .map(|toml| super::topology_parse::extract_workspace_members(&toml))
+        .unwrap_or_default();
+    if workspace_members.is_empty() {
+        collect_rust_sources(&project_root.join("crates"), &mut rust_files);
+    } else {
+        for (_, rel_member) in &workspace_members {
+            collect_rust_sources(&project_root.join(rel_member), &mut rust_files);
         }
     }
+    collect_rust_sources(&project_root.join("src"), &mut rust_files);
+    rust_files.sort_unstable();
+    rust_files.dedup();
 
     let external_tests = collect_external_test_modules(&rust_files);
     let mut violations = Vec::new();
+    check_framekernel_tcb_fences(project_root, &mut violations);
     for file_path in &rust_files {
         if is_test_module_file(file_path, &external_tests) {
             continue;
@@ -197,6 +206,7 @@ pub(super) fn scan_rust_source_boundary(rel: &str, content: &str, violations: &m
         if is_prod {
             check_error_propagation(masked_line, rel, line_num, violations);
             check_vague_identifier(masked_line, rel, line_num, violations);
+            check_self_containment(raw_trimmed, rel, line_num, violations);
         }
         check_loop_allocation(
             masked_line,
@@ -231,6 +241,100 @@ pub(super) fn scan_rust_source_boundary(rel: &str, content: &str, violations: &m
     }
 }
 
+fn check_self_containment(
+    raw_trimmed: &str,
+    rel: &str,
+    line_num: usize,
+    violations: &mut Vec<String>,
+) {
+    let disallowed_cmds = [
+        concat!("Command::new(\"", "node\")"),
+        concat!("Command::new(\"", "node.exe\")"),
+        concat!("Command::new(\"", "npm\")"),
+        concat!("Command::new(\"", "npx\")"),
+        concat!("Command::new(\"", "pwsh\")"),
+        concat!("Command::new(\"", "powershell\")"),
+        concat!("Command::new(\"", "python\")"),
+        concat!("Command::new(\"", "python3\")"),
+    ];
+    for needle in disallowed_cmds {
+        if raw_trimmed.contains(needle) {
+            push_self_containment_violation(violations, needle, rel, line_num);
+        }
+    }
+    let has_include = raw_trimmed.contains(concat!("include_", "str!"))
+        || raw_trimmed.contains(concat!("include_", "bytes!"));
+    if has_include && raw_trimmed.contains(concat!("../../", "../../../")) {
+        violations.push(format!(
+            "FGT-DEP-001: Production source escapes workspace root via include macro at {rel}:{line_num}"
+        ));
+    }
+}
+
+#[cold]
+fn push_self_containment_violation(
+    violations: &mut Vec<String>,
+    needle: &str,
+    rel: &str,
+    line_num: usize,
+) {
+    violations.push(format!(
+        "FGT-DEP-001: Production code spawns disallowed external runtime {needle} at {rel}:{line_num}"
+    ));
+}
+
+#[cold]
+fn push_tcb_fence_violation(
+    violations: &mut Vec<String>,
+    crate_name: &str,
+    attr: &str,
+    role: &str,
+) {
+    violations.push(format!(
+        "FGT-SAF-001: {role} crate '{crate_name}' missing {attr} in crates/{crate_name}/src/lib.rs"
+    ));
+}
+
+/// Enforces Framekernel TCB boundaries across the 10-crate workspace (`FGT-SAF-001`).
+pub(super) fn check_framekernel_tcb_fences(project_root: &Path, violations: &mut Vec<String>) {
+    const SAFE_CRATES: [&str; 6] = [
+        "fg-object",
+        "fg-pools",
+        "fg-algorithms",
+        "fg-topology",
+        "fg-transport",
+        "fg-gate",
+    ];
+    const TCB_CRATES: [&str; 4] = ["fg-core", "fg-index", "fg-native", "fg-storage"];
+    let forbid_attr = concat!("#![for", "bid(un", "safe_code)]");
+    let deny_attr = concat!("#![de", "ny(un", "safe_code)]");
+
+    for crate_name in SAFE_CRATES {
+        let lib_path = project_root
+            .join("crates")
+            .join(crate_name)
+            .join("src/lib.rs");
+        let Ok(src) = std::fs::read_to_string(&lib_path) else {
+            continue;
+        };
+        if !src.contains(forbid_attr) {
+            push_tcb_fence_violation(violations, crate_name, forbid_attr, "Safe");
+        }
+    }
+    for crate_name in TCB_CRATES {
+        let lib_path = project_root
+            .join("crates")
+            .join(crate_name)
+            .join("src/lib.rs");
+        let Ok(src) = std::fs::read_to_string(&lib_path) else {
+            continue;
+        };
+        if !src.contains(deny_attr) && !src.contains(forbid_attr) {
+            push_tcb_fence_violation(violations, crate_name, deny_attr, "TCB-scoped");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::scan_rust_source_boundary;
@@ -259,5 +363,43 @@ mod tests {
             "expected zero false positives, got: {:?}",
             violations
         );
+    }
+
+    #[test]
+    fn boundary_scanner_blocks_external_node_runtime_and_root_escape() {
+        let dirty_cmd = concat!(
+            "/// Spawner\n",
+            "pub fn bad_exec() { let _ = std::process::",
+            "Command::new(\"",
+            "node\"); }\n",
+        );
+        let mut violations = Vec::new();
+        scan_rust_source_boundary("src/bad_exec.rs", dirty_cmd, &mut violations);
+        assert!(
+            violations.iter().any(|v| v.contains("FGT-DEP-001")),
+            "expected FGT-DEP-001 self-containment failure, got: {:?}",
+            violations
+        );
+    }
+
+    #[test]
+    fn framekernel_tcb_fences_pass_on_workspace_and_catch_missing_attr() {
+        use std::path::Path;
+
+        let mut live_violations = Vec::new();
+        super::check_framekernel_tcb_fences(Path::new("."), &mut live_violations);
+        assert!(
+            live_violations.is_empty(),
+            "unexpected TCB fence violations: {live_violations:?}"
+        );
+
+        let scratch = std::env::temp_dir().join(format!("fg_tcb_test_{}", std::process::id()));
+        let safe_lib = scratch.join("crates/fg-object/src");
+        std::fs::create_dir_all(&safe_lib).expect("mkdir");
+        std::fs::write(safe_lib.join("lib.rs"), "pub fn ok() {}\n").expect("write");
+        let mut test_violations = Vec::new();
+        super::check_framekernel_tcb_fences(&scratch, &mut test_violations);
+        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(test_violations.iter().any(|v| v.contains("FGT-SAF-001")));
     }
 }

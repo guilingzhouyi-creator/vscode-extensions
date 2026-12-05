@@ -164,16 +164,11 @@ fn parse_cargo_test_totals(output: &str) -> (usize, usize) {
 }
 
 pub(super) fn compute_jeffreys_metrics(passed: usize, total: usize) -> (f64, f64, f64) {
-    let alpha = passed as f64 + 0.5;
-    let beta = total.saturating_sub(passed) as f64 + 0.5;
-    let denom = alpha + beta;
-    let mean = alpha / denom;
-    let variance = (alpha * beta) / (denom * denom * (denom + 1.0));
-    let lower = (mean - 1.96 * variance.max(0.0).sqrt()).max(0.0);
+    let post = fg_core::jeffreys_beta_trials(passed as u64, total.max(1) as u64);
     (
-        (mean * 10_000.0).round() / 10_000.0,
-        (mean * 10_000.0).round() / 100.0,
-        (lower * 10_000.0).round() / 100.0,
+        (post.mean * 10_000.0).round() / 10_000.0,
+        (post.mean * 10_000.0).round() / 100.0,
+        (post.ci95_lower * 10_000.0).round() / 100.0,
     )
 }
 

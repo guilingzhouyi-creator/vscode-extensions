@@ -6,13 +6,10 @@
 //!
 //! Domain Governance Rules: FGT-DEP-001, FGT-PRF-001.
 
-#[path = "topology_parse.rs"]
-mod topology_parse;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use self::topology_parse::{
+use super::topology_parse::{
     detect_dependency_cycles, extract_escaping_path_deps, extract_internal_deps,
     extract_topology_metadata, extract_workspace_members, TopologyMetadataConfig,
 };

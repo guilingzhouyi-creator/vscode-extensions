@@ -20,30 +20,45 @@ use serde_json::json;
 
 use crate::taxis_cmd::common::{find_arg_value, print_json, reject, CliContext, EXIT_REJECTED};
 
-use self::kernel_quality_report::execute_quality_report_mode;
+use self::kernel_quality_report::{execute_quality_report_mode, QualityReportInputs};
 use super::kernel_boundary::{audit_zero_alloc_boundary, BoundaryAuditReport};
+use super::kernel_bridge_audit::{audit_gate_bridge, BridgeAuditReport};
+use super::kernel_contract_sync::{audit_contract_sync, ContractSyncReport};
 use super::kernel_git_parity::{audit_git_object_parity, GitParityReport};
 use super::kernel_topology::{audit_crate_topology, TopologyAuditReport};
 
-/// Dispatches `taxis audit kernel [--topology] [--boundary] [--git-parity] [--require-git] [--quality-report] [--fast]`.
+/// Dispatches `taxis audit kernel [--topology] [--boundary] [--git-parity] [--require-git] [--contract-check] [--bridge] [--quality-report] [--fast]`.
 pub(super) fn handle_audit_kernel(ctx: &CliContext) {
     let run_topology = ctx.args.iter().any(|arg| arg == "--topology");
     let run_boundary = ctx.args.iter().any(|arg| arg == "--boundary");
     let run_git_parity = ctx.args.iter().any(|arg| arg == "--git-parity");
     let require_git = ctx.args.iter().any(|arg| arg == "--require-git");
+    let run_contract = ctx.args.iter().any(|arg| arg == "--contract-check");
+    let run_bridge = ctx.args.iter().any(|arg| arg == "--bridge");
     let run_quality = ctx.args.iter().any(|arg| arg == "--quality-report");
     let fast_mode = ctx.args.iter().any(|arg| arg == "--fast");
     let perf_preverified = ctx.args.iter().any(|arg| arg == "--perf-preverified");
     let cargo_summary_path = find_arg_value(&ctx.args, &["--cargo-test-summary"]);
+    let archetype = find_arg_value(&ctx.args, &["--archetype"]).unwrap_or("default");
+    let scale_mode = find_arg_value(&ctx.args, &["--scale-mode"]).unwrap_or("file-weighted");
 
-    let (want_topology, want_boundary, want_git_parity, want_quality) =
-        if !run_topology && !run_boundary && !run_git_parity && !require_git && !run_quality {
-            (true, true, false, false)
+    let any_explicit = run_topology
+        || run_boundary
+        || run_git_parity
+        || require_git
+        || run_contract
+        || run_bridge
+        || run_quality;
+    let (want_topology, want_boundary, want_git_parity, want_contract, want_bridge, want_quality) =
+        if !any_explicit {
+            (true, true, false, false, false, false)
         } else {
             (
                 run_topology || run_quality,
                 run_boundary || run_quality,
                 run_git_parity || require_git,
+                run_contract,
+                run_bridge,
                 run_quality,
             )
         };
@@ -78,22 +93,52 @@ pub(super) fn handle_audit_kernel(ctx: &CliContext) {
             violations: Vec::new(),
         }
     };
+    let contract_sync = if want_contract {
+        audit_contract_sync(&project_root)
+    } else {
+        ContractSyncReport {
+            passed: true,
+            schemas_checked: 0,
+            types_verified: 0,
+            violations: Vec::new(),
+        }
+    };
+    let gate_bridge = if want_bridge {
+        audit_gate_bridge()
+    } else {
+        BridgeAuditReport {
+            passed: true,
+            duration_ms: 0.0,
+            checks_run: 0,
+            violations: Vec::new(),
+        }
+    };
 
     if want_quality {
         execute_quality_report_mode(
             ctx,
-            &project_root,
-            &topology,
-            &boundary,
-            want_git_parity.then_some(&git_parity),
-            cargo_summary_path,
-            fast_mode,
-            perf_preverified,
+            &QualityReportInputs {
+                project_root: &project_root,
+                topology: &topology,
+                boundary: &boundary,
+                git_parity: want_git_parity.then_some(&git_parity),
+                contract_sync: want_contract.then_some(&contract_sync),
+                gate_bridge: want_bridge.then_some(&gate_bridge),
+                cargo_summary_path,
+                fast_mode,
+                perf_preverified,
+                archetype,
+                scale_mode,
+            },
         );
         return;
     }
 
-    let overall_pass = topology.passed && boundary.passed && git_parity.passed;
+    let overall_pass = topology.passed
+        && boundary.passed
+        && git_parity.passed
+        && contract_sync.passed
+        && gate_bridge.passed;
     if ctx.json_mode {
         print_json(&json!({
             "engine": "taxis",
@@ -120,6 +165,20 @@ pub(super) fn handle_audit_kernel(ctx: &CliContext) {
                 "git_version": git_parity.git_version,
                 "violations": git_parity.violations,
             },
+            "contract_sync": {
+                "executed": want_contract,
+                "passed": contract_sync.passed,
+                "schemas_checked": contract_sync.schemas_checked,
+                "types_verified": contract_sync.types_verified,
+                "violations": contract_sync.violations,
+            },
+            "gate_bridge": {
+                "executed": want_bridge,
+                "passed": gate_bridge.passed,
+                "duration_ms": gate_bridge.duration_ms,
+                "checks_run": gate_bridge.checks_run,
+                "violations": gate_bridge.violations,
+            },
         }));
     } else {
         if want_topology {
@@ -130,6 +189,12 @@ pub(super) fn handle_audit_kernel(ctx: &CliContext) {
         }
         if want_git_parity {
             print_git_parity_summary(&git_parity);
+        }
+        if want_contract {
+            print_contract_summary(&contract_sync);
+        }
+        if want_bridge {
+            print_bridge_summary(&gate_bridge);
         }
     }
 
@@ -209,6 +274,38 @@ fn print_git_parity_summary(report: &GitParityReport) {
     );
     if report.passed {
         println!("PASS: Every blob, tree, commit, and tag parity vector matched canonical Git.");
+    } else {
+        for violation in &report.violations {
+            eprintln!("  - {violation}");
+        }
+    }
+}
+
+fn print_contract_summary(report: &ContractSyncReport) {
+    println!(
+        "=== [FGT-COR-001] Native Schema & Bounds Contract Audit (schemas={}, verified={}) ===",
+        report.schemas_checked, report.types_verified
+    );
+    if report.passed {
+        println!(
+            "PASS: quality-evidence schema and diff-bounds contract match Rust types & constants."
+        );
+    } else {
+        for violation in &report.violations {
+            eprintln!("  - {violation}");
+        }
+    }
+}
+
+fn print_bridge_summary(report: &BridgeAuditReport) {
+    println!(
+        "=== [FGT-BRG-001] Native Pre-Review Gate Bridge Audit (checks={}, elapsed={:.2}ms) ===",
+        report.checks_run, report.duration_ms
+    );
+    if report.passed {
+        println!(
+            "PASS: Gate bridge verifier, rule closure, and latency budget passed in pure Rust."
+        );
     } else {
         for violation in &report.violations {
             eprintln!("  - {violation}");

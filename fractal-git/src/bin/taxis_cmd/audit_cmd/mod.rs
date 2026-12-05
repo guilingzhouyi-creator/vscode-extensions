@@ -9,6 +9,8 @@
 mod ingest_cmd;
 mod ingest_seal;
 mod kernel_boundary;
+mod kernel_bridge_audit;
+mod kernel_contract_sync;
 mod kernel_git_parity;
 mod kernel_self_audit;
 mod kernel_topology;
@@ -16,6 +18,7 @@ mod queries;
 mod run_cmd;
 mod snapshot_preview;
 mod snapshot_walk;
+mod topology_parse;
 
 use fg_topology::refs::FractalRef;
 use fractal_git::constants::cli::CliTag;
@@ -30,6 +33,9 @@ use super::daemon::daemon_transport::{
 /// Dispatches `taxis audit {status, pause, resume, latest, trace, run}` commands cleanly.
 pub fn handle_audit(ctx: &CliContext) {
     let subcmd = ctx.args.first().map(String::as_str).unwrap_or("status");
+    if subcmd != "kernel" {
+        crate::taxis_cmd::repo_mode::assert_strict_mode_or_reject(&ctx.git_dir, "audit");
+    }
 
     match subcmd {
         "status" => handle_audit_status(ctx),
