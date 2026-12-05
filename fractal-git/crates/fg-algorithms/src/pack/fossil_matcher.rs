@@ -34,9 +34,17 @@ pub struct FossilRollingHash {
 
 impl FossilRollingHash {
     /// Computes the initial 16-byte rolling hash over a slice of 16 bytes.
-    #[inline]
+    #[inline(always)]
     pub fn new(window: &[u8; 16]) -> Self {
-        let (sum_bytes, weighted_sum) = fg_core::fossil_rolling_hash_16_simd(window);
+        let mut sum_bytes: u16 = 0;
+        let mut weighted_sum: u16 = 0;
+        let mut byte_idx = 0;
+        while byte_idx < 16 {
+            let byte = window[byte_idx] as u16;
+            sum_bytes = sum_bytes.wrapping_add(byte);
+            weighted_sum = weighted_sum.wrapping_add(((16 - byte_idx) as u16).wrapping_mul(byte));
+            byte_idx += 1;
+        }
         Self {
             sum_bytes,
             weighted_sum,

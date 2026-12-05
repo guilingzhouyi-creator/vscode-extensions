@@ -172,6 +172,7 @@ pub enum Leb128DecodeError {
 ///
 /// Returns `(buffer, byte_len)` such that `&buffer[..byte_len]` holds the canonical encoded
 /// bytes with zero transient heap allocations.
+#[inline]
 #[must_use]
 pub const fn encode_git_leb128(mut value: u64) -> ([u8; 10], usize) {
     let mut buf = [0u8; 10];
@@ -197,6 +198,7 @@ pub const fn encode_git_leb128(mut value: u64) -> ([u8; 10], usize) {
 ///
 /// Returns [`Leb128DecodeError::Truncated`] when empty or unterminated, or
 /// [`Leb128DecodeError::Overflow`] when the value cannot fit in `u64`.
+#[inline]
 pub const fn decode_git_leb128(bytes: &[u8]) -> Result<(u64, usize), Leb128DecodeError> {
     let mut value = 0u64;
     let mut shift = 0u32;
