@@ -911,6 +911,8 @@ impl<'a> Iterator for EliasFanoIter<'a> {
 
 impl<'a> ExactSizeIterator for EliasFanoIter<'a> {}
 
+pub use crate::succinct_rank9::{PartitionedEliasFano, Rank9BitVector, PEF_BLOCK_SIZE};
+
 #[cfg(test)]
 #[path = "succinct/tests/elias_fano_tests.rs"]
 mod tests;

@@ -26,12 +26,8 @@ fn next_rng(state: &mut u64) -> u64 {
     *state
 }
 
-#[cfg(target_arch = "x86_64")]
 #[test]
-fn avx2_advance_column_matches_scalar_bit_for_bit() {
-    if !fg_core::simd::cpu_caps().avx2 {
-        return;
-    }
+fn simd_advance_column_matches_scalar_bit_for_bit() {
     let edge_patterns: [[u64; 4]; 6] = [
         [0, 0, 0, 0],
         [u64::MAX, u64::MAX, u64::MAX, u64::MAX],
@@ -42,12 +38,9 @@ fn avx2_advance_column_matches_scalar_bit_for_bit() {
     ];
     for &v in &edge_patterns {
         for &p in &edge_patterns {
-            let scalar = advance_column_256(v, p);
-            // SAFETY: Preconditions: `cpu_caps().avx2` checked above;
-            // Invariants: stack arrays `[u64; 4]` are valid;
-            // Postconditions: compares AVX2 result against scalar reference.
-            let avx2 = unsafe { advance_column_256_avx2(v, p) };
-            assert_eq!(avx2, scalar, "edge mismatch for v={v:?}, p={p:?}");
+            let scalar = fg_core::simd::advance_column_256_scalar(v, p);
+            let simd = fg_core::simd::advance_column_256_simd(v, p);
+            assert_eq!(simd, scalar, "edge mismatch for v={v:?}, p={p:?}");
         }
     }
 
@@ -65,12 +58,9 @@ fn avx2_advance_column_matches_scalar_bit_for_bit() {
             next_rng(&mut rng),
             next_rng(&mut rng),
         ];
-        let scalar = advance_column_256(v, p);
-        // SAFETY: Preconditions: `cpu_caps().avx2` checked above;
-        // Invariants: stack arrays `[u64; 4]` are valid;
-        // Postconditions: compares AVX2 result against scalar reference.
-        let avx2 = unsafe { advance_column_256_avx2(v, p) };
-        assert_eq!(avx2, scalar, "random mismatch");
+        let scalar = fg_core::simd::advance_column_256_scalar(v, p);
+        let simd = fg_core::simd::advance_column_256_simd(v, p);
+        assert_eq!(simd, scalar, "random mismatch");
     }
 }
 

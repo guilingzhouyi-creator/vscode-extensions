@@ -17,3 +17,7 @@ sha1 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 imara-diff = "0.2"
 roaring = "0.10"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[lints]
+workspace = true
