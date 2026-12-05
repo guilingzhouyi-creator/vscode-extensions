@@ -3,7 +3,9 @@
 //! File Path: tests/rust/test_fractal_projection_and_taxonomy.rs
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(feature = "dev-ops")]
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use crate::cli_harness::scratch_scoped_dir;

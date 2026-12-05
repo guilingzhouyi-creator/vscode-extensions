@@ -62,6 +62,17 @@ pub(crate) fn inspect_file_hygiene_with_masked(
     pre_masked: Option<&MaskedSource<'_>>,
     findings: &mut Vec<AuditFinding>,
 ) -> FractalResult<HygieneMeasurement> {
+    let source_text = std::str::from_utf8(slice.content).ok();
+    inspect_source_hygiene_with_masked((slice, source_text), language, pre_masked, findings)
+}
+
+pub(crate) fn inspect_source_hygiene_with_masked(
+    input: (&SnapshotFileSlice<'_>, Option<&str>),
+    language: SourceLanguage,
+    pre_masked: Option<&MaskedSource<'_>>,
+    findings: &mut Vec<AuditFinding>,
+) -> FractalResult<HygieneMeasurement> {
+    let (slice, source_text) = input;
     if slice.content.is_empty() {
         record_finding(
             findings,
@@ -91,7 +102,7 @@ pub(crate) fn inspect_file_hygiene_with_masked(
             String::from("UTF-8 BOM header is forbidden across workspace source files"),
         )?;
     }
-    let Ok(text) = std::str::from_utf8(slice.content) else {
+    let Some(text) = source_text else {
         record_finding(
             findings,
             "HYG-BOM-001",

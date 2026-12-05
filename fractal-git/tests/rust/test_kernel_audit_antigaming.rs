@@ -4,6 +4,7 @@
 //!   exemption of valid Rust trait/facade adapters, Go/Clone/Cycle experts, boundary masking, and
 //!   content-addressed OID audit cache hit determinism.
 
+#[cfg(feature = "dev-ops")]
 use std::process::Command;
 use std::sync::Arc;
 

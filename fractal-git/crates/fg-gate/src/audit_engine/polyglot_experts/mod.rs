@@ -78,17 +78,24 @@ pub(crate) fn analyze_polyglot_slice_with_masked(
     pre_masked: Option<&MaskedSource<'_>>,
 ) -> FractalResult<PolyglotAstAnalysis> {
     let source = std::str::from_utf8(slice.content).unwrap_or("");
+    analyze_polyglot_source_with_masked((slice.rel_path, source), language, pre_masked)
+}
+
+pub(crate) fn analyze_polyglot_source_with_masked(
+    input: (&str, &str),
+    language: SourceLanguage,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<PolyglotAstAnalysis> {
+    let (rel_path, source) = input;
     match language {
-        SourceLanguage::Rust => analyze_rust_slice(slice.rel_path, source, pre_masked),
-        SourceLanguage::Go => go_expert::analyze_go_slice(slice.rel_path, source, pre_masked),
-        SourceLanguage::Python => {
-            python_expert::analyze_python_slice(slice.rel_path, source, pre_masked)
-        }
+        SourceLanguage::Rust => analyze_rust_slice(rel_path, source, pre_masked),
+        SourceLanguage::Go => go_expert::analyze_go_slice(rel_path, source, pre_masked),
+        SourceLanguage::Python => python_expert::analyze_python_slice(rel_path, source, pre_masked),
         SourceLanguage::Shell => {
-            shell_gdscript_experts::analyze_shell_slice(slice.rel_path, source, pre_masked)
+            shell_gdscript_experts::analyze_shell_slice(rel_path, source, pre_masked)
         }
         SourceLanguage::GdScript => {
-            gdscript_expert::analyze_gdscript_slice(slice.rel_path, source, pre_masked)
+            gdscript_expert::analyze_gdscript_slice(rel_path, source, pre_masked)
         }
         _ => Ok(empty_polyglot_analysis()),
     }

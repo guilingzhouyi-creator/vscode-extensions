@@ -83,10 +83,17 @@ pub(crate) fn analyze_typescript_ast_with_masked(
     slice: &SnapshotFileSlice<'_>,
     pre_masked: Option<&MaskedSource<'_>>,
 ) -> FractalResult<TsAstAnalysis> {
-    let ext = slice
-        .rel_path
-        .rsplit_once('.')
-        .map_or("", |(_, suffix)| suffix);
+    let pre_utf8 = std::str::from_utf8(slice.content).ok();
+    analyze_typescript_source_with_masked(slice.rel_path, pre_utf8, pre_masked)
+}
+
+#[cfg(feature = "ast-gate")]
+pub(crate) fn analyze_typescript_source_with_masked(
+    rel_path: &str,
+    source_opt: Option<&str>,
+    pre_masked: Option<&MaskedSource<'_>>,
+) -> FractalResult<TsAstAnalysis> {
+    let ext = rel_path.rsplit_once('.').map_or("", |(_, suffix)| suffix);
     let source_type = match ext.to_ascii_lowercase().as_str() {
         "tsx" => SourceType::tsx(),
         "ts" | "mts" | "cts" => SourceType::ts(),
@@ -96,13 +103,12 @@ pub(crate) fn analyze_typescript_ast_with_masked(
         "js" => SourceType::unambiguous(),
         _ => {
             return Err(fg_core::error::FractalError::PolicyViolation(format!(
-                "AST analyzer supports TS/JS (.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs); rejected '{}'",
-                slice.rel_path
+                "AST analyzer supports TS/JS (.ts/.tsx/.mts/.cts/.js/.jsx/.mjs/.cjs); rejected '{rel_path}'"
             )));
         }
     };
-    let is_test_file = is_test_code_path(slice.rel_path);
-    let Ok(source) = std::str::from_utf8(slice.content) else {
+    let is_test_file = is_test_code_path(rel_path);
+    let Some(source) = source_opt else {
         let mut findings = Vec::with_capacity(1);
         if !is_test_file {
             record_finding(
@@ -110,7 +116,7 @@ pub(crate) fn analyze_typescript_ast_with_masked(
                 "FGT-VRF-001",
                 "oxc-ts",
                 AuditSeverity::Error,
-                slice.rel_path,
+                rel_path,
                 1,
                 String::from("Invalid UTF-8 bytes in JS/TS source slice"),
             )?;
@@ -135,10 +141,10 @@ pub(crate) fn analyze_typescript_ast_with_masked(
     collect_line_starts(source.as_bytes(), &mut line_starts);
 
     let mut visitor = OxcTsVisitor {
-        rel_path: slice.rel_path,
+        rel_path,
         source,
         line_starts: &line_starts,
-        is_daemon_path: slice.rel_path.contains("/daemon") || slice.rel_path.contains("server."),
+        is_daemon_path: rel_path.contains("/daemon") || rel_path.contains("server."),
         is_test_file,
         in_export: false,
         active_fn_name: None,
@@ -182,7 +188,7 @@ pub(crate) fn analyze_typescript_ast_with_masked(
             None => mask_source(source, SourceLanguage::TypeScript).code_line_count(),
         };
         analyze_trampolines(
-            slice.rel_path,
+            rel_path,
             &visitor.trampoline_candidates,
             code_lines,
             &mut visitor.findings,
@@ -216,11 +222,19 @@ pub fn analyze_typescript_ast(slice: &SnapshotFileSlice<'_>) -> FractalResult<Ts
 #[cfg(not(feature = "ast-gate"))]
 pub(crate) fn analyze_typescript_ast_with_masked(
     slice: &SnapshotFileSlice<'_>,
+    pre_masked: Option<&crate::audit_engine::source_mask::MaskedSource<'_>>,
+) -> FractalResult<TsAstAnalysis> {
+    analyze_typescript_source_with_masked(slice.rel_path, None, pre_masked)
+}
+
+#[cfg(not(feature = "ast-gate"))]
+pub(crate) fn analyze_typescript_source_with_masked(
+    rel_path: &str,
+    _source_opt: Option<&str>,
     _pre_masked: Option<&crate::audit_engine::source_mask::MaskedSource<'_>>,
 ) -> FractalResult<TsAstAnalysis> {
     Err(FractalError::PolicyViolation(format!(
-        "TypeScript AST audit for '{}' requires the 'ast-gate' Cargo feature",
-        slice.rel_path
+        "TypeScript AST audit for '{rel_path}' requires the 'ast-gate' Cargo feature"
     )))
 }
 

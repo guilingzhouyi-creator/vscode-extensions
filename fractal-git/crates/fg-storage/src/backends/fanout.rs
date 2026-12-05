@@ -93,6 +93,24 @@ pub fn binary_search_oid_table(
 ) -> Option<usize> {
     let mut left = low;
     let mut right = high;
+    if let Ok(target_arr) = <&[u8; OID_LEN]>::try_from(target) {
+        let target_hi = u128::from_be_bytes(target_arr[0..16].try_into().unwrap_or([0; 16]));
+        let target_lo = u32::from_be_bytes(target_arr[16..20].try_into().unwrap_or([0; 4]));
+        while left < right {
+            let mid = left + (right - left) / 2;
+            let start = table_start.checked_add(mid.checked_mul(stride)?)?;
+            let end = start.checked_add(OID_LEN)?;
+            let candidate = bytes.get(start..end)?;
+            let cand_hi = u128::from_be_bytes(candidate[0..16].try_into().unwrap_or([0; 16]));
+            let cand_lo = u32::from_be_bytes(candidate[16..20].try_into().unwrap_or([0; 4]));
+            match (cand_hi, cand_lo).cmp(&(target_hi, target_lo)) {
+                std::cmp::Ordering::Less => left = mid + 1,
+                std::cmp::Ordering::Greater => right = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        return None;
+    }
     while left < right {
         let mid = left + (right - left) / 2;
         let start = table_start.checked_add(mid.checked_mul(stride)?)?;

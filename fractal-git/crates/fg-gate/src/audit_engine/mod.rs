@@ -208,8 +208,8 @@ pub fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAu
             );
         (needs_mask && !text.is_empty()).then(|| mask_source(text, language))
     });
-    let hygiene = hygiene_expert::inspect_file_hygiene_with_masked(
-        slice,
+    let hygiene = hygiene_expert::inspect_source_hygiene_with_masked(
+        (slice, source_text),
         language,
         pre_masked.as_ref(),
         &mut findings,
@@ -238,8 +238,11 @@ pub fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAu
     match language {
         SourceLanguage::TypeScript => {
             let source = source_text.unwrap_or("");
-            let ts =
-                oxc_ts_experts::analyze_typescript_ast_with_masked(slice, pre_masked.as_ref())?;
+            let ts = oxc_ts_experts::analyze_typescript_source_with_masked(
+                slice.rel_path,
+                Some(source),
+                pre_masked.as_ref(),
+            )?;
             findings.extend(ts.findings);
             scan_ts_tautological_calls(slice.rel_path, source, &mut findings)?;
             Ok(FileAuditOutcome {
@@ -265,8 +268,8 @@ pub fn audit_single_slice(slice: &SnapshotFileSlice<'_>) -> FractalResult<FileAu
         | SourceLanguage::Python
         | SourceLanguage::Shell
         | SourceLanguage::GdScript => {
-            let poly = polyglot_experts::analyze_polyglot_slice_with_masked(
-                slice,
+            let poly = polyglot_experts::analyze_polyglot_source_with_masked(
+                (slice.rel_path, source_text.unwrap_or("")),
                 language,
                 pre_masked.as_ref(),
             )?;
