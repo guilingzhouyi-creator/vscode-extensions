@@ -15,6 +15,14 @@
 //! - `FGT-COR-001`: Core data model and error contract guard
 //! - `FGT-PRF-001`: Zero transient heap allocation guard in hot loops
 
+#[path = "math_beta.rs"]
+pub mod math_beta;
+
+pub use math_beta::{
+    beta_quantile, ln_gamma, regularized_incomplete_beta, wilson_score_interval, Z_SCORE_90,
+    Z_SCORE_95, Z_SCORE_99,
+};
+
 /// Conjugate posterior summary under the non-informative Jeffreys prior `Beta(0.5, 0.5)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JeffreysPosterior {
@@ -24,14 +32,15 @@ pub struct JeffreysPosterior {
     pub variance: f64,
     /// Posterior standard deviation $\sqrt{\text{variance}}$.
     pub std_dev: f64,
-    /// Lower bound of the 95% normal-approximated credible interval, clamped to `[0.0, 1.0]`.
+    /// Lower bound of the exact equal-tailed 95% Jeffreys credible interval in `[0.0, 1.0]`.
     pub ci95_lower: f64,
-    /// Upper bound of the 95% normal-approximated credible interval, clamped to `[0.0, 1.0]`.
+    /// Upper bound of the exact equal-tailed 95% Jeffreys credible interval in `[0.0, 1.0]`.
     pub ci95_upper: f64,
 }
 
 /// Evaluates the conjugate Jeffreys `Beta(0.5 + passed, 0.5 + failed)` posterior for continuous or
-/// discrete non-negative pseudo-counts.
+/// discrete non-negative pseudo-counts, using exact `Beta` inverse quantiles for the 95%
+/// equal-tailed credible interval.
 #[must_use]
 pub fn jeffreys_beta_from_counts(passed: f64, failed: f64) -> JeffreysPosterior {
     let clean_passed = if passed.is_finite() && passed > 0.0 {
@@ -51,8 +60,8 @@ pub fn jeffreys_beta_from_counts(passed: f64, failed: f64) -> JeffreysPosterior 
     let mean = (alpha / denom).clamp(0.0, 1.0);
     let variance = (alpha * beta) / (denom * denom * (denom + 1.0));
     let std_dev = variance.sqrt();
-    let ci95_lower = (mean - 1.96 * std_dev).clamp(0.0, 1.0);
-    let ci95_upper = (mean + 1.96 * std_dev).clamp(0.0, 1.0);
+    let ci95_lower = beta_quantile(0.025, alpha, beta).clamp(0.0, 1.0);
+    let ci95_upper = beta_quantile(0.975, alpha, beta).clamp(0.0, 1.0);
 
     JeffreysPosterior {
         mean,
@@ -61,6 +70,34 @@ pub fn jeffreys_beta_from_counts(passed: f64, failed: f64) -> JeffreysPosterior 
         ci95_lower,
         ci95_upper,
     }
+}
+
+/// Evaluates an exact equal-tailed Jeffreys `Beta(0.5 + passed, 0.5 + failed)` credible interval
+/// `(lower, upper)` for an arbitrary confidence `level` (for example `0.90`, `0.95`, `0.99`).
+#[must_use]
+pub fn jeffreys_beta_credible_interval(passed: f64, failed: f64, level: f64) -> (f64, f64) {
+    let clean_passed = if passed.is_finite() && passed > 0.0 {
+        passed
+    } else {
+        0.0
+    };
+    let clean_failed = if failed.is_finite() && failed > 0.0 {
+        failed
+    } else {
+        0.0
+    };
+    let safe_level = if level.is_finite() {
+        level.clamp(0.0, 0.999_999)
+    } else {
+        0.95
+    };
+    let alpha = 0.5 + clean_passed;
+    let beta = 0.5 + clean_failed;
+    let tail = 0.5 * (1.0 - safe_level);
+    (
+        beta_quantile(tail, alpha, beta).clamp(0.0, 1.0),
+        beta_quantile(1.0 - tail, alpha, beta).clamp(0.0, 1.0),
+    )
 }
 
 /// Evaluates the conjugate Jeffreys `Beta(0.5, 0.5)` posterior from integer `(passed, total)` trials.
@@ -201,6 +238,20 @@ fn compute_unicode_shannon_entropy(text: &str) -> f64 {
         entropy -= probability * probability.log2();
     }
     entropy
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::{decode_git_offset_varint, encode_git_offset_varint};
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn prove_git_offset_varint_roundtrip() {
+        let sample: u64 = kani::any();
+        let (buf, start) = encode_git_offset_varint(sample);
+        let decoded = decode_git_offset_varint(&buf[start..]);
+        assert_eq!(decoded, Some((sample, 10 - start)));
+    }
 }
 
 #[cfg(test)]

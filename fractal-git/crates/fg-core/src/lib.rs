@@ -10,6 +10,7 @@
 //!   zero circular dependencies.
 //!
 //! Domain Governance Rules: FGT-COR-001 (core domain foundation), FGT-LCK-001, FGT-PRF-001.
+#![deny(unsafe_code)]
 
 pub mod constants;
 pub mod crypto;
@@ -19,6 +20,7 @@ pub mod fs_atomic;
 pub mod math;
 pub mod models;
 pub mod sanitizer;
+#[allow(unsafe_code)]
 pub mod simd;
 pub mod traits;
 
@@ -27,12 +29,14 @@ pub use constants::{
     is_valid_benchmark_metric,
 };
 
-pub use crypto::{hmac_sm3, sm3_hash, Sm3Hasher};
+pub use crypto::{blake3_hash, hmac_sm3, sm3_hash, Blake3Hasher, Sm3Hasher};
 pub use error::{FractalError, FractalResult};
 pub use fs_atomic::write_file_atomic;
 pub use math::{
-    compute_shannon_entropy, decode_git_offset_varint, encode_git_offset_varint,
-    jeffreys_beta_from_counts, jeffreys_beta_trials, JeffreysPosterior,
+    beta_quantile, compute_shannon_entropy, decode_git_offset_varint, encode_git_offset_varint,
+    jeffreys_beta_credible_interval, jeffreys_beta_from_counts, jeffreys_beta_trials, ln_gamma,
+    regularized_incomplete_beta, wilson_score_interval, JeffreysPosterior, Z_SCORE_90, Z_SCORE_95,
+    Z_SCORE_99,
 };
 pub use models::{ct_eq_bytes, path_matches_scope, safe_join, validate_repo_relative_path};
 pub use models::{
@@ -57,9 +61,12 @@ pub use sanitizer::{
     format_violation_diagnostic, is_rule_id_candidate, sanitize_violation_for_user, split_rule_id,
 };
 pub use simd::{
+    advance_column_256_scalar, advance_column_256_simd, advance_columns_256_into,
     common_prefix_len_simd, common_suffix_len_simd, contains_zero_byte_simd, cpu_caps, crc32c,
-    crc32c_extend, find_newlines_into, scan_text_stats_simd, CpuCaps, Crc32cHasher,
-    SimdTextChunkStats, TeddyPrefilter,
+    crc32c_extend, dispatch_simd, encode_hex_20_simd, encode_hex_32_simd, encode_hex_into_simd,
+    encode_hex_string_simd, find_newlines_into, run_columns_256_simd, scan_text_stats_simd,
+    validate_utf8_no_nul_simd, CpuCaps, Crc32cHasher, ScalarToken, SimdDispatch,
+    SimdTextChunkStats, TeddyPrefilter, Utf8NoNulError,
 };
 pub use traits::{
     ActionRefusal, ActionRefusalCode, AgentWorktreeHandle, CallContractSpec, CallSurfaceAdapter,

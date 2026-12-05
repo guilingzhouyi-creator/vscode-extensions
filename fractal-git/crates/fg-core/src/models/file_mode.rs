@@ -62,6 +62,19 @@ impl FileMode {
         }
     }
 
+    /// Decodes the numeric octal word stored in a Git index entry without allocating errors.
+    #[must_use]
+    pub const fn try_from_u32(mode: u32) -> Option<Self> {
+        match mode {
+            0o100_644 => Some(Self::RegularFile),
+            0o100_755 => Some(Self::ExecutableFile),
+            0o040_000 => Some(Self::Directory),
+            0o120_000 => Some(Self::Symlink),
+            0o160_000 => Some(Self::Gitlink),
+            _ => None,
+        }
+    }
+
     /// Decodes the numeric octal word stored in a Git index entry.
     ///
     /// # Errors
@@ -69,13 +82,9 @@ impl FileMode {
     /// Returns [`FractalError::UnknownFileMode`] carrying the offending word for any value outside
     /// the five defined modes.
     pub const fn from_u32(mode: u32) -> FractalResult<Self> {
-        match mode {
-            0o100_644 => Ok(Self::RegularFile),
-            0o100_755 => Ok(Self::ExecutableFile),
-            0o040_000 => Ok(Self::Directory),
-            0o120_000 => Ok(Self::Symlink),
-            0o160_000 => Ok(Self::Gitlink),
-            other => Err(FractalError::UnknownFileMode { mode: other }),
+        match Self::try_from_u32(mode) {
+            Some(decoded) => Ok(decoded),
+            None => Err(FractalError::UnknownFileMode { mode }),
         }
     }
 

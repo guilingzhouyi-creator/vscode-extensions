@@ -104,17 +104,7 @@ static HEX_NIBBLE_LUT: [u8; 256] = {
 /// values through `String::push`, which re-validated each one as UTF-8 even though the digit table
 /// can only produce ASCII.
 pub fn encode_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = Vec::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        encoded.push(DIGITS[usize::from(byte >> 4)]);
-        encoded.push(DIGITS[usize::from(byte & 0x0f)]);
-    }
-    // SAFETY:
-    // - Preconditions: `encoded` contains exactly `bytes.len() * 2` bytes sourced solely from `DIGITS` (`b"0123456789abcdef"`).
-    // - Invariants: All elements in `DIGITS` are ASCII bytes in range `0x30..=0x39` or `0x61..=0x66`, which are valid single-byte UTF-8 sequences.
-    // - Postconditions: The resulting `String` is guaranteed to be valid UTF-8 without re-scanning or reallocation.
-    unsafe { String::from_utf8_unchecked(encoded) }
+    crate::simd::encode_hex_string_simd(bytes)
 }
 
 #[cfg(test)]

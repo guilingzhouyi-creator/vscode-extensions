@@ -19,18 +19,8 @@ const HEX_WIDTH: usize = 40;
 /// Encodes up to 32 raw digest bytes into a stack-allocated 64-byte ASCII hex buffer.
 #[inline]
 fn encode_hex_stack<'a>(bytes: &[u8], buf: &'a mut [u8; 64]) -> &'a str {
-    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out_len = 0usize;
-    for &byte_val in bytes.iter().take(32) {
-        buf[out_len] = HEX_DIGITS[usize::from(byte_val >> 4)];
-        buf[out_len + 1] = HEX_DIGITS[usize::from(byte_val & 0x0f)];
-        out_len += 2;
-    }
-    // SAFETY:
-    // - Preconditions: `buf[..out_len]` is written strictly from `HEX_DIGITS` with `out_len <= 64`.
-    // - Invariants: Every byte in `HEX_DIGITS` (`0`-`9`, `a`-`f`) is valid single-byte ASCII UTF-8.
-    // - Postconditions: `&buf[..out_len]` is guaranteed valid UTF-8 with zero heap allocation.
-    unsafe { std::str::from_utf8_unchecked(&buf[..out_len]) }
+    let slice = &bytes[..bytes.len().min(32)];
+    crate::simd::encode_hex_into_simd(slice, buf.as_mut_slice())
 }
 
 /// Cryptographic hash algorithm families for object identification and audit chains.
@@ -42,6 +32,8 @@ pub enum HashAlgorithm {
     Sha256,
     /// Chinese National Standard SM3 (GB/T 32918.4 / GM/T 0004-2012, 256 bits / 32 bytes).
     Sm3,
+    /// Native pure-Rust SIMD BLAKE3-256 for internal manifests, snapshots, and content indices.
+    Blake3,
 }
 
 impl HashAlgorithm {
@@ -51,6 +43,7 @@ impl HashAlgorithm {
             Self::Sha1 => "sha1",
             Self::Sha256 => "sha256",
             Self::Sm3 => "sm3",
+            Self::Blake3 => "blake3",
         }
     }
 
@@ -58,7 +51,7 @@ impl HashAlgorithm {
     pub const fn digest_length(&self) -> usize {
         match self {
             Self::Sha1 => 20,
-            Self::Sha256 | Self::Sm3 => 32,
+            Self::Sha256 | Self::Sm3 | Self::Blake3 => 32,
         }
     }
 
@@ -116,6 +109,28 @@ impl Oid {
             algo: HashAlgorithm::Sm3,
             bytes: digest,
         }
+    }
+
+    /// Constructs an Oid from a BLAKE3 32-byte digest preserving full 32-byte fidelity.
+    pub const fn from_blake3(digest: [u8; 32]) -> Self {
+        Self {
+            algo: HashAlgorithm::Blake3,
+            bytes: digest,
+        }
+    }
+
+    /// Alias for [`Oid::from_blake3`].
+    pub const fn from_blake3_bytes(digest: [u8; 32]) -> Self {
+        Self::from_blake3(digest)
+    }
+
+    /// Parses a 64-character hexadecimal string into a `HashAlgorithm::Blake3` [`Oid`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FractalError::ObjectCodec`] on invalid length or non-hex bytes.
+    pub fn from_blake3_hex(hex_str: &str) -> FractalResult<Self> {
+        Self::from_hex_with_algorithm(hex_str, HashAlgorithm::Blake3)
     }
 
     /// Constructs an Oid from a dynamic slice of either 20 or 32 bytes.
@@ -199,6 +214,12 @@ impl Oid {
                 })?;
                 Ok(Self::from_sm3(bytes))
             }
+            HashAlgorithm::Blake3 => {
+                let bytes = decode_fixed_hex::<32>(hex).map_err(|_| {
+                    FractalError::ObjectCodec(format!("Invalid hex byte in OID '{hex}'"))
+                })?;
+                Ok(Self::from_blake3(bytes))
+            }
         }
     }
 
@@ -210,11 +231,11 @@ impl Oid {
     }
 
     /// Returns the 20-byte digest array if and only if this OID uses SHA-1, or `None` for
-    /// 32-byte algorithms (`Sha256`/`Sm3`) so fixed 20-byte codecs fail closed instead of truncating.
+    /// 32-byte algorithms (`Sha256`/`Sm3`/`Blake3`) so fixed 20-byte codecs fail closed instead of truncating.
     pub fn as_sha1_bytes(&self) -> Option<&[u8; 20]> {
         match self.algo {
             HashAlgorithm::Sha1 => <&[u8; 20]>::try_from(&self.bytes[..20]).ok(),
-            HashAlgorithm::Sha256 | HashAlgorithm::Sm3 => None,
+            HashAlgorithm::Sha256 | HashAlgorithm::Sm3 | HashAlgorithm::Blake3 => None,
         }
     }
 
@@ -256,6 +277,7 @@ impl Oid {
             HashAlgorithm::Sha1 => TypedOid::Sha1(*self.as_bytes()),
             HashAlgorithm::Sha256 => TypedOid::Sha256(self.bytes),
             HashAlgorithm::Sm3 => TypedOid::Sm3(self.bytes),
+            HashAlgorithm::Blake3 => TypedOid::Blake3(self.bytes),
         }
     }
 }
@@ -266,6 +288,7 @@ pub enum TypedOid {
     Sha1([u8; 20]),
     Sha256([u8; 32]),
     Sm3([u8; 32]),
+    Blake3([u8; 32]),
 }
 
 impl TypedOid {
@@ -275,6 +298,7 @@ impl TypedOid {
             Self::Sha1(_) => HashAlgorithm::Sha1,
             Self::Sha256(_) => HashAlgorithm::Sha256,
             Self::Sm3(_) => HashAlgorithm::Sm3,
+            Self::Blake3(_) => HashAlgorithm::Blake3,
         }
     }
 
@@ -287,7 +311,7 @@ impl TypedOid {
     pub fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Sha1(bytes) => bytes,
-            Self::Sha256(bytes) | Self::Sm3(bytes) => bytes,
+            Self::Sha256(bytes) | Self::Sm3(bytes) | Self::Blake3(bytes) => bytes,
         }
     }
 
@@ -302,6 +326,7 @@ impl TypedOid {
             Self::Sha1(bytes) => Oid::from_bytes(*bytes),
             Self::Sha256(bytes) => Oid::from_sha256(*bytes),
             Self::Sm3(bytes) => Oid::from_sm3(*bytes),
+            Self::Blake3(bytes) => Oid::from_blake3(*bytes),
         }
     }
 
@@ -360,6 +385,12 @@ impl Serialize for Oid {
                     buf[1..33].copy_from_slice(&self.bytes);
                     serializer.serialize_bytes(&buf)
                 }
+                HashAlgorithm::Blake3 => {
+                    let mut buf = [0u8; 33];
+                    buf[0] = 0x03;
+                    buf[1..33].copy_from_slice(&self.bytes);
+                    serializer.serialize_bytes(&buf)
+                }
             }
         }
     }
@@ -407,6 +438,7 @@ impl<'de> Deserialize<'de> for Oid {
                         match byte_slice[0] {
                             0x01 => Ok(Oid::from_sha256(buffer)),
                             0x02 => Ok(Oid::from_sm3(buffer)),
+                            0x03 => Ok(Oid::from_blake3(buffer)),
                             tag => Err(serde::de::Error::custom(format!(
                                 "Unknown OID algorithm tag {tag} in binary payload"
                             ))),

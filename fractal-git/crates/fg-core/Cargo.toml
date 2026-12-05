@@ -14,3 +14,7 @@ sha1 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde_json_canonicalizer = "=0.4.1"
 sha2 = "0.10"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[lints]
+workspace = true
