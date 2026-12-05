@@ -80,6 +80,7 @@ class Response extends RefCounted:
 			"error_code": error_code,
 			"failed_stage": failed_stage,
 			"current_phase": current_phase,
+			"can_exit_process": success and current_phase == GameLifecycleModel.LifecyclePhase.STOPPED,
 			"is_save_completed": is_save_completed,
 			"save_sha256": save_sha256,
 			"remaining_resources": remaining_resources.duplicate(),

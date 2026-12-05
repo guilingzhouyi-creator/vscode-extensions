@@ -47,8 +47,13 @@ func is_stopped() -> bool:
 	return _current_phase == GameLifecycleModel.LifecyclePhase.STOPPED
 
 ## 推进状态跃迁（写权限内部收敛，Inv-EX-1 / Inv-EX-2）
-func transition_to(target_phase: int) -> bool:
-	if not _is_valid_transition(_current_phase, target_phase):
+func transition_to(target_phase: int, should_restore_before_commit: bool = false) -> bool:
+	var is_precommit_restore := should_restore_before_commit \
+		and _current_phase == GameLifecycleModel.LifecyclePhase.STOPPING \
+		and (target_phase == GameLifecycleModel.LifecyclePhase.RUNNING \
+			or target_phase == GameLifecycleModel.LifecyclePhase.PAUSED \
+			or target_phase == GameLifecycleModel.LifecyclePhase.UNINITIALIZED)
+	if not is_precommit_restore and not _is_valid_transition(_current_phase, target_phase):
 		var previous_name := GameLifecycleModel.get_phase_name(_current_phase)
 		var target_name := GameLifecycleModel.get_phase_name(target_phase)
 		EventBusCore.get_instance().emit_log("warn", TemplateFormatter.format("Illegal lifecycle phase transition intercepted: {previous} -> {target}.", {"previous": previous_name, "target": target_name}))

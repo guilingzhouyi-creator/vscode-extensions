@@ -730,7 +730,7 @@
       "domain": "lifecycle",
       "action_type": "REQUEST_GRACEFUL_SHUTDOWN",
       "link_id": "LINK_11_LIFECYCLE_SHUTDOWN",
-      "auth_policy": "ANONYMOUS_ALLOWED",
+      "auth_policy": "REQUIRED",
       "actor_policy": "HUMAN_ONLY",
       "boundary_service": "lifecycle",
       "boundary_method": "request_graceful_shutdown_async",

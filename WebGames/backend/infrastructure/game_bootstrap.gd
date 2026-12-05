@@ -101,6 +101,9 @@ static func assemble() -> Dictionary:
 		Callable(ClientSecretVault, "reveal_in_memory_token")
 	)
 	GmCommandCatalog.register_default_commands()
+	var scene_tree := Engine.get_main_loop() as SceneTree
+	if scene_tree != null and not scene_tree.process_frame.is_connected(_on_runtime_frame):
+		scene_tree.process_frame.connect(_on_runtime_frame)
 	_is_assembled = true
 	return {
 		"success": true,
@@ -222,6 +225,10 @@ static func reload_domain_registries_from_config(item_catalog: Variant = null, o
 		summary["item_catalog_sync"] = {"skipped": true}
 	return summary
 
+## 在宿主帧内提交待发 HUD，历法由模拟事件显式推进。
+static func _on_runtime_frame() -> void:
+	WorldSessionRuntimeService.advance_from_simulation(0)
+
 ## 全域反装配（对称幂等）：按生命周期配置拓扑逆序清理各域运行时会话、租约、仓储、对象池并重置装配标记
 static func teardown() -> Dictionary:
 	if not _is_assembled:
@@ -230,6 +237,9 @@ static func teardown() -> Dictionary:
 			"already_teared_down": true
 		}
 
+	var scene_tree := Engine.get_main_loop() as SceneTree
+	if scene_tree != null and scene_tree.process_frame.is_connected(_on_runtime_frame):
+		scene_tree.process_frame.disconnect(_on_runtime_frame)
 	var teared_down: Array[String] = []
 	var order: Array = GameConfig.get_array("infrastructure.lifecycle", "shutdown_hooks/teardown_subsystems_order", [])
 	if order.is_empty():

@@ -12,6 +12,8 @@
   "required_table_missing": "Required config table missing.",
   "account_not_found": "Account not found.",
   "invalid_credentials": "Invalid credentials.",
+  "invalid_prologue_operation": "Provide a valid operation identifier and an expected prologue revision.",
+  "prologue_operation_conflict": "This operation identifier was already used with different prologue inputs.",
   "device_mismatch": "Device fingerprint mismatch.",
   "token_unknown": "Unknown token.",
   "token_revoked": "Token has been revoked.",

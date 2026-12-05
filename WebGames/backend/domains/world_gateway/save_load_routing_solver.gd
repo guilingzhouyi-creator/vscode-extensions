@@ -86,23 +86,26 @@ static func _infer_first_manifest_race(manifest: Dictionary) -> String:
 	return ""
 
 
-## 执行边界 B：成熟物理存档反装配与各业务域状态恢复
-static func _execute_direct_restore_branch(slot: SaveSlotDTO) -> Dictionary:
-	var load_result := SaveDataAccessLayer.load_game(slot.slot_id)
-	var applied_domains: Dictionary = {}
-	var has_physical_save := bool(load_result.get("success", false))
-
-	if has_physical_save and load_result.get("data", null) is Dictionary:
-		var save_payload: Dictionary = load_result["data"]
-		applied_domains = SaveDataAccessLayer.apply_save_data(save_payload)
+## 执行边界 B：读取账号和世界隔离的成熟档位，再恢复各业务域状态。
+static func _execute_direct_restore_branch(account: AccountProfile, slot: SaveSlotDTO, world_id: String) -> Dictionary:
+	var bound_slot := account.get_summary_by_slot(slot.slot_id)
+	if bound_slot == null or bound_slot.world_id != world_id or slot.world_id != world_id:
+		return {"success": false, "error_code": "ERR_SLOT_WORLD_MISMATCH", "physical_save_loaded": false}
+	var slot_key := SaveDataAccessLayer.scoped_slot_name(account.account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, world_id, slot.slot_id)
+	var load_result := SaveDataAccessLayer.load_game(slot_key)
+	if not bool(load_result.get("success", false)):
+		return {"success": false, "error_code": str(load_result.get("error_code", "ERR_SAVE_FAILED")), "physical_save_loaded": false}
+	var raw_payload: Variant = load_result.get("data", null)
+	if not raw_payload is Dictionary or (raw_payload as Dictionary).is_empty():
+		return {"success": false, "error_code": "ERR_INCOMPLETE_SAVE_BLOCKED", "physical_save_loaded": false}
 
 	return {
 		"success": true,
 		"entry_path": ENTRY_PATH_DIRECT_RESTORE,
 		"replayed": false,
 		"slot_id": slot.slot_id,
-		"physical_save_loaded": has_physical_save,
-		"applied_domains": applied_domains
+		"physical_save_loaded": true,
+		"applied_domains": SaveDataAccessLayer.apply_save_data(raw_payload as Dictionary)
 	}
 
 
@@ -191,7 +194,7 @@ static func execute_secondary_load(context: Dictionary) -> Dictionary:
 	var target_world_id: String = String(context.get("target_world_id", ""))
 
 	# 校验账号、槽位与世界槽位合法性
-	if account == null:
+	if account == null or account.account_id.is_empty():
 		return {"success": false, "error_code": BackendErrorCodes.ERR_ACCOUNT_MISSING, "message": GameConfig.resolve_i18n_text("protocol.gateway.account_missing")}
 	if slot == null:
 		return {"success": false, "error_code": BackendErrorCodes.ERR_SLOT_MISSING, "message": GameConfig.resolve_i18n_text("protocol.gateway.slot_missing")}
@@ -213,7 +216,7 @@ static func execute_secondary_load(context: Dictionary) -> Dictionary:
 	if entry_path_type == ENTRY_PATH_PROLOGUE_REPLAY:
 		load_result = _execute_prologue_replay_branch(account, slot, context, adapted_mod_manifest)
 	else:
-		load_result = _execute_direct_restore_branch(slot)
+		load_result = _execute_direct_restore_branch(account, slot, effective_world_id)
 
 	load_result["effective_world_id"] = effective_world_id
 	load_result["adapted_mod_manifest"] = adapted_mod_manifest
@@ -260,3 +263,67 @@ static func execute_esc_exit(
 	shutdown_request.target_save_slot = slot_id
 	shutdown_request.idempotency_key = "ESC_EXIT_" + slot_id + "_" + str(Time.get_ticks_usec())
 	return GameLifecycleService.execute_graceful_shutdown(shutdown_request, providers)
+
+
+## 在激活会话前读取已绑定的本地存档，并返回可恢复的读取失败元数据
+static func read_bound_slot_for_entry(gateway_context: WorldGatewayContextDTO, effective_world_id: String) -> Dictionary:
+	if gateway_context.is_first_time_creation or gateway_context.active_character_id.is_empty() \
+		or gateway_context.selected_slot_id.is_empty() or gateway_context.selected_mode == WorldGatewayModel.GameMode.MULTIPLAYER:
+		return {"success": true}
+	var slot_key := SaveDataAccessLayer.scoped_slot_name(
+		gateway_context.account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, effective_world_id, gateway_context.selected_slot_id
+	)
+	var load_outcome := SaveDataAccessLayer.load_game(slot_key)
+	var is_legacy := slot_key != gateway_context.selected_slot_id and str(load_outcome.get("error_code", "")) == "FILE_NOT_EXIST"
+	if is_legacy:
+		load_outcome = SaveDataAccessLayer.load_game(gateway_context.selected_slot_id)
+	if not bool(load_outcome.get("success", false)):
+		return {
+			"success": false,
+			"error_code": str(load_outcome.get("error_code", "ERR_SAVE_FAILED")),
+			"template_message": "The selected character save could not be restored.",
+			"params": {"slot_id": gateway_context.selected_slot_id}
+		}
+	var raw_domains: Variant = load_outcome.get("data", null)
+	if not raw_domains is Dictionary or (raw_domains as Dictionary).is_empty():
+		return {
+			"success": false,
+			"error_code": "ERR_INCOMPLETE_SAVE_BLOCKED",
+			"template_message": "The selected character save has no restorable data.",
+			"params": {"slot_id": gateway_context.selected_slot_id}
+		}
+	var domains := raw_domains as Dictionary
+	if not _matches_selected_slot(gateway_context, domains):
+		return {
+			"success": false,
+			"error_code": "ERR_SLOT_WORLD_MISMATCH",
+			"template_message": "The saved character does not match the active slot.",
+			"params": {"slot_id": gateway_context.selected_slot_id}
+		}
+	if is_legacy:
+		var migrated := SaveDataAccessLayer.save_game(slot_key, {"version": load_outcome.get("version", 1), "data": domains})
+		if not bool(migrated.get("success", false)):
+			return {
+				"success": false,
+				"error_code": str(migrated.get("error_code", "ERR_SAVE_FAILED")),
+				"template_message": "The selected save could not be migrated.",
+				"params": {}
+			}
+	return {"success": true, "data": domains}
+
+
+## 核对运行档和旧创角初档的角色及世界归属
+static func _matches_selected_slot(gateway_context: WorldGatewayContextDTO, domains: Dictionary) -> bool:
+	var runtime_snapshot: Variant = domains.get("world_state", null)
+	if runtime_snapshot is Dictionary:
+		var snapshot := runtime_snapshot as Dictionary
+		return str(snapshot.get("account_id", "")) == gateway_context.account_id \
+			and str(snapshot.get("world_id", "")) == gateway_context.selected_world_id \
+			and str(snapshot.get("slot_id", "")) == gateway_context.selected_slot_id \
+			and str(snapshot.get("character_id", "")) == gateway_context.active_character_id
+	var character_info: Variant = domains.get("character_info", null)
+	return character_info is Dictionary \
+		and str(character_info.get("account_id", gateway_context.account_id)) == gateway_context.account_id \
+		and str(character_info.get("slot_id", gateway_context.selected_slot_id)) == gateway_context.selected_slot_id \
+		and str(character_info.get("id", "")) == gateway_context.active_character_id \
+		and str(character_info.get("world_id", "")) == gateway_context.selected_world_id

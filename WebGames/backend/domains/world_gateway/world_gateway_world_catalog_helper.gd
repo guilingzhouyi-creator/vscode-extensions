@@ -222,3 +222,27 @@ static func _append_single_perturbation_fragment(
         "timestamp_utc": int(Time.get_unix_time_from_system())
     }
     world_instance.append_history_fragment(fragment)
+
+
+## 按选中世界 ID 从世界仓储加载 WorldInstance 注入上下文并同步世界历法
+static func populate_world_instance_context(
+    hud_context: Dictionary,
+    selected_world_id: String,
+    should_ensure_loaded: bool
+) -> void:
+    if selected_world_id.is_empty():
+        return
+    var world_repository := WorldArchiveRepository.get_instance()
+    if world_repository == null:
+        return
+    if should_ensure_loaded and not world_repository.is_loaded():
+        world_repository.load_all()
+    var world_instance := world_repository.load_world(selected_world_id)
+    if world_instance != null:
+        hud_context["world_instance"] = world_instance
+        if world_instance.world_time is Dictionary:
+            var world_time_payload: Dictionary = world_instance.world_time as Dictionary
+            hud_context["calendar_years"] = maxi(1, int(world_time_payload.get("year", 1)))
+            hud_context["calendar_months"] = clampi(int(world_time_payload.get("month", 1)), 1, 12)
+            hud_context["calendar_days"] = clampi(int(world_time_payload.get("day", 1)), 1, 30)
+            hud_context["travel_hours"] = clampi(int(world_time_payload.get("tick", 0)) % 24, 0, 23)

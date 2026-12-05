@@ -150,10 +150,11 @@ static func _dispatch_guest_login(request_id: String, request_payload: Dictionar
 
 ## 分发处理账号下角色槽位列表查询请求
 static func _dispatch_list_characters(request_id: String, request_account_id: String, request_payload: Dictionary) -> UnifiedResponseEnvelopeDTO:
-	var target_account_id := str(request_payload.get("account_id", request_account_id))
-	var listed_account := _load_account_or_null(target_account_id)
+	if str(request_payload.get("account_id", request_account_id)) != request_account_id:
+		return UnifiedProtocolFactory.create_error_from_code(request_id, BackendErrorCodes.ERR_UNAUTHORIZED)
+	var listed_account := _load_account_or_null(request_account_id)
 	var slots := AccountSlotBindingSolver.to_frontend_character_slots(listed_account) if listed_account != null else []
-	var list_payload := {"account_id": target_account_id, "characters": slots}
+	var list_payload := {"account_id": request_account_id, "characters": slots}
 	if listed_account != null:
 		return UnifiedProtocolFactory.create_ok_with_key(
 			request_id, list_payload, "protocol.account.list_characters_ok"
@@ -164,14 +165,16 @@ static func _dispatch_list_characters(request_id: String, request_account_id: St
 
 ## 分发处理指定角色槽位解绑清理请求
 static func _dispatch_clear_slot(request_id: String, request_account_id: String, request_payload: Dictionary) -> UnifiedResponseEnvelopeDTO:
-	var clear_account_id := str(request_payload.get("account_id", request_account_id))
+	if str(request_payload.get("account_id", request_account_id)) != request_account_id:
+		return UnifiedProtocolFactory.create_error_from_code(request_id, BackendErrorCodes.ERR_UNAUTHORIZED)
 	var clear_slot_id := str(request_payload.get("slot_id", ""))
 	if not clear_slot_id.is_empty() and WorldSessionRuntimeService.has_active_world() \
+		and WorldSessionRuntimeService.get_active_account_id() == request_account_id \
 		and WorldSessionRuntimeService.get_active_slot_id() == clear_slot_id:
 		return UnifiedProtocolFactory.create_error_from_code(
 			request_id, BackendErrorCodes.ERR_DELETE_WHILE_ACTIVE, {}, {"slot_id": clear_slot_id}
 		)
-	var clear_account := _load_account_or_null(clear_account_id)
+	var clear_account := _load_account_or_null(request_account_id)
 	if clear_account == null:
 		return UnifiedProtocolFactory.create_error_from_code(
 			request_id, BackendErrorCodes.ERR_ACCOUNT_NOT_FOUND
@@ -180,7 +183,7 @@ static func _dispatch_clear_slot(request_id: String, request_account_id: String,
 	if bool(clear_result.get("success", false)):
 		var active_gateway := WorldSessionRuntimeService.get_gateway() as WorldGatewayFSM
 		if active_gateway != null and active_gateway.context != null \
-			and active_gateway.context.account_id == clear_account_id \
+			and active_gateway.context.account_id == request_account_id \
 			and active_gateway.context.selected_slot_id == clear_slot_id:
 			active_gateway.context.selected_slot_id = ""
 			active_gateway.context.active_character_id = ""
@@ -201,6 +204,14 @@ static func _dispatch_logout(
 	request_account_id: String,
 	request_payload: Dictionary
 ) -> UnifiedResponseEnvelopeDTO:
+	var token_validation := AuthService.validate_token(session_token, request_account_id)
+	if bool(token_validation.get("success", false)):
+		var save_result := GameLifecycleService.save_before_account_exit()
+		if not bool(save_result.get("success", false)):
+			return UnifiedProtocolFactory.create_error_from_code(
+				request_id, str(save_result.get("error_code", BackendErrorCodes.ERR_SAVE_FAILED)), {},
+				{"failed_stage": "flush_saves", "retryable": true}
+			)
 	var logout_result := AuthService.logout_session(session_token, request_account_id)
 	var is_logout_succeeded := bool(logout_result.get("success", false))
 	if is_logout_succeeded:

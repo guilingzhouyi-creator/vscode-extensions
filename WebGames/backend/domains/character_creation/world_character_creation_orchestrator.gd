@@ -326,11 +326,15 @@ static func _persist_slot_and_cover(
     solver_result: Dictionary
 ) -> Dictionary:
     # 1. 构造存档载荷并写入槽位物理存盘
-    var slot_name := "SLOT_" + str(creation_request.slot_id).pad_zeros(2)
+    var slot_name := creation_request.logical_slot_id
+    if slot_name.is_empty():
+        slot_name = "SLOT_%02d" % creation_request.slot_id
     var save_payload: Dictionary = {
         "version": 1,
         "data": {
             "character_info": {
+                "account_id": creation_request.account_id,
+                "slot_id": slot_name,
                 "id": profile.character_id,
                 "name": profile.character_name,
                 "race": race_id,
@@ -343,7 +347,10 @@ static func _persist_slot_and_cover(
             "wallet": (profile.personal_resources.get("wallet", {}) as Dictionary).duplicate(true)
         }
     }
-    var save_data_access_result: Dictionary = SaveDataAccessLayer.save_game(slot_name, save_payload)
+    var physical_slot := SaveDataAccessLayer.scoped_slot_name(creation_request.account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, creation_request.world_id, slot_name)
+    var save_data_access_result: Dictionary = SaveDataAccessLayer.save_game(physical_slot, save_payload)
+    if not bool(save_data_access_result.get("success", false)):
+        return save_data_access_result
 
     var account_repository := AccountRepository.get_instance()
     if account_repository != null and not account_repository.is_loaded():
@@ -359,9 +366,15 @@ static func _persist_slot_and_cover(
         slot_summary.last_saved_time_utc = int(Time.get_unix_time_from_system())
         slot_summary.save_file_sha256 = str(save_data_access_result.get("sha256", ""))
         slot_summary.character_profile = profile
+        var candidate := AccountProfile.deserialize(account.serialize())
+        candidate.save_slot_summaries[slot_name] = slot_summary
+        candidate.active_slot_id = slot_name
+        candidate.bind_world_slot(creation_request.world_id, slot_name)
+        var index_write := account_repository.save_account(candidate)
+        if not bool(index_write.get("success", false)):
+            return index_write
         account.bind_character_to_slot(slot_name, slot_summary)
         account.bind_world_slot(creation_request.world_id, slot_name)
-        account_repository.save_account(account)
 
     return {"success": true, "slot_name": slot_name, "save_res": save_data_access_result}
 

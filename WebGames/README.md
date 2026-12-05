@@ -213,7 +213,7 @@ DeterministicRNG.reseed_global(seed)           # 整局复现开关
 |---|---|
 | backend .gd / 行数 | 463 / 56,958 行（全域 `.gd` 822 / 120,074 行；实时以审查扫描为准） |
 | 领域数 | <!-- WG-SYNC:BEGIN wg_domains_biz -->47<!-- WG-SYNC:END wg_domains_biz --> |
-| 测试项 | 1130（CLI 与 UI 共用同一注册表，<!-- METRICS:BEGIN wg-test-suite-count -->**157 套**<!-- METRICS:END wg-test-suite-count -->注册测试套件 / 覆盖 <!-- WG-SYNC:BEGIN wg_domains_biz -->47<!-- WG-SYNC:END wg_domains_biz --> 领域；实时以 `tests/reports/test_latest.json` 为准） |
+| 测试项 | 1130（CLI 与 UI 共用同一注册表，<!-- METRICS:BEGIN wg-test-suite-count -->**158 套**<!-- METRICS:END wg-test-suite-count -->注册测试套件 / 覆盖 <!-- WG-SYNC:BEGIN wg_domains_biz -->47<!-- WG-SYNC:END wg_domains_biz --> 领域；实时以 `tests/reports/test_latest.json` 为准） |
 | 配置表 | <!-- WG-SYNC:BEGIN wg_config_json -->128<!-- WG-SYNC:END wg_config_json -->（动态扫描 `config/**/*.json`，`audit_config.py` 口径） |
 | 配置调用点 | `backend/` + `frontend/` 全量 `GameConfig.get_*` 与 `GameConfig.msg*`（`GameConfig.get_value` 违禁调用 0） |
 | 函数 / 参数类型注解 | 全强类型注解（`audit_gd.py --strict` 校验全域核心源码 0 违规） |

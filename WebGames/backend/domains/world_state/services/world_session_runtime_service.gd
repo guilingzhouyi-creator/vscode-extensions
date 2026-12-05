@@ -40,6 +40,8 @@ static var _masked_token: PackedByteArray = PackedByteArray()
 static var _token_mask_handler: Callable = Callable()
 static var _token_reveal_handler: Callable = Callable()
 static var _cached_hud_snapshot: AuthoritativeHudSnapshotDTO = null
+static var _world_generation: int = 0
+static var _world_revision: int = 0
 static var _hud_min_interval_cached: int = DEFAULT_HUD_MINIMUM_INTERVAL_MILLISECONDS
 static var _hud_config_version: int = -1
 static var _clock_config_version: int = -1
@@ -101,6 +103,12 @@ static func has_active_world() -> bool:
 ## 获取当前绑定账号 ID
 static func get_active_account_id() -> String:
 	return _state.account_id
+
+## 由运行态提供活动世界的物理键，未绑定的内部旧调用继续使用逻辑槽位。
+static func resolve_save_slot_name(slot_id: String) -> String:
+	if not _state.world_active or slot_id != _state.slot_id:
+		return slot_id
+	return SaveDataAccessLayer.scoped_slot_name(_state.account_id, _state.game_mode, _state.world_id, slot_id)
 
 ## 获取当前绑定档位槽位 ID（未绑定返回空串，绝不臆造 SLOT_01）
 static func get_active_slot_id() -> String:
@@ -266,6 +274,8 @@ static func activate_world_session(session_parameters: Dictionary, should_push_i
 	var raw_providers: Variant = session_parameters.get("providers", {})
 	_state.extra_providers = (raw_providers as Dictionary).duplicate() if raw_providers is Dictionary else {}
 	_state.world_active = true
+	_world_generation += 1
+	_world_revision = 1
 	_state.is_paused = false
 	_state.hud_dirty = false
 	_state.world_dirty = false
@@ -290,6 +300,7 @@ static func mark_hud_dirty(should_mark_world: bool = true) -> void:
 	if not _state.world_active:
 		return
 	_state.hud_dirty = true
+	_world_revision += 1
 	if should_mark_world:
 		_state.world_dirty = true
 
@@ -457,6 +468,15 @@ static func _resolve_hud_min_interval_ms() -> int:
 		_hud_config_version = config_version
 	return _hud_min_interval_cached
 
+## 由后端模拟宿主提交已推进的游戏时间，并刷出等待节流窗口的 HUD。
+static func advance_from_simulation(elapsed_game_hours: int, current_time_milliseconds: int = -1) -> void:
+	if not _state.world_active or _state.is_paused:
+		return
+	if elapsed_game_hours > 0 and _advance_calendar_hours(elapsed_game_hours):
+		mark_hud_dirty(true)
+	if _state.hud_dirty:
+		flush_hud_sync_if_dirty(current_time_milliseconds)
+
 ## 按配置最小推送周期刷新脏标 HUD 快照，先短路节流与非脏路径以消除无效快照构造
 static func flush_hud_sync_if_dirty(current_time_milliseconds: int = -1, should_force_push: bool = false) -> AuthoritativeHudSnapshotDTO:
 	if not _state.world_active:
@@ -484,6 +504,8 @@ static func build_live_hud_context() -> Dictionary:
 	# 汇总身份、生理池、钱包、属性、历法、运营公告与任务追踪字段
 	return {
 		"account_id": _state.account_id,
+		"world_generation": _world_generation if _state.world_active else 0,
+		"world_revision": _world_revision if _state.world_active else 0,
 		"character_id": _state.character_id,
 		"character_name": _state.character_name,
 		"race_id": _state.race_id,

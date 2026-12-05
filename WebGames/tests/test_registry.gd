@@ -227,6 +227,7 @@ const SuiteFEModWorkbenchStudio = preload("res://tests/unit/frontend/test_fe_mod
 const SuiteKComponentsAndInfra = preload("res://tests/unit/frontend/test_k_components_and_infra.gd")
 const SuiteFullFrontendLifecycleClosure = preload("res://tests/integration/pipelines/test_full_frontend_lifecycle_closure.gd")
 const SuiteFullChainExtendedClosurePipeline = preload("res://tests/integration/pipelines/test_full_chain_extended_closure_pipeline.gd")
+const SuiteSessionScopedSavePipeline = preload("res://tests/integration/pipelines/test_session_scoped_save_pipeline.gd")
 const SuiteFrontendPresentationPurity = preload("res://tests/guards/test_frontend_presentation_purity.gd")
 
 ## 后端与全端横切集成测试套件 + 护栏测试套件（随领域与流水线扩展同步递增）
@@ -306,6 +307,7 @@ static func get_all_test_classes() -> Array:
 		TestFullLifecycleChainAndEscFlowPipeline,
 		TestFullChainBackendProtocolAndLifecyclePipeline,
 		SuiteFullChainExtendedClosurePipeline,
+		SuiteSessionScopedSavePipeline,
 		TestAccountRegistrationAndRealReloadPipeline,
 		TestClientProtocolSpaceAndBoundaryPipeline,
 		TestTier3ContentOverridePipeline,

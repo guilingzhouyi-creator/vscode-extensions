@@ -68,6 +68,8 @@ static func test_chain_13_world_reentry_snapshot_roundtrip_and_slot_cover_sync()
 		"unallocated_potential_points": 7
 	}, -1, true)
 	var snapshot_before_exit := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
+	var passed_rejected_exit := _assert_save_failure_keeps_world(token, account_identifier)
+	var passed_rejected_shutdown := _assert_shutdown_failure_keeps_world(token, account_identifier)
 	var exit_response := _dispatch("world_state", "ESC_EXIT_TO_GATEWAY", {
 		"slot_id": "SLOT_01",
 		"auto_save": true
@@ -101,6 +103,8 @@ static func test_chain_13_world_reentry_snapshot_roundtrip_and_slot_cover_sync()
 	_dispatch("world_gateway", "ATTACH_READY_CHARACTER", {
 		"character_id": character_identifier
 	}, token, account_identifier)
+	var rejected_foreign_world := _dispatch("world_gateway", "ENTER_WORLD", {"world_id": "WORLD_CHAIN_OTHER"}, token, account_identifier, character_identifier)
+	var passed_rejected_world := not rejected_foreign_world.success and not WorldSessionRuntimeService.has_active_world()
 	var reenter_response := _dispatch("world_gateway", "ENTER_WORLD", {
 		"world_id": "WORLD_CHAIN_13"
 	}, token, account_identifier, character_identifier)
@@ -114,6 +118,9 @@ static func test_chain_13_world_reentry_snapshot_roundtrip_and_slot_cover_sync()
 
 	_teardown_env()
 	var diag := {
+		"ok_rejected_exit": passed_rejected_exit,
+		"ok_rejected_shutdown": passed_rejected_shutdown,
+		"ok_rejected_world": passed_rejected_world,
 		"ok_exit": passed_exit,
 		"ok_list_sync": passed_list_sync,
 		"ok_cover_sync": passed_cover_sync,
@@ -128,7 +135,31 @@ static func test_chain_13_world_reentry_snapshot_roundtrip_and_slot_cover_sync()
 		"pp_after": snapshot_after_reenter.unallocated_potential_points
 	}
 	diag["details"] = str(diag)
-	return TestCase.make_result("TC-CHAIN-13: 存盘退网重入世界多域还原与槽位封面同步", passed_exit and passed_cover_sync and passed_reenter, diag)
+	return TestCase.make_result("TC-CHAIN-13: 存盘退网重入世界多域还原与槽位封面同步", passed_rejected_exit and passed_rejected_shutdown and passed_exit and passed_cover_sync and passed_rejected_world and passed_reenter, diag)
+
+## 显式退世界与 ESC 必须共用保存失败语义，保留会话供重试
+static func _assert_save_failure_keeps_world(token: String, account_id: String) -> bool:
+	SaveDataAccessLayer.set_mock_busy_for_test(true)
+	var result := _dispatch("world_gateway", "EXIT_WORLD_TO_GATEWAY", {}, token, account_id)
+	SaveDataAccessLayer.set_mock_busy_for_test(false)
+	return not result.success and result.error_code == "ERR_SAVE_GUARD_BLOCKED" \
+		and WorldSessionRuntimeService.has_active_world() \
+		and bool(WorldSessionRuntimeService.get_esc_menu_state().get("dirty_pending", false))
+
+## 进程停机及账号登出遇到保存失败时保留有效会话供重试
+static func _assert_shutdown_failure_keeps_world(token: String, account_id: String) -> bool:
+	var lifecycle: RefCounted = GameLifecycleManager.get_instance()
+	if lifecycle.get_current_phase() == GameLifecycleModel.LifecyclePhase.UNINITIALIZED:
+		lifecycle.transition_to(GameLifecycleModel.LifecyclePhase.BOOT_INITIALIZING)
+		lifecycle.transition_to(GameLifecycleModel.LifecyclePhase.RUNNING)
+	SaveDataAccessLayer.set_mock_busy_for_test(true)
+	var refused_logout := _dispatch("account", "LOGOUT_ACCOUNT", {}, token, account_id)
+	var refused_shutdown := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, token, account_id)
+	SaveDataAccessLayer.set_mock_busy_for_test(false)
+	return not refused_logout.success and not refused_shutdown.success \
+		and WorldSessionRuntimeService.has_active_world() \
+		and bool(AuthService.validate_token(token, account_id).get("success", false)) \
+		and int(GameLifecycleManager.get_instance().get_current_phase()) == GameLifecycleModel.LifecyclePhase.RUNNING
 
 ## TC-CHAIN-14: 切号顶号旧世界清场、暂停登出恢复、活跃槽位禁清及战时ESC退出游戏拦截
 static func test_chain_14_session_switch_scrub_active_slot_block_and_quit_guard() -> Dictionary:
@@ -167,7 +198,7 @@ static func test_chain_14_session_switch_scrub_active_slot_block_and_quit_guard(
 
 	# 3. 战时 in_combat=true 且 force_quit=false 调用 ESC_QUIT_GAME -> 必须被存档就绪守卫阻断
 	WorldSessionRuntimeService.set_guard_flags(true, false, false)
-	var quit_blocked := _dispatch("lifecycle", "ESC_QUIT_GAME", {"slot_id": "SLOT_14"}, token_first, account_first, local_entry)
+	var quit_blocked := _dispatch(EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_QUIT_GAME, {"slot_id": "SLOT_14"}, token_first, account_first, local_entry)
 	var passed_quit_blocked: bool = (not quit_blocked.success) and quit_blocked.error_code == SaveReadinessGuard.ERR_CANNOT_SAVE_IN_COMBAT \
 		and WorldSessionRuntimeService.has_active_world()
 	WorldSessionRuntimeService.set_guard_flags(false, false, false)
@@ -202,6 +233,7 @@ static func test_chain_14_session_switch_scrub_active_slot_block_and_quit_guard(
 	}, token_second, account_second)
 	_dispatch("prologue", "COMPLETE_PROLOGUE", {}, token_second, account_second, String(channel_second.data.get("character_id", "")))
 
+	var passed_foreign_slot_blocked := _reject_foreign_slot_access(account_first, account_second, token_second)
 	var login_first := _dispatch("account", "LOGIN_LOCAL", {
 		"username": "chain_user_a_14",
 		"password_plain": "PassA1234",
@@ -213,13 +245,25 @@ static func test_chain_14_session_switch_scrub_active_slot_block_and_quit_guard(
 		and WorldSessionRuntimeService.get_active_slot_id().is_empty()
 
 	_teardown_env()
-	var passed: bool = passed_clear_blocked and passed_quit_blocked and passed_logout_resumed and passed_switch_scrubbed
+	var passed: bool = passed_clear_blocked and passed_quit_blocked and passed_logout_resumed \
+		and passed_switch_scrubbed and passed_foreign_slot_blocked
 	return TestCase.make_result("TC-CHAIN-14: 活跃禁删档、战时ESC停机守卫、暂停登出复位及切号清场", passed, {
 		"ok_clear_blocked": passed_clear_blocked,
+		"ok_foreign_slot_blocked": passed_foreign_slot_blocked,
 		"ok_quit_blocked": passed_quit_blocked,
 		"ok_logout_resumed": passed_logout_resumed,
 		"ok_switch_scrubbed": passed_switch_scrubbed
 	})
+
+## 使用当前会话验证账号槽位查询和解绑的归属限制。
+static func _reject_foreign_slot_access(owner_id: String, caller_id: String, caller_token: String) -> bool:
+	var payload := {"account_id": owner_id, "slot_id": "SLOT_14"}
+	var listed := _dispatch("account", "LIST_CHARACTERS", payload, caller_token, caller_id)
+	var cleared := _dispatch("account", "CLEAR_SLOT", payload, caller_token, caller_id)
+	var owner := AccountRepository.get_instance().find_by_id(owner_id)
+	return not listed.success and listed.error_code == BackendErrorCodes.ERR_UNAUTHORIZED \
+		and not cleared.success and cleared.error_code == BackendErrorCodes.ERR_UNAUTHORIZED \
+		and owner != null and owner.get_summary_by_slot("SLOT_14") != null
 
 ## TC-CHAIN-15: 配置化驱动(模式开关/相位/mp_max/公告)、slot_id创角解析、历法写回WorldInstance、L3属性重算及Agent动作执行验证
 static func test_chain_15_config_driven_clock_attributes_and_agent_commit() -> Dictionary:
@@ -274,6 +318,7 @@ static func test_chain_15_config_driven_clock_attributes_and_agent_commit() -> D
 	var snapshot_after_allocation := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
 	var passed_agent_allocation: bool = response_allocation.success and snapshot_after_allocation.unallocated_potential_points == 1 \
 		and float(snapshot_after_allocation.attribute_values.get("STR", 0.0)) > string_before
+	passed_agent_allocation = _reject_unbound_allocation(account_identifier, character_identifier, token) and passed_agent_allocation
 
 	var request_stale := UnifiedProtocolFactory.create_agent_request(
 		"world_state", "REST_AND_ADVANCE_TIME", {}, account_identifier, character_identifier, token
@@ -302,6 +347,24 @@ static func test_chain_15_config_driven_clock_attributes_and_agent_commit() -> D
 	}
 	diag["details"] = str(diag)
 	return TestCase.make_result("TC-CHAIN-15: 配置驱动、slot_id解析、WorldInstance时钟写回与Agent权威流转", passed, diag)
+
+## 校验公开指令不能修改其他角色或自行提供潜能余额。
+static func _reject_unbound_allocation(account_id: String, character_id: String, token: String) -> bool:
+	var payload := {"stat_target": "STR", "points": 2, "unallocated_potential_points": 20}
+	var wrong_character := UnifiedProtocolFactory.create_agent_request(
+		"world_state", "ALLOCATE_POTENTIAL_STAT", payload, account_id, character_id + "_OTHER", token
+	)
+	wrong_character.client_timestamp_ms = 101
+	var wrong_result := UnifiedProtocolDispatcher.dispatch_request(wrong_character)
+	var bound_request := UnifiedProtocolFactory.create_agent_request(
+		"world_state", "ALLOCATE_POTENTIAL_STAT", payload, account_id, character_id, token
+	)
+	bound_request.client_timestamp_ms = 102
+	var bound_result := UnifiedProtocolDispatcher.dispatch_request(bound_request)
+	var snapshot := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
+	return not wrong_result.success and wrong_result.error_code == "ERR_UNAUTHORIZED" \
+		and not bound_result.success and bound_result.error_code == "ERR_INVALID_STAT_PARAMS" \
+		and snapshot.unallocated_potential_points == 1
 
 ## TC-CHAIN-16: 抽卡保底/任务追踪声望/邮件未读/持久公会/真存盘与7域SaveDataAccessLayer往返
 static func test_chain_16_gameplay_social_solvers_and_multidomain_save_closure() -> Dictionary:
@@ -362,7 +425,7 @@ static func test_chain_16_gameplay_social_solvers_and_multidomain_save_closure()
 	# 2. 修改设置并通过 system_save/SAVE_TO_SLOT 真实多域落盘，确认 7 个领域载荷齐全且能重入恢复
 	_dispatch("game_settings", "APPLY_GAME_SETTINGS", {"settings": {"audio": {"master_volume": 0.42}}}, token, account_identifier, character_identifier)
 	var save_response := _dispatch("system_save", "SAVE_TO_SLOT", {"slot_id": "SLOT_01"}, token, account_identifier, character_identifier)
-	var loaded := SaveDataAccessLayer.load_game("SLOT_01")
+	var loaded := SaveDataAccessLayer.load_game(WorldSessionRuntimeService.resolve_save_slot_name("SLOT_01"))
 	var domains_saved: Dictionary = loaded.get("data", {}) as Dictionary
 	var passed_multidomain_save: bool = save_response.success and bool(save_response.data.get("saved", false)) \
 		and domains_saved.has("world_state") and domains_saved.has("inventory") \

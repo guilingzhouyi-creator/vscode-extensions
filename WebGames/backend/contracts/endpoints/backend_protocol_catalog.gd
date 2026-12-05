@@ -178,7 +178,6 @@ static func _append_creation_hud_and_esc_endpoints(target_list: Array[ProtocolEn
 static func _append_lifecycle_and_settings_endpoints(target_list: Array[ProtocolEndpointDescriptor]) -> void:
 	const LINK_11 := "LINK_11_LIFECYCLE_SHUTDOWN"
 	const LINK_SETTINGS := "LINK_SETTINGS_CENTER"
-	const AUTH_ANON := ProtocolEndpointDescriptor.AUTH_ANONYMOUS_ALLOWED
 	const AUTH_REQ := ProtocolEndpointDescriptor.AUTH_REQUIRED
 	const HUMAN_ONLY := ProtocolEndpointDescriptor.ACTOR_HUMAN_ONLY
 	const UI_REQ := ProtocolEndpointDescriptor.UI_WIRING_REQUIRED
@@ -186,7 +185,7 @@ static func _append_lifecycle_and_settings_endpoints(target_list: Array[Protocol
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_PAUSE_GAME, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "pause_game_async", UI_REQ)
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_RESUME_GAME, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "resume_game_async", UI_REQ)
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_LOGOUT_TO_MENU, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "logout_to_menu_async", UI_REQ)
-	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_REQUEST_GRACEFUL_SHUTDOWN, LINK_11, AUTH_ANON, HUMAN_ONLY, "lifecycle", "request_graceful_shutdown_async", UI_REQ)
+	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_REQUEST_GRACEFUL_SHUTDOWN, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "request_graceful_shutdown_async", UI_REQ)
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_LIFECYCLE, LifecycleProtocol.ACTION_FORCE_SHUTDOWN, LINK_11, AUTH_REQ, HUMAN_ONLY, "lifecycle", "force_shutdown_async", UI_REQ)
 
 	_add_entry(target_list, LifecycleProtocol.DOMAIN_GAME_SETTINGS, LifecycleProtocol.ACTION_GET_GAME_SETTINGS, LINK_SETTINGS, AUTH_REQ, HUMAN_ONLY, "game_settings", "get_settings_async", UI_REQ)

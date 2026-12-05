@@ -18,6 +18,7 @@ extends PoolableDtoBase
 
 var account_id: String = ""
 var slot_id: int = 0
+var logical_slot_id: String = "" # 后端从已选档位绑定，不从公共载荷读取。
 var world_id: String = ""
 var character_name: String = ""
 var request_seed: int = 0

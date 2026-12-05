@@ -121,7 +121,7 @@ static func _handle_misc_edge(request_id: String, action_type: String, payload_m
 
 ## 处理系统槽位存档提交、文件导出与兑换码核销动作
 static func _handle_system_save(request_id: String, action_type: String, payload_map: Dictionary) -> UnifiedResponseEnvelopeDTO:
-	var slot_identifier := str(payload_map.get("slot_id", WorldSessionRuntimeService.get_active_slot_id()))
+	var slot_identifier := WorldSessionRuntimeService.get_active_slot_id() if WorldSessionRuntimeService.has_active_world() else str(payload_map.get("slot_id", ""))
 	if action_type == GameplaySocialProtocol.ACTION_SAVE_TO_SLOT or action_type == GameplaySocialProtocol.ACTION_EXPORT_SLOT:
 		return _execute_slot_save_or_export(request_id, action_type, slot_identifier)
 	if action_type == GameplaySocialProtocol.ACTION_REDEEM_CDKEY:
@@ -165,7 +165,7 @@ static func _commit_slot_save_payload(slot_identifier: String, snapshot_payload:
 	var raw_domains: Variant = snapshot_payload.get("data", null)
 	if slot_identifier.is_empty() or not RuntimeModeGate.is_single_player() or not (raw_domains is Dictionary) or (raw_domains as Dictionary).is_empty():
 		return {"slot_id": slot_identifier, "saved": true, "save_outcome": {}}
-	var save_outcome := SaveDataAccessLayer.save_game(slot_identifier, snapshot_payload)
+	var save_outcome := SaveDataAccessLayer.save_game(WorldSessionRuntimeService.resolve_save_slot_name(slot_identifier), snapshot_payload)
 	var saved := bool(save_outcome.get("success", false))
 	if saved:
 		WorldSessionRuntimeService.clear_world_dirty()

@@ -225,7 +225,7 @@ static func _stage_flush_saves(stage_context: ShutdownStageContext) -> Dictionar
 	var stage_error := ""
 	# 1. 按退出策略与全局开关决定是否执行落盘
 	var auto_save_policy := GameConfig.get_bool("infrastructure.lifecycle", "policies/auto_save_on_exit", true)
-	if stage_context.request.save_before_quit and auto_save_policy:
+	if stage_context.request.save_before_quit and (auto_save_policy or stage_context.request.require_save_success):
 		var save_result := _flush_domain_saves(stage_context.request.target_save_slot, stage_context.providers)
 		stage_context.response.is_save_completed = bool(save_result.get("success", false))
 		stage_context.response.save_sha256 = String(save_result.get("sha256", ""))
@@ -368,16 +368,26 @@ static func execute_graceful_shutdown(
 	# 4. 按序推进各停机阶段并监测总超时阈值
 	var has_recorded_total_timeout: bool = false
 	var stage_order: Array[String] = shutdown_plan["stage_order"]
+	var interrupted_active_save := false
 	for stage in stage_order:
 		stage_context.stage = stage
 		var stage_result: Dictionary = _execute_shutdown_stage(stage_context)
 		response.stage_results.append(stage_result)
+		if stage == "flush_saves" and response.failed_stage == stage and WorldSessionRuntimeService.has_active_world():
+			interrupted_active_save = true
+			break
 		if not has_recorded_total_timeout and _deadline_exceeded(start_time, shutdown_timeout):
 			_mark_phase_timeout(fsm, response, bus, "shutdown_total")
 			has_recorded_total_timeout = true
 
 	# 5. 推进状态机至终态并广播停机完成事件
 	_is_shutdown_execution_active = false
+	if interrupted_active_save:
+		fsm.transition_to(current_phase, true)
+		WorldSessionRuntimeService.set_paused(current_phase == GameLifecycleModel.LifecyclePhase.PAUSED)
+		response.current_phase = int(fsm.get_current_phase())
+		response.elapsed_milliseconds = Time.get_ticks_msec() - start_time
+		return response
 	_shutdown_resources.clear()
 	if response.failed_stage.is_empty():
 		if fsm.transition_to(GameLifecycleModel.LifecyclePhase.STOPPED):
@@ -430,6 +440,7 @@ static func _deadline_exceeded(start_milliseconds: int, timeout_seconds: float) 
 
 ## 阶段一：冻结输入与外来通知（I6 null 守卫）
 static func _freeze_world_and_inputs() -> void:
+	WorldSessionRuntimeService.set_paused(true)
 	var bus: EventBusCore = EventBusCore.get_instance()
 	if bus == null:
 		return
@@ -455,16 +466,20 @@ static func _flush_domain_saves(target_slot: String, providers: Dictionary = {})
 		SaveDataAccessLayer.register_provider(String(domain_id), providers[domain_id])
 		registered.append(String(domain_id))
 	var payload := SaveDataAccessLayer.build_save_payload()
-	var save_operation_result := SaveDataAccessLayer.save_game(target_slot, payload)
+	var save_operation_result := SaveDataAccessLayer.save_game(WorldSessionRuntimeService.resolve_save_slot_name(target_slot), payload)
 	for domain_id in registered:
 		SaveDataAccessLayer.unregister_provider(domain_id)
 	return save_operation_result
 
-## 按统一协议请求信封构造标准停机/软登出 DTO（收敛缺省会话令牌与绑定档位槽位）
+## 本机宿主窗口关闭入口，使用后端当前会话与档位并返回可退出判定。
+static func request_host_window_close() -> GameShutdownDTO.Response:
+	var shutdown_request := build_shutdown_request(null, GameLifecycleModel.ExitReason.WINDOW_CLOSE_REQUEST)
+	return execute_graceful_shutdown(shutdown_request)
+
+## 按路由指定的退出原因和后端已绑定档位构造停机或软登出请求。
 static func build_shutdown_request(
 	request: ClientRequestEnvelopeDTO,
-	default_reason: int,
-	explicit_slot_override: String = ""
+	exit_reason: int
 ) -> GameShutdownDTO.Request:
 	var shutdown_request := GameShutdownDTO.Request.new()
 	var request_payload: Dictionary = request.payload if (request != null and request.payload is Dictionary) else {}
@@ -474,12 +489,14 @@ static func build_shutdown_request(
 	shutdown_request.session_token = raw_token
 	var raw_account_id := request.account_id if request != null else ""
 	shutdown_request.account_id = raw_account_id if not raw_account_id.is_empty() else WorldSessionRuntimeService.get_active_account_id()
-	shutdown_request.exit_reason = int(request_payload.get("exit_reason", default_reason))
-	var explicit_slot := explicit_slot_override if not explicit_slot_override.is_empty() else str(request_payload.get("slot_id", ""))
-	shutdown_request.target_save_slot = explicit_slot if not explicit_slot.is_empty() else WorldSessionRuntimeService.get_active_slot_id()
+	shutdown_request.exit_reason = exit_reason
+	shutdown_request.target_save_slot = WorldSessionRuntimeService.get_active_slot_id()
 	shutdown_request.save_before_quit = bool(request_payload.get("save_before_quit", true))
 	shutdown_request.require_save_success = bool(request_payload.get("require_save_success", false))
-	shutdown_request.force_quit = bool(request_payload.get("force_quit", false))
+	var runtime := WorldSessionRuntimeService.get_esc_menu_state()
+	if bool(runtime.get("world_active", false)) and bool(runtime.get("dirty_pending", false)):
+		shutdown_request.save_before_quit = true
+		shutdown_request.require_save_success = true
 	return shutdown_request
 
 ## 暂停/恢复主循环状态切换（与 WorldSessionRuntimeService + GameLifecycleManager + EventBus 统一同步）
@@ -513,11 +530,32 @@ static func set_paused_state(is_paused: bool, source_tag: String = "LIFECYCLE") 
 	}
 
 ## 非破坏性退回账号首页（保留引擎装配，仅落盘/注销令牌与会话上下文）
+## 账号退场提交当前活动世界的脏档。失败时调用方须保留账号和世界会话。
+static func save_before_account_exit() -> Dictionary:
+	var runtime := WorldSessionRuntimeService.get_esc_menu_state()
+	if not bool(runtime.get("world_active", false)) or not bool(runtime.get("dirty_pending", false)):
+		return {"success": true, "save_required": false}
+	var save_outcome := _flush_domain_saves(WorldSessionRuntimeService.get_active_slot_id())
+	save_outcome["save_required"] = true
+	if bool(save_outcome.get("success", false)):
+		WorldSessionRuntimeService.clear_world_dirty()
+	return save_outcome
+
+## 保存活动世界后执行软登出并返回生命周期回执。
 static func execute_logout_to_menu(request: GameShutdownDTO.Request, providers: Dictionary = {}) -> GameShutdownDTO.Response:
 	var response := GameShutdownDTO.Response.new()
 	var fsm: Variant = GameLifecycleManager.get_instance()
-	# 1. 按退出配置执行目标档位存档落盘
-	if request != null and request.save_before_quit and not request.target_save_slot.is_empty():
+	# 1. 活跃世界由共享退场策略保护，独立调用仍可显式提交自己的档位。
+	if WorldSessionRuntimeService.has_active_world():
+		var active_save := save_before_account_exit()
+		response.is_save_completed = bool(active_save.get("save_required", false)) and bool(active_save.get("success", false))
+		response.save_sha256 = str(active_save.get("sha256", ""))
+		if not bool(active_save.get("success", false)):
+			response.failed_stage = "flush_saves"
+			response.error_code = str(active_save.get("error_code", "SAVE_FLUSH_FAILED"))
+			response.current_phase = int(fsm.get_current_phase())
+			return response
+	elif request != null and request.save_before_quit and not request.target_save_slot.is_empty():
 		var save_result := _flush_domain_saves(request.target_save_slot, providers)
 		response.is_save_completed = bool(save_result.get("success", false))
 		response.save_sha256 = String(save_result.get("sha256", ""))

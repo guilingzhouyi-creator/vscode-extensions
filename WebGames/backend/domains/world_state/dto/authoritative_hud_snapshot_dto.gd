@@ -18,6 +18,8 @@ const DEFAULT_ACTION_POOL: float = 10.0
 
 # 一、基础身份
 var account_id: String = ""
+var world_generation: int = 0
+var world_revision: int = 0
 var character_id: String = ""
 var character_name: String = ""
 var race_id: String = "HUMAN"
@@ -58,6 +60,8 @@ func to_dto() -> Dictionary:
 	# 组装权威 HUD 快照全字段与嵌套子 DTO 导出映射
 	return {
 		"account_id": account_id,
+		"world_generation": world_generation,
+		"world_revision": world_revision,
 		"character_id": character_id,
 		"character_name": character_name,
 		"race_id": race_id,
@@ -98,6 +102,8 @@ static func from_dto(serialized_payload: Dictionary) -> AuthoritativeHudSnapshot
 ## 从快照字典填充身份与等级基础字段
 static func _populate_identity(serialized_payload: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.account_id = String(serialized_payload.get("account_id", ""))
+	snapshot.world_generation = int(serialized_payload.get("world_generation", 0))
+	snapshot.world_revision = int(serialized_payload.get("world_revision", 0))
 	snapshot.character_id = String(serialized_payload.get("character_id", ""))
 	snapshot.character_name = String(serialized_payload.get("character_name", ""))
 	snapshot.race_id = String(serialized_payload.get("race_id", "HUMAN"))

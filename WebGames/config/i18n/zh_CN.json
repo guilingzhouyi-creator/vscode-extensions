@@ -243,6 +243,8 @@
   "errors.shutdown_failed": "应用优雅停机流程失败。",
   "errors.slot_already_occupied": "目标存档槽位已被占用。",
   "errors.slot_missing": "无法定位指定的世界存档槽位。",
+  "errors.invalid_prologue_operation": "请提供有效的操作标识和预期序章版本。",
+  "errors.prologue_operation_conflict": "该操作标识已用于不同的序章输入。",
   "errors.step_mismatch": "创角状态机当前步骤与请求操作不匹配。",
   "errors.storage_save_failed": "账号仓库持久化写入磁盘失败。",
   "errors.storage_unsafe": "存储路径违反运行模式沙箱隔离策略。",

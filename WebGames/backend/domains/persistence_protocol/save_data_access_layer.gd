@@ -152,6 +152,12 @@ static func apply_save_data(domains_payload: Dictionary, consumer_domain_ids: Ar
 		consumers[domain_id] = contract.get_consumer_callable()
 	return GameSaveAssembler.apply_save_data(domains_payload, consumers)
 
+## 持久档位按账号、模式与世界隔离。逻辑槽位继续用于界面和账号索引。
+static func scoped_slot_name(account_id: String, game_mode: int, world_id: String, slot_id: String) -> String:
+	if account_id.is_empty() or world_id.is_empty() or slot_id.is_empty():
+		return slot_id
+	return "WS_" + JSON.stringify([account_id, game_mode, world_id, slot_id]).sha256_text().substr(0, 60)
+
 ## 统一存档写盘门面：四层隔离判定 + 空壳档阻断 + 原子写
 static func save_game(slot_name: String, payload: Dictionary = {}) -> Dictionary:
 	# 0. 模拟环境阻断守卫（支持测试模拟服务拦截）

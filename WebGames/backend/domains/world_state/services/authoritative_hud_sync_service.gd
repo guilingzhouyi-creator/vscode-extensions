@@ -232,6 +232,8 @@ static func _apply_safe_defaults(snapshot: AuthoritativeHudSnapshotDTO) -> void:
 ## 从聚合上下文解析账号、角色、位置、等级与种族标识
 static func _resolve_identity(context: Dictionary, snapshot: AuthoritativeHudSnapshotDTO) -> void:
 	snapshot.account_id = String(context.get("account_id", ""))
+	snapshot.world_generation = int(context.get("world_generation", 0))
+	snapshot.world_revision = int(context.get("world_revision", 0))
 	snapshot.character_id = String(context.get("character_id", ""))
 	snapshot.character_name = String(context.get("character_name", ""))
 	snapshot.current_location_id = String(context.get("current_location_id", ""))

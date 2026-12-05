@@ -292,11 +292,13 @@ func save_account(account: AccountProfile) -> Dictionary:
 		var shard_json := JSON.stringify(shard_payload, "\t")
 		var shard_write_result := _atomic_write_file(shard_path, shard_json)
 		if not bool(shard_write_result.get("success", false)):
+			_restore_failed_account_index(account, previous_account)
 			return {"success": false, "error_code": "SHARD_WRITE_FAILED", "detail": shard_write_result.get("error_code", "")}
 
 	# 2. 全局注册表原子落盘
 	var registry_write_result := _save_registry_internal()
 	if not bool(registry_write_result.get("success", false)):
+		_restore_failed_account_index(account, previous_account)
 		return {"success": false, "error_code": "REGISTRY_WRITE_FAILED", "detail": registry_write_result.get("error_code", "")}
 
 	return {
@@ -305,6 +307,15 @@ func save_account(account: AccountProfile) -> Dictionary:
 		"username": account.username,
 		"error_code": ""
 	}
+
+## 持久化失败时撤回本次内存索引变更
+func _restore_failed_account_index(account: AccountProfile, previous_account: AccountProfile) -> void:
+	_username_index.erase(account.username.to_lower())
+	if previous_account == null:
+		_accounts_cache.erase(account.account_id)
+		return
+	_accounts_cache[account.account_id] = previous_account
+	_username_index[previous_account.username.to_lower()] = previous_account.account_id
 
 ## 删除指定账号并原子落盘
 func delete_account(account_id: String) -> bool:

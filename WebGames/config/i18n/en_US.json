@@ -234,6 +234,8 @@
   "errors.shutdown_failed": "Graceful application shutdown failed.",
   "errors.slot_already_occupied": "Save slot already occupied.",
   "errors.slot_missing": "Specified save slot could not be located.",
+  "errors.invalid_prologue_operation": "Provide a valid operation identifier and an expected prologue revision.",
+  "errors.prologue_operation_conflict": "This operation identifier was already used with different prologue inputs.",
   "errors.step_mismatch": "Character creation FSM step mismatch for requested operation.",
   "errors.storage_save_failed": "Failed to persist account repository state to disk.",
   "errors.storage_unsafe": "Storage path violates runtime mode isolation policy.",

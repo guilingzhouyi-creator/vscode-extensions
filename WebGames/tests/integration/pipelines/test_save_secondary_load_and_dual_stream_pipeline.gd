@@ -141,7 +141,7 @@ static func test_boundary_a_prologue_replay_stream() -> Dictionary:
 # ---- TC-SLD-04: 边界 B 判定与成熟物理存档反装配直载流 ----
 static func test_boundary_b_mature_save_direct_restore() -> Dictionary:
 	var account := AccountProfile.new()
-	account.account_id = "ACC_BOUNDARY_B"
+	account.account_id = "ACC_BOUNDARY_B_" + str(Time.get_ticks_usec())
 	var is_passed := true
 
 	# 已玩一段时间的成熟存档（序章已完成，play_time > 0）
@@ -156,7 +156,7 @@ static func test_boundary_b_mature_save_direct_restore() -> Dictionary:
 	var path := SaveLoadRoutingSolver.evaluate_entry_path(slot)
 	is_passed = assert_eq(path, SaveLoadRoutingSolver.ENTRY_PATH_DIRECT_RESTORE, "TC-SLD-04A: 边界B应判定为成熟存档直载流") and is_passed
 
-	# 模拟物理存档落盘
+	# 同名槽位的其他账号已有物理档案。当前账号缺档时应明确失败。
 	var save_payload := {
 		"version": 1,
 		"data": {
@@ -164,7 +164,17 @@ static func test_boundary_b_mature_save_direct_restore() -> Dictionary:
 			"wallet": {"gold": 8888, "crystals": 12}
 		}
 	}
-	SaveDataAccessLayer.save_game(slot.slot_id, save_payload)
+	var mode := WorldGatewayModel.GameMode.SINGLE_PLAYER
+	var other_key := SaveDataAccessLayer.scoped_slot_name(account.account_id + "_OTHER", mode, slot.world_id, slot.slot_id)
+	var other_write := SaveDataAccessLayer.save_game(other_key, save_payload)
+	is_passed = assert_true(other_write.success, "TC-SLD-04F: 其他账号同名槽位写入成功") and is_passed
+	var missing := _run_default_secondary_load(account, slot)
+	is_passed = assert_false(missing.success, "TC-SLD-04G: 当前账号缺档应明确失败") and is_passed
+	is_passed = assert_eq(missing.get("error_code"), "FILE_NOT_EXIST", "TC-SLD-04H: 缺档返回读取错误") and is_passed
+
+	var owned_key := SaveDataAccessLayer.scoped_slot_name(account.account_id, mode, slot.world_id, slot.slot_id)
+	var owned_write := SaveDataAccessLayer.save_game(owned_key, save_payload)
+	is_passed = assert_true(owned_write.success, "TC-SLD-04I: 当前账号物理档写入成功") and is_passed
 
 	# 执行二次载入流转
 	var call_outcome := _run_default_secondary_load(account, slot)

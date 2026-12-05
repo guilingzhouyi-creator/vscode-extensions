@@ -38,6 +38,23 @@ static func _setup_env() -> void:
 static func _teardown_env() -> void:
 	TestFullChainBackendHelper.teardown_env()
 
+## 重建账号仓储和运行时后，通过公共协议重选档位并读取已提交序章进度。
+static func _reload_e2e_prologue(account_identifier: String, character_identifier: String, login_credentials: Dictionary) -> Dictionary:
+	WorldSessionRuntimeService.reset_for_tests()
+	AuthService.clear_sessions()
+	var repository := AccountRepository.get_instance()
+	repository.load_all()
+	var login := _dispatch("account", "LOGIN_LOCAL", login_credentials)
+	var token := String(login.data.get("session_token", ""))
+	_dispatch("world_gateway", "ENTER_GATEWAY", {}, token, account_identifier)
+	_dispatch("world_gateway", "SELECT_OR_CREATE_WORLD", {
+		"target_mode": WorldGatewayModel.GameMode.SINGLE_PLAYER,
+		"world_id": "WORLD_CHAIN_E2E",
+		"slot_id": "SLOT_99"
+	}, token, account_identifier)
+	var restored := _dispatch("prologue", "GET_PROLOGUE_STATE", {}, token, account_identifier, character_identifier)
+	return {"token": token, "step_index": restored.data.get("step_index", -1)}
+
 static func _dispatch(domain: String, action_type: String, payload: Dictionary = {}, token: String = "", account_id: String = "", character_id: String = "") -> UnifiedResponseEnvelopeDTO:
 	return TestFullChainBackendHelper.dispatch(domain, action_type, payload, token, account_id, character_id)
 
@@ -46,12 +63,13 @@ static func test_chain_01_full_eleven_link_backend_protocol_e2e() -> Dictionary:
 	_setup_env()
 
 	# 1. 注册并自动登录
-	var case_registry := _dispatch("account", "REGISTER_ACCOUNT", {
+	var login_credentials := {
 		"username": "chain_hero_e2e",
 		"password_plain": "SecretPass999",
 		"device_fingerprint": "FP_CHAIN_01",
 		"auto_login": true
-	})
+	}
+	var case_registry := _dispatch("account", "REGISTER_ACCOUNT", login_credentials)
 	var account_identifier := String(case_registry.data.get("account_id", ""))
 	var token := String(case_registry.data.get("session_token", ""))
 	var passed_n1: bool = case_registry.success and not account_identifier.is_empty() and not token.is_empty()
@@ -79,22 +97,41 @@ static func test_chain_01_full_eleven_link_backend_protocol_e2e() -> Dictionary:
 	var passed_n3: bool = case_character.success and not character_identifier.is_empty() and bool(case_character.data.get("prologue_started", false))
 
 	# 4. 序章推进 + 无头 CG 触发与完结交接至探索态
-	var case_adv := _dispatch("prologue", "ADVANCE_PROLOGUE", {"choice_id": "NEXT"}, token, account_identifier, character_identifier)
+	var advance_payload := {"choice_id": "NEXT", "expected_revision": 0, "operation_id": "e2e-prologue-advance"}
+	var case_adv := _dispatch("prologue", "ADVANCE_PROLOGUE", advance_payload, token, account_identifier, character_identifier)
+	var stale_step := _dispatch("prologue", "ADVANCE_PROLOGUE", {"choice_id": "NEXT", "expected_revision": 0}, token, account_identifier, character_identifier)
+	var reload_result := _reload_e2e_prologue(account_identifier, character_identifier, login_credentials)
+	token = String(reload_result.get("token", ""))
+	var recovered_step := int(reload_result.get("step_index", -1))
+	var replay := _dispatch("prologue", "ADVANCE_PROLOGUE", advance_payload, token, account_identifier, character_identifier)
+	var conflict_payload := advance_payload.duplicate()
+	conflict_payload["choice_id"] = "DIFFERENT"
+	var conflict := _dispatch("prologue", "ADVANCE_PROLOGUE", conflict_payload, token, account_identifier, character_identifier)
+	var after_replay := _dispatch("prologue", "GET_PROLOGUE_STATE", {}, token, account_identifier, character_identifier)
+	var passed_replay := replay.success and JSON.stringify(replay.data) == JSON.stringify(case_adv.data) \
+		and int(after_replay.data.get("step_index", -1)) == recovered_step \
+		and not conflict.success and conflict.error_code == BackendDomainErrorCodes.ERR_PROLOGUE_OPERATION_CONFLICT
 	var case_done := _dispatch("prologue", "COMPLETE_PROLOGUE", {"cutscene_id": "cs_prologue_awakening"}, token, account_identifier, character_identifier)
 	var init_snapshot: Dictionary = case_done.data.get("initial_hud_snapshot", {})
 	var receipt := PrologueCutscenePort.get_last_receipt()
-	var passed_n4: bool = case_adv.success and case_done.success and bool(case_done.data.get("completed", false)) \
+	var passed_n4: bool = case_adv.success and not stale_step.success and stale_step.error_code == BackendDomainErrorCodes.ERR_STEP_MISMATCH \
+		and passed_replay and recovered_step > 0 and recovered_step == int(case_adv.data.get("step_index", -2)) \
+		and case_done.success and bool(case_done.data.get("completed", false)) \
 		and String(init_snapshot.get("character_id", "")) == character_identifier \
 		and bool(receipt.get("executed", false)) and String(receipt.get("cutscene_id", "")) == "cs_prologue_awakening"
 
 	# 5. 主页 HUD 常驻拉取 + 世界时钟推进同步
 	var case_hud := _dispatch("world_state", "PULL_HUD_SNAPSHOT", {}, token, account_identifier, character_identifier)
 	var case_tick := _dispatch("world_state", "TICK_WORLD_CLOCK", {"clock_hours_delta": 6, "wallet_gold_delta": 120}, token, account_identifier, character_identifier)
+	WorldSessionRuntimeService.advance_from_simulation(6, Time.get_ticks_msec() + 1000)
+	var after_simulation := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
 	var pulled_snapshot: Dictionary = case_hud.data.get("hud_snapshot", {})
 	var ticked_snapshot: Dictionary = case_tick.data.get("hud_snapshot", {})
 	var passed_n5: bool = case_hud.success and bool(case_hud.data.get("world_active", false)) \
 		and String(pulled_snapshot.get("character_id", "")) == character_identifier \
-		and int(ticked_snapshot.get("wallet_gold", 0)) == int(pulled_snapshot.get("wallet_gold", 0)) + 120
+		and int(ticked_snapshot.get("wallet_gold", -1)) == int(pulled_snapshot.get("wallet_gold", 0)) \
+		and after_simulation.world_generation == int(pulled_snapshot.get("world_generation", 0)) \
+		and after_simulation.world_revision > int(pulled_snapshot.get("world_revision", 0))
 
 	# 6 & 7. ESC 菜单状态 + 安全存档 + 退出世界返回网关
 	var case_esc_state := _dispatch("world_state", "ESC_GET_MENU_STATE", {}, token, account_identifier, character_identifier)
@@ -115,16 +152,24 @@ static func test_chain_01_full_eleven_link_backend_protocol_e2e() -> Dictionary:
 	var case_logout := _dispatch("account", "LOGOUT_ACCOUNT", {}, token, account_identifier)
 	var case_home := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, "", "")
 	var passed_n9_10: bool = case_logout.success and case_home.success and not bool(case_home.data.get("session_active", true)) \
-		and int(case_home.data.get("known_account_count", 0)) >= 1
+		and int(case_home.data.get("known_account_count", -1)) == 0
 
-	# 11. 退出游戏与生命周期停机（未在世界中，skip save_before_quit 验证纯停机）
-	var case_quit := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
-	var passed_11: bool = case_quit.success and not GameBootstrap.is_assembled()
+	# 11. 匿名公共协议拒绝停机，由本机宿主窗口关闭入口完成退出。
+	var public_quit := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {}, "", "")
+	var public_quit_rejected := not public_quit.success and GameBootstrap.is_assembled()
+	var host_quit := GameLifecycleService.request_host_window_close()
+	var passed_11: bool = public_quit_rejected and host_quit.success and bool(host_quit.to_dto().get("can_exit_process", false)) and not GameBootstrap.is_assembled()
 
 	_teardown_env()
 	var passed: bool = passed_n1 and passed_n2 and passed_n3 and passed_n4 and passed_n5 and passed_n6_n7 and passed_n8 and passed_n9_10 and passed_11
 	return TestCase.make_result("TC-CHAIN-01: 全 11 环纯协议端到端流转", passed, {
 		"ok_1": passed_n1, "ok_2": passed_n2, "ok_3": passed_n3, "ok_4": passed_n4,
+		"prologue_advance_error": case_adv.error_code,
+		"prologue_replay_error": replay.error_code,
+		"prologue_replay_matches": JSON.stringify(replay.data) == JSON.stringify(case_adv.data),
+		"prologue_conflict_error": conflict.error_code,
+		"prologue_recovered_step": recovered_step,
+		"prologue_step_after_replay": after_replay.data.get("step_index", -1),
 		"ok_5": passed_n5, "ok_6_7": passed_n6_n7, "ok_8": passed_n8, "ok_9_10": passed_n9_10, "ok_11": passed_11
 	})
 
@@ -360,7 +405,11 @@ static func test_chain_07_session_token_vault_masking_and_logout_revocation() ->
 	# 账号首页查询不泄密
 	var home_response := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, "", "")
 	var known: Array = home_response.data.get("known_accounts", [])
-	var leak_free: bool = not known.is_empty() and not (known[0] as Dictionary).has("password_hash_sha256") and not (known[0] as Dictionary).has("token_masked")
+	var local_recent := AccountHomeViewModelBuilder.get_local_recent_accounts()
+	var stale_home := _dispatch("account", "GET_ACCOUNT_HOME_VIEW_MODEL", {}, token, account_identifier)
+	var leak_free: bool = home_response.success and known.is_empty() and not stale_home.success \
+		and not local_recent.is_empty() and not local_recent[0].has("password_hash_sha256") \
+		and not local_recent[0].has("token_masked")
 
 	_teardown_env()
 	return TestCase.make_result("TC-CHAIN-07: 令牌内存脱敏与注销拦截防复发", masked_passed and case_logout.success and wiped_passed and blocked_passed and leak_free)
@@ -536,9 +585,12 @@ static func test_chain_12_backend_esc_pause_guard_logout_isolation_and_shutdown_
 	var passed_logout_isolated: bool = (not bad_logout_response.success) and WorldSessionRuntimeService.has_authenticated_session() \
 		and WorldSessionRuntimeService.get_gateway() != null and bool(AuthService.validate_token(token, account_identifier).get("success", false))
 
-	# 4. 匿名 REQUEST_GRACEFUL_SHUTDOWN（未传 token 且即使 GameBootstrap 未装配）也必须吊销活跃凭据与会话上下文
-	var shut_response := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, "", "")
-	var passed_shutdown_wipe: bool = shut_response.success \
+	# 4. 活跃会话拒绝匿名停机，当前会话仍可执行停机并撤销自身凭据。
+	var anonymous_shutdown := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false})
+	var passed_anonymous_shutdown_rejected := not anonymous_shutdown.success and WorldSessionRuntimeService.has_authenticated_session()
+	var shut_response := _dispatch("lifecycle", "REQUEST_GRACEFUL_SHUTDOWN", {"save_before_quit": false}, token, account_identifier)
+	var passed_shutdown_wipe: bool = passed_anonymous_shutdown_rejected and shut_response.success \
+		and bool(shut_response.data.get("can_exit_process", false)) \
 		and (not WorldSessionRuntimeService.has_authenticated_session()) \
 		and WorldSessionRuntimeService.get_gateway() == null \
 		and (not HumanControlLeaseManager.is_lease_active()) \

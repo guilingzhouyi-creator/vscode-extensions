@@ -1222,6 +1222,16 @@
       "message_key": "errors/slot_missing",
       "domain": "world_gateway"
     },
+    "ERR_INVALID_PROLOGUE_OPERATION": {
+      "severity": "error",
+      "message_key": "errors/invalid_prologue_operation",
+      "domain": "character_creation"
+    },
+    "ERR_PROLOGUE_OPERATION_CONFLICT": {
+      "severity": "error",
+      "message_key": "errors/prologue_operation_conflict",
+      "domain": "character_creation"
+    },
     "ERR_STEP_MISMATCH": {
       "severity": "error",
       "message_key": "errors/step_mismatch",

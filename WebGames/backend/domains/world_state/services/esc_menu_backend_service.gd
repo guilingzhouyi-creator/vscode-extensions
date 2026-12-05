@@ -47,11 +47,12 @@ static func handle_esc_action(request: ClientRequestEnvelopeDTO, gateway: WorldG
 		{"action_type": request.action_type}
 	)
 
-## 合并请求参数与运行时标记评估当前是否满足存盘/退出守卫条件
+## 使用活跃世界的权威状态评估守卫，保留无世界时的预览查询
 static func _evaluate_request_readiness(request: ClientRequestEnvelopeDTO, runtime_state: Dictionary) -> Dictionary:
-	var is_in_combat: bool = bool(request.payload.get("in_combat", runtime_state.get("in_combat", false)))
-	var is_in_cutscene: bool = bool(request.payload.get("in_cutscene", runtime_state.get("in_cutscene", false)))
-	var is_dead: bool = bool(request.payload.get("is_dead", runtime_state.get("is_dead", false)))
+	var readiness_source := runtime_state if bool(runtime_state.get("world_active", false)) else request.payload
+	var is_in_combat: bool = bool(readiness_source.get("in_combat", false))
+	var is_in_cutscene: bool = bool(readiness_source.get("in_cutscene", false))
+	var is_dead: bool = bool(readiness_source.get("is_dead", false))
 	return SaveReadinessGuard.evaluate_save_readiness(is_in_combat, is_in_cutscene, is_dead)
 
 ## 构建 ESC 菜单当前就绪度、有效槽位与 HUD 摘要快照响应
@@ -141,7 +142,7 @@ static func _handle_esc_save_game(request: ClientRequestEnvelopeDTO, gateway: Wo
 		}
 
 	# 3. 执行存盘并在成功后清除世界脏标记、同步账号槽位封面元数据
-	var save_outcome := SaveDataAccessLayer.save_game(slot_id, save_payload)
+	var save_outcome := SaveDataAccessLayer.save_game(WorldSessionRuntimeService.resolve_save_slot_name(slot_id), save_payload)
 	var is_save_success := bool(save_outcome.get("success", false))
 	if is_save_success:
 		WorldSessionRuntimeService.clear_world_dirty()
@@ -158,7 +159,10 @@ static func _handle_esc_save_game(request: ClientRequestEnvelopeDTO, gateway: Wo
 ## 执行退出世界前的可选自动存盘流程并返回错误包或保存结果
 static func _run_pre_exit_autosave(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM, slot_id: String) -> Dictionary:
 	# 1. 检查是否启用自动存盘与未绑定槽位跳过策略
-	if not bool(request.payload.get("auto_save", true)):
+	var runtime_state := WorldSessionRuntimeService.get_esc_menu_state()
+	var requires_save := bool(runtime_state.get("world_active", false)) \
+		and bool(runtime_state.get("dirty_pending", false))
+	if not requires_save and not bool(request.payload.get("auto_save", true)):
 		return {"error_response": null, "should_skip_unbound": false, "save_outcome": {}}
 	var is_strict_auto_save := bool(request.payload.get("strict_auto_save", false)) or not slot_id.is_empty()
 	if not is_strict_auto_save:
@@ -182,7 +186,7 @@ static func _run_pre_exit_autosave(request: ClientRequestEnvelopeDTO, gateway: W
 			"should_skip_unbound": false, "save_outcome": {}
 		}
 	# 3. 提交自动存盘并在成功后清除脏数据标记
-	var save_outcome := SaveDataAccessLayer.save_game(slot_id, auto_save_payload)
+	var save_outcome := SaveDataAccessLayer.save_game(WorldSessionRuntimeService.resolve_save_slot_name(slot_id), auto_save_payload)
 	if not bool(save_outcome.get("success", false)):
 		var flush_code := GameConfig.get_string(DOMAIN_WORLD_STATE_CONFIG, "esc_menu/errors/save_flush_failed", BackendErrorCodes.ERR_SAVE_FLUSH_FAILED)
 		return {
@@ -206,9 +210,8 @@ static func _handle_esc_exit_to_gateway(request: ClientRequestEnvelopeDTO, gatew
 		)
 
 	var runtime_state := WorldSessionRuntimeService.get_esc_menu_state()
-	var is_force_exit := bool(request.payload.get("force_exit", false))
 	var readiness := _evaluate_request_readiness(request, runtime_state)
-	if not is_force_exit and not bool(readiness.get("can_exit", true)):
+	if not bool(readiness.get("can_exit", true)):
 		return UnifiedProtocolFactory.create_error_from_code(
 			request.request_id,
 			str(readiness.get("error_code", BackendErrorCodes.ERR_SAVE_GUARD_BLOCKED)),
@@ -248,13 +251,11 @@ static func _handle_esc_exit_to_gateway(request: ClientRequestEnvelopeDTO, gatew
 
 ## 处理 ESC 菜单退出桌面请求：就绪度与路径守卫、构建停机请求并执行优雅停机链路
 static func _handle_esc_quit_game(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM) -> UnifiedResponseEnvelopeDTO:
-	var is_force_quit := bool(request.payload.get("force_quit", false))
-	var should_save_before_quit := bool(request.payload.get("save_before_quit", true))
-	var slot_id := _resolve_effective_slot_id(request, gateway)
-	if not is_force_quit and should_save_before_quit:
-		var runtime_state := WorldSessionRuntimeService.get_esc_menu_state()
+	var runtime_state := WorldSessionRuntimeService.get_esc_menu_state()
+	var slot_id := WorldSessionRuntimeService.get_active_slot_id()
+	if bool(runtime_state.get("world_active", false)) or bool(request.payload.get("save_before_quit", true)):
 		var readiness := _evaluate_request_readiness(request, runtime_state)
-		if not bool(readiness.get("is_ready", false)):
+		if not bool(readiness.get("can_exit", true)):
 			return UnifiedProtocolFactory.create_error_from_code(
 				request.request_id,
 				str(readiness.get("error_code", BackendErrorCodes.ERR_SAVE_GUARD_BLOCKED)),
@@ -268,8 +269,7 @@ static func _handle_esc_quit_game(request: ClientRequestEnvelopeDTO, gateway: Wo
 	var pre_shutdown_snapshot: AuthoritativeHudSnapshotDTO = WorldSessionRuntimeService.pull_authoritative_hud_snapshot() if WorldSessionRuntimeService.has_active_world() else null
 	var shutdown_request := GameLifecycleService.build_shutdown_request(
 		request,
-		GameLifecycleModel.ExitReason.USER_DESKTOP_QUIT,
-		slot_id
+		GameLifecycleModel.ExitReason.USER_DESKTOP_QUIT
 	)
 
 	var shutdown_response := GameLifecycleService.execute_graceful_shutdown(shutdown_request)
@@ -362,6 +362,8 @@ static func _handle_esc_pause_resume(request: ClientRequestEnvelopeDTO, is_pause
 
 ## 按请求载荷、网关上下文与运行时活跃会话优先级解析目标槽位 ID
 static func _resolve_effective_slot_id(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM) -> String:
+	if WorldSessionRuntimeService.has_active_world():
+		return WorldSessionRuntimeService.get_active_slot_id()
 	var explicit_slot_id := str(request.payload.get("slot_id", ""))
 	if not explicit_slot_id.is_empty():
 		return explicit_slot_id
@@ -371,9 +373,10 @@ static func _resolve_effective_slot_id(request: ClientRequestEnvelopeDTO, gatewa
 
 ## 按请求载荷、数据访问层与运行时多域组装顺序解析待存盘快照
 static func _resolve_save_payload(request: ClientRequestEnvelopeDTO) -> Dictionary:
-	var raw_game_payload: Variant = request.payload.get("game_data", null)
-	if raw_game_payload is Dictionary and not (raw_game_payload as Dictionary).is_empty():
-		return (raw_game_payload as Dictionary).duplicate(true)
+	if not WorldSessionRuntimeService.has_active_world():
+		var raw_game_payload: Variant = request.payload.get("game_data", null)
+		if raw_game_payload is Dictionary and not (raw_game_payload as Dictionary).is_empty():
+			return (raw_game_payload as Dictionary).duplicate(true)
 	var built_payload := SaveDataAccessLayer.build_save_payload()
 	if built_payload.get("data", {}) is Dictionary and not (built_payload["data"] as Dictionary).is_empty():
 		return built_payload
@@ -387,7 +390,7 @@ static func _resolve_save_payload(request: ClientRequestEnvelopeDTO) -> Dictiona
 static func _has_existing_full_domain_save(slot_id: String) -> bool:
 	if slot_id.is_empty():
 		return false
-	var load_outcome := SaveDataAccessLayer.load_game(slot_id)
+	var load_outcome := SaveDataAccessLayer.load_game(WorldSessionRuntimeService.resolve_save_slot_name(slot_id))
 	if not bool(load_outcome.get("success", false)):
 		return false
 	var raw_payload: Variant = load_outcome.get("data", null)

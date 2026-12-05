@@ -146,18 +146,27 @@ static func test_character_creation_in_slot() -> Dictionary:
 
 	var quick := AccountSlotBindingSolver.quick_create_in_next_slot(account_profile, "莫德雷德")
 
+	var had_overlay := GameConfig.has_active_mod_overlay()
+	if not had_overlay:
+		TestCase.mount_official_kalar_for_test()
 	var prov_outcome := AccountSlotBindingSolver.create_character_in_slot(account_profile, "SLOT_03", "高文", "圆桌骑士", false, true)
-	var load_prov := SaveDataAccessLayer.load_game("SLOT_03")
+	var provisioned_slot := account_profile.get_summary_by_slot("SLOT_03")
+	var provisioned_key := SaveDataAccessLayer.scoped_slot_name(account_profile.account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, provisioned_slot.world_id, provisioned_slot.slot_id)
+	var load_prov := SaveDataAccessLayer.load_game(provisioned_key)
+	if not had_overlay:
+		TestCase.unmount_mod_overlay_for_test()
 	var prov_passed: bool = bool(prov_outcome.get("success", false)) \
 		and bool(prov_outcome.get("provision_result", {}).get("success", false)) \
 		and bool(load_prov.get("success", false)) \
 		and load_prov.get("data", {}).get("character_info", {}).get("name", "") == "高文" \
-		and not account_profile.get_summary_by_slot("SLOT_03").save_file_sha256.is_empty()
+		and load_prov.get("data", {}).get("character_info", {}).get("account_id", "") == account_profile.account_id \
+		and not provisioned_slot.world_id.is_empty() \
+		and not provisioned_slot.save_file_sha256.is_empty()
 
 	var clear := AccountSlotBindingSolver.clear_slot(account_profile, "SLOT_01")
 	var clear_synced: bool = repository_account != null and not repository_account.is_slot_occupied("SLOT_01")
 
-	var save_path := "user://saves/SLOT_03.json"
+	var save_path := "user://saves/%s.json" % provisioned_key
 	if FileAccess.file_exists(save_path):
 		DirAccess.remove_absolute(save_path)
 	var save_bak := save_path + ".bak"

@@ -1,6 +1,6 @@
 # 角色创生、权威命途解算与序章推演 (`character_creation`)
 
-> 对应源码：`backend/domains/character_creation/`（**<!-- WG-SYNC:BEGIN domain_gd:character_creation -->36<!-- WG-SYNC:END domain_gd:character_creation --> 个** `.gd`，含 `dto/`）。负责服务端权威属性派生、三层属性换算中枢、单机显性命途 MOD 预检与多包适配、四步不可逆创角状态机、新手行囊装配以及支持确定性回滚的 DAG 序章交互式推演。
+> 对应源码：`backend/domains/character_creation/`（**<!-- WG-SYNC:BEGIN domain_gd:character_creation -->37<!-- WG-SYNC:END domain_gd:character_creation --> 个** `.gd`，含 `dto/`）。负责服务端权威属性派生、三层属性换算中枢、单机显性命途 MOD 预检与多包适配、四步不可逆创角状态机、新手行囊装配以及支持确定性回滚的 DAG 序章交互式推演。
 
 ---
 

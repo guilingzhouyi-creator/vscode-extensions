@@ -156,8 +156,7 @@
       "LOGIN_GUEST",
       "LOGIN_COMPOSITE",
       "GET_ACCOUNT_HOME_VIEW_MODEL",
-      "ESC_QUERY_READINESS",
-      "REQUEST_GRACEFUL_SHUTDOWN"
+      "ESC_QUERY_READINESS"
     ],
     "errors": {
       "unauthorized": "ERR_UNAUTHORIZED"

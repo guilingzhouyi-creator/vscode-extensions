@@ -39,7 +39,9 @@ static func chain_entry_to_prologue(container: ServiceContainer, session_context
 	container.character().get_creation_ui_snapshot_async(session_context["account_id"], session_context["token"], func(scoped_case_outcome: Dictionary): interface_snapshot.merge(scoped_case_outcome))
 	container.character().roll_destiny_preview_async(session_context["account_id"], session_context["token"], {"name": "ElevenChainHero", "world_id": session_context["world_id"], "request_seed": 20261114}, func(active_case_outcome: Dictionary): roll.merge(active_case_outcome))
 	container.character().create_character_async(session_context["account_id"], session_context["token"], {"name": "ElevenChainHero", "slot_index": 1, "world_id": session_context["world_id"], "race": "HUMAN"}, func(current_case_outcome: Dictionary): created.merge(current_case_outcome))
-	session_context["character_id"] = String((created.get("data", {}) as Dictionary).get("character_id", ""))
+	var created_character: Dictionary = created.get("data", {})
+	session_context["character_id"] = String(created_character.get("character_id", ""))
+	session_context["slot_id"] = String(created_character.get("slot_id", ""))
 	if not (bool(interface_snapshot.get("success", false)) and bool(roll.get("success", false)) and bool(created.get("success", false))) or String(session_context["character_id"]).is_empty():
 		return false
 
@@ -91,26 +93,29 @@ static func chain_exit_switch_logout_quit(container: ServiceContainer, session_c
 	var local_entry := {}
 	var attach := {}
 	var reenter := {}
-	container.world().switch_gateway_mode_async(session_context["account_id"], session_context["token"], WorldGatewayModel.GameMode.SINGLE_PLAYER, func(next_case_outcome: Dictionary): local_entry.merge(next_case_outcome), {"world_id": session_context["world_id"], "slot_id": "SLOT_01"})
+	container.world().switch_gateway_mode_async(session_context["account_id"], session_context["token"], WorldGatewayModel.GameMode.SINGLE_PLAYER, func(next_case_outcome: Dictionary): local_entry.merge(next_case_outcome), {"world_id": session_context["world_id"], "slot_id": session_context["slot_id"]})
 	container.world().attach_ready_character_async(session_context["account_id"], session_context["token"], session_context["character_id"], func(alt_case_outcome: Dictionary): attach.merge(alt_case_outcome))
 	container.world().enter_world_async(session_context["account_id"], session_context["token"], session_context["world_id"], false, func(extra_case_outcome: Dictionary): reenter.merge(extra_case_outcome))
 	if not (bool(local_entry.get("success", false)) and bool(attach.get("success", false)) and bool(reenter.get("success", false)) and WorldSessionRuntimeService.has_active_world()):
 		return false
 
 	var logout := {}
-	container.lifecycle().logout_to_menu_async(session_context["account_id"], session_context["token"], "SLOT_01", true, func(secondary_case_outcome: Dictionary): logout.merge(secondary_case_outcome))
+	container.lifecycle().logout_to_menu_async(session_context["account_id"], session_context["token"], session_context["slot_id"], true, func(secondary_case_outcome: Dictionary): logout.merge(secondary_case_outcome))
 	if not bool(logout.get("success", false)) or WorldSessionRuntimeService.has_authenticated_session() or not GameBootstrap.is_assembled():
 		return false
 
 	var home := {}
 	container.auth().get_account_home_async("", "", func(local_case_outcome: Dictionary): home.merge(local_case_outcome))
 	var view_model: Dictionary = home.get("view_model", {})
-	if not bool(home.get("success", false)) or bool(view_model.get("session_active", true)) or (view_model.get("known_accounts", []) as Array).is_empty():
+	if not bool(home.get("success", false)) or bool(view_model.get("session_active", true)) or not (view_model.get("known_accounts", []) as Array).is_empty():
 		return false
 
 	var quit := {}
-	container.lifecycle().request_graceful_shutdown_async("", "", {"save_before_quit": false, "exit_reason": GameLifecycleModel.ExitReason.USER_DESKTOP_QUIT}, func(scoped_case_outcome: Dictionary): quit.merge(scoped_case_outcome))
-	return bool(quit.get("success", false)) and not GameBootstrap.is_assembled()
+	container.lifecycle().request_graceful_shutdown_async("", "", {}, func(scoped_case_outcome: Dictionary): quit.merge(scoped_case_outcome))
+	if bool(quit.get("success", false)) or not GameBootstrap.is_assembled():
+		return false
+	var host_quit := GameLifecycleService.request_host_window_close()
+	return bool(host_quit.to_dto().get("can_exit_process", false)) and not GameBootstrap.is_assembled()
 
 ## TC-PROTO-11: RealServiceContainer 全 11 环保留交互接口端到端无缝串联验证
 static func test_proto_11_full_eleven_link_reserved_interfaces_chain(setup_callable: Callable, teardown_callable: Callable) -> Dictionary:
@@ -146,13 +151,15 @@ static func test_proto_12_hud_event_bridge_stat_and_clock_unwrap(setup_callable:
 		"on_clock_advanced": func(_event_packet): bus_events["clock"] = int(bus_events["clock"]) + 1
 	})
 	var tick := {}
-	container.hud_sync().tick_world_clock_async(account_identifier, token, character_identifier, {"hp_delta": -15.0, "clock_hours_delta": 3}, func(case_outcome: Dictionary): tick.merge(case_outcome))
+	container.hud_sync().pull_authoritative_snapshot_async(account_identifier, token, character_identifier, func(case_outcome: Dictionary): tick.merge(case_outcome))
+	WorldSessionRuntimeService.apply_mutation_and_sync({"hp_delta": -15.0}, -1, true)
+	WorldSessionRuntimeService.advance_from_simulation(3, Time.get_ticks_msec() + 1000)
 	var hp_dropped: bool = hud_view.stat_hp_current < 90.0
 	var clock_passed: bool = not str(hud_view.snapshot.get("clock_display", "")).is_empty()
 	var channel_passed: bool = int(bus_events.get("clock", 0)) >= 1
 
 	container.hud_sync().unsubscribe_hud_channels(sub_tokens)
-	container.hud_sync().tick_world_clock_async(account_identifier, token, character_identifier, {"clock_hours_delta": 1}, func(_case_outcome): pass)
+	WorldSessionRuntimeService.advance_from_simulation(1, Time.get_ticks_msec() + 2000)
 	var no_leak: bool = int(bus_events.get("clock", 0)) == 1
 
 	bridge.detach_hud()

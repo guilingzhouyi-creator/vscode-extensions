@@ -327,7 +327,8 @@ static func test_disk_persistence_and_gateway_handoff() -> Dictionary:
 	var passed_success: bool = bool(call_outcome.get("success", false))
 
 	# 1. 验证 SaveDataAccessLayer 物理落盘
-	var load_outcome := SaveDataAccessLayer.load_game("SLOT_01")
+	var scoped_slot := SaveDataAccessLayer.scoped_slot_name(TEST_ACCOUNT_ID, WorldGatewayModel.GameMode.SINGLE_PLAYER, TEST_WORLD_ID, "SLOT_01")
+	var load_outcome := SaveDataAccessLayer.load_game(scoped_slot)
 	var passed_dal: bool = bool(load_outcome.get("success", false))
 	var loaded_name: String = str(load_outcome.get("data", {}).get("character_info", {}).get("name", ""))
 	var passed_dal_name: bool = (loaded_name == "网关漫步者")

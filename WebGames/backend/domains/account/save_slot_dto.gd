@@ -27,6 +27,7 @@ var is_fallen: bool = GameConfig.get_bool("domains.account", "save_slot/defaults
 var last_saved_time_utc: int = GameConfig.get_int("domains.account", "save_slot/defaults/last_saved_time_utc", 0)
 var save_file_sha256: String = GameConfig.get_string("domains.account", "save_slot/defaults/save_file_sha256", "")
 var prologue_completed: bool = GameConfig.get_bool("domains.account", "save_slot/defaults/prologue_completed", false)
+var prologue_checkpoint: Dictionary = {}
 var world_slot_status: String = GameConfig.get_string("domains.account", "save_slot/defaults/world_slot_status", "OCCUPIED")
 var world_id: String = GameConfig.get_string("domains.account", "save_slot/defaults/world_id", "WORLD_DEFAULT_SP_01")
 
@@ -65,6 +66,7 @@ func serialize() -> Dictionary:
 		"last_saved_time_utc": last_saved_time_utc,
 		"save_file_sha256": save_file_sha256,
 		"prologue_completed": prologue_completed,
+		"prologue_checkpoint": prologue_checkpoint.duplicate(true),
 		"world_slot_status": world_slot_status,
 		"world_id": world_id,
 		"character_profile": character_profile.serialize() if character_profile != null else {}
@@ -85,6 +87,9 @@ static func deserialize(slot_payload: Dictionary) -> SaveSlotDTO:
 	slot_summary.last_saved_time_utc = slot_payload.get("last_saved_time_utc", slot_summary.last_saved_time_utc)
 	slot_summary.save_file_sha256 = slot_payload.get("save_file_sha256", slot_summary.save_file_sha256)
 	slot_summary.prologue_completed = bool(slot_payload.get("prologue_completed", slot_summary.prologue_completed))
+	var saved_checkpoint: Variant = slot_payload.get("prologue_checkpoint", {})
+	if saved_checkpoint is Dictionary:
+		slot_summary.prologue_checkpoint = saved_checkpoint.duplicate(true)
 	slot_summary.world_slot_status = String(slot_payload.get("world_slot_status", slot_summary.world_slot_status))
 	slot_summary.world_id = String(slot_payload.get("world_id", slot_summary.world_id))
 	var raw_profile: Variant = slot_payload.get("character_profile", {})
@@ -110,3 +115,4 @@ func reset_state() -> void:
 	world_slot_status = GameConfig.get_string("domains.account", "save_slot/defaults/world_slot_status", "OCCUPIED")
 	world_id = GameConfig.get_string("domains.account", "save_slot/defaults/world_id", "WORLD_DEFAULT_SP_01")
 	character_profile = null
+	prologue_checkpoint.clear()

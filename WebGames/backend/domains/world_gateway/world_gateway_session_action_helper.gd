@@ -127,22 +127,12 @@ static func handle_exit_world_to_gateway(
     request_payload: Dictionary,
     active_gateway: WorldGatewayFSM
 ) -> UnifiedResponseEnvelopeDTO:
-    if bool(request_payload.get("auto_save", false)):
-        var esc_proxy := ClientRequestEnvelopeDTO.from_dto(request.to_dto())
-        esc_proxy.action_type = "ESC_EXIT_TO_GATEWAY"
-        return EscMenuBackendService.handle_esc_action(esc_proxy, active_gateway)
-    var scrub_result := active_gateway.exit_to_gateway()
-    var is_scrub_succeeded := bool(scrub_result.get("success", false))
-    if is_scrub_succeeded:
-        var lifecycle_fsm: Variant = GameLifecycleManager.get_instance()
-        if lifecycle_fsm != null and int(lifecycle_fsm.get_current_phase()) == GameLifecycleModel.LifecyclePhase.PAUSED:
-            GameLifecycleService.set_paused_state(false, "EXIT_WORLD_TO_GATEWAY")
-        HumanControlLeaseManager.release_lease()
-    return UnifiedProtocolFactory.create_response(
-        request.request_id, is_scrub_succeeded, scrub_result,
-        "" if is_scrub_succeeded else String(scrub_result.get("error_code", "ERR_EXIT_GATEWAY_FAILED")),
-        "Exited world and returned to gateway" if is_scrub_succeeded else String(scrub_result.get("message", "Failed to exit world"))
-    )
+    var esc_request := ClientRequestEnvelopeDTO.from_dto(request.to_dto())
+    esc_request.action_type = EscMenuProtocol.ACTION_EXIT_TO_GATEWAY
+    esc_request.payload = request_payload.duplicate(true)
+    if not WorldSessionRuntimeService.has_active_world() and not request_payload.has("auto_save"):
+        esc_request.payload["auto_save"] = false
+    return EscMenuBackendService.handle_esc_action(esc_request, active_gateway)
 
 
 ## 处理 SWITCH_GATEWAY_MODE：安全清洗当前叠层并切换单机/联机运行模式
@@ -169,6 +159,7 @@ static func handle_switch_gateway_mode(
         new_mode, request_payload.get("canary_flags", {}), slots_argument,
         str(request_payload.get("world_id", "")), str(request_payload.get("slot_id", "")), switch_mods
     )
+    switch_result["target_mode_capabilities"] = RunModeIsolationSolver.evaluate_mode_capabilities(new_mode)
     _attach_character_selection_metadata(switch_result, active_gateway)
     return UnifiedProtocolFactory.create_response(
         request.request_id, bool(switch_result.get("success", false)), switch_result,

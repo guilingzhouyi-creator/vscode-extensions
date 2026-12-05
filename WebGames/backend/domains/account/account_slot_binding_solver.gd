@@ -75,7 +75,7 @@ static func _create_character_in_slot_internal(creation_context: AccountSlotCrea
 	if not bind_result.success:
 		return bind_result
 
-	var provision_result: Dictionary = _provision_slot_disk_if_needed(slot_id, character_name, slot_summary, creation_context.provision_disk)
+	var provision_result: Dictionary = _provision_slot_disk_if_needed(account.account_id, slot_summary, creation_context.provision_disk)
 	var repository := AccountRepository.get_instance()
 	if repository.has_account(account.account_id):
 		repository.save_account(account)
@@ -128,20 +128,27 @@ static func _attach_initial_profile_for_race(slot_summary: SaveSlotDTO, characte
 
 ## 按配置或显式参数在磁盘上初始化槽位初始存档快照并记录校验摘要
 static func _provision_slot_disk_if_needed(
-	slot_id: String,
-	character_name: String,
+	account_id: String,
 	slot_summary: SaveSlotDTO,
 	should_provision_disk: bool
 ) -> Dictionary:
 	var should_provision := should_provision_disk or GameConfig.get_bool(DOMAIN_ACCOUNT_CONFIG, "save_slot/auto_provision_disk", false)
 	if not should_provision:
 		return {}
+	if slot_summary.world_id.is_empty():
+		slot_summary.world_id = GameConfig.get_string("domains.world_gateway", "single_player/default_world_id", "")
+	if account_id.is_empty() or slot_summary.world_id.is_empty():
+		return {"success": false, "error_code": "ERR_SLOT_WORLD_MISMATCH"}
 	var template: Dictionary = GameConfig.get_dict(DOMAIN_ACCOUNT_CONFIG, "save_slot/provision_template", {"level": 1, "gold": 0})
 	var initial_payload := {
 		"version": 1,
 		"data": {
 			"character_info": {
-				"name": character_name,
+				"id": slot_summary.character_profile.character_id if slot_summary.character_profile != null else "",
+				"name": slot_summary.character_name,
+				"world_id": slot_summary.world_id,
+				"account_id": account_id,
+				"slot_id": slot_summary.slot_id,
 				"level": int(template.get("level", 1))
 			},
 			"wallet": {
@@ -149,7 +156,8 @@ static func _provision_slot_disk_if_needed(
 			}
 		}
 	}
-	var provision_result: Dictionary = SaveDataAccessLayer.save_game(slot_id, initial_payload)
+	var slot_key := SaveDataAccessLayer.scoped_slot_name(account_id, WorldGatewayModel.GameMode.SINGLE_PLAYER, slot_summary.world_id, slot_summary.slot_id)
+	var provision_result := SaveDataAccessLayer.save_game(slot_key, initial_payload)
 	if bool(provision_result.get("success", false)):
 		slot_summary.save_file_sha256 = str(provision_result.get("sha256", ""))
 	return provision_result

@@ -22,6 +22,7 @@ var creation_ui_snapshot: Dictionary = {}
 var _selected_mod_pack_ids: Array[String] = []
 var _has_explicit_mod_selection: bool = false
 var _realm_manifest: Array = []
+var _last_prologue_handoff: Dictionary = {}
 
 func _init(account_id: String) -> void:
     context = WorldGatewayContextDTO.new()
@@ -348,6 +349,18 @@ func select_mode_for_account(
     var account_slots: Array = AccountSlotBindingSolver.to_gateway_slot_states(account, effective_world_id)
     return select_mode(mode, canary_flags, account_slots, effective_world_id, target_slot_id)
 
+## 仅允许公开选角入口挂载当前档位中已完成序章的持久角色。
+func attach_saved_character(character_id: String) -> Dictionary:
+    var slot_binding := _resolve_selected_slot_binding()
+    var slot_summary: SaveSlotDTO = slot_binding.get("slot_summary") as SaveSlotDTO
+    if slot_summary == null or slot_summary.character_profile == null or context.active_character_id.is_empty():
+        return _fail("ERR_ATTACH_CHARACTER", "The selected slot has no saved character.")
+    if character_id != context.active_character_id and character_id != context.selected_slot_id:
+        return _fail("ERR_ATTACH_CHARACTER", "The requested character does not match the selected slot.")
+    if not slot_summary.prologue_completed:
+        return _fail("ERR_ATTACH_CHARACTER", "The selected character has an unfinished prologue.")
+    return attach_ready_character(context.active_character_id)
+
 ## 3. 关联就绪角色（创角完成或选角完成调用）
 func attach_ready_character(character_id: String) -> Dictionary:
     if context.current_phase != WorldGatewayModel.GatewayPhase.CHARACTER_PENDING and context.current_phase != WorldGatewayModel.GatewayPhase.SLOT_WORLD_RESOLVED:
@@ -393,6 +406,8 @@ func enter_world(target_world_id: String = "", should_allow_safe_degrade: bool =
         purge_and_fallback_to_vanilla()
 
     var effective_world_id: String = target_world_id if not target_world_id.is_empty() else context.selected_world_id
+    if not context.active_character_id.is_empty() and effective_world_id != context.selected_world_id:
+        return _fail("ERR_SLOT_WORLD_MISMATCH", "The requested world does not match the selected slot.")
     if not effective_world_id.is_empty():
         # 1. MOD 锁文件防坏档守卫核验与覆盖层重放（单机沙盒模式按已选 active_mods 而非全盘盲扫）
         if context.selected_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER or context.selected_mode == WorldGatewayModel.GameMode.UNSELECTED:
@@ -404,6 +419,13 @@ func enter_world(target_world_id: String = "", should_allow_safe_degrade: bool =
             WorldGatewayWorldCatalogHelper.assimilate_perturbations(effective_world_id)
         context.selected_world_id = effective_world_id
 
+    var slot_restore := SaveLoadRoutingSolver.read_bound_slot_for_entry(context, effective_world_id)
+    if not bool(slot_restore.get("success", false)):
+        return _fail(
+            str(slot_restore.get("error_code", "ERR_SAVE_FAILED")),
+            str(slot_restore.get("template_message", "The selected character save could not be restored.")),
+            slot_restore.get("params", {}) as Dictionary
+        )
     context.current_phase = WorldGatewayModel.GatewayPhase.IN_WORLD
     var hud_context: Dictionary = {
         "account_id": context.account_id,
@@ -417,10 +439,12 @@ func enter_world(target_world_id: String = "", should_allow_safe_degrade: bool =
     }
     _populate_existing_character_context(hud_context)
     WorldSessionRuntimeService.activate_world_session(hud_context, false)
-    if not context.is_first_time_creation \
-        and (context.selected_mode == WorldGatewayModel.GameMode.SINGLE_PLAYER or context.selected_mode == WorldGatewayModel.GameMode.UNSELECTED) \
-        and not context.selected_slot_id.is_empty():
-        _restore_persisted_slot_on_reentry(context.selected_slot_id)
+    var restored_domains: Dictionary = slot_restore.get("data", {})
+    if not restored_domains.is_empty():
+        SaveDataAccessLayer.apply_save_data(restored_domains)
+        WorldSessionRuntimeService.clear_world_dirty()
+    WorldSessionRuntimeService.mark_hud_dirty(false)
+    WorldSessionRuntimeService.flush_hud_sync_if_dirty(-1, true)
     _notify_event("world_gateway.world_entered", {
         "category_key": CATEGORY_SYSTEM,
         "account_id": context.account_id,
@@ -430,17 +454,6 @@ func enter_world(target_world_id: String = "", should_allow_safe_degrade: bool =
     })
     return {"success": true, "phase": context.current_phase, "context": context.to_dto()}
 
-## 重入已有单机档位时从持久化槽位恢复多域运行态快照（缺省物理档时安全保留档案初始上下文）
-func _restore_persisted_slot_on_reentry(slot_id: String) -> void:
-    var load_outcome := SaveDataAccessLayer.load_game(slot_id)
-    if not bool(load_outcome.get("success", false)):
-        return
-    var raw_domains: Variant = load_outcome.get("data", null)
-    if not (raw_domains is Dictionary):
-        return
-    SaveDataAccessLayer.apply_save_data(raw_domains as Dictionary)
-    WorldSessionRuntimeService.clear_world_dirty()
-
 ## 向 HUD 上下文填充已挂载的角色档案、序章、世界实例与账号槽位
 func _populate_existing_character_context(hud_context: Dictionary) -> void:
     var existing_profile: Variant = WorldSessionRuntimeService.get_character_profile()
@@ -449,28 +462,8 @@ func _populate_existing_character_context(hud_context: Dictionary) -> void:
     var existing_prologue: Variant = WorldSessionRuntimeService.get_prologue_context()
     if existing_prologue != null:
         hud_context["prologue_context"] = existing_prologue
-    _populate_world_instance_context(hud_context, true)
+    WorldGatewayWorldCatalogHelper.populate_world_instance_context(hud_context, context.selected_world_id, true)
     _populate_account_slot_context(hud_context)
-
-
-## 按选中世界 ID 从世界仓储加载 WorldInstance 注入上下文并同步世界历法
-func _populate_world_instance_context(hud_context: Dictionary, should_ensure_loaded: bool) -> void:
-    if context.selected_world_id.is_empty():
-        return
-    var world_repository := WorldArchiveRepository.get_instance()
-    if world_repository == null:
-        return
-    if should_ensure_loaded and not world_repository.is_loaded():
-        world_repository.load_all()
-    var world_instance := world_repository.load_world(context.selected_world_id)
-    if world_instance != null:
-        hud_context["world_instance"] = world_instance
-        if world_instance.world_time is Dictionary:
-            var world_time_payload: Dictionary = world_instance.world_time as Dictionary
-            hud_context["calendar_years"] = maxi(1, int(world_time_payload.get("year", 1)))
-            hud_context["calendar_months"] = clampi(int(world_time_payload.get("month", 1)), 1, 12)
-            hud_context["calendar_days"] = clampi(int(world_time_payload.get("day", 1)), 1, 30)
-            hud_context["travel_hours"] = clampi(int(world_time_payload.get("tick", 0)) % 24, 0, 23)
 
 
 ## 解析当前选中账号及对应存档槽位摘要对象
@@ -563,6 +556,11 @@ func handoff_prologue_to_world_exploration(handoff: PrologueHandoffDTO) -> Dicti
             "Prologue handoff DTO cannot be null and must specify a valid character_id."
         )
 
+    if not _last_prologue_handoff.is_empty() and context.active_character_id == handoff.character_id:
+        return _last_prologue_handoff.duplicate(true)
+    var completion_write := _mark_selected_slot_prologue_completed()
+    if not bool(completion_write.get("success", false)):
+        return _fail(str(completion_write.get("error_code", "ERR_SAVE_FAILED")), "The prologue completion could not be stored.")
     if not handoff.active_mods.is_empty():
         active_mods = handoff.active_mods.duplicate()
     context.active_character_id = handoff.character_id
@@ -597,11 +595,9 @@ func handoff_prologue_to_world_exploration(handoff: PrologueHandoffDTO) -> Dicti
         "character_profile": WorldSessionRuntimeService.get_character_profile(),
         "prologue_context": WorldSessionRuntimeService.get_prologue_context()
     }
-    _populate_world_instance_context(hud_context, false)
-    _mark_selected_slot_prologue_completed()
-
-    WorldSessionRuntimeService.activate_world_session(hud_context, false)
-    var snapshot: AuthoritativeHudSnapshotDTO = AuthoritativeHudSyncService.trigger_initial_sync(hud_context)
+    WorldGatewayWorldCatalogHelper.populate_world_instance_context(hud_context, context.selected_world_id, false)
+    WorldSessionRuntimeService.activate_world_session(hud_context, true)
+    var snapshot := WorldSessionRuntimeService.pull_authoritative_hud_snapshot()
 
     _notify_event("world_gateway.prologue_handed_off", {
         "category_key": CATEGORY_SYSTEM,
@@ -611,26 +607,38 @@ func handoff_prologue_to_world_exploration(handoff: PrologueHandoffDTO) -> Dicti
         "gold": handoff.initial_gold
     })
 
-    return {
+    _last_prologue_handoff = {
         "success": true,
         "phase": context.current_phase,
         "state": game_loop_stack.current_state,
         "snapshot": snapshot,
         "handoff": handoff.to_dto()
     }
+    return _last_prologue_handoff.duplicate(true)
 
 ## 将当前选中账号槽位的序章完成标记持久化写入仓储
-func _mark_selected_slot_prologue_completed() -> void:
+func _mark_selected_slot_prologue_completed() -> Dictionary:
     var slot_binding := _resolve_selected_slot_binding()
     if slot_binding.is_empty():
-        return
-    var slot_summary: SaveSlotDTO = slot_binding["slot_summary"]
+        return {"success": true}
+    var account: AccountProfile = slot_binding["account"]
+    var candidate := AccountProfile.deserialize(account.serialize())
+    var slot_summary: SaveSlotDTO = candidate.save_slot_summaries[context.selected_slot_id]
     slot_summary.prologue_completed = true
+    slot_summary.prologue_checkpoint.clear()
+    var profile := WorldSessionRuntimeService.get_character_profile() as CharacterProfile
+    if profile != null and slot_summary.character_profile != null and profile.character_id == slot_summary.character_profile.character_id:
+        slot_summary.character_profile = CharacterProfile.deserialize(profile.serialize())
     var account_repository: AccountRepository = slot_binding["account_repository"]
-    account_repository.save_account(slot_binding["account"])
+    var account_write := account_repository.save_account(candidate)
+    if bool(account_write.get("success", false)):
+        var live_summary: SaveSlotDTO = slot_binding["slot_summary"]
+        live_summary.prologue_completed = true
+    return account_write
 
 ## 5. 退回世界栏主界面并实施内存全量重置清理 (Full Memory Scrubbing + 探针与模式闸门复位)
 func exit_to_gateway() -> Dictionary:
+    _last_prologue_handoff.clear()
     WorldSessionRuntimeService.deactivate_world_session()
     RuntimeModeGate.set_mode(RuntimeModeGate.Mode.SINGLE_PLAYER)
 

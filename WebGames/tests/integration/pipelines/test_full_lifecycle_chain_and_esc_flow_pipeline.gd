@@ -201,7 +201,7 @@ static func test_tc_flc_07_esc_exit_to_archive_and_memory_scrubbing() -> Diction
 	var in_world_before: bool = (gateway_fsm.context.current_phase == WorldGatewayModel.GatewayPhase.IN_WORLD)
 
 	var request_exit := UnifiedProtocolFactory.create_human_request(
-		"world_gateway", "ESC_EXIT_TO_GATEWAY", {"auto_save": true}
+		EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_EXIT_TO_GATEWAY, {"auto_save": true}
 	)
 	var response_exit := EscMenuBackendService.handle_esc_action(request_exit, gateway_fsm)
 	var exit_passed: bool = response_exit.success
@@ -288,7 +288,7 @@ static func test_tc_flc_10_account_landing_view_state_reset() -> Dictionary:
 	view.selected_character_slot = "SLOT_01"
 	view._on_char_enter_pressed()
 	var active_gateway = ServiceLocator.get_active_gateway()
-	var in_world_passed: bool = (active_gateway != null and active_gateway.context.current_phase == WorldGatewayModel.GatewayPhase.IN_WORLD)
+	var empty_slot_blocked: bool = active_gateway != null and active_gateway.context.current_phase != WorldGatewayModel.GatewayPhase.IN_WORLD
 
 	var logout_outcome := view.logout_account()
 	var logout_passed: bool = bool(logout_outcome.get("success", false))
@@ -302,10 +302,10 @@ static func test_tc_flc_10_account_landing_view_state_reset() -> Dictionary:
 	if not had_overlay:
 		TestCase.unmount_mod_overlay_for_test()
 
-	var passed: bool = login_passed and has_gateway_before and in_world_passed and logout_passed and state_reset and id_reset and gateway_cleared
+	var passed: bool = login_passed and has_gateway_before and empty_slot_blocked and logout_passed and state_reset and id_reset and gateway_cleared
 	return make_result("TC-FLC-10: 账号首页表单状态复位与网关上下文清空", passed, {
 		"state_reset": state_reset,
-		"in_world_ok": in_world_passed,
+		"empty_slot_blocked": empty_slot_blocked,
 		"gw_cleared": gateway_cleared
 	})
 

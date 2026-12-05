@@ -283,9 +283,17 @@ static func test_tc_upe_06_esc_exit_to_gateway_memory_scrubbing() -> Dictionary:
 
 	var in_world_before: bool = (gateway.context.current_phase == WorldGatewayModel.GatewayPhase.IN_WORLD)
 
-	# 发射 ESC 退出到网关请求
+	# 发射 旧网关路由必须在世界退场前被拒绝。
+	var retired_request = UnifiedProtocolFactory.create_human_request(
+		"world_gateway", EscMenuProtocol.ACTION_EXIT_TO_GATEWAY,
+		{"auto_save": true}, token, account_id, "CHAR_SCRUB_01"
+	)
+	var retired_response = UnifiedProtocolDispatcher.dispatch_request(retired_request, gateway)
+	var alias_rejected: bool = not retired_response.success \
+		and retired_response.error_code == BackendErrorCodes.ERR_UNHANDLED_ACTION \
+		and gateway.context.current_phase == WorldGatewayModel.GatewayPhase.IN_WORLD
 	var request_exit := UnifiedProtocolFactory.create_human_request(
-		"world_gateway", "ESC_EXIT_TO_GATEWAY", {"auto_save": true}, token, account_id, "CHAR_SCRUB_01"
+		EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_EXIT_TO_GATEWAY, {"auto_save": true}, token, account_id, "CHAR_SCRUB_01"
 	)
 	var response_exit := UnifiedProtocolDispatcher.dispatch_request(request_exit, gateway)
 	var exit_passed: bool = response_exit.success
@@ -299,7 +307,7 @@ static func test_tc_upe_06_esc_exit_to_gateway_memory_scrubbing() -> Dictionary:
 	var lease_released: bool = not HumanControlLeaseManager.is_lease_active(account_id)
 
 	_reset_env()
-	var passed: bool = in_world_before and exit_passed and phase_back and mode_scrubbed and slot_scrubbed and character_scrubbed and mods_scrubbed and lease_released
+	var passed: bool = alias_rejected and in_world_before and exit_passed and phase_back and mode_scrubbed and slot_scrubbed and character_scrubbed and mods_scrubbed and lease_released
 	return TestCase.make_result("TC-UPE-06: ESC 退出到世界档案触发网关全量内存清理断言", passed, {
 		"in_world_before": in_world_before,
 		"exit_ok": exit_passed,
@@ -319,11 +327,18 @@ static func test_tc_upe_07_esc_quit_game_graceful_shutdown() -> Dictionary:
 	GameBootstrap.assemble()
 
 	var auth := _create_auth_session("quit")
+	var retired_request = UnifiedProtocolFactory.create_human_request(
+		LifecycleProtocol.DOMAIN_LIFECYCLE, EscMenuProtocol.ACTION_QUIT_GAME, {"slot_id": "SLOT_01"},
+		String(auth.get("session_token", "")), String(auth.get("account_id", ""))
+	)
+	var retired_response = UnifiedProtocolDispatcher.dispatch_request(retired_request)
+	var alias_rejected: bool = (not retired_response.success) \
+		and retired_response.error_code == BackendErrorCodes.ERR_UNHANDLED_ACTION
 	var account_id := String(auth.get("account_id", ""))
 	var token := String(auth.get("session_token", ""))
 
 	var request_quit := UnifiedProtocolFactory.create_human_request(
-		"lifecycle", "ESC_QUIT_GAME", {"slot_id": "SLOT_01"}, token, account_id
+		EscMenuProtocol.DOMAIN, EscMenuProtocol.ACTION_QUIT_GAME, {"slot_id": "SLOT_01"}, token, account_id
 	)
 	var response_quit := UnifiedProtocolDispatcher.dispatch_request(request_quit)
 
@@ -332,7 +347,7 @@ static func test_tc_upe_07_esc_quit_game_graceful_shutdown() -> Dictionary:
 	var lease_released: bool = not HumanControlLeaseManager.is_lease_active(account_id)
 
 	_reset_env()
-	var passed: bool = passed_response and passed_stage and lease_released
+	var passed: bool = alias_rejected and passed_response and passed_stage and lease_released
 	return TestCase.make_result("TC-UPE-07: ESC 退出游戏触发五阶段优雅停机断言", passed)
 
 ## -----------------------------------------------------------------------------

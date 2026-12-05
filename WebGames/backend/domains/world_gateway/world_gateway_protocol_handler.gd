@@ -14,9 +14,6 @@ extends RefCounted
 
 ## 分发客户端世界网关协议请求至状态机并返回统一响应包
 static func dispatch(request: ClientRequestEnvelopeDTO, gateway: WorldGatewayFSM) -> UnifiedResponseEnvelopeDTO:
-	if request.action_type.begins_with("ESC_"):
-		return EscMenuBackendService.handle_esc_action(request, gateway)
-
 	var active_gateway := gateway
 	if active_gateway == null and not request.account_id.is_empty():
 		active_gateway = WorldGatewayFSM.new(request.account_id)
@@ -61,7 +58,7 @@ static func _dispatch_world_and_session_action(
 			var target_character_id := str(request_payload.get("character_id", request.character_id))
 			if target_character_id.is_empty():
 				target_character_id = active_gateway.context.active_character_id
-			var attach_result := active_gateway.attach_ready_character(target_character_id)
+			var attach_result := active_gateway.attach_saved_character(target_character_id)
 			var is_attach_succeeded := bool(attach_result.get("success", false))
 			if is_attach_succeeded:
 				return UnifiedProtocolFactory.create_ok_with_key(
