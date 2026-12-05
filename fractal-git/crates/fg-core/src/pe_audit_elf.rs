@@ -85,7 +85,7 @@ pub fn verify_stripped_elf64_bytes(bytes: &[u8], label: &str) -> FractalResult<u
         }
         if let Some(tbl) = shstrtab_slice {
             if let Some(rest) = tbl.get(sh_name..) {
-                let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+                let end = crate::find_byte_simd(rest, 0).unwrap_or(rest.len());
                 if let Ok(sec_name) = std::str::from_utf8(&rest[..end]) {
                     if sec_name.starts_with(".debug_") || sec_name == ".symtab" {
                         bad_debug_section = Some(sec_name);

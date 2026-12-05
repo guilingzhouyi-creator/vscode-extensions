@@ -170,6 +170,30 @@ impl Crc32cHasher {
     }
 }
 
+/// Computes Fossil's 16-byte rolling hash checksum words `(sum_bytes, weighted_sum)`.
+#[must_use]
+pub fn fossil_rolling_hash_16_simd(window: &[u8; 16]) -> (u16, u16) {
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    if cpu_caps().ssse3 {
+        // SAFETY: Preconditions: `cpu_caps().ssse3` verified at runtime;
+        // Invariants: `window` has 16 valid bytes;
+        // Postconditions: returns exact `(sum_bytes, weighted_sum)` modulo `2^16`.
+        return unsafe { x86::fossil_rolling_hash_16_ssse3(window) };
+    }
+
+    let _ = cpu_caps();
+    let mut sum_bytes: u16 = 0;
+    let mut weighted_sum: u16 = 0;
+    let mut idx = 0usize;
+    while idx < 16 {
+        let byte = window[idx] as u16;
+        sum_bytes = sum_bytes.wrapping_add(byte);
+        weighted_sum = weighted_sum.wrapping_add(((16 - idx) as u16).wrapping_mul(byte));
+        idx += 1;
+    }
+    (sum_bytes, weighted_sum)
+}
+
 #[cfg(test)]
 #[path = "checksum_tests.rs"]
 mod tests;

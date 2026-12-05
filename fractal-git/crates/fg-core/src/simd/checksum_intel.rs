@@ -139,3 +139,38 @@ pub(super) unsafe fn crc32c_pclmul_raw(init_raw: u32, payload: &[u8]) -> u32 {
     // Postconditions: Returns the final raw CRC32C across the full payload.
     unsafe { crc32c_sse42_raw(crc0 as u32, &payload[offset..]) }
 }
+
+/// Computes Fossil's 16-byte `(sum_bytes, weighted_sum)` rolling hash using SSSE3 instructions.
+///
+/// Each pairwise `u8 * weight` product is bounded by `255 * (16 + 15) = 7905 < i16::MAX`, so
+/// `_mm_maddubs_epi16` never saturates; `_mm_madd_epi16` sums pairwise in 32-bit lanes before
+/// modulo-`2^16` reduction.
+///
+/// # Safety
+/// Caller must verify `ssse3` CPU feature support at runtime before calling.
+#[target_feature(enable = "ssse3")]
+pub(super) unsafe fn fossil_rolling_hash_16_ssse3(window: &[u8; 16]) -> (u16, u16) {
+    use std::arch::x86_64::{
+        __m128i, _mm_add_epi32, _mm_add_epi64, _mm_cvtsi128_si32, _mm_cvtsi128_si64,
+        _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_sad_epu8, _mm_set1_epi16,
+        _mm_setr_epi8, _mm_setzero_si128, _mm_srli_si128,
+    };
+
+    // SAFETY: Preconditions: `window` is a 16-byte array and caller verified `ssse3`;
+    // Invariants: 128-bit load and SSSE3 horizontal sums match scalar arithmetic mod 2^16;
+    // Postconditions: returns exact `(sum_bytes, weighted_sum)` over all 16 bytes.
+    unsafe {
+        let w = _mm_loadu_si128(window.as_ptr().cast::<__m128i>());
+        let sad = _mm_sad_epu8(w, _mm_setzero_si128());
+        let sum_vec = _mm_add_epi64(sad, _mm_srli_si128::<8>(sad));
+        let sum_bytes = _mm_cvtsi128_si64(sum_vec) as u16;
+
+        let weights = _mm_setr_epi8(16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+        let pairs = _mm_maddubs_epi16(w, weights);
+        let sum32 = _mm_madd_epi16(pairs, _mm_set1_epi16(1));
+        let r1 = _mm_add_epi32(sum32, _mm_srli_si128::<8>(sum32));
+        let r2 = _mm_add_epi32(r1, _mm_srli_si128::<4>(r1));
+        let weighted_sum = _mm_cvtsi128_si32(r2) as u16;
+        (sum_bytes, weighted_sum)
+    }
+}

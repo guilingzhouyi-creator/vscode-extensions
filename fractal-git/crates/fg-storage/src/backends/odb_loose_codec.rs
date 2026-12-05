@@ -94,7 +94,7 @@ pub(super) fn inflate_loose_header(
     loop {
         let read_len = file.read(&mut in_buf)?;
         if read_len == 0 {
-            if let Some(nul_pos) = out_buf[..out_len].iter().position(|&byte| byte == 0) {
+            if let Some(nul_pos) = fg_core::find_byte_simd(&out_buf[..out_len], 0) {
                 return Ok(Some((nul_pos, out_buf)));
             }
             return Err(err_loose_header(path, "truncated zlib stream"));

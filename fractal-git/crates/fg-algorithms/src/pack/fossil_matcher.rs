@@ -36,15 +36,7 @@ impl FossilRollingHash {
     /// Computes the initial 16-byte rolling hash over a slice of 16 bytes.
     #[inline]
     pub fn new(window: &[u8; 16]) -> Self {
-        let mut sum_bytes: u16 = 0;
-        let mut weighted_sum: u16 = 0;
-        let mut byte_idx = 0;
-        while byte_idx < 16 {
-            let byte = window[byte_idx] as u16;
-            sum_bytes = sum_bytes.wrapping_add(byte);
-            weighted_sum = weighted_sum.wrapping_add(((16 - byte_idx) as u16).wrapping_mul(byte));
-            byte_idx += 1;
-        }
+        let (sum_bytes, weighted_sum) = fg_core::fossil_rolling_hash_16_simd(window);
         Self {
             sum_bytes,
             weighted_sum,
@@ -355,6 +347,20 @@ pub fn encode_fossil_git_delta(base: &[u8], target: &[u8]) -> Option<Vec<u8>> {
         Some(state.out)
     } else {
         None
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::FossilRollingHash;
+
+    #[kani::proof]
+    fn prove_fossil_rolling_hash_roll_induction() {
+        let window: [u8; 17] = kani::any();
+        let mut rolling = FossilRollingHash::new(&window[0..16].try_into().unwrap());
+        rolling.roll(window[0], window[16]);
+        let direct = FossilRollingHash::new(&window[1..17].try_into().unwrap());
+        assert_eq!(rolling, direct);
     }
 }
 

@@ -31,14 +31,16 @@ pub use blake3_simd::{
     BLAKE3_IV,
 };
 pub use cmp::{common_prefix_len_simd, common_suffix_len_simd};
-pub use crc32c::{crc32c, crc32c_extend, Crc32cHasher};
+pub use crc32c::{crc32c, crc32c_extend, fossil_rolling_hash_16_simd, Crc32cHasher};
 pub use fat_teddy::FatTeddyPrefilter;
 pub use hex::{
-    encode_hex_20_simd, encode_hex_32_simd, encode_hex_into_simd, encode_hex_string_simd,
+    decode_hex_into_simd, encode_hex_20_simd, encode_hex_32_simd, encode_hex_into_simd,
+    encode_hex_string_simd,
 };
 pub use teddy::TeddyPrefilter;
 pub use text::{
-    contains_zero_byte_simd, find_newlines_into, scan_text_stats_simd, SimdTextChunkStats,
+    contains_zero_byte_simd, find_byte_simd, find_newlines_into, rfind_byte_simd,
+    scan_text_stats_simd, SimdTextChunkStats,
 };
 pub use token::{dispatch_simd, ScalarToken, SimdDispatch};
 pub use utf8::{validate_utf8_no_nul_simd, Utf8NoNulError};

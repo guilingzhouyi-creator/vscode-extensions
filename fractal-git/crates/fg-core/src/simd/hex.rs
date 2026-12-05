@@ -256,6 +256,179 @@ unsafe fn encode_hex_neon_and_tail(src: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// Decodes ASCII hexadecimal bytes `hex` into `out[..hex.len() / 2]` using AVX2/SSSE3 or LUT.
+///
+/// Returns `true` if `hex` has an even byte count fitting in `out` and every byte is in
+/// `0-9`, `a-f`, or `A-F`; returns `false` cleanly without partial panics otherwise.
+#[must_use]
+pub fn decode_hex_into_simd(hex: &[u8], out: &mut [u8]) -> bool {
+    if !hex.len().is_multiple_of(2) || out.len() < hex.len() / 2 {
+        return false;
+    }
+    let dst = &mut out[..hex.len() / 2];
+
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    {
+        let caps = cpu_caps();
+        if caps.avx2 && hex.len() >= 32 {
+            // SAFETY: Preconditions: `caps.avx2` verified, `hex.len()` is even, and `dst.len() == hex.len() / 2`;
+            // Invariants: reads 32B hex blocks and stores 16B packed bytes strictly in bounds;
+            // Postconditions: returns `true` iff every input byte is valid ASCII hex.
+            return unsafe { decode_hex_avx2_and_tail(hex, dst) };
+        }
+        if caps.ssse3 && hex.len() >= 16 {
+            // SAFETY: Preconditions: `caps.ssse3` verified, `hex.len()` is even, and `dst.len() == hex.len() / 2`;
+            // Invariants: reads 16B hex blocks and stores 8B packed bytes strictly in bounds;
+            // Postconditions: returns `true` iff every input byte is valid ASCII hex.
+            return unsafe { decode_hex_ssse3_and_tail(hex, dst) };
+        }
+    }
+
+    let _ = cpu_caps();
+    decode_hex_scalar(hex, dst)
+}
+
+pub(crate) fn decode_hex_scalar(hex: &[u8], dst: &mut [u8]) -> bool {
+    let mut invalid = 0u8;
+    for (slot, pair) in dst.iter_mut().zip(hex.as_chunks::<2>().0) {
+        let high = HEX_NIBBLE_LUT[usize::from(pair[0])];
+        let low = HEX_NIBBLE_LUT[usize::from(pair[1])];
+        invalid |= high | low;
+        *slot = (high << 4) | low;
+    }
+    invalid != 0xFF
+}
+
+#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[target_feature(enable = "avx2")]
+unsafe fn decode_hex_avx2_and_tail(hex: &[u8], dst: &mut [u8]) -> bool {
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm256_add_epi8, _mm256_and_si256, _mm256_castsi256_si128,
+        _mm256_cmpgt_epi8, _mm256_loadu_si256, _mm256_maddubs_epi16, _mm256_movemask_epi8,
+        _mm256_or_si256, _mm256_packus_epi16, _mm256_permute4x64_epi64, _mm256_set1_epi16,
+        _mm256_set1_epi8, _mm256_setzero_si256, _mm256_xor_si256, _mm_storeu_si128,
+    };
+
+    let bias = _mm256_set1_epi8(-128i8);
+    let dig_lo = _mm256_set1_epi8((b'0' ^ 0x80).wrapping_sub(1) as i8);
+    let dig_hi = _mm256_set1_epi8((b'9' ^ 0x80).wrapping_add(1) as i8);
+    let alp_lo = _mm256_set1_epi8((b'a' ^ 0x80).wrapping_sub(1) as i8);
+    let alp_hi = _mm256_set1_epi8((b'f' ^ 0x80).wrapping_add(1) as i8);
+    let case_bit = _mm256_set1_epi8(0x20);
+    let nine_thresh = _mm256_set1_epi8(b'9' as i8);
+    let nine_add = _mm256_set1_epi8(9);
+    let low_mask = _mm256_set1_epi8(0x0F);
+    let pack_weights = _mm256_set1_epi16(0x0110);
+
+    let mut offset = 0usize;
+    while offset + 32 <= hex.len() {
+        // SAFETY: Preconditions: `offset + 32 <= hex.len()`, `dst.len() == hex.len() / 2`, AVX2 verified;
+        // Invariants: reads 32 ASCII bytes and stores 16 packed bytes at `dst[offset / 2..offset / 2 + 16]`;
+        // Postconditions: aborts immediately with `false` if any lane is non-hex.
+        let ok = unsafe {
+            let v = _mm256_loadu_si256(hex.as_ptr().add(offset).cast::<__m256i>());
+            let sv = _mm256_xor_si256(v, bias);
+            let sv_lo = _mm256_xor_si256(_mm256_or_si256(v, case_bit), bias);
+            let is_digit =
+                _mm256_and_si256(_mm256_cmpgt_epi8(sv, dig_lo), _mm256_cmpgt_epi8(dig_hi, sv));
+            let is_alpha = _mm256_and_si256(
+                _mm256_cmpgt_epi8(sv_lo, alp_lo),
+                _mm256_cmpgt_epi8(alp_hi, sv_lo),
+            );
+            if _mm256_movemask_epi8(_mm256_or_si256(is_digit, is_alpha)) != -1 {
+                false
+            } else {
+                let is_gt9 = _mm256_cmpgt_epi8(v, nine_thresh);
+                let nibbles = _mm256_add_epi8(
+                    _mm256_and_si256(v, low_mask),
+                    _mm256_and_si256(is_gt9, nine_add),
+                );
+                let pairs16 = _mm256_maddubs_epi16(nibbles, pack_weights);
+                let packed = _mm256_packus_epi16(pairs16, _mm256_setzero_si256());
+                let linear = _mm256_permute4x64_epi64::<0xD8>(packed);
+                _mm_storeu_si128(
+                    dst.as_mut_ptr().add(offset / 2).cast::<__m128i>(),
+                    _mm256_castsi256_si128(linear),
+                );
+                true
+            }
+        };
+        if !ok {
+            return false;
+        }
+        offset += 32;
+    }
+    decode_hex_scalar(&hex[offset..], &mut dst[offset / 2..])
+}
+
+#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[target_feature(enable = "ssse3")]
+unsafe fn decode_hex_ssse3_and_tail(hex: &[u8], dst: &mut [u8]) -> bool {
+    use std::arch::x86_64::{
+        __m128i, _mm_add_epi8, _mm_and_si128, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_maddubs_epi16,
+        _mm_movemask_epi8, _mm_or_si128, _mm_packus_epi16, _mm_set1_epi16, _mm_set1_epi8,
+        _mm_setzero_si128, _mm_storel_epi64, _mm_xor_si128,
+    };
+
+    let bias = _mm_set1_epi8(-128i8);
+    let dig_lo = _mm_set1_epi8((b'0' ^ 0x80).wrapping_sub(1) as i8);
+    let dig_hi = _mm_set1_epi8((b'9' ^ 0x80).wrapping_add(1) as i8);
+    let alp_lo = _mm_set1_epi8((b'a' ^ 0x80).wrapping_sub(1) as i8);
+    let alp_hi = _mm_set1_epi8((b'f' ^ 0x80).wrapping_add(1) as i8);
+    let case_bit = _mm_set1_epi8(0x20);
+    let nine_thresh = _mm_set1_epi8(b'9' as i8);
+    let nine_add = _mm_set1_epi8(9);
+    let low_mask = _mm_set1_epi8(0x0F);
+    let pack_weights = _mm_set1_epi16(0x0110);
+
+    let mut offset = 0usize;
+    while offset + 16 <= hex.len() {
+        // SAFETY: Preconditions: `offset + 16 <= hex.len()`, `dst.len() == hex.len() / 2`, SSSE3 verified;
+        // Invariants: reads 16 ASCII bytes and stores 8 packed bytes at `dst[offset / 2..offset / 2 + 8]`;
+        // Postconditions: aborts immediately with `false` if any lane is non-hex.
+        let ok = unsafe {
+            let v = _mm_loadu_si128(hex.as_ptr().add(offset).cast::<__m128i>());
+            let sv = _mm_xor_si128(v, bias);
+            let sv_lo = _mm_xor_si128(_mm_or_si128(v, case_bit), bias);
+            let is_digit = _mm_and_si128(_mm_cmpgt_epi8(sv, dig_lo), _mm_cmpgt_epi8(dig_hi, sv));
+            let is_alpha =
+                _mm_and_si128(_mm_cmpgt_epi8(sv_lo, alp_lo), _mm_cmpgt_epi8(alp_hi, sv_lo));
+            if _mm_movemask_epi8(_mm_or_si128(is_digit, is_alpha)) != 0xFFFF {
+                false
+            } else {
+                let is_gt9 = _mm_cmpgt_epi8(v, nine_thresh);
+                let nibbles =
+                    _mm_add_epi8(_mm_and_si128(v, low_mask), _mm_and_si128(is_gt9, nine_add));
+                let pairs16 = _mm_maddubs_epi16(nibbles, pack_weights);
+                let packed = _mm_packus_epi16(pairs16, _mm_setzero_si128());
+                _mm_storel_epi64(dst.as_mut_ptr().add(offset / 2).cast::<__m128i>(), packed);
+                true
+            }
+        };
+        if !ok {
+            return false;
+        }
+        offset += 16;
+    }
+    decode_hex_scalar(&hex[offset..], &mut dst[offset / 2..])
+}
+
+static HEX_NIBBLE_LUT: [u8; 256] = {
+    let mut table = [0xFFu8; 256];
+    let mut d = 0usize;
+    while d < 10 {
+        table[b'0' as usize + d] = d as u8;
+        d += 1;
+    }
+    let mut l = 0usize;
+    while l < 6 {
+        table[b'a' as usize + l] = (l + 10) as u8;
+        table[b'A' as usize + l] = (l + 10) as u8;
+        l += 1;
+    }
+    table
+};
+
 #[cfg(test)]
 #[path = "hex_tests.rs"]
 mod tests;

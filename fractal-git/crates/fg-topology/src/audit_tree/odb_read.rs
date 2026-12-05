@@ -57,14 +57,14 @@ pub(crate) fn lookup_tree_entry(
 ) -> FractalResult<Option<(bool, Oid)>> {
     let mut cursor = 0usize;
     while cursor < payload.len() {
-        let Some(space_rel) = payload[cursor..].iter().position(|&b| b == b' ') else {
+        let Some(space_rel) = fg_core::find_byte_simd(&payload[cursor..], b' ') else {
             return Err(FractalError::ObjectCodec(
                 "malformed tree entry mode".into(),
             ));
         };
         let mode_slice = &payload[cursor..cursor + space_rel];
         let name_start = cursor + space_rel + 1;
-        let Some(nul_rel) = payload[name_start..].iter().position(|&b| b == 0) else {
+        let Some(nul_rel) = fg_core::find_byte_simd(&payload[name_start..], 0) else {
             return Err(FractalError::ObjectCodec(
                 "malformed tree entry name".into(),
             ));

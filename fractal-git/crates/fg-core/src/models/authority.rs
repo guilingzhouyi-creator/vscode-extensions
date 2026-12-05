@@ -379,11 +379,17 @@ pub fn ct_eq_bytes(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
     }
-    let mut difference = 0u8;
-    for (a, b) in left.iter().zip(right.iter()) {
-        difference |= core::hint::black_box(*a ^ *b);
+    let mut acc_word = 0u64;
+    let (left_chunks, left_rem) = left.as_chunks::<8>();
+    let (right_chunks, right_rem) = right.as_chunks::<8>();
+    for (lw, rw) in left_chunks.iter().zip(right_chunks.iter()) {
+        acc_word |= core::hint::black_box(u64::from_ne_bytes(*lw) ^ u64::from_ne_bytes(*rw));
     }
-    core::hint::black_box(difference) == 0
+    let mut tail_diff = 0u8;
+    for (a, b) in left_rem.iter().zip(right_rem.iter()) {
+        tail_diff |= core::hint::black_box(*a ^ *b);
+    }
+    core::hint::black_box(acc_word | u64::from(tail_diff)) == 0
 }
 
 fn invalid_token(reason: &str) -> FractalError {
@@ -493,6 +499,18 @@ mod tests {
         assert!(ct_eq_bytes(b"hello", b"hello"));
         assert!(!ct_eq_bytes(b"hello", b"world"));
         assert!(!ct_eq_bytes(b"hello", b"hell"));
+        for len in [0usize, 7, 8, 19, 20, 32] {
+            let lhs = vec![0x3Cu8; len];
+            assert!(ct_eq_bytes(&lhs, &lhs));
+            for idx in 0..len {
+                let mut rhs = lhs.clone();
+                rhs[idx] ^= 0x01;
+                assert!(
+                    !ct_eq_bytes(&lhs, &rhs),
+                    "missed diff at len={len}, idx={idx}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -508,5 +526,23 @@ mod tests {
     fn secret_debug_is_redacted() {
         let secret = fixture_secret();
         assert_eq!(format!("{secret:?}"), "AuthoritySecret(<redacted>)");
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::ct_eq_bytes;
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn prove_ct_eq_bytes_matches_slice_eq() {
+        let left: [u8; 20] = kani::any();
+        let right: [u8; 20] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= 20);
+        assert_eq!(
+            ct_eq_bytes(&left[..len], &right[..len]),
+            left[..len] == right[..len]
+        );
     }
 }

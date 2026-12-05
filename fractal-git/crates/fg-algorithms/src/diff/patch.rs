@@ -148,7 +148,7 @@ pub(crate) fn trim_common_tail<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str)
         lcs
     } else {
         let common_tail = &a_bytes[a_bytes.len() - lcs..];
-        match common_tail.iter().position(|&byte_val| byte_val == b'\n') {
+        match fg_core::find_byte_simd(common_tail, b'\n') {
             Some(nl_pos) => lcs - (nl_pos + 1),
             None => 0,
         }

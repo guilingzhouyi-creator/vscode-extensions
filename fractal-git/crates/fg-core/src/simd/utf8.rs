@@ -101,7 +101,7 @@ pub fn validate_utf8_no_nul_simd(bytes: &[u8]) -> Result<&str, Utf8NoNulError> {
         FastAsciiOutcome::InteriorNul(index) => Err(Utf8NoNulError::InteriorNul { index }),
         FastAsciiOutcome::HasNonAscii => {
             if contains_zero_byte_simd(bytes) {
-                let index = bytes.iter().position(|&b| b == 0).unwrap_or(0);
+                let index = super::find_byte_simd(bytes, 0).unwrap_or(0);
                 return Err(Utf8NoNulError::InteriorNul { index });
             }
             std::str::from_utf8(bytes).map_err(|err| Utf8NoNulError::InvalidUtf8 {

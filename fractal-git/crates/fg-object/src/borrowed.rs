@@ -358,7 +358,7 @@ impl<'a> Iterator for GitTreeIter<'a> {
         self.remaining_bytes = &[];
 
         // Find space separator after file mode: "<mode> <name>\0<20-byte-oid>"
-        let space_idx = match remaining.iter().position(|&byte_val| byte_val == b' ') {
+        let space_idx = match fg_core::find_byte_simd(remaining, b' ') {
             Some(idx) => idx,
             None => {
                 return Some(Err(FractalError::ObjectCodec(
@@ -374,7 +374,7 @@ impl<'a> Iterator for GitTreeIter<'a> {
         };
 
         let after_space = &remaining[space_idx + 1..];
-        let null_idx = match after_space.iter().position(|&byte_val| byte_val == 0) {
+        let null_idx = match fg_core::find_byte_simd(after_space, 0) {
             Some(idx) => idx,
             None => {
                 return Some(Err(FractalError::ObjectCodec(

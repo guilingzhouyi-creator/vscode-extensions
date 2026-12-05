@@ -121,6 +121,28 @@ fn find_newlines_and_zero_byte_match_scalar() {
     }
 }
 
+#[test]
+fn find_byte_and_rfind_byte_match_scalar_across_lengths_and_positions() {
+    for len in 0..=80usize {
+        let base = vec![0x5Au8; len];
+        assert_eq!(super::find_byte_simd(&base, b' '), None);
+        assert_eq!(super::rfind_byte_simd(&base, b' '), None);
+        assert_eq!(super::find_byte_swar(&base, b' '), None);
+        assert_eq!(super::rfind_byte_swar(&base, b' '), None);
+        for pos in 0..len {
+            let mut probe = base.clone();
+            probe[pos] = 0x00;
+            assert_eq!(super::find_byte_simd(&probe, 0x00), Some(pos));
+            assert_eq!(super::rfind_byte_simd(&probe, 0x00), Some(pos));
+            if pos + 3 < len {
+                probe[pos + 3] = 0x00;
+                assert_eq!(super::find_byte_simd(&probe, 0x00), Some(pos));
+                assert_eq!(super::rfind_byte_simd(&probe, 0x00), Some(pos + 3));
+            }
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn x86_sse2_and_avx2_text_kernels_match_reference() {

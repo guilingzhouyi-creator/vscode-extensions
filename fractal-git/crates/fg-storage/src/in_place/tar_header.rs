@@ -68,7 +68,7 @@ fn parse_header_octal(field: &[u8], field_name: &str, member_name: &str) -> Frac
 
 /// Reads a NUL-terminated UTF-8 string slice from a fixed-width tar header field.
 fn read_nul_terminated_field(slice: &[u8]) -> String {
-    let len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    let len = fg_core::find_byte_simd(slice, 0).unwrap_or(slice.len());
     String::from_utf8_lossy(&slice[..len]).into_owned()
 }
 

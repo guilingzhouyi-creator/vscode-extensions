@@ -222,6 +222,101 @@ unsafe fn contains_zero_neon(bytes: &[u8]) -> bool {
     contains_zero_swar(&bytes[offset..])
 }
 
+/// Returns the first byte offset equal to `needle` using SIMD or 64-bit SWAR.
+#[must_use]
+pub fn find_byte_simd(bytes: &[u8], needle: u8) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let caps = cpu_caps();
+        if caps.avx2 && bytes.len() >= 32 {
+            // SAFETY: Preconditions: `caps.avx2` verified via `cpu_caps()`;
+            // Invariants: `bytes` is a valid immutable slice;
+            // Postconditions: returns exact first index matching `needle`.
+            return unsafe { x86_scan::find_byte_avx2(bytes, needle) };
+        }
+        if caps.sse2 && bytes.len() >= 16 {
+            // SAFETY: Preconditions: `caps.sse2` verified via `cpu_caps()`;
+            // Invariants: `bytes` is a valid immutable slice;
+            // Postconditions: returns exact first index matching `needle`.
+            return unsafe { x86_scan::find_byte_sse2(bytes, needle) };
+        }
+    }
+
+    let _ = cpu_caps();
+    find_byte_swar(bytes, needle)
+}
+
+/// Returns the last byte offset equal to `needle` using reverse SIMD or 64-bit SWAR.
+#[must_use]
+pub fn rfind_byte_simd(bytes: &[u8], needle: u8) -> Option<usize> {
+    if bytes.is_empty() {
+        return None;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let caps = cpu_caps();
+        if caps.avx2 && bytes.len() >= 32 {
+            // SAFETY: Preconditions: `caps.avx2` verified via `cpu_caps()`;
+            // Invariants: `bytes` is a valid immutable slice;
+            // Postconditions: returns exact last index matching `needle`.
+            return unsafe { x86_scan::rfind_byte_avx2(bytes, needle) };
+        }
+        if caps.sse2 && bytes.len() >= 16 {
+            // SAFETY: Preconditions: `caps.sse2` verified via `cpu_caps()`;
+            // Invariants: `bytes` is a valid immutable slice;
+            // Postconditions: returns exact last index matching `needle`.
+            return unsafe { x86_scan::rfind_byte_sse2(bytes, needle) };
+        }
+    }
+
+    let _ = cpu_caps();
+    rfind_byte_swar(bytes, needle)
+}
+
+#[inline]
+pub(super) fn find_byte_swar(bytes: &[u8], needle: u8) -> Option<usize> {
+    const LO_ONES: u64 = 0x0101_0101_0101_0101;
+    const HI_BITS: u64 = 0x8080_8080_8080_8080;
+    let spread = LO_ONES * u64::from(needle);
+    let mut offset = 0usize;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
+    for chunk in chunks {
+        let xored = u64::from_le_bytes(*chunk) ^ spread;
+        let match_hi = xored.wrapping_sub(LO_ONES) & !xored & HI_BITS;
+        if match_hi != 0 {
+            return Some(offset + (match_hi.trailing_zeros() as usize >> 3));
+        }
+        offset += 8;
+    }
+    remainder
+        .iter()
+        .position(|&byte| byte == needle)
+        .map(|rel| offset + rel)
+}
+
+#[inline]
+pub(super) fn rfind_byte_swar(bytes: &[u8], needle: u8) -> Option<usize> {
+    const LO_ONES: u64 = 0x0101_0101_0101_0101;
+    const HI_BITS: u64 = 0x8080_8080_8080_8080;
+    let spread = LO_ONES * u64::from(needle);
+    let mut pos = bytes.len();
+    while pos >= 8 {
+        pos -= 8;
+        let chunk = <[u8; 8]>::try_from(&bytes[pos..pos + 8]).unwrap_or([0; 8]);
+        let xored = u64::from_le_bytes(chunk) ^ spread;
+        let match_hi = xored.wrapping_sub(LO_ONES) & !xored & HI_BITS;
+        if match_hi != 0 {
+            return Some(pos + 7 - (match_hi.leading_zeros() as usize >> 3));
+        }
+    }
+    bytes[..pos].iter().rposition(|&byte| byte == needle)
+}
+
 #[cfg(test)]
 #[path = "text_tests.rs"]
 mod tests;

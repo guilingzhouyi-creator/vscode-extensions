@@ -145,7 +145,7 @@ pub fn common_line_edges(old: &[u8], new: &[u8]) -> (usize, usize) {
         return (old.len(), 0);
     }
 
-    let prefix_bytes = match old[..lcp].iter().rposition(|&byte_val| byte_val == b'\n') {
+    let prefix_bytes = match fg_core::rfind_byte_simd(&old[..lcp], b'\n') {
         Some(nl_pos) => nl_pos + 1,
         None => 0,
     };
@@ -164,7 +164,7 @@ pub fn common_line_edges(old: &[u8], new: &[u8]) -> (usize, usize) {
     }
 
     let common_tail = &old_rem[old_rem.len() - lcs..];
-    let suffix_bytes = match common_tail.iter().position(|&byte_val| byte_val == b'\n') {
+    let suffix_bytes = match fg_core::find_byte_simd(common_tail, b'\n') {
         Some(nl_pos) => lcs - (nl_pos + 1),
         None => 0,
     };

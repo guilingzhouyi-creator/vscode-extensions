@@ -69,8 +69,9 @@ pub use sanitizer::{
 pub use simd::{
     advance_column_256_scalar, advance_column_256_simd, advance_columns_256_into,
     common_prefix_len_simd, common_suffix_len_simd, contains_zero_byte_simd, cpu_caps, crc32c,
-    crc32c_extend, dispatch_simd, encode_hex_20_simd, encode_hex_32_simd, encode_hex_into_simd,
-    encode_hex_string_simd, find_newlines_into, run_columns_256_simd, scan_text_stats_simd,
+    crc32c_extend, decode_hex_into_simd, dispatch_simd, encode_hex_20_simd, encode_hex_32_simd,
+    encode_hex_into_simd, encode_hex_string_simd, find_byte_simd, find_newlines_into,
+    fossil_rolling_hash_16_simd, rfind_byte_simd, run_columns_256_simd, scan_text_stats_simd,
     validate_utf8_no_nul_simd, CpuCaps, Crc32cHasher, ScalarToken, SimdDispatch,
     SimdTextChunkStats, TeddyPrefilter, Utf8NoNulError,
 };
