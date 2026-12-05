@@ -133,7 +133,7 @@ fn push_snapshot_blob(
     content: &[u8],
     out: (&mut Vec<String>, &mut Vec<(String, Vec<u8>)>),
 ) {
-    if content.contains(&0) || content.len() > 512 * 1024 {
+    if content.len() > 512 * 1024 || fg_core::contains_zero_byte_simd(content) {
         return;
     }
     let (manifest_paths, files) = out;

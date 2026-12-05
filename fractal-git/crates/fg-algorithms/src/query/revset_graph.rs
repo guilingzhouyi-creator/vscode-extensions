@@ -417,42 +417,6 @@ pub(super) fn eval_dag_range(
     bitmap_from_unsorted_ids(out_ids)
 }
 
-#[allow(dead_code)]
-pub(super) fn expand_ancestors_bounded(
-    index: &GraphIndex,
-    seeds: &RoaringBitmap,
-    bounds: (u32, Option<u64>),
-) -> RoaringBitmap {
-    let (_, out_ids) = fill_ancestors_bounded_bitset(index, seeds, bounds);
-    bitmap_from_unsorted_ids(out_ids)
-}
-
-#[allow(dead_code)]
-pub(super) fn expand_descendants_within(
-    index: &GraphIndex,
-    seeds: &RoaringBitmap,
-    allowed: &RoaringBitmap,
-) -> RoaringBitmap {
-    let mut seen = vec![0u64; index.node_count().div_ceil(64)];
-    let mut stack = Vec::with_capacity(seeds.len() as usize);
-    let mut out_ids = Vec::with_capacity(seeds.len() as usize);
-    for idx in seeds.iter() {
-        if allowed.contains(idx) && test_and_set_bit(&mut seen, idx) {
-            out_ids.push(idx);
-            stack.push(idx);
-        }
-    }
-    while let Some(idx) = stack.pop() {
-        for &child_idx in index.children_of(idx) {
-            if allowed.contains(child_idx) && test_and_set_bit(&mut seen, child_idx) {
-                out_ids.push(child_idx);
-                stack.push(child_idx);
-            }
-        }
-    }
-    bitmap_from_unsorted_ids(out_ids)
-}
-
 /// Filters `candidates` by whether each commit's touched paths match `fileset` (`want_match`).
 pub(super) fn filter_bitmap_by_fileset<G: RevsetGraph>(
     graph: &G,

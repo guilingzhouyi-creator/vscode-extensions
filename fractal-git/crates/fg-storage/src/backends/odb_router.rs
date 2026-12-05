@@ -743,15 +743,8 @@ impl OdbRouter {
 
     /// Path of the loose object file for `oid`, formatted on the stack without heap allocation.
     fn loose_object_path(&self, oid: &Oid) -> PathBuf {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        let bytes = oid.as_slice();
         let mut hex = [0u8; 64];
-        let hex_len = bytes.len() * 2;
-        for (idx, &byte) in bytes.iter().enumerate() {
-            hex[idx * 2] = DIGITS[usize::from(byte >> 4)];
-            hex[idx * 2 + 1] = DIGITS[usize::from(byte & 0x0f)];
-        }
-        let hex_str = std::str::from_utf8(&hex[..hex_len]).unwrap_or("");
+        let hex_str = oid.to_hex_buf(&mut hex);
         self.objects_dir.join(&hex_str[..2]).join(&hex_str[2..])
     }
 

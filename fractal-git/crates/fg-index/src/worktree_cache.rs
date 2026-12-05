@@ -29,12 +29,6 @@ const KNOWN_FLAGS_MASK: u16 = FLAG_TREE_PRESENT | FLAG_UNTR_PRESENT;
 const HEADER_BYTES: usize = 4 + 2 + 2 + 32 + 8 + 8;
 const TRAILER_BYTES: usize = 4;
 
-/// Computes the Castagnoli CRC32C checksum of `payload` via `fg_core::simd::crc32c`.
-#[inline]
-pub fn crc32c_castagnoli(payload: &[u8]) -> u32 {
-    fg_core::simd::crc32c(payload)
-}
-
 /// Complete staging-entry metadata bound into the `TXWC` index fingerprint digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IndexFingerprintInput<'a> {
@@ -129,7 +123,7 @@ impl WorktreeSidecarCache {
         let split_at = raw_bytes.len() - TRAILER_BYTES;
         let (frame_body, trailer) = raw_bytes.split_at(split_at);
         let stored_crc = u32::from_le_bytes(trailer.try_into().ok()?);
-        if crc32c_castagnoli(frame_body) != stored_crc {
+        if fg_core::crc32c(frame_body) != stored_crc {
             return None;
         }
 
@@ -205,7 +199,7 @@ impl WorktreeSidecarCache {
             untracked.encode_into(&mut encoded);
         }
 
-        let checksum = crc32c_castagnoli(&encoded);
+        let checksum = fg_core::crc32c(&encoded);
         encoded.extend_from_slice(&checksum.to_le_bytes());
         write_file_atomic(path, &encoded, false)
     }

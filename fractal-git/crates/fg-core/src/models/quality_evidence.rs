@@ -163,12 +163,7 @@ mod tests {
         let secret = AuthoritySecret::from_hex(vector["testKeyHex"].as_str().expect("test key"))
             .expect("public interoperability key");
         let signature = sign_canonical_review(&bytes, &secret).expect("MAC");
-        let hex = |value: &[u8]| {
-            value
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        };
+        let hex = crate::models::hex::encode_hex;
         assert_eq!(hex(&signature), vector["receipt"]["signature"]);
         assert_eq!(
             hex(&canonical_review_sm3(&bytes).expect("digest")),

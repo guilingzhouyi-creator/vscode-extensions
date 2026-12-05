@@ -41,21 +41,6 @@ impl Sse2Token {
     }
 }
 
-/// Zero-sized capability token proving `x86_64` SSSE3 instructions are supported at runtime.
-#[cfg(target_arch = "x86_64")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ssse3Token(());
-
-#[cfg(target_arch = "x86_64")]
-impl Ssse3Token {
-    /// Probes runtime `CpuCaps::ssse3` and yields a proof token when supported.
-    #[inline(always)]
-    #[must_use]
-    pub fn try_new() -> Option<Self> {
-        cpu_caps().ssse3.then_some(Self(()))
-    }
-}
-
 /// Zero-sized capability token proving `x86_64` AVX2 instructions are supported at runtime.
 #[cfg(target_arch = "x86_64")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

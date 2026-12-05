@@ -20,9 +20,7 @@ use crate::audit_engine::source_mask::{mask_source, MaskedSource};
 /// Minimum consecutive meaningful lines required to report a duplicate block clone.
 pub const MIN_CLONE_LINES: usize = 6;
 
-const FNV_OFFSET_32: u32 = 0x811c_9dc5;
-const FNV_PRIME_32: u32 = 0x0100_0193;
-const ROLL_BASE_32: u32 = 0x0100_0193;
+const ROLL_BASE_32: u32 = fg_core::crypto::FNV_PRIME_32;
 const MIN_WINDOW_CHARS: usize = 96;
 
 const fn pow_u32(mut base: u32, mut exp: usize) -> u32 {
@@ -275,22 +273,20 @@ fn is_structural_noise(trimmed: &str, language: SourceLanguage) -> bool {
 }
 
 fn fnv1a_normalized(line: &str) -> (u32, usize) {
-    let mut hash = FNV_OFFSET_32;
+    let mut hash = fg_core::crypto::FNV_OFFSET_32;
     let mut non_ws = 0usize;
     let mut prev_space = false;
     for byte in line.bytes() {
         if byte.is_ascii_whitespace() {
             if !prev_space {
-                hash ^= u32::from(b' ');
-                hash = hash.wrapping_mul(FNV_PRIME_32);
+                hash = fg_core::fnv1a_32_step(hash, b' ');
                 prev_space = true;
             }
             continue;
         }
         prev_space = false;
         non_ws += 1;
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(FNV_PRIME_32);
+        hash = fg_core::fnv1a_32_step(hash, byte);
     }
     (hash, non_ws)
 }

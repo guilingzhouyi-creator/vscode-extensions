@@ -81,10 +81,7 @@ fn process_snapshot_dir_entry(
     let Ok(bytes) = fs::read(&path) else {
         return;
     };
-    if bytes.len() > MAX_SNAPSHOT_BYTES
-        || bytes.contains(&0)
-        || std::str::from_utf8(&bytes).is_err()
-    {
+    if bytes.len() > MAX_SNAPSHOT_BYTES || fg_core::validate_utf8_no_nul_simd(&bytes).is_err() {
         return;
     }
     collected.push((rel_posix, bytes));

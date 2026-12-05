@@ -42,6 +42,7 @@ pub use dense_index::{
 };
 pub use dirty_guard::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard};
 pub use entry::{IndexEntry, StagingEntry};
+pub use fg_core::crc32c as crc32c_castagnoli;
 pub use fg_core::models::quarantine::{
     self, default_quarantine_dir, IsolateMutationRequest, QuarantineRecord, QuarantineRegistry,
     QuarantineStatus,
@@ -51,6 +52,6 @@ pub use ignore::{parse_line, IgnoreMatch, IgnoreMatcher, IgnorePattern};
 pub use lockless_tree::InMemoryIndexTree;
 pub use submodules::GitModules;
 pub use untracked_cache::{probe_fs_mtime_reliability, UntrDirRecord, UntrackedCache};
-pub use worktree_cache::{crc32c_castagnoli, IndexFingerprintInput, WorktreeSidecarCache};
+pub use worktree_cache::{IndexFingerprintInput, WorktreeSidecarCache};
 
 pub use fg_core::models::{FileMode, IndexStage};

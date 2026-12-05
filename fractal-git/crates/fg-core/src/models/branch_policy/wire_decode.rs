@@ -127,7 +127,7 @@ pub(crate) fn read_len_str(
     let decoded = std::str::from_utf8(raw).map_err(|utf_err| {
         FractalError::PolicyViolation(format!("non-UTF8 policy string in '{field}': {utf_err}"))
     })?;
-    if decoded.as_bytes().contains(&0) {
+    if crate::simd::contains_zero_byte_simd(decoded.as_bytes()) {
         return Err(FractalError::PolicyViolation(format!(
             "NUL byte inside policy string '{field}'"
         )));

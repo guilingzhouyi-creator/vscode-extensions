@@ -1,8 +1,9 @@
 //! Unit tests for `WorktreeSidecarCache` (`TXWC` v2) and `IndexFingerprintInput`.
 
-use super::{crc32c_castagnoli, IndexFingerprintInput, WorktreeSidecarCache};
+use super::{IndexFingerprintInput, WorktreeSidecarCache};
 use crate::cache_tree::CacheTreeNode;
 use crate::untracked_cache::{UntrDirRecord, UntrackedCache};
+use fg_core::crc32c as crc32c_castagnoli;
 use fg_core::models::Oid;
 use std::collections::BTreeMap;
 use std::fs;

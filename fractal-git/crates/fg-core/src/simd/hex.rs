@@ -142,7 +142,7 @@ unsafe fn encode_hex_avx2_and_tail(src: &[u8], dst: &mut [u8]) {
             let enc_hi = _mm256_shuffle_epi8(lut_256, inter_hi);
             let out_base = offset * 2;
             // Re-assemble linear 16-byte chunks: [lo_lane0(0..8), hi_lane0(8..16), lo_lane1(16..24), hi_lane1(24..32)]
-            use std::arch::x86_64::{_mm256_castsi256_si128, _mm256_permute2x128_si256};
+            use std::arch::x86_64::_mm256_permute2x128_si256;
             let first32 = _mm256_permute2x128_si256::<0x20>(enc_lo, enc_hi);
             let second32 = _mm256_permute2x128_si256::<0x31>(enc_lo, enc_hi);
             _mm256_storeu_si256(dst.as_mut_ptr().add(out_base).cast::<__m256i>(), first32);
@@ -150,7 +150,6 @@ unsafe fn encode_hex_avx2_and_tail(src: &[u8], dst: &mut [u8]) {
                 dst.as_mut_ptr().add(out_base + 32).cast::<__m256i>(),
                 second32,
             );
-            let _ = _mm256_castsi256_si128(first32);
         }
         offset += 32;
     }

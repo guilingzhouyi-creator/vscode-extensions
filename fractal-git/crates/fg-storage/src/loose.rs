@@ -176,19 +176,6 @@ fn inflate_loose_with_state(
     }
 }
 
-/// Encodes `oid` as lowercase hexadecimal into a stack-allocated 64-byte buffer without heap allocation.
-fn encode_oid_hex_stack<'a>(oid: &Oid, out: &'a mut [u8; 64]) -> &'a str {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let raw = oid.as_slice();
-    let mut pos = 0;
-    for &byte in raw {
-        out[pos] = DIGITS[usize::from(byte >> 4)];
-        out[pos + 1] = DIGITS[usize::from(byte & 0x0f)];
-        pos += 2;
-    }
-    std::str::from_utf8(&out[..pos]).unwrap_or("")
-}
-
 /// On-disk loose object database backend with integrated byte-budgeted sharded SIEVE cache.
 pub struct LooseOdb {
     git_dir: PathBuf,
@@ -246,7 +233,7 @@ impl LooseOdb {
     /// Computes the disk path for a loose object by its OID without heap hex-string allocation.
     pub fn object_path(git_dir: &Path, oid: &Oid) -> PathBuf {
         let mut hex_buf = [0u8; 64];
-        let hex = encode_oid_hex_stack(oid, &mut hex_buf);
+        let hex = oid.to_hex_buf(&mut hex_buf);
         let (dir_name, file_name) = hex.split_at(2);
         let mut path = git_dir.to_path_buf();
         path.push("objects");

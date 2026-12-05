@@ -19,9 +19,6 @@ use super::super::repo_view_locate::resolve_common_dir;
 use super::linked::worktree_metadata_id;
 use super::{open_materialized_pool_for_repo, MaterializationPlan, MaterializeContext};
 
-const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-
 /// Opens the repository's L2 [`WarmSlotRing`] honoring optional `core.warmSlotCount`.
 #[must_use]
 pub fn open_warm_slot_ring_for_repo(common_dir: &Path) -> WarmSlotRing {
@@ -67,7 +64,7 @@ pub fn is_auto_recycle_enabled(common_dir: &Path) -> bool {
 /// Computes a deterministic hash identifying a projection scope shape.
 #[must_use]
 pub fn compute_scope_hash(projection: &ScopeProjection) -> u64 {
-    let mut hash = FNV_OFFSET ^ u64::from(projection.is_full);
+    let mut hash = fg_core::crypto::FNV_OFFSET_64 ^ u64::from(projection.is_full);
     let mut scopes = projection.scopes.clone();
     scopes.sort();
     for scope in &scopes {
@@ -85,8 +82,7 @@ pub fn compute_scope_hash(projection: &ScopeProjection) -> u64 {
 
 fn hash_str(hash: &mut u64, text: &str) {
     for &byte in text.as_bytes() {
-        *hash ^= u64::from(byte);
-        *hash = hash.wrapping_mul(FNV_PRIME);
+        *hash = fg_core::fnv1a_64_step(*hash, byte);
     }
 }
 

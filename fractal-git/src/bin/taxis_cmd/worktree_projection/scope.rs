@@ -245,7 +245,7 @@ fn inspect_worktree_file_meta(work_root: &Path, rel_path: &str) -> (u64, bool) {
         use std::io::Read as _;
         let mut buf = [0u8; BINARY_SNIFF_LIMIT];
         match file.read(&mut buf) {
-            Ok(read_n) => buf[..read_n].contains(&0),
+            Ok(read_n) => fg_core::contains_zero_byte_simd(&buf[..read_n]),
             Err(_) => false,
         }
     } else {

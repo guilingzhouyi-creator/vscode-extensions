@@ -29,12 +29,7 @@ const MIN_MATCH_LEN: usize = 4;
 #[must_use]
 pub fn compute_basename_hash(path: &str) -> u32 {
     let basename = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let mut hash: u32 = 0x811c9dc5;
-    for &byte in basename.as_bytes() {
-        hash ^= u32::from(byte);
-        hash = hash.wrapping_mul(0x01000193);
-    }
-    hash
+    fg_core::fnv1a_32(basename.as_bytes())
 }
 
 /// An object candidate for packfile generation.

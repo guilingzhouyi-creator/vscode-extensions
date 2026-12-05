@@ -31,7 +31,10 @@ pub use constants::{
     is_valid_benchmark_metric,
 };
 
-pub use crypto::{blake3_hash, hmac_sm3, sm3_hash, Blake3Hasher, Sm3Hasher};
+pub use crypto::{
+    blake3_hash, fnv1a_32, fnv1a_32_step, fnv1a_64, fnv1a_64_step, hmac_sm3, sm3_hash,
+    Blake3Hasher, Sm3Hasher,
+};
 pub use error::{FractalError, FractalResult};
 pub use fs_atomic::write_file_atomic;
 pub use math::{

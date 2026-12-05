@@ -653,7 +653,7 @@ pub(super) fn is_binary_payload(payload: Option<&[u8]>) -> bool {
         return false;
     };
     let inspect_len = bytes.len().min(BINARY_SNIFF_LIMIT);
-    bytes[..inspect_len].contains(&0)
+    fg_core::contains_zero_byte_simd(&bytes[..inspect_len])
 }
 
 /// Decodes UTF-8 lossily and normalizes CRLF to LF for line-accurate differential matching.

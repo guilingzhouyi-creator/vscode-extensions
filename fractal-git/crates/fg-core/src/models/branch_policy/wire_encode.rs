@@ -37,7 +37,7 @@ pub(crate) fn write_u64(out: &mut Vec<u8>, value: u64) {
 }
 
 pub(crate) fn write_len_str(out: &mut Vec<u8>, text: &str) -> FractalResult<()> {
-    if text.as_bytes().contains(&0) {
+    if crate::simd::contains_zero_byte_simd(text.as_bytes()) {
         return Err(FractalError::PolicyViolation(
             "policy string field contains forbidden NUL byte".to_owned(),
         ));

@@ -164,12 +164,7 @@ impl GermanPathView {
 
 #[inline]
 fn hash32_bytes(bytes: &[u8]) -> u32 {
-    let mut state: u32 = 0x811c_9dc5;
-    for &byte in bytes {
-        state ^= u32::from(byte);
-        state = state.wrapping_mul(0x0100_0193);
-    }
-    state
+    fg_core::fnv1a_32(bytes)
 }
 
 /// Zero-allocation borrowed reference to one staged entry inside [`crate::InMemoryIndexTree`].

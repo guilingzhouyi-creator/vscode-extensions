@@ -67,7 +67,7 @@ fn count_blob_semantic_lines(odb: &LooseOdb, blob_oid: &Oid) -> usize {
     let Ok((ObjectKind::Blob, content)) = parse_loose_header(&raw_blob) else {
         return 0;
     };
-    if content.contains(&0) || content.len() > 512 * 1024 {
+    if content.len() > 512 * 1024 || fg_core::contains_zero_byte_simd(content) {
         return 0;
     }
     count_semantic_lines(content)

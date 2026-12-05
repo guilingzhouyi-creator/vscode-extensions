@@ -203,7 +203,7 @@ impl WalRecord {
 ///
 /// Returns [`FractalError::CorruptStore`] when the text contains a NUL or exceeds the ceiling.
 fn push_string(target: &mut Vec<u8>, value: &str) -> FractalResult<()> {
-    if value.as_bytes().contains(&0) {
+    if fg_core::contains_zero_byte_simd(value.as_bytes()) {
         return Err(FractalError::CorruptStore(
             "WAL string field contains an interior NUL".into(),
         ));

@@ -24,18 +24,12 @@ use super::MaterializationPlan;
 const PROJECTIONS_DIR_NAME: &str = "projections";
 const TAXIS_POINTER_FILE: &str = ".taxis";
 const COMMONDIR_BODY: &[u8] = b"../..\n";
-const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 /// Computes a deterministic single-segment metadata directory name for a worktree path.
 #[must_use]
 pub fn worktree_metadata_id(normalized_target: &str) -> String {
     let cleaned = normalized_target.trim_matches('/').replace('\\', "/");
-    let mut hash = FNV_OFFSET_BASIS;
-    for byte in cleaned.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
-    }
+    let hash = fg_core::fnv1a_64(cleaned.as_bytes());
     let slug: String = cleaned
         .chars()
         .map(|ch| {

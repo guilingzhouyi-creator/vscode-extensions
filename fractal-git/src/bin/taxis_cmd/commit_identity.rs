@@ -165,10 +165,9 @@ pub(super) fn resolve_bypass_grant(
     }
     Some(BypassGrant {
         reason: reason.to_string(),
-        message_digest: fg_core::crypto::sm3_hash(message.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
+        message_digest: fg_core::encode_hex_string_simd(&fg_core::crypto::sm3_hash(
+            message.as_bytes(),
+        )),
     })
 }
 

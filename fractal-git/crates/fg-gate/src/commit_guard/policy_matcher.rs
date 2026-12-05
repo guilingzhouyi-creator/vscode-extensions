@@ -21,16 +21,14 @@ struct CachedPolicyMatcher {
 }
 
 fn compute_terms_digest(terms: &[String]) -> (u64, usize) {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut hash: u64 = fg_core::crypto::FNV_OFFSET_64;
     let mut total_bytes = 0usize;
     for entry in terms {
         total_bytes = total_bytes.saturating_add(entry.len());
         for &byte in entry.as_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
+            hash = fg_core::fnv1a_64_step(hash, byte);
         }
-        hash ^= 0xff;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        hash = fg_core::fnv1a_64_step(hash, 0xff);
     }
     (hash, total_bytes)
 }

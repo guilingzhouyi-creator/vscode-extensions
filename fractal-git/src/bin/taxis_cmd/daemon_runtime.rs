@@ -689,12 +689,5 @@ fn compute_index_tree_digest(tree: &InMemoryIndexTree, generation: u64) -> [u8; 
 }
 
 const fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        hash ^= bytes[idx] as u64;
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3u64);
-        idx += 1;
-    }
-    hash
+    fg_core::fnv1a_64(bytes)
 }

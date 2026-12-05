@@ -592,12 +592,7 @@ mod tests {
     /// Content-addressed stand-in for the diff's line hashing: identical text must collide, and
     /// different text must not, which is all compaction observes.
     fn hash_of(line: &str) -> u64 {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        for byte in line.bytes() {
-            hash ^= byte as u64;
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        hash
+        fg_core::fnv1a_64(line.as_bytes())
     }
 
     fn compact_alone(lines: &[&str], changed: &[usize]) -> Vec<bool> {

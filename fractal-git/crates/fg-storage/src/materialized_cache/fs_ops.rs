@@ -69,11 +69,7 @@ pub fn same_volume(a: &Path, b: &Path) -> bool {
 }
 
 pub(super) fn encode_oid_hex(oid: &Oid, out: &mut [u8; 40]) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for (i, &b) in oid.as_bytes().iter().enumerate() {
-        out[i * 2] = HEX[(b >> 4) as usize];
-        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
-    }
+    let _ = fg_core::simd::encode_hex_20_simd(oid.as_bytes(), out);
 }
 
 pub(super) fn project_cached_file(
