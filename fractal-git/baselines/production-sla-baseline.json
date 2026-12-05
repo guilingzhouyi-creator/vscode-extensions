@@ -1,0 +1,178 @@
+{
+  "schema": "taxis-production-sla-v1",
+  "updatedAtUtc": "2026-12-05T06:23:49Z",
+  "tolerance": {
+    "binaryRegressionPct": 5.0,
+    "binaryMinDeltaBytes": 65536,
+    "microRegressionPct": 50.0,
+    "microMinDeltaUs": 150.0,
+    "cliRegressionPct": 45.0,
+    "cliMinDeltaMs": 40.0
+  },
+  "binaries": {
+    "taxis": {
+      "baselineBytes": 11147264,
+      "maxBytes": 12261990
+    },
+    "taxis-ast": {
+      "baselineBytes": 7457280,
+      "maxBytes": 8203008
+    },
+    "taxis-slim": {
+      "baselineBytes": 6514176,
+      "maxBytes": 7165593
+    }
+  },
+  "microbenchmarks": {
+    "audit_engine_lpt_parallel_slices": {
+      "baselineUs": 3036.8,
+      "maxUs": 6278.4
+    },
+    "bit_parallel_myers_64_lines": {
+      "baselineUs": 0.36,
+      "maxUs": 250.358
+    },
+    "bit_parallel_wide_256_lines_avx2": {
+      "baselineUs": 3.422,
+      "maxUs": 253.42
+    },
+    "bloom_filter_dense_history_500_commits": {
+      "baselineUs": 0.013,
+      "maxUs": 250.013
+    },
+    "bloom_filter_path_query": {
+      "baselineUs": 0.016,
+      "maxUs": 250.016
+    },
+    "buffer_pool_thread_local_freelist": {
+      "baselineUs": 0.017,
+      "maxUs": 250.016
+    },
+    "byte_lru_cache_budget_eviction": {
+      "baselineUs": 0.048,
+      "maxUs": 250.048
+    },
+    "canonical_tree_diff_streaming": {
+      "baselineUs": 1.561,
+      "maxUs": 251.59
+    },
+    "commit_message_guard_full": {
+      "baselineUs": 18.327,
+      "maxUs": 268.461
+    },
+    "concurrent_agent_worktree_transactions": {
+      "baselineUs": 0.699,
+      "maxUs": 250.687
+    },
+    "corrected_commit_date_cutoff_o1": {
+      "baselineUs": 0.001,
+      "maxUs": 250.001
+    },
+    "dag_generation_cutoff_o1": {
+      "baselineUs": 0.001,
+      "maxUs": 250.001
+    },
+    "dag_poset_scale_traversal_2000_nodes": {
+      "baselineUs": 36.589,
+      "maxUs": 288.814
+    },
+    "dag_walker_merge_base_deep_history": {
+      "baselineUs": 2.246,
+      "maxUs": 252.24
+    },
+    "elias_fano_random_access_32k": {
+      "baselineUs": 0.014,
+      "maxUs": 250.014
+    },
+    "elias_fano_successor_select0_32k": {
+      "baselineUs": 0.031,
+      "maxUs": 250.031
+    },
+    "fast_cdc_streaming_chunking": {
+      "baselineUs": 12.546,
+      "maxUs": 262.529
+    },
+    "fat_teddy_16bucket_scan_64k": {
+      "baselineUs": 4.075,
+      "maxUs": 254.073
+    },
+    "fossil_rolling_hash_window": {
+      "baselineUs": 0.807,
+      "maxUs": 250.806
+    },
+    "ignore_glob_adversarial_many_stars": {
+      "baselineUs": 0.113,
+      "maxUs": 250.113
+    },
+    "ignore_matcher_reverse_eval": {
+      "baselineUs": 0.034,
+      "maxUs": 250.033
+    },
+    "monorepo_10k_sparse_tree_diff": {
+      "baselineUs": 6.226,
+      "maxUs": 256.346
+    },
+    "myers_diff_swar_tokens": {
+      "baselineUs": 1.357,
+      "maxUs": 251.352
+    },
+    "odb_router_packed_cold_read": {
+      "baselineUs": 0.724,
+      "maxUs": 250.717
+    },
+    "pack_delta_window_sketch_search": {
+      "baselineUs": 584.05,
+      "maxUs": 1169.5
+    },
+    "pack_window_reader_64k_lru": {
+      "baselineUs": 0.747,
+      "maxUs": 250.678
+    },
+    "repo_path_validate_batch": {
+      "baselineUs": 0.1,
+      "maxUs": 250.099
+    },
+    "revset_dag_range_poset_cone_2000": {
+      "baselineUs": 1998.75,
+      "maxUs": 4003.05
+    },
+    "roaring_bitmap_set_ops": {
+      "baselineUs": 6.269,
+      "maxUs": 256.26
+    }
+  },
+  "sandboxCli": {
+    "cli_help": {
+      "baselineMs": 13.996,
+      "maxMs": 93.996
+    },
+    "cli_version": {
+      "baselineMs": 14.2994,
+      "maxMs": 94.2994
+    },
+    "sandbox_add_commit": {
+      "baselineMs": 58.0122,
+      "maxMs": 145.0305
+    },
+    "sandbox_diag": {
+      "baselineMs": 16.9862,
+      "maxMs": 96.9862
+    },
+    "sandbox_diff": {
+      "baselineMs": 15.923699999999998,
+      "maxMs": 95.9237
+    },
+    "sandbox_init": {
+      "baselineMs": 19.075100000000003,
+      "maxMs": 99.0751
+    },
+    "sandbox_log": {
+      "baselineMs": 16.369000000000003,
+      "maxMs": 96.369
+    },
+    "sandbox_status": {
+      "baselineMs": 17.9285,
+      "maxMs": 97.9285
+    }
+  }
+}
