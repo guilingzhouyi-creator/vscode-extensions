@@ -6,7 +6,8 @@ use super::{
 
 #[test]
 fn common_prefix_and_suffix_cover_all_lengths_and_mismatch_offsets() {
-    for len in 0usize..=130 {
+    let max_len = if cfg!(miri) { 40usize } else { 130usize };
+    for len in 0usize..=max_len {
         let mut base = vec![0u8; len];
         for (idx, slot) in base.iter_mut().enumerate() {
             *slot = ((idx * 37 + 11) & 0xFF) as u8;

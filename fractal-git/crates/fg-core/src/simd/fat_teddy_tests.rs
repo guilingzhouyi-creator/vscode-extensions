@@ -60,11 +60,14 @@ fn verify_pattern_set_parity(pattern_count: usize, seed: u64) {
         }
     }
 
-    let mut haystack = generate_random_haystack(2048, seed ^ 0xA5A5_5A5A_1122_3344);
-    for (idx, pos) in [0usize, 15, 16, 31, 32, 33, 64, 511, 1900, 2040]
-        .into_iter()
-        .enumerate()
-    {
+    let haystack_len = if cfg!(miri) { 192usize } else { 2048usize };
+    let mut haystack = generate_random_haystack(haystack_len, seed ^ 0xA5A5_5A5A_1122_3344);
+    let inject_offsets: &[usize] = if cfg!(miri) {
+        &[0, 15, 16, 31, 32, 33, 64, 180]
+    } else {
+        &[0, 15, 16, 31, 32, 33, 64, 511, 1900, 2040]
+    };
+    for (idx, &pos) in inject_offsets.iter().enumerate() {
         let pat = pattern_refs[(idx * 7) % pattern_refs.len()];
         haystack[pos..pos + pat.len()].copy_from_slice(pat);
     }
@@ -138,8 +141,15 @@ fn singleton_buckets_up_to_16_have_zero_cross_product_false_positives() {
     }
     let expected: BTreeSet<[u8; 2]> = prefixes.iter().map(|p| [p[0], p[1]]).collect();
     let mut matched = BTreeSet::new();
-    for b0 in 0u8..=u8::MAX {
-        for b1 in 0u8..=u8::MAX {
+    let byte_samples: Vec<u8> = if cfg!(miri) {
+        let mut set: BTreeSet<u8> = prefixes.iter().flat_map(|p| [p[0], p[1]]).collect();
+        set.extend([0u8, 1, 127, 255]);
+        set.into_iter().collect()
+    } else {
+        (0u8..=u8::MAX).collect()
+    };
+    for &b0 in &byte_samples {
+        for &b1 in &byte_samples {
             let pair = [b0, b1];
             if teddy.find_candidate(&pair, 0).is_some() {
                 matched.insert(pair);
@@ -153,7 +163,9 @@ fn singleton_buckets_up_to_16_have_zero_cross_product_false_positives() {
 fn parity_and_zero_false_negatives_across_10_16_and_120_patterns() {
     verify_pattern_set_parity(10, 0x1111_2222_3333_4444);
     verify_pattern_set_parity(16, 0x5555_6666_7777_8888);
-    verify_pattern_set_parity(120, 0xCAFE_BABE_1234_5678);
+    if !cfg!(miri) {
+        verify_pattern_set_parity(120, 0xCAFE_BABE_1234_5678);
+    }
 }
 
 #[test]
@@ -186,8 +198,12 @@ fn simd_lane_boundaries_0_15_16_31_32_33_match_scalar() {
 
 #[test]
 fn assignment_delimiter_scanner_matches_scalar_across_lengths_and_boundaries() {
-    let lengths = [0usize, 1, 14, 15, 16, 17, 30, 31, 32, 33, 63, 64, 65, 129];
-    for &len in &lengths {
+    let lengths: &[usize] = if cfg!(miri) {
+        &[0, 1, 15, 16, 31, 32, 33, 64]
+    } else {
+        &[0, 1, 14, 15, 16, 17, 30, 31, 32, 33, 63, 64, 65, 129]
+    };
+    for &len in lengths {
         let base = vec![b'x'; len];
         assert_eq!(
             scan_assignment_delimiters(&base),

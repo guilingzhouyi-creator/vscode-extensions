@@ -67,6 +67,13 @@ impl TeddyPrefilter {
         }
 
         let _ = cpu_caps();
+        #[cfg(target_arch = "aarch64")]
+        if cpu_caps().neon && haystack.len() - start >= 17 {
+            // SAFETY: Preconditions: `cpu_caps().neon` verified and `remaining >= 17`;
+            // Invariants: `start < haystack.len() - 1`;
+            // Postconditions: Returns earliest `(offset, bucket_mask)` or `None` with zero false negatives.
+            return unsafe { self.find_candidate_neon(haystack, start) };
+        }
         self.find_candidate_scalar(haystack, start)
     }
 
@@ -197,6 +204,60 @@ impl TeddyPrefilter {
             if nz_mask != 0 {
                 let hit = pos + nz_mask.trailing_zeros() as usize;
                 return Some((hit, self.bucket_mask_at(haystack, hit)));
+            }
+            pos += 16;
+        }
+        self.find_candidate_scalar(haystack, pos)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[target_feature(enable = "neon")]
+    // SAFETY: Preconditions: caller verified `neon` support and `pos < haystack.len() - 1`;
+    // Invariants: every 16B load checks `pos + 17 <= len`;
+    // Postconditions: returns earliest `(offset, bucket_mask)` or `None` with zero false negatives.
+    unsafe fn find_candidate_neon(&self, haystack: &[u8], mut pos: usize) -> Option<(usize, u8)> {
+        use std::arch::aarch64::{
+            vandq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vqtbl1q_u8, vshrq_n_u8,
+        };
+
+        let ptr = haystack.as_ptr();
+        let len = haystack.len();
+        // SAFETY: Preconditions: NEON verified and LUT arrays are 16 readable bytes;
+        // Invariants: 16B table loads stay inside `lo0/hi0/lo1/hi1`;
+        // Postconditions: LUT vectors loaded for nibble lookups.
+        let (lo0_v, hi0_v, lo1_v, hi1_v, v_0f) = unsafe {
+            (
+                vld1q_u8(self.lo0.as_ptr()),
+                vld1q_u8(self.hi0.as_ptr()),
+                vld1q_u8(self.lo1.as_ptr()),
+                vld1q_u8(self.hi1.as_ptr()),
+                vdupq_n_u8(0x0F),
+            )
+        };
+        while pos + 17 <= len {
+            // SAFETY: Preconditions: `pos + 17 <= len` keeps both `pos` and `pos + 1` loads in bounds;
+            // Invariants: nibble indices stay within `0..=15`;
+            // Postconditions: checks if any lane in `[pos..pos+16]` produced non-zero candidate mask.
+            let any_hit = unsafe {
+                let v0 = vld1q_u8(ptr.add(pos));
+                let v1 = vld1q_u8(ptr.add(pos + 1));
+                let m0 = vandq_u8(
+                    vqtbl1q_u8(lo0_v, vandq_u8(v0, v_0f)),
+                    vqtbl1q_u8(hi0_v, vshrq_n_u8::<4>(v0)),
+                );
+                let m1 = vandq_u8(
+                    vqtbl1q_u8(lo1_v, vandq_u8(v1, v_0f)),
+                    vqtbl1q_u8(hi1_v, vshrq_n_u8::<4>(v1)),
+                );
+                vmaxvq_u8(vandq_u8(m0, m1)) != 0
+            };
+            if any_hit {
+                for offset in pos..(pos + 16) {
+                    let mask = self.bucket_mask_at(haystack, offset);
+                    if mask != 0 {
+                        return Some((offset, mask));
+                    }
+                }
             }
             pos += 16;
         }

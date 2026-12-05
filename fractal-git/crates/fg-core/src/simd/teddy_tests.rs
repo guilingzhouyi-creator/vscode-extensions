@@ -11,9 +11,10 @@ fn build_rejects_empty_and_single_byte_patterns() {
 
 #[test]
 fn zero_false_negatives_across_120_patterns_and_random_haystack() {
-    let mut owned_patterns = Vec::with_capacity(120);
+    let pat_count = if cfg!(miri) { 24usize } else { 120usize };
+    let mut owned_patterns = Vec::with_capacity(pat_count);
     let mut state = 0xCAFE_BABE_1234_5678u64;
-    for idx in 0..120usize {
+    for idx in 0..pat_count {
         let len = 2 + (idx % 7);
         let mut pat = Vec::with_capacity(len);
         for _ in 0..len {
@@ -27,19 +28,23 @@ fn zero_false_negatives_across_120_patterns_and_random_haystack() {
     let pattern_refs: Vec<&[u8]> = owned_patterns.iter().map(Vec::as_slice).collect();
     let teddy = TeddyPrefilter::build(&pattern_refs).expect("valid pattern set");
 
-    let mut haystack = Vec::with_capacity(2048);
-    for _ in 0..2048 {
+    let haystack_len = if cfg!(miri) { 192usize } else { 2048usize };
+    let mut haystack = Vec::with_capacity(haystack_len);
+    for _ in 0..haystack_len {
         state = state
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1);
         haystack.push(b'a' + ((state >> 56) as u8 % 16));
     }
     // Inject explicit occurrences at SSE/AVX boundary offsets.
-    for (idx, pos) in [0usize, 15, 16, 31, 32, 33, 64, 511, 1900, 2040]
-        .into_iter()
-        .enumerate()
-    {
-        let pat = pattern_refs[idx * 11];
+    let offsets: &[usize] = if cfg!(miri) {
+        &[0, 15, 16, 31, 32, 33, 64, 180]
+    } else {
+        &[0, 15, 16, 31, 32, 33, 64, 511, 1900, 2040]
+    };
+    let stride = if cfg!(miri) { 2usize } else { 11usize };
+    for (idx, &pos) in offsets.iter().enumerate() {
+        let pat = pattern_refs[(idx * stride) % pattern_refs.len()];
         haystack[pos..pos + pat.len()].copy_from_slice(pat);
     }
 

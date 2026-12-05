@@ -36,6 +36,13 @@ pub fn common_prefix_len_simd(a: &[u8], b: &[u8]) -> usize {
     }
 
     let _ = cpu_caps();
+    #[cfg(target_arch = "aarch64")]
+    if cpu_caps().neon && limit >= 16 {
+        // SAFETY: Preconditions: `cpu_caps().neon` verified and `a`/`b` have `limit >= 16` bytes;
+        // Invariants: 16-byte loads stay strictly within `limit`;
+        // Postconditions: Returns exact common prefix length up to `limit`.
+        return unsafe { common_prefix_neon(a, b, limit) };
+    }
     common_prefix_swar(a, b)
 }
 
@@ -65,6 +72,13 @@ pub fn common_suffix_len_simd(a: &[u8], b: &[u8]) -> usize {
     }
 
     let _ = cpu_caps();
+    #[cfg(target_arch = "aarch64")]
+    if cpu_caps().neon && limit >= 16 {
+        // SAFETY: Preconditions: `cpu_caps().neon` verified and `a`/`b` have `limit >= 16` bytes;
+        // Invariants: 16-byte loads stay strictly within `limit`;
+        // Postconditions: Returns exact common suffix length up to `limit`.
+        return unsafe { common_suffix_neon(a, b, limit) };
+    }
     common_suffix_swar(a, b)
 }
 
@@ -106,6 +120,60 @@ pub(super) fn common_suffix_swar(a: &[u8], b: &[u8]) -> usize {
         matched += 1;
     }
     matched
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+// SAFETY: Preconditions: caller verified `neon` support and `limit <= a.len().min(b.len())`;
+// Invariants: 16-byte loads check `offset + 16 <= limit`;
+// Postconditions: returns exact common prefix length up to `limit`.
+unsafe fn common_prefix_neon(a: &[u8], b: &[u8], limit: usize) -> usize {
+    use std::arch::aarch64::{vceqq_u8, vld1q_u8, vminvq_u8};
+    let mut offset = 0usize;
+    while offset + 16 <= limit {
+        // SAFETY: Preconditions: `offset + 16 <= limit <= a.len().min(b.len())`;
+        // Invariants: unaligned 16B loads stay in bounds;
+        // Postconditions: detects mismatch inside 16-byte lane.
+        let all_equal = unsafe {
+            let va = vld1q_u8(a.as_ptr().add(offset));
+            let vb = vld1q_u8(b.as_ptr().add(offset));
+            vminvq_u8(vceqq_u8(va, vb)) == 0xFF
+        };
+        if !all_equal {
+            break;
+        }
+        offset += 16;
+    }
+    offset + common_prefix_swar(&a[offset..limit], &b[offset..limit])
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+// SAFETY: Preconditions: caller verified `neon` support and `limit <= a.len().min(b.len())`;
+// Invariants: 16-byte tail loads check `matched + 16 <= limit`;
+// Postconditions: returns exact common suffix length up to `limit`.
+unsafe fn common_suffix_neon(a: &[u8], b: &[u8], limit: usize) -> usize {
+    use std::arch::aarch64::{vceqq_u8, vld1q_u8, vminvq_u8};
+    let a_len = a.len();
+    let b_len = b.len();
+    let mut matched = 0usize;
+    while matched + 16 <= limit {
+        let a_idx = a_len - matched - 16;
+        let b_idx = b_len - matched - 16;
+        // SAFETY: Preconditions: `matched + 16 <= limit <= a_len.min(b_len)`;
+        // Invariants: unaligned 16B loads stay in bounds;
+        // Postconditions: detects suffix mismatch inside 16-byte lane.
+        let all_equal = unsafe {
+            let va = vld1q_u8(a.as_ptr().add(a_idx));
+            let vb = vld1q_u8(b.as_ptr().add(b_idx));
+            vminvq_u8(vceqq_u8(va, vb)) == 0xFF
+        };
+        if !all_equal {
+            break;
+        }
+        matched += 16;
+    }
+    matched + common_suffix_swar(&a[..a_len - matched], &b[..b_len - matched])
 }
 
 #[cfg(test)]
