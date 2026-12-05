@@ -337,17 +337,15 @@ if (-not $cargoCmd) {
 # 性能微基准与耗时棘轮
 # -----------------------------------------------------------------------------
 Write-StepBanner -StepId "CRATE-BENCHMARK-03"
-$releaseBaseline = Join-Path $ProjectRoot "baselines/taxis-perf.release.baseline.json"
-$debugBaseline = Join-Path $ProjectRoot "baselines/taxis-perf.debug.baseline.json"
+$distAstPath = Join-Path $ProjectRoot "target/dist/taxis-ast.exe"
+$slaBaseline = Join-Path $ProjectRoot "baselines/production-sla-baseline.json"
 if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "cargo 工具链缺失，微基准无法执行"
     $failures.Add("CRATE-BENCHMARK-03")
-} elseif (-not (Test-Path -LiteralPath $releaseBaseline) -or -not (Test-Path -LiteralPath $debugBaseline)) {
-    Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 性能基线文件缺失"
+} elseif (-not (Test-Path -LiteralPath $slaBaseline)) {
+    Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "production-sla-baseline.json 性能与体积基线文件缺失"
     $failures.Add("CRATE-BENCHMARK-03")
 } else {
-    $benchArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench", "-m", "5", "--verify-baseline", "auto")
-    $procBench = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $benchArgs -Label "bench"
     $simdBaseline = Join-Path $ProjectRoot "baselines/taxis-simd.release.baseline.json"
     $simdExit = 0
     if (Test-Path -LiteralPath $simdBaseline) {
@@ -355,20 +353,17 @@ if (-not $cargoCmd) {
         $procSimd = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $simdArgs -Label "bench-simd"
         $simdExit = $procSimd.ExitCode
     }
-    $distAstPath = Join-Path $ProjectRoot "target/dist/taxis-ast.exe"
-    $slaBaseline = Join-Path $ProjectRoot "baselines/production-sla-baseline.json"
-    $slaExit = 0
-    if ((Test-Path -LiteralPath $distAstPath) -and (Test-Path -LiteralPath $slaBaseline)) {
-        $slaArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench-gate", "--strict", "--project-root", $ProjectRoot)
-        $procSla = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $slaArgs -Label "bench-gate"
-        $slaExit = $procSla.ExitCode
+    $slaArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench-gate", "--strict", "--project-root", $ProjectRoot)
+    if (-not (Test-Path -LiteralPath $distAstPath)) {
+        $slaArgs += "--skip-binaries"
     }
-    if ($procBench.ExitCode -ne 0 -or $simdExit -ne 0 -or $slaExit -ne 0) {
-        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准或 SIMD 基线超出容差包络"
+    $procSla = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $slaArgs -Label "bench-gate"
+    if ($simdExit -ne 0 -or $procSla.ExitCode -ne 0) {
+        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 三维 SLA 或 SIMD 基线超出容差包络"
         $failures.Add("CRATE-BENCHMARK-03")
     } else {
         $statusBenchmark = "PASS"
-        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "PASS" -Detail "微基准与 SIMD 吞吐在 15% 容差包络内"
+        Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "PASS" -Detail "三维 SLA (二进制/微基准/沙盒 CLI) 与 SIMD 吞吐均在容差包络内"
     }
 }
 
