@@ -39,7 +39,7 @@ if (-not (Test-Path -LiteralPath $gateRuntime -PathType Leaf)) {
 . $gateRuntime
 
 $cargoCmd = Resolve-GateCargoCommand -Required
-$taxisArgs = @("run", "--release", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "--level", "4")
+$taxisArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench", "--level", "4")
 
 if ($Workload) {
     $taxisArgs += @("--workload", $Workload)

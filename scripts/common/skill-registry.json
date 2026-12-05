@@ -780,7 +780,7 @@
         "Maintain CCD v2 poset conflict detection and 3-part // SAFETY: proofs"
       ],
       "verification": [
-        "cargo run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git",
+        "cargo run --quiet --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --project-root fractal-git",
         "pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1"
       ]
     },

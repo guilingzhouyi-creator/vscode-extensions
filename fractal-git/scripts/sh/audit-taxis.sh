@@ -83,13 +83,13 @@ else
     TOPO_STATUS=0
     # Git 对象对等、Schema 契约同步与 Gate Bridge 校验已由原生 taxis audit kernel 承载，零外部 node 运行时。
     if [[ "${JSON_MODE}" -eq 1 ]]; then
-        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}" >/dev/null 2>&1 || TOPO_STATUS=$?
+        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}" >/dev/null 2>&1 || TOPO_STATUS=$?
         "${CARGO_CMD}" fmt --manifest-path "${MANIFEST_PATH}" --all -- --check >/dev/null 2>&1 || TOPO_STATUS=$?
-        "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets -- -D warnings >/dev/null 2>&1 || TOPO_STATUS=$?
+        "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets --features "dev-ops,testing" -- -D warnings >/dev/null 2>&1 || TOPO_STATUS=$?
     else
-        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}" || TOPO_STATUS=$?
+        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}" || TOPO_STATUS=$?
         "${CARGO_CMD}" fmt --manifest-path "${MANIFEST_PATH}" --all -- --check || TOPO_STATUS=$?
-        "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets -- -D warnings || TOPO_STATUS=$?
+        "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets --features "dev-ops,testing" -- -D warnings || TOPO_STATUS=$?
     fi
     if [[ "${TOPO_STATUS}" -ne 0 ]]; then
         STATUS_TOPOLOGY="BLOCK"
@@ -122,9 +122,9 @@ elif [[ "${NATIVE_ONLY}" -eq 0 ]] && ! command -v node &>/dev/null; then
     write_step_verdict "CRATE-REGRESSION-02" BLOCK "未检测到 node 运行时，TS 回归套件无法执行"
 else
     if [[ "${FAST_MODE}" -eq 1 ]]; then
-        TEST_OUTPUT="$("${CARGO_CMD}" test --workspace --manifest-path "${MANIFEST_PATH}" -- --test-threads=4 2>&1)" || TEST_STATUS=$?
+        TEST_OUTPUT="$("${CARGO_CMD}" test --workspace --features "dev-ops,testing" --manifest-path "${MANIFEST_PATH}" -- --test-threads=4 2>&1)" || TEST_STATUS=$?
     else
-        TEST_OUTPUT="$("${CARGO_CMD}" test --workspace --manifest-path "${MANIFEST_PATH}" 2>&1)" || TEST_STATUS=$?
+        TEST_OUTPUT="$("${CARGO_CMD}" test --workspace --features "dev-ops,testing" --manifest-path "${MANIFEST_PATH}" 2>&1)" || TEST_STATUS=$?
     fi
     if [[ "${JSON_MODE}" -eq 0 ]]; then
         printf '%s\n' "${TEST_OUTPUT}"
@@ -259,18 +259,26 @@ else
     BENCH_STATUS=0
     SIMD_STATUS=0
     if [[ "${JSON_MODE}" -eq 1 ]]; then
-        "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto >/dev/null 2>&1 || BENCH_STATUS=$?
+        "${CARGO_CMD}" run --release --features dev-ops --manifest-path "${MANIFEST_PATH}" --bin taxis-dev -- bench -m 5 --verify-baseline auto >/dev/null 2>&1 || BENCH_STATUS=$?
     else
-        "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench -m 5 --verify-baseline auto || BENCH_STATUS=$?
+        "${CARGO_CMD}" run --release --features dev-ops --manifest-path "${MANIFEST_PATH}" --bin taxis-dev -- bench -m 5 --verify-baseline auto || BENCH_STATUS=$?
     fi
     if [[ -f "${PROJECT_ROOT}/baselines/taxis-simd.release.baseline.json" ]]; then
         if [[ "${JSON_MODE}" -eq 1 ]]; then
-            "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench --simd --verify-baseline auto >/dev/null 2>&1 || SIMD_STATUS=$?
+            "${CARGO_CMD}" run --release --features dev-ops --manifest-path "${MANIFEST_PATH}" --bin taxis-dev -- bench --simd --verify-baseline auto >/dev/null 2>&1 || SIMD_STATUS=$?
         else
-            "${CARGO_CMD}" run --release --features bench --manifest-path "${MANIFEST_PATH}" --bin taxis -- bench --simd --verify-baseline auto || SIMD_STATUS=$?
+            "${CARGO_CMD}" run --release --features dev-ops --manifest-path "${MANIFEST_PATH}" --bin taxis-dev -- bench --simd --verify-baseline auto || SIMD_STATUS=$?
         fi
     fi
-    if [[ "${BENCH_STATUS}" -ne 0 || "${SIMD_STATUS}" -ne 0 ]]; then
+    SLA_STATUS=0
+    if [[ -f "${PROJECT_ROOT}/target/dist/taxis-ast" && -f "${PROJECT_ROOT}/baselines/production-sla-baseline.json" ]]; then
+        if [[ "${JSON_MODE}" -eq 1 ]]; then
+            "${CARGO_CMD}" run --release --features dev-ops --manifest-path "${MANIFEST_PATH}" --bin taxis-dev -- bench-gate --strict --project-root "${PROJECT_ROOT}" >/dev/null 2>&1 || SLA_STATUS=$?
+        else
+            "${CARGO_CMD}" run --release --features dev-ops --manifest-path "${MANIFEST_PATH}" --bin taxis-dev -- bench-gate --strict --project-root "${PROJECT_ROOT}" || SLA_STATUS=$?
+        fi
+    fi
+    if [[ "${BENCH_STATUS}" -ne 0 || "${SIMD_STATUS}" -ne 0 || "${SLA_STATUS}" -ne 0 ]]; then
         STATUS_BENCHMARK="BLOCK"
         FAILED_STEPS+=("CRATE-BENCHMARK-03")
         write_step_verdict "CRATE-BENCHMARK-03" BLOCK "TB-REGRESSION 微基准或 SIMD 基线超出容差包络"
@@ -293,7 +301,7 @@ CI_LOWER=""
 # 分数只来自客观报告。报告缺失或执行失败时保持空值并如实标注 SKIP，
 # 绝不以写死常数或陈旧报告回填，否则审查输出会给出伪造测量。
 if [[ "${HAS_CARGO}" -eq 1 ]]; then
-REPORT_ARGS=(run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --quality-report --project-root "${PROJECT_ROOT}")
+REPORT_ARGS=(run --quiet --manifest-path "${MANIFEST_PATH}" --features dev-ops --bin taxis-dev -- audit kernel --quality-report --project-root "${PROJECT_ROOT}")
 [[ "${FAST_MODE}" -eq 1 ]] && REPORT_ARGS+=("--fast")
 [[ -n "${CARGO_SUMMARY_JSON}" && -f "${CARGO_SUMMARY_JSON}" ]] && REPORT_ARGS+=("--cargo-test-summary" "${CARGO_SUMMARY_JSON}")
 [[ "${BENCH_STATUS}" -eq 0 ]] && REPORT_ARGS+=("--perf-preverified")

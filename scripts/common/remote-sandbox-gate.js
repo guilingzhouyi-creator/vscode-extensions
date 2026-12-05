@@ -49,7 +49,7 @@ const SLICE_DEFINITIONS = Object.freeze({
   rust: Object.freeze({
     title: 'fractal-git Rust 拓扑与内核子系统门禁',
     commands: [
-      '(cd fractal-git && cargo run --quiet --bin taxis -- audit kernel --quality-report --fast --project-root .)',
+      '(cd fractal-git && cargo run --quiet --features dev-ops --bin taxis-dev -- audit kernel --quality-report --fast --project-root .)',
       '(cd fractal-git && cargo fmt --all -- --check)',
       '(cd fractal-git && cargo clippy --workspace --all-targets -- -D warnings)'
     ]

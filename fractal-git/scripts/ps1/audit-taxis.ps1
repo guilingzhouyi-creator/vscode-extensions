@@ -188,7 +188,7 @@ if (-not $cargoCmd) {
 } else {
     $staticFailures = 0
     # Git 对象对等、Schema 契约同步与 Gate Bridge 校验已由原生 taxis audit kernel 承载，零外部 node 运行时。
-    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--contract-check", "--bridge", "--project-root", $ProjectRoot)
+    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--features", "dev-ops", "--bin", "taxis-dev", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--contract-check", "--bridge", "--project-root", $ProjectRoot)
     $procKernelAudit = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $kernelAuditArgs -Label "taxis-audit-kernel"
     if ($procKernelAudit.ExitCode -ne 0) { $staticFailures++ }
 
@@ -196,7 +196,7 @@ if (-not $cargoCmd) {
     $procFmt = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $fmtArgs -Label "cargo-fmt"
     if ($procFmt.ExitCode -ne 0) { $staticFailures++ }
 
-    $clippyArgs = @("clippy", "--workspace", "--manifest-path", $ManifestPath, "--all-targets", "--", "-D", "warnings")
+    $clippyArgs = @("clippy", "--workspace", "--manifest-path", $ManifestPath, "--all-targets", "--features", "dev-ops,testing", "--", "-D", "warnings")
     $procClippy = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $clippyArgs -Label "cargo-clippy"
     if ($procClippy.ExitCode -ne 0) { $staticFailures++ }
 
@@ -221,9 +221,9 @@ if (-not $cargoCmd) {
     $failures.Add("CRATE-REGRESSION-02")
 } else {
     $testArgs = if ($Fast) {
-        @("test", "--workspace", "--manifest-path", $ManifestPath, "--", "--test-threads=4")
+        @("test", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $ManifestPath, "--", "--test-threads=4")
     } else {
-        @("test", "--workspace", "--manifest-path", $ManifestPath)
+        @("test", "--workspace", "--features", "dev-ops,testing", "--manifest-path", $ManifestPath)
     }
     $procTest = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $testArgs -Label "cargo-test"
     $tsPassed = 0
@@ -346,16 +346,24 @@ if (-not $cargoCmd) {
     Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 性能基线文件缺失"
     $failures.Add("CRATE-BENCHMARK-03")
 } else {
-    $benchArgs = @("run", "--release", "--features", "bench", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "-m", "5", "--verify-baseline", "auto")
+    $benchArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench", "-m", "5", "--verify-baseline", "auto")
     $procBench = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $benchArgs -Label "bench"
     $simdBaseline = Join-Path $ProjectRoot "baselines/taxis-simd.release.baseline.json"
     $simdExit = 0
     if (Test-Path -LiteralPath $simdBaseline) {
-        $simdArgs = @("run", "--release", "--features", "bench", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "bench", "--simd", "--verify-baseline", "auto")
+        $simdArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench", "--simd", "--verify-baseline", "auto")
         $procSimd = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $simdArgs -Label "bench-simd"
         $simdExit = $procSimd.ExitCode
     }
-    if ($procBench.ExitCode -ne 0 -or $simdExit -ne 0) {
+    $distAstPath = Join-Path $ProjectRoot "target/dist/taxis-ast.exe"
+    $slaBaseline = Join-Path $ProjectRoot "baselines/production-sla-baseline.json"
+    $slaExit = 0
+    if ((Test-Path -LiteralPath $distAstPath) -and (Test-Path -LiteralPath $slaBaseline)) {
+        $slaArgs = @("run", "--release", "--features", "dev-ops", "--manifest-path", $ManifestPath, "--bin", "taxis-dev", "--", "bench-gate", "--strict", "--project-root", $ProjectRoot)
+        $procSla = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $slaArgs -Label "bench-gate"
+        $slaExit = $procSla.ExitCode
+    }
+    if ($procBench.ExitCode -ne 0 -or $simdExit -ne 0 -or $slaExit -ne 0) {
         Write-StepVerdict -StepId "CRATE-BENCHMARK-03" -Status "BLOCK" -Detail "TB-REGRESSION 微基准或 SIMD 基线超出容差包络"
         $failures.Add("CRATE-BENCHMARK-03")
     } else {
@@ -371,7 +379,7 @@ Write-StepBanner -StepId "QUALITY-ENVELOPE-04"
 $auditReportPath = Join-Path $ProjectRoot "reports/audit-latest.json"
 
 if ($cargoCmd) {
-    $reportArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--quality-report", "--project-root", $ProjectRoot)
+    $reportArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--features", "dev-ops", "--bin", "taxis-dev", "--", "audit", "kernel", "--quality-report", "--project-root", $ProjectRoot)
     if ($Fast) { $reportArgs += "--fast" }
     if ($cargoSummaryPath -and (Test-Path -LiteralPath $cargoSummaryPath)) {
         $reportArgs += @("--cargo-test-summary", $cargoSummaryPath)

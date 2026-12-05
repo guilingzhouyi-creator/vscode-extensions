@@ -57,13 +57,13 @@ echo "✔ rustfmt clean."
 # 静态检查 (clippy -D warnings)
 echo ""
 echo "=== [gate:rust 2/4] Linter & Static Audit (clippy -D warnings) ==="
-cargo clippy --workspace --all-targets --manifest-path "${MANIFEST}" -- -D warnings
+cargo clippy --workspace --all-targets --features "dev-ops,testing" --manifest-path "${MANIFEST}" -- -D warnings
 echo "✔ clippy clean with zero warnings."
 
 # 零分配与并发边界扫描（纯 Rust 原生内核自审）
 echo ""
 echo "=== [gate:rust 3/4] Native Topology & Zero-Allocation Boundary Scanner ==="
-cargo run --quiet --manifest-path "${MANIFEST}" --bin taxis -- audit kernel --topology --boundary --project-root "${PROJECT_ROOT}"
+cargo run --quiet --manifest-path "${MANIFEST}" --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --project-root "${PROJECT_ROOT}"
 
 # 单元与集成测试 (优先使用 cargo-nextest 并发加速 + doctest 补齐)
 echo ""
@@ -75,12 +75,12 @@ CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 TEST_THREADS=$(( CORES > 1 ? CORES - 1 : 1 ))
 if command -v cargo-nextest >/dev/null 2>&1; then
     echo "  -> Using cargo-nextest (--test-threads=${TEST_THREADS}) + cargo test --doc"
-    cargo nextest run --workspace --manifest-path "${MANIFEST}" --test-threads "${TEST_THREADS}" --status-level fail
-    cargo test --doc --workspace --manifest-path "${MANIFEST}"
+    cargo nextest run --workspace --features "dev-ops,testing" --manifest-path "${MANIFEST}" --test-threads "${TEST_THREADS}" --status-level fail
+    cargo test --doc --workspace --features "dev-ops,testing" --manifest-path "${MANIFEST}"
 elif [[ "${FAST_MODE}" -eq 1 ]]; then
-    cargo test --workspace --manifest-path "${MANIFEST}" -- --test-threads="${TEST_THREADS}"
+    cargo test --workspace --features "dev-ops,testing" --manifest-path "${MANIFEST}" -- --test-threads="${TEST_THREADS}"
 else
-    cargo test --workspace --manifest-path "${MANIFEST}"
+    cargo test --workspace --features "dev-ops,testing" --manifest-path "${MANIFEST}"
 fi
 echo "✔ All kernel subsystem unit and integration tests passed."
 

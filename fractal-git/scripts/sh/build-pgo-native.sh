@@ -62,11 +62,11 @@ if [[ "$NO_PGO" -eq 0 && "$HAS_PROFILER" -eq 1 ]] && command -v cargo-pgo >/dev/
     cargo pgo clean
 
     echo "=== [PGO 2/3] Instrumenting & collecting workload profile (x86-64-v3) ==="
-    cargo pgo build -- --manifest-path "$MANIFEST" --config "$V3_CFG" --bin taxis --features bench
+    cargo pgo build -- --manifest-path "$MANIFEST" --config "$V3_CFG" --bin taxis-dev --features dev-ops
 
-    INST_BIN="$(find "$TARGET_DIR" -maxdepth 3 -type f \( -name taxis -o -name taxis.exe \) 2>/dev/null | head -n 1 || true)"
+    INST_BIN="$(find "$TARGET_DIR" -maxdepth 3 -type f \( -name taxis-dev -o -name taxis-dev.exe \) 2>/dev/null | head -n 1 || true)"
     if [[ -z "$INST_BIN" || ! -f "$INST_BIN" ]]; then
-        echo "BLOCK  Instrumented taxis binary not found under $TARGET_DIR" >&2
+        echo "BLOCK  Instrumented taxis-dev binary not found under $TARGET_DIR" >&2
         exit 1
     fi
 
@@ -80,18 +80,18 @@ if [[ "$NO_PGO" -eq 0 && "$HAS_PROFILER" -eq 1 ]] && command -v cargo-pgo >/dev/
         "$INST_BIN" bench --level 1 --iterations 1 >/dev/null
     fi
 
-    echo "=== [PGO 3/3] Building PGO-optimized native taxis (x86-64-v3) ==="
-    cargo pgo optimize -- --manifest-path "$MANIFEST" --config "$V3_CFG" --bin taxis --features bench
+    echo "=== [PGO 3/3] Building PGO-optimized native taxis-dev (x86-64-v3) ==="
+    cargo pgo optimize -- --manifest-path "$MANIFEST" --config "$V3_CFG" --bin taxis-dev --features dev-ops
     OUT_BIN="${OUT_DIR}/taxis-native-v3-pgo"
 else
     if [[ "$NO_PGO" -eq 0 && "$HAS_PROFILER" -eq 0 ]]; then
         echo "INFO  Target '${HOST_TRIPLE}' lacks libprofiler_builtins; building non-PGO x86-64-v3 Fat LTO release."
     fi
-    echo "=== [Native v3] Building x86-64-v3 + Fat LTO taxis ==="
-    cargo build --release --manifest-path "$MANIFEST" --config "$V3_CFG" --bin taxis --features bench
-    INST_BIN="$(find "$TARGET_DIR" -maxdepth 3 -type f \( -name taxis -o -name taxis.exe \) 2>/dev/null | head -n 1 || true)"
+    echo "=== [Native v3] Building x86-64-v3 + Fat LTO taxis-dev ==="
+    cargo build --release --manifest-path "$MANIFEST" --config "$V3_CFG" --bin taxis-dev --features dev-ops
+    INST_BIN="$(find "$TARGET_DIR" -maxdepth 3 -type f \( -name taxis-dev -o -name taxis-dev.exe \) 2>/dev/null | head -n 1 || true)"
     if [[ -z "$INST_BIN" || ! -f "$INST_BIN" ]]; then
-        echo "BLOCK  Built taxis binary not found under $TARGET_DIR" >&2
+        echo "BLOCK  Built taxis-dev binary not found under $TARGET_DIR" >&2
         exit 1
     fi
     OUT_BIN="${OUT_DIR}/taxis-native-v3"

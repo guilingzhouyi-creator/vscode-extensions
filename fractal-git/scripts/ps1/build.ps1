@@ -35,7 +35,7 @@ $cargoCmd = if (Get-Command cargo.exe -ErrorAction SilentlyContinue) { "cargo.ex
 $manifestPath = Join-Path $ProjectRoot "Cargo.toml"
 if ($cargoCmd -and -not $SkipRust) {
     Write-Host "Validating Native Kernel (topology/boundary/git-parity/contract/bridge)..." -ForegroundColor Gray
-    $proc = Start-Process -FilePath $cargoCmd -ArgumentList @("run", "--quiet", "--manifest-path", $manifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--contract-check", "--bridge", "--project-root", $ProjectRoot) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    $proc = Start-Process -FilePath $cargoCmd -ArgumentList @("run", "--quiet", "--manifest-path", $manifestPath, "--features", "dev-ops", "--bin", "taxis-dev", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--contract-check", "--bridge", "--project-root", $ProjectRoot) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
     if ($proc.ExitCode -ne 0) { exit $proc.ExitCode }
 } else {
     Write-Host "Cargo unavailable or -SkipRust enabled, skipped native kernel audit." -ForegroundColor Yellow

@@ -49,7 +49,7 @@ cd "${PROJECT_ROOT}" || exit 1
 # 1. Native Rust kernel self-audit (topology/boundary/git-parity/contract/bridge; zero Node)
 if [[ "${SKIP_RUST}" -eq 0 ]] && command -v cargo >/dev/null 2>&1; then
     echo "Validating Native Kernel (topology/boundary/git-parity/contract/bridge)..."
-    cargo run --quiet --manifest-path "${PROJECT_ROOT}/Cargo.toml" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}"
+    cargo run --quiet --manifest-path "${PROJECT_ROOT}/Cargo.toml" --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}"
 fi
 
 # 3. TypeScript compilation

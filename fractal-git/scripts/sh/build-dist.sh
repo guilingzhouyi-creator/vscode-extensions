@@ -17,13 +17,15 @@ DIST_DIR="${TARGET_ROOT}/dist"
 COMPACT_BIN="${TARGET_ROOT}/release-compact/taxis"
 
 VARIANT="all"
+SKIP_VERIFY=0
 for arg in "$@"; do
     case "$arg" in
         --ast) VARIANT="ast" ;;
         --slim) VARIANT="slim" ;;
         --all) VARIANT="all" ;;
+        --skip-verify|-SkipVerify) SKIP_VERIFY=1 ;;
         --help|-h)
-            echo "用法: bash fractal-git/scripts/sh/build-dist.sh [--all|--ast|--slim]"
+            echo "用法: bash fractal-git/scripts/sh/build-dist.sh [--all|--ast|--slim] [--skip-verify]"
             exit 0
             ;;
         *)
@@ -39,7 +41,7 @@ build_variant() {
     local features="$1"
     local out_name="$2"
     echo "Building [${features}] -> target/dist/${out_name} ..."
-    cargo build --manifest-path "${MANIFEST_PATH}" --profile release-compact --no-default-features --features "${features}"
+    cargo build --manifest-path "${MANIFEST_PATH}" --profile release-compact --no-default-features --features "${features}" --bin taxis
     local dest="${DIST_DIR}/${out_name}"
     cp -f "${COMPACT_BIN}" "${dest}"
     chmod +x "${dest}"
@@ -78,4 +80,8 @@ if [[ "${VARIANT}" == "all" ]]; then
             rm -f "${legacy_dist_path}"
         fi
     done
+fi
+if [[ "${SKIP_VERIFY}" -eq 0 ]]; then
+    echo "Running stripped binary & volume audit (taxis-dev verify-prod) ..."
+    cargo run --quiet --release --manifest-path "${MANIFEST_PATH}" --features dev-ops --bin taxis-dev -- verify-prod --dist-dir "${DIST_DIR}" --project-root "${PROJECT_ROOT}"
 fi

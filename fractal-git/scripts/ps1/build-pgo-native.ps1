@@ -81,15 +81,15 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "cargo pgo clean failed" }
 
             Write-Host "=== [PGO 2/3] Instrumenting & collecting workload profile (x86-64-v3) ===" -ForegroundColor Cyan
-            & $cargoCmd pgo build -- --manifest-path $ManifestPath --config $v3ConfigArg --bin taxis --features bench
+            & $cargoCmd pgo build -- --manifest-path $ManifestPath --config $v3ConfigArg --bin taxis-dev --features dev-ops
             if ($LASTEXITCODE -ne 0) { throw "cargo pgo build failed" }
 
-            $instBin = Join-Path $targetDir "x86_64-pc-windows-gnu\release\taxis.exe"
+            $instBin = Join-Path $targetDir "x86_64-pc-windows-gnu\release\taxis-dev.exe"
             if (-not (Test-Path -LiteralPath $instBin -PathType Leaf)) {
-                $instBin = Join-Path $targetDir "release\taxis.exe"
+                $instBin = Join-Path $targetDir "release\taxis-dev.exe"
             }
             if (-not (Test-Path -LiteralPath $instBin -PathType Leaf)) {
-                throw "Instrumented taxis.exe not found under $targetDir"
+                throw "Instrumented taxis-dev.exe not found under $targetDir"
             }
 
             New-Item -ItemType Directory -Path $profilesDir -Force | Out-Null
@@ -105,18 +105,18 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw "Training bench failed" }
             }
 
-            Write-Host "=== [PGO 3/3] Building PGO-optimized native taxis.exe (x86-64-v3) ===" -ForegroundColor Cyan
-            & $cargoCmd pgo optimize -- --manifest-path $ManifestPath --config $v3ConfigArg --bin taxis --features bench
+            Write-Host "=== [PGO 3/3] Building PGO-optimized native taxis-dev.exe (x86-64-v3) ===" -ForegroundColor Cyan
+            & $cargoCmd pgo optimize -- --manifest-path $ManifestPath --config $v3ConfigArg --bin taxis-dev --features dev-ops
             if ($LASTEXITCODE -ne 0) { throw "cargo pgo optimize failed" }
             $builtBin = $instBin
         } else {
             if (-not $NoPgo -and -not $hasProfiler) {
                 Write-Host "INFO  Target '$hostTriple' lacks libprofiler_builtins; building non-PGO x86-64-v3 Fat LTO release." -ForegroundColor Yellow
             }
-            Write-Host "=== [Native v3] Building x86-64-v3 + Fat LTO taxis.exe ===" -ForegroundColor Cyan
-            & $cargoCmd build --release --manifest-path $ManifestPath --config $v3ConfigArg --bin taxis --features bench
+            Write-Host "=== [Native v3] Building x86-64-v3 + Fat LTO taxis-dev.exe ===" -ForegroundColor Cyan
+            & $cargoCmd build --release --manifest-path $ManifestPath --config $v3ConfigArg --bin taxis-dev --features dev-ops
             if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-            $builtBin = Join-Path $targetDir "release\taxis.exe"
+            $builtBin = Join-Path $targetDir "release\taxis-dev.exe"
             if (-not (Test-Path -LiteralPath $builtBin -PathType Leaf)) {
                 $builtBin = Join-Path $targetDir "x86_64-pc-windows-gnu\release\taxis.exe"
             }

@@ -10,7 +10,8 @@
 [CmdletBinding()]
 param(
     [ValidateSet("all", "ast", "slim")]
-    [string]$Variant = "all"
+    [string]$Variant = "all",
+    [switch]$SkipVerify
 )
 
 Set-StrictMode -Version Latest
@@ -44,7 +45,7 @@ function Build-TaxisDistVariant {
     )
 
     Write-Host "Building [$FeatureBundle] -> target/dist/$OutputName ..." -ForegroundColor Cyan
-    & cargo build --manifest-path $ManifestPath --profile release-compact --no-default-features --features $FeatureBundle
+    & cargo build --manifest-path $ManifestPath --profile release-compact --no-default-features --features $FeatureBundle --bin taxis
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed for feature bundle '$FeatureBundle' (exit=$LASTEXITCODE)"
     }
@@ -93,5 +94,12 @@ if ($Variant -eq "all") {
         if (Test-Path -LiteralPath $legacyDistPath) {
             Remove-Item -LiteralPath $legacyDistPath -Force
         }
+    }
+}
+if (-not $SkipVerify) {
+    Write-Host "Running stripped PE32+ & binary volume audit (taxis-dev verify-prod) ..." -ForegroundColor Cyan
+    & cargo run --quiet --release --manifest-path $ManifestPath --features dev-ops --bin taxis-dev -- verify-prod --dist-dir $DistDir --project-root $ProjectRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw "taxis-dev verify-prod failed (exit=$LASTEXITCODE)"
     }
 }

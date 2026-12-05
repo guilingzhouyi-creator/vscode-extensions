@@ -151,9 +151,9 @@ $procArLive = Start-Process -FilePath $nodeCmd -ArgumentList @("dist/cli/run-sel
 
 $fgExe = if ($cargoCmd) { $cargoCmd } else { "cargo" }
 $fgReportArgs = if ($Fast) {
-    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--fast", "--project-root", "fractal-git")
+    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--features", "dev-ops", "--bin", "taxis-dev", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--fast", "--project-root", "fractal-git")
 } else {
-    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--bin", "taxis", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--project-root", "fractal-git")
+    @("run", "--quiet", "--manifest-path", "fractal-git/Cargo.toml", "--features", "dev-ops", "--bin", "taxis-dev", "--", "--git-dir", "fractal-git/.taxis", "audit", "kernel", "--quality-report", "--project-root", "fractal-git")
 }
 $procFg = Start-Process -FilePath $fgExe -ArgumentList $fgReportArgs -WorkingDirectory $repoRoot -RedirectStandardOutput $logFgOut -RedirectStandardError $logFgErr -PassThru
 
