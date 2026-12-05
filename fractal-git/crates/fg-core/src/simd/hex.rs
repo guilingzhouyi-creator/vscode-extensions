@@ -301,6 +301,9 @@ pub(crate) fn decode_hex_scalar(hex: &[u8], dst: &mut [u8]) -> bool {
 
 #[cfg(all(target_arch = "x86_64", not(kani)))]
 #[target_feature(enable = "avx2")]
+// SAFETY: Preconditions: caller verified `avx2` support, `hex.len()` is even, and `dst.len() == hex.len() / 2`;
+// Invariants: reads 32B at `offset + 32 <= hex.len()` and stores 16B into `dst[offset / 2..offset / 2 + 16]`;
+// Postconditions: returns `true` iff every ASCII byte in `hex` is a valid hexadecimal digit.
 unsafe fn decode_hex_avx2_and_tail(hex: &[u8], dst: &mut [u8]) -> bool {
     use std::arch::x86_64::{
         __m128i, __m256i, _mm256_add_epi8, _mm256_and_si256, _mm256_castsi256_si128,
@@ -363,6 +366,9 @@ unsafe fn decode_hex_avx2_and_tail(hex: &[u8], dst: &mut [u8]) -> bool {
 
 #[cfg(all(target_arch = "x86_64", not(kani)))]
 #[target_feature(enable = "ssse3")]
+// SAFETY: Preconditions: caller verified `ssse3` support, `hex.len()` is even, and `dst.len() == hex.len() / 2`;
+// Invariants: reads 16B at `offset + 16 <= hex.len()` and stores 8B into `dst[offset / 2..offset / 2 + 8]`;
+// Postconditions: returns `true` iff every ASCII byte in `hex` is a valid hexadecimal digit.
 unsafe fn decode_hex_ssse3_and_tail(hex: &[u8], dst: &mut [u8]) -> bool {
     use std::arch::x86_64::{
         __m128i, _mm_add_epi8, _mm_and_si128, _mm_cmpgt_epi8, _mm_loadu_si128, _mm_maddubs_epi16,

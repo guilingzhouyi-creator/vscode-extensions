@@ -365,9 +365,11 @@ mod kani_proofs {
     #[kani::proof]
     fn prove_fossil_rolling_hash_roll_induction() {
         let window: [u8; 17] = kani::any();
-        let mut rolling = FossilRollingHash::new(&window[0..16].try_into().unwrap());
+        let w0: [u8; 16] = core::array::from_fn(|i| window[i]);
+        let w1: [u8; 16] = core::array::from_fn(|i| window[i + 1]);
+        let mut rolling = FossilRollingHash::new(&w0);
         rolling.roll(window[0], window[16]);
-        let direct = FossilRollingHash::new(&window[1..17].try_into().unwrap());
+        let direct = FossilRollingHash::new(&w1);
         assert_eq!(rolling, direct);
     }
 }
