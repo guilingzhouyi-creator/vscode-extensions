@@ -128,8 +128,7 @@ pub(super) fn collect_staged_hook_blobs(
     staged_files: &[String],
     req: &HookBlobRequest<'_>,
 ) -> Result<std::collections::BTreeMap<String, Vec<u8>>, String> {
-    const MAX_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
-    const MAX_TOTAL_HOOK_BYTES: usize = 64 * 1024 * 1024;
+    let hook_limits = fg_core::constants::HookBlobLimits::from_env();
     let mut blobs = std::collections::BTreeMap::new();
     let mut total_bytes: usize = 0;
     let index_entries: &[fg_index::IndexEntry] = req
@@ -149,7 +148,7 @@ pub(super) fn collect_staged_hook_blobs(
                 req,
                 &fallback_odb,
                 (&vault_bundle.taxonomy, hygiene_caps),
-                (MAX_HOOK_BLOB_BYTES, MAX_TOTAL_HOOK_BYTES),
+                (hook_limits.max_blob_bytes, hook_limits.max_total_bytes),
             ),
             (&mut blobs, &mut total_bytes),
         )?;

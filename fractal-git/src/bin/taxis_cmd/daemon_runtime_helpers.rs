@@ -39,8 +39,6 @@ use fractal_git::{DiskRefStore, LooseOdb};
 
 use super::super::daemon_hot_cache::DaemonHotCaches;
 
-const MAX_DAEMON_HOOK_BLOB_BYTES: usize = 2 * 1024 * 1024;
-
 pub(super) struct DaemonGuardEntry<'a> {
     pub(super) path: &'a str,
     pub(super) bytes: Cow<'a, [u8]>,
@@ -126,10 +124,11 @@ pub(super) fn enforce_staged_payload_hygiene(
     let mut total_eloc_add = 0.0f64;
     let mut total_eloc_del = 0.0f64;
 
+    let hook_limits = fg_core::constants::HookBlobLimits::from_env();
     for entry in entries {
         let bytes = entry.bytes.as_ref();
         if is_strict
-            && bytes.len() > MAX_DAEMON_HOOK_BLOB_BYTES
+            && bytes.len() > hook_limits.max_blob_bytes
             && fg_gate::auto_audit_hook::is_auditable_or_secret_path_with(
                 entry.path,
                 &vault_bundle.taxonomy,
@@ -138,7 +137,9 @@ pub(super) fn enforce_staged_payload_hygiene(
         {
             return reject_daemon_oversize_entry(entry.path, bytes.len());
         }
-        let is_binary = bytes.iter().take(8000).any(|b| *b == 0);
+        let is_binary = fg_core::contains_zero_byte_simd(
+            &bytes[..bytes.len().min(fg_core::constants::BINARY_SNIFF_LIMIT)],
+        );
         let resolved = taxonomy.classify_path(entry.path, is_binary);
         let needs_text_audit = !is_binary
             && (matches!(

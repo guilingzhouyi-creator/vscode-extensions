@@ -29,6 +29,8 @@ const FORBIDDEN_DEV_MARKERS: &[&str] = &[
     "handle_bench_gate",
     "kernel_self_audit",
     "build_pack_delta_fixture",
+    "verify_probe",
+    "supervisor@internal",
 ];
 
 #[derive(Serialize)]

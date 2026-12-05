@@ -16,16 +16,14 @@ use fractal_git::{IpcCodec, IpcMessage};
 
 use super::{read_daemon_meta, DaemonRuntimeMeta};
 
-const IO_TIMEOUT_SECS: u64 = 15;
-const PROBE_TIMEOUT_MS: u64 = 250;
-
 /// Sends a single authenticated IPC request to the active daemon advertised in `.taxis/daemon.json`.
 ///
 /// # Errors
 ///
 /// Returns an error if no daemon is running, authentication fails, or transport framing fails.
 pub fn send_daemon_ipc_request(git_dir: &Path, request: &IpcMessage) -> FractalResult<IpcMessage> {
-    send_daemon_ipc_request_with_timeout(git_dir, request, Duration::from_secs(IO_TIMEOUT_SECS))
+    let timeout_ms = fg_core::constants::DaemonRuntimeLimits::from_env().ipc_timeout_ms;
+    send_daemon_ipc_request_with_timeout(git_dir, request, Duration::from_millis(timeout_ms))
 }
 
 /// Sends a single authenticated IPC request using an explicit connect and socket I/O timeout.
@@ -55,7 +53,8 @@ pub fn send_daemon_ipc_request_with_timeout(
 #[must_use]
 pub fn probe_daemon_alive(git_dir: &Path) -> Option<DaemonRuntimeMeta> {
     let meta = read_daemon_meta(git_dir)?;
-    let probe_timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
+    let probe_timeout =
+        Duration::from_millis(fg_core::constants::DaemonRuntimeLimits::from_env().probe_timeout_ms);
     let reply =
         send_daemon_ipc_request_with_timeout(git_dir, &IpcMessage::QueryAuditStatus, probe_timeout);
     match reply {
@@ -76,7 +75,7 @@ pub fn notify_daemon_async_audit(git_dir: &Path, target_ref: Option<&str>) {
     let _ = send_daemon_ipc_request_with_timeout(
         git_dir,
         &request,
-        Duration::from_millis(PROBE_TIMEOUT_MS),
+        Duration::from_millis(fg_core::constants::DaemonRuntimeLimits::from_env().probe_timeout_ms),
     );
 }
 

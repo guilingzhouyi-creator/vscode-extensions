@@ -36,7 +36,10 @@ pub use fg_topology as fractal;
 pub use fg_transport as server;
 
 // Flat primary exports
-pub use fg_core::constants;
+pub use fg_core::constants::{
+    self, default_worker_concurrency, DaemonRuntimeLimits, HookBlobLimits,
+};
+pub use fg_core::diagnostics;
 pub use fg_core::error::{FractalError, FractalResult};
 pub use fg_core::models::{
     ActorIdentity, AgentCommitMeta, AgentPushContext, AuditHashChain, AuditIkceVerdict,

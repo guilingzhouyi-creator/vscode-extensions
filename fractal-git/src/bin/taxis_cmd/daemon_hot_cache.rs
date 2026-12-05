@@ -17,12 +17,8 @@ use fg_storage::OdbRouter;
 use fg_topology::IncrementalGraphStats;
 use fractal_git::LooseOdb;
 
-/// Byte budget for small-blob caching inside the persistent daemon (64 MiB).
-pub(crate) const DEFAULT_DAEMON_HOT_BLOB_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Blobs above 256 KiB stream on demand rather than crowding the resident blob ring.
 pub(crate) const MAX_DAEMON_HOT_BLOB_BYTES: usize = 256 * 1024;
-/// Byte budget for cached flattened commit-tree snapshots used during preflight/guard checks (16 MiB).
-pub(crate) const DEFAULT_DAEMON_PREFLIGHT_CACHE_BYTES: usize = 16 * 1024 * 1024;
 /// Approximate per-entry overhead (BTree node + `String` header + `FlattenedTreeEntry`) in bytes.
 const ESTIMATED_TREE_ENTRY_OVERHEAD_BYTES: usize = 96;
 
@@ -48,9 +44,10 @@ impl DaemonHotCaches {
     /// Allocates bounded sharded SIEVE rings and a cacheless loose fallback bound to `git_dir`.
     #[must_use]
     pub(crate) fn open(git_dir: &Path) -> Self {
+        let limits = fg_core::constants::DaemonRuntimeLimits::from_env();
         Self {
-            blobs: ShardedSieveCache::new(DEFAULT_DAEMON_HOT_BLOB_CACHE_BYTES),
-            preflight: ShardedSieveCache::new(DEFAULT_DAEMON_PREFLIGHT_CACHE_BYTES),
+            blobs: ShardedSieveCache::new(limits.hot_blob_cache_bytes),
+            preflight: ShardedSieveCache::new(limits.preflight_cache_bytes),
             loose_fallback: LooseOdb::without_cache(git_dir),
         }
     }

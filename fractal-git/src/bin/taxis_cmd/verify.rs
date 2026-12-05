@@ -14,19 +14,101 @@
 
 use std::path::{Path, PathBuf};
 
-use fg_core::models::{current_unix_seconds, AuthoritySecret};
-use fg_gate::auto_audit_hook::{AutoAuditHook, AutoAuditReceipt};
-use fg_gate::resolve_authority_secret;
+#[cfg(any(feature = "testing", feature = "dev-ops"))]
+use fg_core::models::current_unix_seconds;
 use fractal_git::constants::cli::CliTag;
+#[cfg(any(feature = "testing", feature = "dev-ops"))]
 use fractal_git::{
     ActorIdentity, AgentPushContext, CommitMessageGuard, ConflictGuard, DiskRefStore, FractalRef,
     HeadState, HookTier, Oid, PreReceiveGuard, QuotaGovernor, TaxisPolicy,
 };
+#[cfg(not(any(feature = "testing", feature = "dev-ops")))]
+use fractal_git::{
+    CommitMessageGuard, ConflictGuard, DiskRefStore, HeadState, HookTier, Oid, QuotaGovernor,
+    TaxisPolicy,
+};
+
+use fg_core::models::AuthoritySecret;
+use fg_gate::auto_audit_hook::{AutoAuditHook, AutoAuditReceipt};
+use fg_gate::resolve_authority_secret;
 
 use super::common::{find_all_arg_values, find_arg_value, print_json, reject, CliContext};
 
-/// Default filename for the signed verification receipt inside `.taxis/` or `git_dir`.
-pub const VERIFY_RECEIPT_FILENAME: &str = "verify-receipt.json";
+#[cfg(any(feature = "testing", feature = "dev-ops"))]
+fn run_synthetic_pre_receive_self_checks(secret: &AuthoritySecret) -> bool {
+    let agent_ctx = AgentPushContext {
+        agent_uid: "agent-verifier".into(),
+        cell_id: "cell-core".into(),
+        role: "verifier".into(),
+        is_force_push: false,
+    };
+    let agent_actor = ActorIdentity::agent(agent_ctx);
+    let now_secs = current_unix_seconds();
+    let token = issue_token(secret, "Supervisor", (3600, now_secs));
+    let human_actor = ActorIdentity::human("Supervisor", "supervisor@internal", token.clone());
+    let mut policy = TaxisPolicy::rust_strict();
+    policy.authority_secret = Some(secret.clone());
+
+    let trunk_ref = FractalRef::Trunk;
+    let subagent_ref = FractalRef::SubAgentWorktree {
+        cell_id: "cell-core".into(),
+        card_id: "card-gate".into(),
+        subagent_id: "agent-verifier".into(),
+    };
+
+    let agent_blocked =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &agent_actor, &policy).is_err();
+    let human_allowed =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &human_actor, &policy).is_ok();
+    let subagent_allowed =
+        PreReceiveGuard::assert_actor_authorized(&subagent_ref, &agent_actor, &policy).is_ok();
+    let unverified_human = ActorIdentity::unverified_human("Supervisor", "supervisor@internal");
+    let credential_ok =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &unverified_human, &policy).is_err();
+    let tampered_human =
+        ActorIdentity::human("Supervisor", "supervisor@internal", tamper_token(&token));
+    let tampered_blocked =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &tampered_human, &policy).is_err();
+    let expired_human = ActorIdentity::human(
+        "Supervisor",
+        "supervisor@internal",
+        issue_token(secret, "Supervisor", (0, now_secs - 10)),
+    );
+    let expired_blocked =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &expired_human, &policy).is_err();
+    let mismatched_human = ActorIdentity::human(
+        "Supervisor",
+        "supervisor@internal",
+        issue_token(secret, "Auditor", (3600, now_secs)),
+    );
+    let subject_mismatch_blocked =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &mismatched_human, &policy).is_err();
+    let secretless_policy = TaxisPolicy::rust_strict();
+    let secretless_blocked =
+        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &human_actor, &secretless_policy)
+            .is_err();
+    agent_blocked
+        && human_allowed
+        && subagent_allowed
+        && credential_ok
+        && tampered_blocked
+        && expired_blocked
+        && subject_mismatch_blocked
+        && secretless_blocked
+}
+
+#[cfg(not(any(feature = "testing", feature = "dev-ops")))]
+fn run_production_pre_receive_check(ctx: &CliContext, secret: &AuthoritySecret) -> bool {
+    let Some(token) = find_arg_value(&ctx.args, &["--token"]) else {
+        return true;
+    };
+    secret.verify(token, current_unix_seconds_live()).is_ok()
+}
+
+#[cfg(not(any(feature = "testing", feature = "dev-ops")))]
+fn current_unix_seconds_live() -> i64 {
+    fg_core::models::current_unix_seconds()
+}
 
 /// Runs multi-tier gate verification across authority, message, conflict, and quota checks.
 pub fn handle_verify(ctx: &CliContext) {
@@ -51,81 +133,20 @@ pub fn handle_verify(ctx: &CliContext) {
         ),
     };
 
-    let agent_ctx = AgentPushContext {
-        agent_uid: "agent-verifier".into(),
-        cell_id: "cell-core".into(),
-        role: "verifier".into(),
-        is_force_push: false,
+    let policy = TaxisPolicy::rust_strict();
+    #[cfg(any(feature = "testing", feature = "dev-ops"))]
+    let pre_receive_ok = run_synthetic_pre_receive_self_checks(&secret);
+    #[cfg(not(any(feature = "testing", feature = "dev-ops")))]
+    let pre_receive_ok = run_production_pre_receive_check(ctx, &secret);
+
+    let msg_guard_ok = if let Some(msg) = find_arg_value(&ctx.args, &["--message", "-m"]) {
+        CommitMessageGuard::parse_and_verify(msg, &policy, None).is_ok()
+    } else {
+        true
     };
-    let agent_actor = ActorIdentity::agent(agent_ctx);
-    let now_secs = current_unix_seconds();
-    let token = issue_token(&secret, "Supervisor", (3600, now_secs));
-    let human_actor = ActorIdentity::human("Supervisor", "supervisor@internal", token.clone());
-    let mut policy = TaxisPolicy::rust_strict();
-    policy.authority_secret = Some(secret.clone());
-
-    let trunk_ref = FractalRef::Trunk;
-    let subagent_ref = FractalRef::SubAgentWorktree {
-        cell_id: "cell-core".into(),
-        card_id: "card-gate".into(),
-        subagent_id: "agent-verifier".into(),
-    };
-
-    // Tier 1: authority boundaries
-    let agent_blocked =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &agent_actor, &policy).is_err();
-    let human_allowed =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &human_actor, &policy).is_ok();
-    let subagent_allowed =
-        PreReceiveGuard::assert_actor_authorized(&subagent_ref, &agent_actor, &policy).is_ok();
-    let unverified_human = ActorIdentity::unverified_human("Supervisor", "supervisor@internal");
-    let credential_ok =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &unverified_human, &policy).is_err();
-    let tampered_human =
-        ActorIdentity::human("Supervisor", "supervisor@internal", tamper_token(&token));
-    let tampered_blocked =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &tampered_human, &policy).is_err();
-    let expired_human = ActorIdentity::human(
-        "Supervisor",
-        "supervisor@internal",
-        issue_token(&secret, "Supervisor", (0, now_secs - 10)),
-    );
-    let expired_blocked =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &expired_human, &policy).is_err();
-    let mismatched_human = ActorIdentity::human(
-        "Supervisor",
-        "supervisor@internal",
-        issue_token(&secret, "Auditor", (3600, now_secs)),
-    );
-    let subject_mismatch_blocked =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &mismatched_human, &policy).is_err();
-    let secretless_policy = TaxisPolicy::rust_strict();
-    let secretless_blocked =
-        PreReceiveGuard::assert_actor_authorized(&trunk_ref, &human_actor, &secretless_policy)
-            .is_err();
-    let pre_receive_ok = agent_blocked
-        && human_allowed
-        && subagent_allowed
-        && credential_ok
-        && tampered_blocked
-        && expired_blocked
-        && subject_mismatch_blocked
-        && secretless_blocked;
-
-    // Tier 2: conventional semantic message validation
-    let valid_msg = concat!(
-        "feat(core): verify taxis commit guard\n\n",
-        "[Why]\nSystem integrity audit.\n\n",
-        "[Added]\n- Audited invariants\n\n",
-        "[Verification]\nAssert all domain invariants hold true without regression."
-    );
-    let msg_guard_ok = CommitMessageGuard::parse_and_verify(valid_msg, &policy, None).is_ok();
 
     // Tiers 3 & 4: conflict markers, TKCV+Canary real file inspection, and quota limits
-    let (workspace_ok, receipt) = inspect_workspace_and_issue_receipt(ctx, &secret);
-    let conflict_ok = ConflictGuard::assert_clean_content("sample.rs", b"pub fn clean() {}\n")
-        .is_ok()
-        && workspace_ok;
+    let (conflict_ok, receipt) = inspect_workspace_and_issue_receipt(ctx, &secret);
     let quota = QuotaGovernor::default();
     let quota_ok = quota.assert_spawn_capacity(0).is_ok() && quota.assert_storage_budget(0).is_ok();
 
@@ -191,21 +212,40 @@ fn inspect_workspace_and_issue_receipt(
     }
 
     if latest_receipt.is_none() {
-        if !allow_synthetic_probe {
+        #[cfg(any(feature = "testing", feature = "dev-ops"))]
+        {
+            if !allow_synthetic_probe {
+                if explicit_candidate.is_some() {
+                    reject(
+                        CliTag::ERROR,
+                        "taxis verify requires real --file targets or staged entries when binding a candidate receipt (or pass --allow-synthetic-probe)",
+                    );
+                }
+                return (true, None);
+            }
+            let default_source = "pub fn verify_probe(val: u32) -> u32 {\n    val * 2\n}\n";
+            let default_tests =
+                "#[test]\nfn test_verify_probe() {\n    assert_eq!(verify_probe(4), 8);\n}\n";
+            latest_receipt = hook
+                .audit_source_and_test("src/lib.rs", default_source, default_tests, "taxis-verify")
+                .ok();
+        }
+        #[cfg(not(any(feature = "testing", feature = "dev-ops")))]
+        {
+            if allow_synthetic_probe {
+                reject(
+                    CliTag::ERROR,
+                    "taxis verify --allow-synthetic-probe is excluded from stripped production binaries",
+                );
+            }
             if explicit_candidate.is_some() {
                 reject(
                     CliTag::ERROR,
-                    "taxis verify requires real --file targets or staged entries when binding a candidate receipt (or pass --allow-synthetic-probe)",
+                    "taxis verify requires real --file targets or staged entries when binding a candidate receipt",
                 );
             }
             return (true, None);
         }
-        let default_source = "pub fn verify_probe(val: u32) -> u32 {\n    val * 2\n}\n";
-        let default_tests =
-            "#[test]\nfn test_verify_probe() {\n    assert_eq!(verify_probe(4), 8);\n}\n";
-        latest_receipt = hook
-            .audit_source_and_test("src/lib.rs", default_source, default_tests, "taxis-verify")
-            .ok();
     }
 
     if let Some(ref mut receipt) = latest_receipt {
@@ -286,7 +326,9 @@ fn audit_single_workspace_file(
     let Ok(bytes) = std::fs::read(&full_path) else {
         return FileAuditOutcome::Failed;
     };
-    if bytes[..bytes.len().min(8000)].contains(&0) {
+    if fg_core::contains_zero_byte_simd(
+        &bytes[..bytes.len().min(fg_core::constants::BINARY_SNIFF_LIMIT)],
+    ) {
         return FileAuditOutcome::SkippedBinary;
     }
     let Ok(source_code) = std::str::from_utf8(&bytes) else {
@@ -412,7 +454,11 @@ fn report_verify(
     }
 }
 
+/// Default filename for the signed verification receipt inside `.taxis/` or `git_dir`.
+pub const VERIFY_RECEIPT_FILENAME: &str = "verify-receipt.json";
+
 /// Issues a fixture token or exits with the typed authority rejection tag.
+#[cfg(any(feature = "testing", feature = "dev-ops"))]
 fn issue_token(secret: &AuthoritySecret, subject: &str, window: (u64, i64)) -> String {
     let (ttl_secs, now_secs) = window;
     match secret.issue(subject, ttl_secs, now_secs) {
@@ -425,6 +471,7 @@ fn issue_token(secret: &AuthoritySecret, subject: &str, window: (u64, i64)) -> S
 }
 
 /// Flips the final MAC nibble to produce a structurally valid but forged token.
+#[cfg(any(feature = "testing", feature = "dev-ops"))]
 fn tamper_token(token: &str) -> String {
     let mut tampered = token.to_string();
     if let Some(last) = tampered.pop() {

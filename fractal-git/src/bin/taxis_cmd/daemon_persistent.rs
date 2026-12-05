@@ -25,9 +25,7 @@ use super::daemon_transport::{
     DAEMON_STOP_FILENAME,
 };
 
-const MAX_IPC_WORKERS: usize = 8;
 const IPC_CONN_QUEUE_BOUND: usize = 64;
-const IPC_STREAM_IO_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(super) struct ShutdownSignal {
     stopped: Mutex<bool>,
@@ -158,8 +156,8 @@ fn serve_blocking_accept_pool(
     max_lifetime_ms: Option<u64>,
     stream_ctx: &PersistentStreamContext<'_>,
 ) {
-    let worker_count =
-        std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, MAX_IPC_WORKERS));
+    let limits = fg_core::constants::DaemonRuntimeLimits::from_env();
+    let worker_count = limits.ipc_workers;
     let (conn_tx, conn_rx) = mpsc::sync_channel::<AcceptedStream>(IPC_CONN_QUEUE_BOUND);
     let shared_rx = Mutex::new(conn_rx);
 
@@ -248,18 +246,21 @@ fn run_worker_loop(
 }
 
 fn dispatch_accepted_stream(accepted: AcceptedStream, ctx: &PersistentStreamContext<'_>) -> bool {
+    let io_timeout = Some(Duration::from_millis(
+        fg_core::constants::DaemonRuntimeLimits::from_env().ipc_timeout_ms,
+    ));
     match accepted {
         AcceptedStream::Tcp(mut stream) => {
             let _ = stream.set_nonblocking(false);
-            let _ = stream.set_read_timeout(Some(IPC_STREAM_IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(IPC_STREAM_IO_TIMEOUT));
+            let _ = stream.set_read_timeout(io_timeout);
+            let _ = stream.set_write_timeout(io_timeout);
             handle_persistent_stream(&mut stream, true, ctx)
         }
         #[cfg(unix)]
         AcceptedStream::Unix(mut stream) => {
             let _ = stream.set_nonblocking(false);
-            let _ = stream.set_read_timeout(Some(IPC_STREAM_IO_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(IPC_STREAM_IO_TIMEOUT));
+            let _ = stream.set_read_timeout(io_timeout);
+            let _ = stream.set_write_timeout(io_timeout);
             handle_persistent_stream(&mut stream, true, ctx)
         }
     }

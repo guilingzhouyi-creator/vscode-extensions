@@ -360,14 +360,10 @@ fn verify_odb_objects(
 
 fn fsck_worker_count(object_count: usize) -> usize {
     const PARALLEL_FSCK_THRESHOLD: usize = 256;
-    const MAX_FSCK_WORKERS: usize = 8;
     if object_count < PARALLEL_FSCK_THRESHOLD {
         return 1;
     }
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, MAX_FSCK_WORKERS)
+    fg_core::constants::DaemonRuntimeLimits::from_env().fsck_workers
 }
 
 fn verify_odb_chunk(

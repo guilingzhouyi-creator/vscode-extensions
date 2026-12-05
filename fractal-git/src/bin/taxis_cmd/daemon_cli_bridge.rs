@@ -28,16 +28,15 @@ use super::daemon::daemon_transport::{read_daemon_meta, send_daemon_ipc_request_
 use super::daemon_fsmonitor::FsMonitorDelta;
 use super::repo_view::RepoView;
 
-const FAST_BRIDGE_TIMEOUT_MS: u64 = 300;
-const FSMONITOR_BRIDGE_TIMEOUT_MS: u64 = 150;
-
 /// Attempts to forward one IPC message to a live local `taxis daemon`.
 ///
 /// Returns `None` immediately when `.taxis/daemon.json` is absent or unreachable, or when
 /// the daemon returns a non-ok receipt so the CLI can execute its exact fallback path.
 pub(crate) fn forward_daemon_ipc(git_dir: &Path, request: &IpcMessage) -> Option<IpcDaemonReceipt> {
     read_daemon_meta(git_dir)?;
-    let timeout = Duration::from_millis(FAST_BRIDGE_TIMEOUT_MS);
+    let timeout = Duration::from_millis(
+        fg_core::constants::DaemonRuntimeLimits::from_env().fast_bridge_timeout_ms,
+    );
     match send_daemon_ipc_request_with_timeout(git_dir, request, timeout) {
         Ok(IpcMessage::DaemonReceipt { receipt }) if receipt.ok => Some(receipt),
         _ => None,
@@ -206,7 +205,8 @@ pub(crate) fn try_query_daemon_fsmonitor(
     since_epoch: u64,
 ) -> Option<FsMonitorDelta> {
     read_daemon_meta(git_dir)?;
-    let timeout = Duration::from_millis(FSMONITOR_BRIDGE_TIMEOUT_MS);
+    let timeout =
+        Duration::from_millis(fg_core::constants::DaemonRuntimeLimits::from_env().probe_timeout_ms);
     let request = IpcMessage::QueryFsMonitorDirty {
         monitor_instance_id: since_instance_id,
         since_epoch,

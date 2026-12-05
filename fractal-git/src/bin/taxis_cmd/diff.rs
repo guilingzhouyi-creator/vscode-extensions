@@ -124,11 +124,14 @@ impl FileComparison {
     /// file binary that Git renders as a patch whenever the NUL happens to sit deeper than 8 KB, and
     /// the two tools would then disagree about the shape of the output for the same file.
     pub(crate) fn is_binary(&self) -> bool {
-        const FIRST_FEW_BYTES: usize = 8000;
         [self.old_text.as_deref(), self.new_text.as_deref()]
             .into_iter()
             .flatten()
-            .any(|bytes| bytes[..bytes.len().min(FIRST_FEW_BYTES)].contains(&0))
+            .any(|bytes| {
+                fg_core::contains_zero_byte_simd(
+                    &bytes[..bytes.len().min(fg_core::constants::BINARY_SNIFF_LIMIT)],
+                )
+            })
     }
 
     /// Reports whether the two sides record different modes.

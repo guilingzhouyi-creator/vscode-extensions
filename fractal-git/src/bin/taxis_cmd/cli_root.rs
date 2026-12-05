@@ -158,16 +158,12 @@ pub(crate) fn run_cli_entrypoint() {
         return;
     }
 
-    let level_flag = find_flag_value_or_eq(&raw_args, "--log-level");
-    let env_log_level = env::var("TAXIS_LOG_LEVEL")
-        .ok()
-        .filter(|val| !val.trim().is_empty());
-    fg_core::diagnostics::configure(level_flag.or(env_log_level.as_deref()));
+    fg_core::diagnostics::configure(find_flag_value_or_eq(&raw_args, "--log-level"));
     let has_diag_flag = raw_args
         .iter()
         .take_while(|arg| arg.as_str() != "--")
         .any(|arg| arg == "--debug" || arg == "--diagnostic");
-    if level_flag.is_none()
+    if find_flag_value_or_eq(&raw_args, "--log-level").is_none()
         && has_diag_flag
         && fg_core::diagnostics::level() > fg_core::diagnostics::LogLevel::Debug
     {
@@ -193,7 +189,7 @@ pub(crate) fn run_cli_entrypoint() {
         let log_path = log_file_arg
             .map(std::path::PathBuf::from)
             .or_else(|| {
-                std::env::var("TAXIS_LOG_FILE")
+                std::env::var(fg_core::constants::env::ENV_LOG_FILE)
                     .ok()
                     .map(std::path::PathBuf::from)
             })
@@ -236,6 +232,9 @@ pub(crate) fn run_cli_entrypoint() {
             );
         }
     }
+
+    let _dispatch_span =
+        fg_core::diagnostics::DiagnosticSpan::enter("taxis::cli", "command_complete");
 
     let ctx = CliContext {
         git_dir,
