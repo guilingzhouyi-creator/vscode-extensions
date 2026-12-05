@@ -331,7 +331,11 @@ fn cached_ref_delta_chain_cannot_bypass_max_chain_depth() {
             oid: &Oid,
             remaining_depth: usize,
         ) -> FractalResult<(ObjectKind, Vec<u8>)> {
-            assert_eq!(oid, &self.expected_oid);
+            if oid != &self.expected_oid {
+                return Err(fg_core::error::FractalError::CorruptStore(
+                    "unexpected external base oid in test mock".to_owned(),
+                ));
+            }
             if remaining_depth < self.external_depth {
                 return Err(fg_core::error::FractalError::CorruptStore(
                     "external delta chain exceeds depth budget".to_owned(),

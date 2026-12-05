@@ -179,52 +179,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_canonical_vectors_match_bytes_digests_and_signatures(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let vectors: Value = serde_json::from_str(include_str!(
+    fn shared_canonical_vectors_match_bytes_digests_and_signatures() {
+        let Ok(vectors) = serde_json::from_str::<Value>(include_str!(
             "../../../../tests/fixtures/quality/canonical-vectors.json"
-        ))?;
-        let key = vectors["testKeyHex"].as_str().ok_or("missing test key")?;
-        let secret = AuthoritySecret::from_hex(key)?;
-        for vector in vectors["valid"].as_array().ok_or("missing valid vectors")? {
-            let input = vector["input"].as_str().ok_or("missing input")?.as_bytes();
+        )) else {
+            panic!("parse canonical-vectors.json");
+        };
+        let key = vectors["testKeyHex"].as_str().expect("missing test key");
+        let secret = AuthoritySecret::from_hex(key).expect("parse secret");
+        for vector in vectors["valid"].as_array().expect("missing valid vectors") {
+            let input = vector["input"].as_str().expect("missing input").as_bytes();
             let canonical = vector["canonical"]
                 .as_str()
-                .ok_or("missing canonical bytes")?
+                .expect("missing canonical bytes")
                 .as_bytes();
             assert_eq!(
-                canonical_review_json(input)?,
+                canonical_review_json(input).expect("canonical review json"),
                 canonical,
                 "{}",
                 vector["name"]
             );
-            assert_eq!(hex(&canonical_review_sm3(input)?), vector["sm3"]);
-            let signature = sign_canonical_review(input, &secret)?;
+            assert_eq!(
+                hex(&canonical_review_sm3(input).expect("canonical sm3")),
+                vector["sm3"]
+            );
+            let signature = sign_canonical_review(input, &secret).expect("sign review");
             assert_eq!(hex(&signature), vector["hmacSm3"]);
-            assert!(verify_canonical_review(input, &signature, &secret)?);
+            assert!(verify_canonical_review(input, &signature, &secret).expect("verify"));
             let mut tampered = signature;
             tampered[0] ^= 1;
-            assert!(!verify_canonical_review(input, &tampered, &secret)?);
-            assert!(!verify_canonical_review(input, &signature[..31], &secret)?);
+            assert!(!verify_canonical_review(input, &tampered, &secret).expect("tamper check"));
+            assert!(
+                !verify_canonical_review(input, &signature[..31], &secret).expect("short check")
+            );
         }
-        Ok(())
     }
 
     #[test]
-    fn shared_invalid_vectors_are_rejected() -> Result<(), Box<dyn std::error::Error>> {
+    fn shared_invalid_vectors_are_rejected() {
         let vectors: Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/quality/canonical-vectors.json"
-        ))?;
+        ))
+        .expect("parse canonical-vectors.json");
         for vector in vectors["invalid"]
             .as_array()
-            .ok_or("missing invalid vectors")?
+            .expect("missing invalid vectors")
         {
-            let input = vector["input"].as_str().ok_or("missing input")?.as_bytes();
+            let input = vector["input"].as_str().expect("missing input").as_bytes();
             assert!(canonical_review_json(input).is_err(), "{}", vector["name"]);
         }
         assert!(canonical_review_json(&[b'"', 0xff, b'"']).is_err());
         assert!(canonical_review_json(&vec![b' '; MAX_REVIEW_JSON_BYTES + 1]).is_err());
-        Ok(())
     }
 
     fn hex(bytes: &[u8]) -> String {

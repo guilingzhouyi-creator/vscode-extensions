@@ -19,6 +19,8 @@ pub mod error;
 pub mod fs_atomic;
 pub mod math;
 pub mod models;
+pub mod pe_audit;
+pub mod pe_audit_elf;
 pub mod sanitizer;
 #[allow(unsafe_code)]
 pub mod simd;

@@ -468,25 +468,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_comment_tokens_do_not_prove_mutant_execution() -> Result<(), serde_json::Error> {
+    fn test_comment_tokens_do_not_prove_mutant_execution() {
         let engine = KernelCanaryEngine::new(CanaryConfig::default());
         let source = "pub fn is_valid(value: i32) -> bool {\n value > 10\n}";
         let report = engine.evaluate_slice(source, "// assert!(is_valid(11));");
         assert!(report.total_mutants > 0);
-        let encoded = serde_json::to_value(report)?;
+        let encoded = serde_json::to_value(report).expect("serialize canary report");
         assert!(encoded["kill_rate"].is_null());
         assert!(encoded["killed_mutants"].is_null());
-        Ok(())
     }
 
     #[test]
-    fn test_zero_mutation_candidates_are_not_perfect_execution() -> Result<(), serde_json::Error> {
+    fn test_zero_mutation_candidates_are_not_perfect_execution() {
         let engine = KernelCanaryEngine::new(CanaryConfig::default());
         let report = engine.evaluate_slice("pub fn noop() {}", "");
         assert_eq!(report.total_mutants, 0);
-        let encoded = serde_json::to_value(report)?;
+        let encoded = serde_json::to_value(report).expect("serialize canary report");
         assert!(encoded["kill_rate"].is_null());
-        Ok(())
     }
 
     #[test]

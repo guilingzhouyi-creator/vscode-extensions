@@ -8,6 +8,8 @@ license-file = "../../../LICENSE"
 
 [features]
 default = ["ast-gate"]
+testing = ["fg-core/testing"]
+dev-ops = ["fg-core/dev-ops"]
 ast-gate = [
     "dep:oxc_allocator",
     "dep:oxc_ast",

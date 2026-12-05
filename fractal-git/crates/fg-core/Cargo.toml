@@ -6,6 +6,11 @@ description = "Core domain types, atomic models, and trait interfaces for Fracta
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
 
+[features]
+default = []
+testing = []
+dev-ops = []
+
 [dependencies]
 thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
