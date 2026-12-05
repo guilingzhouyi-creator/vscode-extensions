@@ -6,7 +6,8 @@
  * Dependencies & Triggers: Invoked via CLI or audit gates; depends on fs, path, subagent-catalog.json.
  * Responsibilities: Validates (Archetype x Posture) orthogonal bindings, model inheritance locks,
  *   read-only tool permissions, DSH governance mode posture consistency (dshModes x presets.dshMode),
- *   and 1:1 parity with .agents/plugins/workspace-governance/agents/*.md.
+ *   and 1:1 parity with `.agents/plugin-packages/workspace-governance/agents/*.md`
+ *   while ensuring runtime `.agents/plugins/workspace-governance/agents` stays pruned.
  * Exit Semantics & Design Rationale: 0 = PASS, 1 = FAIL; prevents configuration drift between root catalog and plugin agents.
  */
 'use strict';
@@ -29,7 +30,8 @@ const REPO_ROOT = findRepoRoot(__dirname);
 const SUBAGENTS_ROOT = path.join(REPO_ROOT, '.agents/subagents');
 const CATALOG_PATH = path.join(SUBAGENTS_ROOT, 'subagent-catalog.json');
 const SKILLS_ROOT = path.join(REPO_ROOT, '.agents/skills');
-const PLUGIN_AGENTS_DIR = path.join(REPO_ROOT, '.agents/plugins/workspace-governance/agents');
+const RUNTIME_PLUGIN_AGENTS_DIR = path.join(REPO_ROOT, '.agents/plugins/workspace-governance/agents');
+const EXPORT_PLUGIN_AGENTS_DIR = path.join(REPO_ROOT, '.agents/plugin-packages/workspace-governance/agents');
 const TRACKED_AGENTS_DIR = path.join(REPO_ROOT, '.agents/subagents/agents');
 
 let pluginAgentsSkipReason = null;
@@ -181,6 +183,31 @@ function resolvePostureModes(key) {
   }
 }
 
+function validateSingleDshMode(catalog, presets, modeId, mode, errors) {
+  if (!catalog.postures[mode.posture]) {
+    errors.push(`DSH 模式 [${modeId}] 声明了未知 posture: ${mode.posture}`);
+  }
+  const modeIdPattern = /^wg-[a-z]+$/u;
+  if (!modeIdPattern.test(modeId)) {
+    errors.push(`DSH 模式 id [${modeId}] 不符合 wg-* 命名空间约定`);
+  }
+  if (typeof mode.name !== 'string' || mode.name.length === 0) {
+    errors.push(`DSH 模式 [${modeId}] 缺失 name`);
+  }
+  if (!Number.isInteger(mode.order)) {
+    errors.push(`DSH 模式 [${modeId}] 的 order 必须为整数`);
+  }
+  if (typeof mode.terminal !== 'boolean') {
+    errors.push(`DSH 模式 [${modeId}] 的 terminal 必须为 boolean`);
+  }
+  if ((mode.posture === 'review' || mode.posture === 'explore') && mode.terminal !== false) {
+    errors.push(`DSH 模式 [${modeId}] 为只读姿态，terminal 必须为 false`);
+  }
+  if (!Object.values(presets).some((p) => p.dshMode === modeId)) {
+    errors.push(`DSH 模式 [${modeId}] 无任何预置引用`);
+  }
+}
+
 function validateDshModes(catalog, errors) {
   const modes = catalog.dshModes;
   const presets = catalog.presets || {};
@@ -189,28 +216,7 @@ function validateDshModes(catalog, errors) {
     return;
   }
   for (const [modeId, mode] of Object.entries(modes)) {
-    if (!catalog.postures[mode.posture]) {
-      errors.push(`DSH 模式 [${modeId}] 声明了未知 posture: ${mode.posture}`);
-    }
-    const modeIdPattern = /^wg-[a-z]+$/u;
-    if (!modeIdPattern.test(modeId)) {
-      errors.push(`DSH 模式 id [${modeId}] 不符合 wg-* 命名空间约定`);
-    }
-    if (typeof mode.name !== 'string' || mode.name.length === 0) {
-      errors.push(`DSH 模式 [${modeId}] 缺失 name`);
-    }
-    if (!Number.isInteger(mode.order)) {
-      errors.push(`DSH 模式 [${modeId}] 的 order 必须为整数`);
-    }
-    if (typeof mode.terminal !== 'boolean') {
-      errors.push(`DSH 模式 [${modeId}] 的 terminal 必须为 boolean`);
-    }
-    if ((mode.posture === 'review' || mode.posture === 'explore') && mode.terminal !== false) {
-      errors.push(`DSH 模式 [${modeId}] 为只读姿态，terminal 必须为 false`);
-    }
-    if (!Object.values(presets).some((p) => p.dshMode === modeId)) {
-      errors.push(`DSH 模式 [${modeId}] 无任何预置引用`);
-    }
+    validateSingleDshMode(catalog, presets, modeId, mode, errors);
   }
   for (const [name, p] of Object.entries(presets)) {
     const mode = modes[p.dshMode];
@@ -277,32 +283,37 @@ function validateTrackedAgentTemplates(catalog, errors) {
 }
 
 function validatePluginAgentsParity(catalog, errors) {
-  if (!fs.existsSync(PLUGIN_AGENTS_DIR)) {
-    // The bundle is a derived, gitignored artefact (`.gitignore:82`), so a clean clone and CI
+  if (fs.existsSync(RUNTIME_PLUGIN_AGENTS_DIR)) {
+    errors.push(
+      '运行时插件目录不应保留 agents/（会触发 Antigravity 自定义 Agent 4 倍额度计费），请运行 `node scripts/common/sync-agents-mirror.js` 清理: .agents/plugins/workspace-governance/agents',
+    );
+  }
+  if (!fs.existsSync(EXPORT_PLUGIN_AGENTS_DIR)) {
+    // The export bundle is a derived, gitignored artefact (`.gitignore:107`), so a clean clone and CI
     // legitimately have no agents/ directory. Failing here made the guard unfixable off a
     // developer machine; a visible SKIP keeps the parity contract from being mistaken for
     // "verified" while still allowing the tracked templates to be checked on their own.
     pluginAgentsSkipReason =
-      'plugin agents bundle not materialised (derived artefact, gitignored); preset/agent 1:1 parity skipped';
+      'export plugin agents bundle not materialised (derived artefact, gitignored); preset/agent 1:1 parity skipped';
     return;
   }
   const presetKeys = new Set(Object.keys(catalog.presets || {}));
-  const agentFiles = fs.readdirSync(PLUGIN_AGENTS_DIR).filter((f) => f.endsWith('.md'));
+  const agentFiles = fs.readdirSync(EXPORT_PLUGIN_AGENTS_DIR).filter((f) => f.endsWith('.md'));
   const fileStems = new Set(agentFiles.map((f) => path.basename(f, '.md')));
 
   for (const preset of presetKeys) {
     if (!fileStems.has(preset)) {
-      errors.push(`预置专员 [${preset}] 缺失对应的插件定义文件: .agents/plugins/workspace-governance/agents/${preset}.md`);
+      errors.push(`预置专员 [${preset}] 缺失对应的导出插件定义文件: .agents/plugin-packages/workspace-governance/agents/${preset}.md`);
     }
   }
   for (const file of agentFiles) {
     const stem = path.basename(file, '.md');
     if (!presetKeys.has(stem)) {
-      errors.push(`插件 agents 目录存在未在 subagent-catalog.json 登记的孤儿文件: ${file}`);
+      errors.push(`导出插件 agents 目录存在未在 subagent-catalog.json 登记的孤儿文件: ${file}`);
     }
-    const content = fs.readFileSync(path.join(PLUGIN_AGENTS_DIR, file), 'utf8');
+    const content = fs.readFileSync(path.join(EXPORT_PLUGIN_AGENTS_DIR, file), 'utf8');
     if (content.includes('\r\n')) {
-      errors.push(`插件专员文件包含非法 CRLF 换行: agents/${file}`);
+      errors.push(`导出插件专员文件包含非法 CRLF 换行: agents/${file}`);
     }
   }
 }

@@ -35,7 +35,7 @@ Enforces **Red-Green-Refactor**, **clock/PRNG/sandbox isolation**, **suite regis
 |---|---|
 | `auto-refactor` | `tests/unit/**/*.test.ts` (`suite-filters.ts`) & compiled `scripts/dist/*.js` in `scripts/common/suite-registry.ts` (<!-- METRICS:BEGIN test-suite-count -->**12 套**<!-- METRICS:END test-suite-count --> suites; `validate-suite-manifest.ts`) |
 | `workspace-timing` | <!-- METRICS:BEGIN ws-test-case-count -->**246 项**<!-- METRICS:END ws-test-case-count --> cases in `src/test/` via `npm run test:fast` & `npm run review` |
-| `WebGames` | `TestCase` in `tests/unit/{domains,frontend,infrastructure}/` + `config/infrastructure/domains.json` + `tests/test_registry.gd` (<!-- METRICS:BEGIN wg-test-suite-count -->**157 套**<!-- METRICS:END wg-test-suite-count --> suites) |
+| `WebGames` | `TestCase` in `tests/unit/{domains,frontend,infrastructure}/` + `config/infrastructure/domains.json` + `tests/test_registry.gd` (<!-- METRICS:BEGIN wg-test-suite-count -->**158 套**<!-- METRICS:END wg-test-suite-count --> suites) |
 | `fractal-git` | Kernel & E2E suites in `Cargo.toml` & `audit-taxis.ps1` |
 
 - **Latency Ratchet (`TB-REGRESSION`)**: $\le 10\text{ms}$/unit; suite $\le 1.15 \times \text{Baseline}$; dump last 50 log lines on timeout.

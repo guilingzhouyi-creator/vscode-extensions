@@ -2,12 +2,14 @@
  * Module: Workspace Governance — Agent Definition Mirror
  * File Path: scripts/common/sync-agents-mirror.js
  * Architecture Role: Single source of truth for mirroring tracked SubAgent definition templates
- *   (`.agents/subagents/agents/*.md` and `AGENTS.md`) into the gitignored plugin bundle that the
- *   Antigravity runtime actually loads, and for proving the mirror is byte-identical.
+ *   (`.agents/subagents/agents/*.md` and `AGENTS.md`) into the gitignored export plugin package
+ *   (`.agents/plugin-packages/workspace-governance/`), while keeping runtime `.agents/plugins/` free
+ *   of duplicate rules/skills/agents to avoid double injection and custom-agent quota multipliers.
  * Dependencies & Triggers: Invoked by `sync-skills.js` after the skills mirror, by `pre-push-gate`,
  *   and manually as `node scripts/common/sync-agents-mirror.js [--check-only]`.
- * Responsibilities: Mirror agent templates and the governance rulebook; reject CRLF in mirrored
- *   Markdown; detect stale rule/analyzer/pillar figures before they reach a SubAgent prompt.
+ * Responsibilities: Mirror agent templates and the governance rulebook to the export package;
+ *   prune runtime `rules/` and `agents/` from `.agents/plugins/workspace-governance/`; reject CRLF in
+ *   mirrored Markdown; detect stale rule/analyzer/pillar figures before they reach a SubAgent prompt.
  * Exit Semantics & Design Rationale: 0 = mirror verified (or healed), 1 = drift or stale figure.
  *   The bundle is a derived, gitignored artefact, so a missing destination is a visible SKIP rather
  *   than a failure: a clean clone legitimately has no bundle, and treating that as FAIL is what made
@@ -71,7 +73,6 @@ function liveRuleFigures(catalog) {
  */
 function mirrorPairs() {
   return [
-    { label: 'agents/', source: SUBAGENTS_AGENTS, target: BUNDLE_AGENTS, sourceIsDir: true },
     { label: 'export/agents/', source: SUBAGENTS_AGENTS, target: EXPORT_AGENTS, sourceIsDir: true },
     { label: 'export/rules/AGENTS.md', source: ROOT_RULEBOOK, target: EXPORT_RULEBOOK, sourceIsDir: false },
     { label: 'plugin.json', source: path.join(MANIFEST_SOURCE, 'plugin.json'), target: path.join(BUNDLE_ROOT, 'plugin.json'), sourceIsDir: false },
@@ -144,6 +145,9 @@ function detectMirrorDrift() {
   if (fs.existsSync(path.join(BUNDLE_ROOT, 'rules'))) {
     drift.push('runtime rules/: duplicate rules directory must be pruned from .agents/plugins/workspace-governance');
   }
+  if (fs.existsSync(BUNDLE_AGENTS)) {
+    drift.push('runtime agents/: plugin agents must be pruned from .agents/plugins/workspace-governance');
+  }
   for (const pair of mirrorPairs()) {
     if (!fs.existsSync(pair.target)) {
       drift.push(`${pair.label}: mirror target missing`);
@@ -196,13 +200,14 @@ function syncAgentDir(sourceDir, targetDir) {
  * @returns {number} Number of files written.
  */
 function syncMirror() {
-  let written = syncAgentDir(SUBAGENTS_AGENTS, BUNDLE_AGENTS);
-  written += syncAgentDir(SUBAGENTS_AGENTS, EXPORT_AGENTS);
+  let written = syncAgentDir(SUBAGENTS_AGENTS, EXPORT_AGENTS);
 
-  // Prune runtime rules/ inside .agents/plugins/workspace-governance/ so root AGENTS.md is never double-injected.
-  const runtimeRulesDir = path.join(BUNDLE_ROOT, 'rules');
-  if (fs.existsSync(runtimeRulesDir)) {
-    fs.rmSync(runtimeRulesDir, { recursive: true, force: true });
+  // Prune runtime agents/ and rules/ inside .agents/plugins/workspace-governance/ so Antigravity
+  // neither double-injects root AGENTS.md nor exposes plugin custom agents (4x quota rate).
+  for (const runtimeSubdir of [BUNDLE_AGENTS, path.join(BUNDLE_ROOT, 'rules')]) {
+    if (fs.existsSync(runtimeSubdir)) {
+      fs.rmSync(runtimeSubdir, { recursive: true, force: true });
+    }
   }
 
   for (const pair of mirrorPairs().filter((p) => !p.sourceIsDir)) {

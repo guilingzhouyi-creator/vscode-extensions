@@ -64,26 +64,44 @@ $toolchainArgs = if ($isWin -and ($cargoCmd -notmatch '[\\/]\.rustup[\\/]toolcha
     @()
 }
 
-$testArgs = if ($Fast) {
-    @("test", "--workspace", "--manifest-path", $ManifestPath, "--", "--test-threads=4")
-} else {
-    @("test", "--workspace", "--manifest-path", $ManifestPath)
+if ($env:CI -and -not $env:CARGO_INCREMENTAL) {
+    $env:CARGO_INCREMENTAL = "0"
 }
+$maxThreads = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+$testThreads = if ($Fast) { [Math]::Min(4, $maxThreads) } else { $maxThreads }
+$cargoBinDir = Split-Path -Parent $cargoCmd
+$nextestBin = if ($cargoBinDir) { Join-Path $cargoBinDir "cargo-nextest.exe" } else { $null }
+$hasNextest = ($null -ne (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) -or ($nextestBin -and (Test-Path -LiteralPath $nextestBin -PathType Leaf))
 
-$stages = @(
-    @{
-        Label = "clippy (-D warnings)"
-        Args = @("clippy", "--workspace", "--all-targets", "--manifest-path", $ManifestPath, "--", "-D", "warnings")
-    },
-    @{
-        Label = "rustfmt --check"
-        Args = @("fmt", "--all", "--manifest-path", $ManifestPath, "--", "--check")
-    },
-    @{
+$stages = [System.Collections.Generic.List[hashtable]]::new()
+$stages.Add(@{
+    Label = "clippy (-D warnings)"
+    Args = @("clippy", "--workspace", "--all-targets", "--manifest-path", $ManifestPath, "--", "-D", "warnings")
+})
+$stages.Add(@{
+    Label = "rustfmt --check"
+    Args = @("fmt", "--all", "--manifest-path", $ManifestPath, "--", "--check")
+})
+if ($hasNextest) {
+    $stages.Add(@{
+        Label = "unit tests (cargo-nextest)"
+        Args = @("nextest", "run", "--workspace", "--manifest-path", $ManifestPath, "--test-threads", [string]$testThreads, "--status-level", "fail")
+    })
+    $stages.Add(@{
+        Label = "doctests"
+        Args = @("test", "--doc", "--workspace", "--manifest-path", $ManifestPath)
+    })
+} else {
+    $testArgs = if ($Fast) {
+        @("test", "--workspace", "--manifest-path", $ManifestPath, "--", "--test-threads=$testThreads")
+    } else {
+        @("test", "--workspace", "--manifest-path", $ManifestPath)
+    }
+    $stages.Add(@{
         Label = "unit tests"
         Args = $testArgs
-    }
-)
+    })
+}
 
 foreach ($stage in $stages) {
     $stepArgs = @($toolchainArgs) + @($stage.Args)

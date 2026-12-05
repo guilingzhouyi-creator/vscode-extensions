@@ -73,8 +73,22 @@ run_stage() {
 run_stage "clippy (-D warnings)" clippy --workspace --all-targets --manifest-path "${MANIFEST}" -- -D warnings
 run_stage "rustfmt --check" fmt --all --manifest-path "${MANIFEST}" -- --check
 
-if [[ "${FAST_MODE}" -eq 1 ]]; then
-    run_stage "unit tests" test --workspace --manifest-path "${MANIFEST}" -- --test-threads=4
+if [[ -n "${CI:-}" && -z "${CARGO_INCREMENTAL:-}" ]]; then
+    export CARGO_INCREMENTAL=0
+fi
+CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+MAX_THREADS=$(( CORES > 1 ? CORES - 1 : 1 ))
+if [[ "${FAST_MODE}" -eq 1 && "${MAX_THREADS}" -gt 4 ]]; then
+    TEST_THREADS=4
+else
+    TEST_THREADS="${MAX_THREADS}"
+fi
+
+if command -v cargo-nextest >/dev/null 2>&1; then
+    run_stage "unit tests (cargo-nextest)" nextest run --workspace --manifest-path "${MANIFEST}" --test-threads "${TEST_THREADS}" --status-level fail
+    run_stage "doctests" test --doc --workspace --manifest-path "${MANIFEST}"
+elif [[ "${FAST_MODE}" -eq 1 ]]; then
+    run_stage "unit tests" test --workspace --manifest-path "${MANIFEST}" -- --test-threads="${TEST_THREADS}"
 else
     run_stage "unit tests" test --workspace --manifest-path "${MANIFEST}"
 fi

@@ -16,11 +16,12 @@
     "./report.schema.json": "./report.schema.json"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p samples/tsconfig.json && tsc -p scripts/tsconfig.json && npm run build:consumer",
+    "build": "tsc -b tsconfig.json samples/tsconfig.json scripts/tsconfig.json templates/consumer/tsconfig.json",
     "build:consumer": "tsc -p templates/consumer/tsconfig.json",
     "prepack": "npm run build:consumer",
     "build:native": "node -e \"const{execFileSync}=require('child_process');process.platform==='win32'?execFileSync('pwsh',['-NoProfile','-File','scripts/ps1/build-native.ps1'],{stdio:'inherit'}):execFileSync('bash',['scripts/sh/build-native.sh'],{stdio:'inherit'})\"",
     "lint": "eslint \"src/**/*.ts\" \"scripts/**/*.ts\" \"scripts/**/*.cts\" \"templates/consumer/*.mts\"",
+    "lint:fast": "oxlint src scripts",
     "lint:fix": "eslint \"src/**/*.ts\" \"scripts/**/*.ts\" \"scripts/**/*.cts\" \"templates/consumer/*.mts\" --fix",
     "format": "prettier --write \"src/**/*.ts\" \"scripts/**/*.ts\" \"scripts/**/*.cts\" \"templates/consumer/*.mts\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"scripts/**/*.ts\" \"scripts/**/*.cts\" \"templates/consumer/*.mts\"",

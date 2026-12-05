@@ -90,7 +90,7 @@ describe('AnalyzerBitmask & FilePreflightGate', () => {
     it('prunes and activates analyzers via Rust fused content triggers and returns lineStats', () => {
         const cleanMask = evaluateFilePreflightMask('const a = 1;\nconst b = 2;\n', 'src/math.ts');
         expect(isFileAnalyzerActive(cleanMask, 'secrets')).toBe(false);
-        expect(isFileAnalyzerActive(cleanMask, 'comments')).toBe(false);
+        expect(isFileAnalyzerActive(cleanMask, 'comments')).toBe(true);
 
         const secretMask = evaluateFilePreflightMask(
             'const ghp_token = "ghp_1234567890abcdef";',
@@ -102,6 +102,30 @@ describe('AnalyzerBitmask & FilePreflightGate', () => {
         const fused = evaluateFilePreflightWithStats(commentContent, 'src/lib.ts');
         expect(isFileAnalyzerActive(fused.mask, 'comments')).toBe(true);
         expect(fused.lineStats).toEqual({ lines: 2, nonBlankLines: 2 });
+    });
+
+    it('retains comment analysis for missing headers in standard and strict modes', () => {
+        for (const commentLevel of ['standard', 'strict'] as const) {
+            const config = makeConfig({ commentLevel });
+            const mask = evaluateFilePreflightMask(
+                'const value = 1;\n',
+                'src/no_header.ts',
+                config,
+            );
+            expect(isFileAnalyzerActive(mask, 'comments')).toBe(true);
+            expect(
+                isFileAnalyzerActive(
+                    evaluateFilePreflightMask('', 'src/empty.ts', config),
+                    'comments',
+                ),
+            ).toBe(false);
+            expect(
+                isFileAnalyzerActive(
+                    evaluateFilePreflightMask('a document', 'README.md', config),
+                    'comments',
+                ),
+            ).toBe(false);
+        }
     });
 
     it('honors bypassPreflight escape hatch and defaults unknown analyzers to active', () => {
