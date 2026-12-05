@@ -115,6 +115,10 @@ impl CacheTreeNode {
                     out.push(3);
                     out.extend_from_slice(oid.as_slice());
                 }
+                HashAlgorithm::Blake3 => {
+                    out.push(4);
+                    out.extend_from_slice(oid.as_slice());
+                }
             },
         }
         out.extend_from_slice(&(self.children.len() as u32).to_le_bytes());
@@ -198,6 +202,9 @@ fn decode_optional_oid(cursor: &mut &[u8]) -> Option<Option<Oid>> {
             read_bytes(cursor, 32)?.try_into().ok()?,
         ))),
         3 => Some(Some(Oid::from_sm3(
+            read_bytes(cursor, 32)?.try_into().ok()?,
+        ))),
+        4 => Some(Some(Oid::from_blake3(
             read_bytes(cursor, 32)?.try_into().ok()?,
         ))),
         _ => None,

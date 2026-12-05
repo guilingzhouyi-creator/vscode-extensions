@@ -9,6 +9,7 @@
 //!   deterministic header bounds checks (`ARCH-FAC-001`, `FGT-OBJ-001`).
 //!
 //! Domain Governance Rules: FGT-OBJ-001 (object model facade), FGT-COR-001, FGT-PRF-001.
+#![forbid(unsafe_code)]
 //!
 //! `FileMode` is deliberately *not* re-exported here: it lives in `fg_core::models` because the
 //! index and the native container need it without depending on the object codec. Callers that

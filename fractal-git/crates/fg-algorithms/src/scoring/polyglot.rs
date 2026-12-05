@@ -101,9 +101,13 @@ pub struct PolyglotBalanceReport {
     pub active_languages: usize,
 }
 
-/// Computes `polyglotIndex` using `w_i = ln(LOC_i + 10)` and Popoviciu dispersion damping.
+/// Computes `polyglotIndex` using `w_i = ln(LOC_i + 10)` and Popoviciu dispersion damping,
+/// deduplicating duplicate language entries before weighting.
 #[must_use]
 pub fn evaluate_polyglot_balance(stacks: &[LanguageStackMeasurement]) -> PolyglotBalanceReport {
+    let mut slot_files = [0usize; 6];
+    let mut slot_locs = [0usize; 6];
+    let mut slot_weighted_scores = [0.0_f64; 6];
     let mut active_weights = [0.0_f64; 6];
     let mut active_scores = [0.0_f64; 6];
     let mut active_count = 0usize;
@@ -114,13 +118,25 @@ pub fn evaluate_polyglot_balance(stacks: &[LanguageStackMeasurement]) -> Polyglo
         let stack = &stacks[idx];
         if stack.file_count > 0 && stack.mean_score.is_finite() {
             let slot = stack.language as usize;
-            let weight = ((stack.total_loc as f64) + 10.0).ln();
+            let entry_weight = stack.total_loc.max(stack.file_count) as f64;
+            slot_files[slot] += stack.file_count;
+            slot_locs[slot] += stack.total_loc;
+            slot_weighted_scores[slot] += stack.mean_score.clamp(0.0, 100.0) * entry_weight;
+        }
+        idx += 1;
+    }
+
+    let mut slot = 0usize;
+    while slot < 6 {
+        if slot_files[slot] > 0 {
+            let loc_sum = slot_locs[slot].max(slot_files[slot]) as f64;
+            let weight = ((slot_locs[slot] as f64) + 10.0).ln();
             active_weights[slot] = weight;
-            active_scores[slot] = stack.mean_score.clamp(0.0, 100.0);
+            active_scores[slot] = (slot_weighted_scores[slot] / loc_sum).clamp(0.0, 100.0);
             weight_sum += weight;
             active_count += 1;
         }
-        idx += 1;
+        slot += 1;
     }
 
     if active_count == 0 || weight_sum <= 0.0 {
@@ -162,6 +178,38 @@ pub fn evaluate_polyglot_balance(stacks: &[LanguageStackMeasurement]) -> Polyglo
         dispersion_penalty: penalty,
         active_languages: active_count,
     }
+}
+
+/// Computes the effective Hill number diversity ($D_1 = \exp(H_{\text{LOC}})$) across distinct
+/// measured language stacks using normalized physical LOC shares (`0.0` when empty).
+#[must_use]
+pub fn compute_polyglot_hill_diversity(stacks: &[LanguageStackMeasurement]) -> f64 {
+    let mut slot_locs = [0usize; 6];
+    let mut total_loc = 0usize;
+    let mut idx = 0;
+    while idx < stacks.len() {
+        let stack = &stacks[idx];
+        if stack.file_count > 0 && stack.total_loc > 0 {
+            let slot = stack.language as usize;
+            slot_locs[slot] += stack.total_loc;
+            total_loc += stack.total_loc;
+        }
+        idx += 1;
+    }
+    if total_loc == 0 {
+        return 0.0;
+    }
+    let total_f = total_loc as f64;
+    let mut shannon = 0.0_f64;
+    let mut slot = 0usize;
+    while slot < 6 {
+        if slot_locs[slot] > 0 {
+            let share = (slot_locs[slot] as f64) / total_f;
+            shannon -= share * share.ln();
+        }
+        slot += 1;
+    }
+    (shannon.exp() * 100.0).round() / 100.0
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 //!   enforcing substantive facade validation (`ARCH-FAC-001`, `FGT-PRF-001`).
 //!
 //! Domain Governance Rules: FGT-PRF-001 (resource pooling subsystem), FGT-COR-001, FGT-POL-001.
+#![forbid(unsafe_code)]
 
 use fg_core::error::{FractalError, FractalResult};
 

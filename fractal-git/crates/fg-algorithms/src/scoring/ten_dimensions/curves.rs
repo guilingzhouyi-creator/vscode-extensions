@@ -132,14 +132,24 @@ pub fn apply_scale_damped_scores(
     scores
 }
 
-/// Computes weighted geometric mean composite score bounded by `[floor, safe_ceiling]`.
+/// Bitmask covering all ten canonical quality dimensions (`0b11_1111_1111`).
+pub const ALL_DIMENSIONS_MASK: u16 = 0x03FF;
+
+/// Computes weighted geometric mean composite score over only the dimensions whose bit is set
+/// in `evaluated_mask`, preventing unmeasured 100-pt inflation.
 #[must_use]
-pub fn compute_composite_score(
+pub fn compute_composite_score_masked(
     scores: &[f64; 10],
     weights: &QualityWeightVector,
+    evaluated_mask: u16,
     floor: f64,
     ceiling: f64,
 ) -> f64 {
+    let active_mask = if evaluated_mask == 0 {
+        ALL_DIMENSIONS_MASK
+    } else {
+        evaluated_mask
+    };
     let safe_floor = if floor.is_finite() && floor > 0.0 {
         floor
     } else {
@@ -147,7 +157,10 @@ pub fn compute_composite_score(
     };
     let safe_ceiling = (DIMENSION_MAX_SCORE - MIN_EPISTEMIC_GAP).min(ceiling);
     let (mut log_sum, mut total_w) = (0.0_f64, 0.0_f64);
-    for (&w, &v) in weights.values.iter().zip(scores.iter()) {
+    for (idx, (&w, &v)) in weights.values.iter().zip(scores.iter()).enumerate() {
+        if (active_mask & (1 << idx)) == 0 {
+            continue;
+        }
         if w.is_finite() && w > 0.0 && v.is_finite() {
             log_sum += w * v.max(safe_floor).ln();
             total_w += w;
@@ -157,6 +170,17 @@ pub fn compute_composite_score(
         return 0.0;
     }
     round_two((log_sum / total_w).exp()).clamp(0.0, safe_ceiling)
+}
+
+/// Computes weighted geometric mean composite score bounded by `[floor, safe_ceiling]`.
+#[must_use]
+pub fn compute_composite_score(
+    scores: &[f64; 10],
+    weights: &QualityWeightVector,
+    floor: f64,
+    ceiling: f64,
+) -> f64 {
+    compute_composite_score_masked(scores, weights, ALL_DIMENSIONS_MASK, floor, ceiling)
 }
 
 /// Converts composite numeric score to letter grade matching `resolveQualityGrade`.

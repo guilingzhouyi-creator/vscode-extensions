@@ -13,16 +13,19 @@
 //!     for one type split call sites and hide which name is authoritative.
 //!
 //! Domain Governance Rules: FGT-IDX-001 (index staging facade), FGT-COR-001, FGT-LCK-001.
+#![deny(unsafe_code)]
 
 pub mod attributes;
 pub mod cache_tree;
 pub mod config;
 mod config_format;
 pub mod conflict_stage;
+pub mod dense_index;
 pub mod dirty_guard;
 pub mod entry;
 pub mod fs_enum;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod fs_enum_win;
 pub mod ignore;
 pub mod lockless_tree;
@@ -34,6 +37,9 @@ pub use attributes::{blob_has_crlf, to_git_bytes, AttributeSet, AutoCrlf, CrlfAc
 pub use cache_tree::CacheTreeNode;
 pub use config::{write_config_entry, RepoConfig};
 pub use conflict_stage::ConflictStageSlot;
+pub use dense_index::{
+    ConflictSparseSet, DenseIndexColumns, DenseIndexIter, GermanPathView, IndexEntryRef,
+};
 pub use dirty_guard::{DirtyCollision, DirtyCollisionKind, DirtyWorktreeGuard};
 pub use entry::{IndexEntry, StagingEntry};
 pub use fg_core::models::quarantine::{

@@ -95,6 +95,7 @@ impl WorktreeSidecarCache {
                 HashAlgorithm::Sha1 => 1,
                 HashAlgorithm::Sha256 => 2,
                 HashAlgorithm::Sm3 => 3,
+                HashAlgorithm::Blake3 => 4,
             };
             let oid_bytes = entry.oid.as_slice();
             let tail_start = 5 + oid_bytes.len();

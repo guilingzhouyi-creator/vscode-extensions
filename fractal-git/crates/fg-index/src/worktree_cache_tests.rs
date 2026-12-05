@@ -168,6 +168,7 @@ fn compute_index_fingerprint_matches_reference_stream_across_algorithms() {
             HashAlgorithm::Sha1 => 1u8,
             HashAlgorithm::Sha256 => 2u8,
             HashAlgorithm::Sm3 => 3u8,
+            HashAlgorithm::Blake3 => 4u8,
         };
         expected.update(&[tag]);
         expected.update(entry.oid.as_slice());

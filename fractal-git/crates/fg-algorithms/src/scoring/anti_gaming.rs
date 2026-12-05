@@ -62,27 +62,56 @@ pub struct AntiGamingVerdict {
     pub reason: Option<String>,
 }
 
-/// Computes Shannon information entropy H(X) in bits over non-whitespace byte distribution.
+/// Computes Shannon information entropy $H(X)$ in bits over non-whitespace byte distribution
+/// using a 4-way unrolled byte histogram on buffers $\ge 256$ bytes to avoid store-to-load stalls.
 #[must_use]
 pub fn compute_text_shannon_entropy(text: &str) -> f64 {
     let bytes = text.as_bytes();
     let mut freqs = [0_u64; 256];
     let mut total = 0_u64;
-    let mut idx = 0;
-    while idx < bytes.len() {
-        let ch = bytes[idx];
-        if !ch.is_ascii_whitespace() {
-            freqs[ch as usize] += 1;
-            total += 1;
+
+    if bytes.len() >= 256 {
+        let mut h0 = [0_u32; 256];
+        let mut h1 = [0_u32; 256];
+        let mut h2 = [0_u32; 256];
+        let mut h3 = [0_u32; 256];
+        let (quads, rem) = bytes.as_chunks::<4>();
+        for q in quads {
+            h0[usize::from(q[0])] += 1;
+            h1[usize::from(q[1])] += 1;
+            h2[usize::from(q[2])] += 1;
+            h3[usize::from(q[3])] += 1;
         }
-        idx += 1;
+        for &b in rem {
+            h0[usize::from(b)] += 1;
+        }
+        let mut b_idx = 0usize;
+        while b_idx < 256 {
+            if !(b_idx as u8).is_ascii_whitespace() {
+                let c = u64::from(h0[b_idx])
+                    + u64::from(h1[b_idx])
+                    + u64::from(h2[b_idx])
+                    + u64::from(h3[b_idx]);
+                freqs[b_idx] = c;
+                total += c;
+            }
+            b_idx += 1;
+        }
+    } else {
+        for &ch in bytes {
+            if !ch.is_ascii_whitespace() {
+                freqs[usize::from(ch)] += 1;
+                total += 1;
+            }
+        }
     }
+
     if total == 0 {
         return 0.0;
     }
     let total_f = total as f64;
     let mut entropy = 0.0_f64;
-    let mut bucket = 0;
+    let mut bucket = 0usize;
     while bucket < 256 {
         let count = freqs[bucket];
         if count > 0 {
@@ -92,6 +121,43 @@ pub fn compute_text_shannon_entropy(text: &str) -> f64 {
         bucket += 1;
     }
     (entropy * 1000.0).round() / 1000.0
+}
+
+/// Computes normalized informational redundancy $R = 1 - H(X) / \log_2(|\Sigma_{\text{obs}}|)$
+/// bounded in `[0.0, 1.0]` over non-whitespace source bytes.
+#[must_use]
+pub fn compute_text_redundancy_ratio(text: &str) -> f64 {
+    let bytes = text.as_bytes();
+    let mut freqs = [0_u64; 256];
+    let mut total = 0_u64;
+    for &ch in bytes {
+        if !ch.is_ascii_whitespace() {
+            freqs[usize::from(ch)] += 1;
+            total += 1;
+        }
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let mut alphabet = 0usize;
+    let mut entropy = 0.0_f64;
+    let total_f = total as f64;
+    let mut b_idx = 0usize;
+    while b_idx < 256 {
+        let c = freqs[b_idx];
+        if c > 0 {
+            alphabet += 1;
+            let p = (c as f64) / total_f;
+            entropy -= p * p.log2();
+        }
+        b_idx += 1;
+    }
+    if alphabet <= 1 {
+        return 1.0;
+    }
+    let h_max = (alphabet as f64).log2();
+    let raw = (1.0 - (entropy / h_max)).clamp(0.0, 1.0);
+    (raw * 1000.0).round() / 1000.0
 }
 
 /// Evaluates `BLOCK_GAMING_DETECTED` across semantic ratio, net debt reduction, entropy, and pattern hits.

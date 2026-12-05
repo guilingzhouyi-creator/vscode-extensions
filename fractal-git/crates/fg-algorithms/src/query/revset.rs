@@ -58,6 +58,10 @@ pub trait RevsetGraph {
     fn commit_timestamp(&self, _commit: &Oid) -> Option<u64> {
         None
     }
+    /// Returns an optional persistent [`IdDag`] covering the graph topology for `O(segments)` queries.
+    fn persistent_id_dag(&self) -> Option<&super::IdDag> {
+        None
+    }
 }
 
 /// Parsed composable revset query AST.
@@ -115,6 +119,11 @@ impl RevsetExpr {
     ///
     /// Propagates symbol resolution or object read errors from `graph`.
     pub fn evaluate<G: RevsetGraph>(&self, graph: &G) -> FractalResult<Vec<Oid>> {
+        if let Some(dag) = graph.persistent_id_dag() {
+            if let Some(fast_oids) = self.try_eval_with_id_dag(graph, dag)? {
+                return Ok(fast_oids);
+            }
+        }
         let index = GraphIndex::collect_for_expr(graph, self);
         let matched = self.eval_into_bitmap(graph, &index)?;
         let mut ordered = Vec::with_capacity(matched.len() as usize);
@@ -193,6 +202,135 @@ impl RevsetExpr {
             }
         }
     }
+
+    fn try_eval_with_id_dag<G: RevsetGraph>(
+        &self,
+        graph: &G,
+        dag: &super::IdDag,
+    ) -> FractalResult<Option<Vec<Oid>>> {
+        if dag.is_empty() {
+            return Ok(None);
+        }
+        let Some(universe) = resolve_id_dag_universe(graph, dag) else {
+            return Ok(None);
+        };
+        let Some(span_set) = self.eval_span_with_id_dag(graph, dag, (&universe, 0))? else {
+            return Ok(None);
+        };
+        let mut ordered = Vec::with_capacity(span_set.count());
+        for vid in span_set.to_descending_vec() {
+            if let Some(oid) = dag.oid_of(vid) {
+                ordered.push(*oid);
+            }
+        }
+        Ok(Some(ordered))
+    }
+
+    fn eval_span_with_id_dag<G: RevsetGraph>(
+        &self,
+        graph: &G,
+        dag: &super::IdDag,
+        ctx: (&super::IdSpanSet, u8),
+    ) -> FractalResult<Option<super::IdSpanSet>> {
+        let (universe, _) = ctx;
+        let span = match self {
+            Self::All => universe.clone(),
+            Self::None => super::IdSpanSet::empty(),
+            Self::Heads => dag.heads(universe),
+            Self::Roots => dag.roots().intersect(universe),
+            Self::Merges => dag.merges().intersect(universe),
+            Self::Symbol(sym) => {
+                let Some(oid) = graph.resolve_symbol(sym)? else {
+                    return Ok(Some(super::IdSpanSet::empty()));
+                };
+                let Some(vid) = dag.vertex_of(&oid) else {
+                    return Ok(None);
+                };
+                if !universe.contains(vid) {
+                    return Ok(None);
+                }
+                super::IdSpanSet::singleton(vid)
+            }
+            Self::Ancestors(inner) => {
+                let Some(seeds) = inner.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                dag.ancestors(&seeds)
+            }
+            Self::Descendants(inner) => {
+                let Some(seeds) = inner.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                dag.descendants(&seeds).intersect(universe)
+            }
+            Self::DagRange(from, to) => {
+                let Some(from_s) = from.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                let Some(to_s) = to.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                dag.dag_range(&from_s, &to_s)
+            }
+            Self::HalfOpenRange(from, to) => {
+                let Some(from_s) = from.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                let Some(to_s) = to.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                dag.range(&from_s, &to_s)
+            }
+            Self::Not(inner) => {
+                let Some(inner_s) = inner.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                universe.difference(&inner_s)
+            }
+            Self::And(left, right) => {
+                let Some(l) = left.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                let Some(r) = right.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                l.intersect(&r)
+            }
+            Self::Diff(left, right) => {
+                let Some(l) = left.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                let Some(r) = right.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                l.difference(&r)
+            }
+            Self::Union(left, right) => {
+                let Some(l) = left.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                let Some(r) = right.eval_span_with_id_dag(graph, dag, ctx)? else {
+                    return Ok(None);
+                };
+                l.union(&r)
+            }
+            Self::Files(_) | Self::Parents(_) | Self::Children(_) => return Ok(None),
+        };
+        Ok(Some(span))
+    }
+}
+
+fn resolve_id_dag_universe<G: RevsetGraph>(
+    graph: &G,
+    dag: &super::IdDag,
+) -> Option<super::IdSpanSet> {
+    let heads = graph.all_heads();
+    let mut head_spans = Vec::with_capacity(heads.len());
+    for head in &heads {
+        let vid = dag.vertex_of(head)?;
+        head_spans.push((vid, vid));
+    }
+    Some(dag.ancestors(&super::IdSpanSet::from_spans(head_spans)))
 }
 
 fn eval_and_bitmap<G: RevsetGraph>(

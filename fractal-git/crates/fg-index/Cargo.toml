@@ -9,3 +9,7 @@ license-file = "../../../LICENSE"
 [dependencies]
 fg-core = { path = "../fg-core" }
 fg-object = { path = "../fg-object" }
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[lints]
+workspace = true

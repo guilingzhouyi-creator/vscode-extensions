@@ -9,6 +9,7 @@
 //!   and substantive facade validation (`FGT-FAC-001`).
 //!
 //! Domain Governance Rules: FGT-TRN-001 (transport subsystem facade), FGT-COR-001, FGT-FAC-001.
+#![forbid(unsafe_code)]
 
 use fg_core::error::{FractalError, FractalResult};
 

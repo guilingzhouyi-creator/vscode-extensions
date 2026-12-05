@@ -9,3 +9,7 @@ license-file = "../../../LICENSE"
 [dependencies]
 fg-core = { path = "../fg-core" }
 serde_json = "1.0"
+fg-workspace-hack = { version = "0.1", path = "../fg-workspace-hack" }
+
+[lints]
+workspace = true

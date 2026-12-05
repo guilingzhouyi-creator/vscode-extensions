@@ -6,7 +6,9 @@
 //! Responsibilities: Define `QualityDimension`, `FindingSeverity`, `ScoringFinding`, and metric types.
 //! Exit Semantics & Design Rationale: Stack-only copyable DTO slices with zero runtime allocations.
 
-pub use super::archetypes::{family_dimension_of, tune_archetype_weights, ProjectArchetype};
+pub use super::archetypes::{
+    family_dimension_of, normalize_simplex_weights, tune_archetype_weights, ProjectArchetype,
+};
 
 /// Scale normalization mode for a quality dimension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
