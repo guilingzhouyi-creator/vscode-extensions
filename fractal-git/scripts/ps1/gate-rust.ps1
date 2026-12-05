@@ -69,18 +69,39 @@ if ($procAlloc.ExitCode -ne 0) {
     exit 1
 }
 
-# 单元与集成测试
-Write-Host "`n=== [gate:rust 4/4] Multi-Crate Regression Tests (cargo test) ===" -ForegroundColor Gray
-$testThreads = [Math]::Max(1, [Environment]::ProcessorCount - 1)
-$testArgs = if ($Fast) {
-    @("test", "--workspace", "--manifest-path", $manifestPath, "--", "--test-threads=$testThreads")
-} else {
-    @("test", "--workspace", "--manifest-path", $manifestPath)
+# 单元与集成测试 (优先使用 cargo-nextest 并发加速 + doctest 补齐)
+Write-Host "`n=== [gate:rust 4/4] Multi-Crate Regression Tests ===" -ForegroundColor Gray
+if ($env:CI -and -not $env:CARGO_INCREMENTAL) {
+    $env:CARGO_INCREMENTAL = "0"
 }
-$procTest = Start-Process -FilePath $cargoCmd -ArgumentList $testArgs -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
-if ($procTest.ExitCode -ne 0) {
-    Write-Error "✖ BLOCK Cargo test suite regression detected."
-    exit 1
+$testThreads = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+$cargoBinDir = Split-Path -Parent $cargoCmd
+$nextestBin = if ($cargoBinDir) { Join-Path $cargoBinDir "cargo-nextest.exe" } else { $null }
+$hasNextest = ($null -ne (Get-Command cargo-nextest -ErrorAction SilentlyContinue)) -or ($nextestBin -and (Test-Path -LiteralPath $nextestBin -PathType Leaf))
+if ($hasNextest) {
+    Write-Host "  -> Using cargo-nextest (--test-threads=$testThreads) + cargo test --doc" -ForegroundColor DarkCyan
+    $nextestArgs = @("nextest", "run", "--workspace", "--manifest-path", $manifestPath, "--test-threads", [string]$testThreads, "--status-level", "fail")
+    $procTest = Start-Process -FilePath $cargoCmd -ArgumentList $nextestArgs -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    if ($procTest.ExitCode -ne 0) {
+        Write-Error "✖ BLOCK Cargo nextest suite regression detected."
+        exit 1
+    }
+    $procDoc = Start-Process -FilePath $cargoCmd -ArgumentList @("test", "--doc", "--workspace", "--manifest-path", $manifestPath) -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    if ($procDoc.ExitCode -ne 0) {
+        Write-Error "✖ BLOCK Cargo doctest regression detected."
+        exit 1
+    }
+} else {
+    $testArgs = if ($Fast) {
+        @("test", "--workspace", "--manifest-path", $manifestPath, "--", "--test-threads=$testThreads")
+    } else {
+        @("test", "--workspace", "--manifest-path", $manifestPath)
+    }
+    $procTest = Start-Process -FilePath $cargoCmd -ArgumentList $testArgs -WorkingDirectory $ProjectRoot -NoNewWindow -PassThru -Wait
+    if ($procTest.ExitCode -ne 0) {
+        Write-Error "✖ BLOCK Cargo test suite regression detected."
+        exit 1
+    }
 }
 Write-Host "✔ All kernel subsystem unit and integration tests passed." -ForegroundColor Green
 

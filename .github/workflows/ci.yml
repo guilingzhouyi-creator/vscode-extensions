@@ -694,17 +694,27 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Rust CI tools (cargo-nextest, cargo-deny)
+        if: steps.scope.outputs.run == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
       - name: Cache Rust build
         if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: auto-refactor/crates
 
+      - name: Supply-chain policy check (cargo-deny)
+        if: steps.scope.outputs.run == 'true'
+        run: cargo deny --manifest-path auto-refactor/crates/Cargo.toml check
+
       - name: Build native addon
         if: steps.scope.outputs.run == 'true'
         run: bash auto-refactor/scripts/sh/build-native.sh
 
-      - name: Rust gate (clippy + rustfmt + workspace tests)
+      - name: Rust gate (clippy + rustfmt + nextest)
         if: steps.scope.outputs.run == 'true'
         run: bash auto-refactor/scripts/sh/gate-rust.sh
 
@@ -771,6 +781,12 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install Rust CI tools (cargo-nextest, cargo-deny)
+        if: steps.scope.outputs.run == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-deny
+
       - name: Cache Rust build
         if: steps.scope.outputs.run == 'true'
         uses: Swatinem/rust-cache@v2
@@ -780,24 +796,19 @@ jobs:
       - name: Fractal-git architectural and zero-alloc static validation
         if: steps.scope.outputs.run == 'true'
         run: |
-          cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git
-          node fractal-git/scripts/common/validate-git-parity.js --require-git
-          node fractal-git/scripts/common/validate-gate-bridge.js
+          cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root fractal-git
 
-      - name: Cargo test (workspace)
+      - name: Supply-chain policy check (cargo-deny)
         if: steps.scope.outputs.run == 'true'
-        working-directory: fractal-git
-        run: cargo test --workspace
+        run: cargo deny --manifest-path fractal-git/Cargo.toml check
 
-      - name: Rustfmt check
+      - name: Rust quality gate (rustfmt + clippy -D warnings + boundary + nextest)
         if: steps.scope.outputs.run == 'true'
-        working-directory: fractal-git
-        run: cargo fmt --all -- --check
+        run: bash fractal-git/scripts/sh/gate-rust.sh
 
-      - name: Clippy (deny warnings)
+      - name: Formal invariants fast suite (DST + Property + Loom)
         if: steps.scope.outputs.run == 'true'
-        working-directory: fractal-git
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: bash scripts/sh/verify-formal.sh --scope fractal-git --profile fast
 
       - name: Fractal-git TypeScript tests
         if: steps.scope.outputs.run == 'true'
@@ -806,7 +817,7 @@ jobs:
 
       - name: Hosted repo parity (Git vs Taxis)
         if: steps.scope.outputs.run == 'true'
-        run: node fractal-git/scripts/common/run-hosted-repo-parity.js
+        run: cargo test --manifest-path fractal-git/Cargo.toml --test integration_cli test_hosted_git_workflow_parity
 
   gate-parity-windows:
     name: Gate parity (Windows dual runtime)

@@ -6,13 +6,15 @@
 # branch naming). The injected variables keep the oracle hermetic while leaving the tests
 # free to set identity and timestamps explicitly.
 [env]
-GIT_CONFIG_COUNT = "3"
+GIT_CONFIG_COUNT = "4"
 GIT_CONFIG_KEY_0 = "commit.gpgsign"
 GIT_CONFIG_VALUE_0 = "false"
 GIT_CONFIG_KEY_1 = "core.autocrlf"
 GIT_CONFIG_VALUE_1 = "false"
 GIT_CONFIG_KEY_2 = "init.defaultBranch"
 GIT_CONFIG_VALUE_2 = "main"
+GIT_CONFIG_KEY_3 = "core.fsmonitor"
+GIT_CONFIG_VALUE_3 = "false"
 
 # Portable baseline instruction set for every x86-64 build of this workspace.
 #

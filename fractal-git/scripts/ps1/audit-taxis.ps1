@@ -187,8 +187,8 @@ if (-not $cargoCmd) {
     $failures.Add("CRATE-TOPOLOGY-01")
 } else {
     $staticFailures = 0
-    # Git 对象对等校验已由原生 taxis audit kernel --git-parity --require-git 承载，无需外部 node 运行时。
-    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--project-root", $ProjectRoot)
+    # Git 对象对等、Schema 契约同步与 Gate Bridge 校验已由原生 taxis audit kernel 承载，零外部 node 运行时。
+    $kernelAuditArgs = @("run", "--quiet", "--manifest-path", $ManifestPath, "--bin", "taxis", "--", "audit", "kernel", "--topology", "--boundary", "--git-parity", "--require-git", "--contract-check", "--bridge", "--project-root", $ProjectRoot)
     $procKernelAudit = Invoke-AuditChild -FilePath $cargoCmd -ArgumentList $kernelAuditArgs -Label "taxis-audit-kernel"
     if ($procKernelAudit.ExitCode -ne 0) { $staticFailures++ }
 
@@ -201,11 +201,11 @@ if (-not $cargoCmd) {
     if ($procClippy.ExitCode -ne 0) { $staticFailures++ }
 
     if ($staticFailures -gt 0) {
-        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "$staticFailures 项内核拓扑/零分配自审、Git 对等、格式或 Clippy 校验未通过"
+        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "BLOCK" -Detail "$staticFailures 项内核拓扑/零分配自审、Git 对等、契约门桥、格式或 Clippy 校验未通过"
         $failures.Add("CRATE-TOPOLOGY-01")
     } else {
         $statusTopology = "PASS"
-        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "PASS" -Detail "原生内核拓扑与零分配自审、Git 对等、rustfmt 与 Clippy 校验通过"
+        Write-StepVerdict -StepId "CRATE-TOPOLOGY-01" -Status "PASS" -Detail "原生内核拓扑与零分配自审、Git 对等、契约门桥、rustfmt 与 Clippy 校验通过"
     }
 }
 
@@ -229,7 +229,6 @@ if (-not $cargoCmd) {
     $tsPassed = 0
     $tsFailed = $false
     if (-not $NativeOnly -and $procTest.ExitCode -eq 0) {
-        $syncEvidenceScript = Join-Path $ProjectRoot "scripts/common/sync-quality-evidence.js"
         $tscPath = Join-Path $RepoRoot "auto-refactor/node_modules/typescript/bin/tsc"
         if (-not (Test-Path -LiteralPath $tscPath)) {
             $tscPath = Join-Path $ProjectRoot "node_modules/typescript/bin/tsc"
@@ -245,12 +244,8 @@ if (-not $cargoCmd) {
         if (-not (Test-Path -LiteralPath $tscPath)) {
             $tsFailed = $true
         } else {
-            $procSync = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($syncEvidenceScript, "--check") -Label "ts-sync"
-            $procTsc = if ($procSync.ExitCode -eq 0) {
-                Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($tscPath, "-p", (Join-Path $ProjectRoot "tsconfig.json")) -Label "ts-build"
-            } else {
-                [pscustomobject]@{ ExitCode = 1 }
-            }
+            # Schema 与 Rust 契约同步已由步骤 1 原生 `taxis audit kernel --contract-check` 完成，此处仅执行 TypeScript 编译器校验。
+            $procTsc = Invoke-AuditChild -FilePath $nodeCmd -ArgumentList @($tscPath, "-p", (Join-Path $ProjectRoot "tsconfig.json")) -Label "ts-build"
             if ($procTsc.ExitCode -ne 0) {
                 $tsFailed = $true
             } else {

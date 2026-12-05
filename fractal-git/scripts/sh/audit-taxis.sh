@@ -81,23 +81,23 @@ if ! command -v "${CARGO_CMD}" &>/dev/null; then
     write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "未检测到 cargo 工具链，原生审查无法执行"
 else
     TOPO_STATUS=0
-    # Git 对象对等校验已由原生 taxis audit kernel --git-parity --require-git 承载，无需外部 node 运行时。
+    # Git 对象对等、Schema 契约同步与 Gate Bridge 校验已由原生 taxis audit kernel 承载，零外部 node 运行时。
     if [[ "${JSON_MODE}" -eq 1 ]]; then
-        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --project-root "${PROJECT_ROOT}" >/dev/null 2>&1 || TOPO_STATUS=$?
+        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}" >/dev/null 2>&1 || TOPO_STATUS=$?
         "${CARGO_CMD}" fmt --manifest-path "${MANIFEST_PATH}" --all -- --check >/dev/null 2>&1 || TOPO_STATUS=$?
         "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets -- -D warnings >/dev/null 2>&1 || TOPO_STATUS=$?
     else
-        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --project-root "${PROJECT_ROOT}" || TOPO_STATUS=$?
+        "${CARGO_CMD}" run --quiet --manifest-path "${MANIFEST_PATH}" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}" || TOPO_STATUS=$?
         "${CARGO_CMD}" fmt --manifest-path "${MANIFEST_PATH}" --all -- --check || TOPO_STATUS=$?
         "${CARGO_CMD}" clippy --workspace --manifest-path "${MANIFEST_PATH}" --all-targets -- -D warnings || TOPO_STATUS=$?
     fi
     if [[ "${TOPO_STATUS}" -ne 0 ]]; then
         STATUS_TOPOLOGY="BLOCK"
         FAILED_STEPS+=("CRATE-TOPOLOGY-01")
-        write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "内核子系统拓扑/零分配自审、Git 对等、格式或 Clippy 校验未通过"
+        write_step_verdict "CRATE-TOPOLOGY-01" BLOCK "内核子系统拓扑/零分配自审、Git 对等、契约门桥、格式或 Clippy 校验未通过"
     else
         STATUS_TOPOLOGY="PASS"
-        write_step_verdict "CRATE-TOPOLOGY-01" PASS "原生内核拓扑与零分配自审、Git 对等、rustfmt 与 Clippy 校验通过"
+        write_step_verdict "CRATE-TOPOLOGY-01" PASS "原生内核拓扑与零分配自审、Git 对等、契约门桥、rustfmt 与 Clippy 校验通过"
     fi
 fi
 
@@ -153,12 +153,10 @@ if [[ "${NATIVE_ONLY}" -eq 0 ]]; then
     if [[ ! -f "${TSC_PATH}" ]]; then
         TS_STATUS=1
     else
-        node "${PROJECT_ROOT}/scripts/common/sync-quality-evidence.js" --check >/dev/null 2>&1 || TS_STATUS=$?
-        if [[ "${TS_STATUS}" -eq 0 ]]; then
-            TSC_OUTPUT="$(node "${TSC_PATH}" -p "${PROJECT_ROOT}/tsconfig.json" 2>&1)" || TS_STATUS=$?
-            if [[ "${JSON_MODE}" -eq 0 && -n "${TSC_OUTPUT}" ]]; then
-                printf '%s\n' "${TSC_OUTPUT}"
-            fi
+        # Schema 与 Rust 契约同步已由步骤 1 原生 `taxis audit kernel --contract-check` 完成，此处仅执行 TypeScript 编译器校验。
+        TSC_OUTPUT="$(node "${TSC_PATH}" -p "${PROJECT_ROOT}/tsconfig.json" 2>&1)" || TS_STATUS=$?
+        if [[ "${JSON_MODE}" -eq 0 && -n "${TSC_OUTPUT}" ]]; then
+            printf '%s\n' "${TSC_OUTPUT}"
         fi
     fi
     TS_OUTPUT=""

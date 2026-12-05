@@ -169,8 +169,8 @@ flowchart LR
 
 在 `release-compact` 配置下验证双轨打包与发布卫生门禁（`profile=release`、`bench=false`、零基准/测试符号残留）：
 
-- **`taxis-ast.exe`**（`--no-default-features --features dist-ast`）：**`6.92 MiB`**（`7,251,968 bytes`）
-- **`taxis-slim.exe`**（`--no-default-features --features dist-slim`）：**`6.06 MiB`**（`6,349,824 bytes`）
+- **`taxis-ast.exe`**（`--no-default-features --features dist-ast`）：**`7.17 MiB`**（`7,519,744 bytes`）
+- **`taxis-slim.exe`**（`--no-default-features --features dist-slim`）：**`6.30 MiB`**（`6,608,384 bytes`）
 - **可选 `fg-algorithms/wasm` 特性**：由于由 `[features] wasm = []` 严格隔离且未接入根 crate 特性图，对原生双轨发行产物体积贡献为 **`0 bytes`**。
 
 ### 5.1 本次落地新增与关键测试守卫清单
@@ -178,3 +178,33 @@ flowchart LR
 - **SIMD 与 DOD 原语自测**：`crates/fg-core/src/simd/{checksum_tests.rs,compare_tests.rs,text_tests.rs,teddy_tests.rs}` 与 `crates/fg-core/src/math.rs`（验证 AVX2/SSE4.2/PCLMULQDQ/SSSE3/SWAR 逐字节及全余数长度一致）；`crates/fg-pools/src/morsel_pool_tests.rs` 与 `crates/fg-native/src/sections/indx_flat_tests.rs`。
 - **多阶段差分、搬移守恒与合并嫁接测试**：`crates/fg-algorithms/src/diff/{bit_parallel_wide_tests.rs,moved_blocks_tests.rs,advanced_tests.rs,eloc_5d_moves.rs,wasm_api.rs}` 与 `crates/fg-algorithms/src/merge/text_merge.rs`（验证搬移 15% 守恒、取消注释零折扣、单层图嫁接与字节重构等价）。
 - **CLI 与安全扫描集成**：`src/bin/taxis_cmd/{diff_render.rs,list_files.rs}`、`crates/fg-gate/src/audit_engine/hygiene_expert/secrets_tests.rs` 与 `tests/rust/test_simd_and_advanced_diff.rs`（验证 Teddy 预过滤零假阴性、CLI 搬移/词级渲染与端到端一致性）。
+
+---
+
+## 六、 M1–M3 前沿 Rust 内核演进架构
+
+围绕 Framekernel TCB 收敛、数据导向（DOD）索引布局、增量存储日志与原生 SIMD/异步/增量计算原语，内核完成三阶段演进：
+
+1. **Framekernel Unsafe TCB 收敛与验证矩阵（M1）**：
+   - 将 AVX2 256-bit 位并行 Myers 步进内核与整列循环 `run_columns_256_simd` 上收至 [`crates/fg-core/src/simd/bit_parallel.rs`](../crates/fg-core/src/simd/bit_parallel.rs)，使 `fg-object`、`fg-pools`、`fg-algorithms`、`fg-topology`、`fg-transport`、`fg-gate` 6 个纯净 crate 执行 `#![forbid(unsafe_code)]`；`fg-core`、`fg-index`、`fg-native`、`fg-storage` 执行 `#![deny(unsafe_code)]` + 受控 TCB 子模块豁免，由 `taxis audit kernel --boundary` 强制守卫。
+   - 引入 `fg-core::simd::token` 能力令牌调度、SIMD UTF-8/NUL 校验（`utf8.rs`）、SIMD Hex 编解码（`hex.rs`）、AArch64 NEON 算子与 AVX-512 探测；完成 [`crates/fg-index/src/dense_index.rs`](../crates/fg-index/src/dense_index.rs) `GermanPathView`（16 B）+ `DenseIndexColumns` SoA + `ConflictSparseSet` 零分配索引重构，并补齐 [`crates/fg-storage/tests/dst_crash_recovery.rs`](../crates/fg-storage/tests/dst_crash_recovery.rs)、[`crates/fg-pools/tests/loom_morsel_and_sieve.rs`](../crates/fg-pools/tests/loom_morsel_and_sieve.rs) 与 [`tests/rust/proptest_kernel_invariants.rs`](../tests/rust/proptest_kernel_invariants.rs)。
+2. **TAXD 增量热日志、Sapling `IdDag` 与简洁静态索引（M2）**：
+   - 新增 [`crates/fg-native/src/delta_log.rs`](../crates/fg-native/src/delta_log.rs)（TAXD v1）：绑定 `base_txc_crc` 的追加式热区帧日志 `.txd`，支持残尾（torn tail）就地 `set_len` 截断修复与超过 64 帧 / 256 KiB 自动折叠回 `repo.txc`，并在 `NativeRefCacheStamp` 同步校验 `.txd` 尾部签名。
+   - 新增 [`crates/fg-algorithms/src/query/id_dag.rs`](../crates/fg-algorithms/src/query/id_dag.rs)、[`bp128.rs`](../crates/fg-algorithms/src/bp128.rs) 与 [`crates/fg-storage/src/id_dag_store.rs`](../crates/fg-storage/src/id_dag_store.rs)（`taxis-iddag.txg` 持久化分段拓扑 DAG + BP128 块位压缩，接入 `RevsetGraph::persistent_id_dag()` 快速路径）。
+   - 新增 [`crates/fg-algorithms/src/succinct_mphf.rs`](../crates/fg-algorithms/src/succinct_mphf.rs) 与 [`crates/fg-storage/src/backends/idx_mphf.rs`](../crates/fg-storage/src/backends/idx_mphf.rs)（`.txmph` `PtrHashMphf` $O(1)$ 免二分检索）、[`succinct_rank9.rs`](../crates/fg-algorithms/src/succinct_rank9.rs)（`Rank9BitVector` + 分块 `PartitionedEliasFano`），以及 [`reflink.rs`](../crates/fg-storage/src/reflink.rs) macOS `clonefile(2)` CoW 支持。
+3. **纯 Rust SIMD BLAKE3、完成队列 I/O 与 Salsa 增量依赖图（M3）**：
+   - 新增 [`crates/fg-core/src/simd/blake3_simd.rs`](../crates/fg-core/src/simd/blake3_simd.rs)（8 路 AVX2 / 4 路 SSE2 / NEON / scalar）、[`crates/fg-core/src/crypto/blake3.rs`](../crates/fg-core/src/crypto/blake3.rs)（通过官方 0..102,400 B 测试向量逐字节校验）与全工作区 `HashAlgorithm::Blake3` 支持（保持 Git SHA-1/SHA-256 协议边界严格隔离）。
+   - 新增 [`crates/fg-storage/src/batch_io/mod.rs`](../crates/fg-storage/src/batch_io/mod.rs)（Windows Win32 IOCP `GetQueuedCompletionStatusEx` 并发批量异步读 / Linux `io_uring` 探测 / `morsel_pool` 安全回退）并接入 [`PackWindowReader::read_ranges_batch`](../crates/fg-storage/src/backends/pack_window.rs)。
+   - 新增 [`crates/fg-topology/src/incremental_graph.rs`](../crates/fg-topology/src/incremental_graph.rs)（Salsa 风格 `Revision` + Early Cutoff + 有界 `MAX_CACHED_NODES = 16,384`）并集成至 [`src/bin/taxis_cmd/daemon_runtime.rs`](../src/bin/taxis_cmd/daemon_runtime.rs)。
+
+### 6.1 `--extended` M1–M3 扩展微基准实测（`taxis bench --simd --extended`）
+
+| 扩展基准项 | 迭代次数 | 单次耗时 | 实测吞吐量 | 测量说明 |
+| :--- | :---: | :---: | :---: | :--- |
+| **`utf8_no_nul_64k_simd`** | `2048` | `1.43 us/op` | `44.44 GB/s` | `63,600 B` SIMD UTF-8 + NUL 联合扫描 |
+| **`hex_encode_40_simd`** | `16384` | `0.01 us/op` | `2.98 GB/s` | 20 B 摘要编码为 40 B hex |
+| **`dense_index_10k_build_lookup`** | `16` | `6.65 ms/op` | `-` | 构建 10,000 条目 DOD SoA 索引并检索 500 次 |
+| **`taxd_hot_ref_append`** | `32` | `1.19 ms/op` | `-` | `repo.txc` 零重写条件下的 `.txd` 增量热更新 |
+| **`id_dag_ancestors_100k`** | `2048` | `0.04 us/op` | `-` | 100,000 提交线性段 DAG `ancestors()` 全集求值 |
+| **`mphf_lookup_100k`** | `32` | `469.25 us/op` | `1.70 GB/s` | `PtrHashMphf` 批量 100,000 键 $O(1)$ 槽位解析 |
+| **`blake3_64k_simd`** | `512` | `42.08 us/op` | `1.56 GB/s` | `65,536 B` 纯 Rust AVX2 8 路 BLAKE3-256 计算 |

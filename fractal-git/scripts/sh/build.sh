@@ -46,16 +46,10 @@ echo "Project Root: ${PROJECT_ROOT}"
 
 cd "${PROJECT_ROOT}" || exit 1
 
-# 1. Subsystems DAG topology validation (native Rust kernel)
+# 1. Native Rust kernel self-audit (topology/boundary/git-parity/contract/bridge; zero Node)
 if [[ "${SKIP_RUST}" -eq 0 ]] && command -v cargo >/dev/null 2>&1; then
-    echo "Validating Subsystems DAG Topology (taxis audit kernel --topology)..."
-    cargo run --quiet --manifest-path "${PROJECT_ROOT}/Cargo.toml" --bin taxis -- audit kernel --topology --project-root "${PROJECT_ROOT}"
-fi
-
-# 2. Git plumbing byte parity validation
-if command -v node >/dev/null 2>&1; then
-    echo "Validating Git Plumbing Byte Parity..."
-    node "${PROJECT_ROOT}/scripts/common/validate-git-parity.js" --require-git
+    echo "Validating Native Kernel (topology/boundary/git-parity/contract/bridge)..."
+    cargo run --quiet --manifest-path "${PROJECT_ROOT}/Cargo.toml" --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root "${PROJECT_ROOT}"
 fi
 
 # 3. TypeScript compilation

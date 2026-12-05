@@ -65,12 +65,19 @@ echo ""
 echo "=== [gate:rust 3/4] Native Topology & Zero-Allocation Boundary Scanner ==="
 cargo run --quiet --manifest-path "${MANIFEST}" --bin taxis -- audit kernel --topology --boundary --project-root "${PROJECT_ROOT}"
 
-# 单元与集成测试
+# 单元与集成测试 (优先使用 cargo-nextest 并发加速 + doctest 补齐)
 echo ""
-echo "=== [gate:rust 4/4] Multi-Crate Regression Tests (cargo test) ==="
+echo "=== [gate:rust 4/4] Multi-Crate Regression Tests ==="
+if [[ -n "${CI:-}" && -z "${CARGO_INCREMENTAL:-}" ]]; then
+    export CARGO_INCREMENTAL=0
+fi
 CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 TEST_THREADS=$(( CORES > 1 ? CORES - 1 : 1 ))
-if [[ "${FAST_MODE}" -eq 1 ]]; then
+if command -v cargo-nextest >/dev/null 2>&1; then
+    echo "  -> Using cargo-nextest (--test-threads=${TEST_THREADS}) + cargo test --doc"
+    cargo nextest run --workspace --manifest-path "${MANIFEST}" --test-threads "${TEST_THREADS}" --status-level fail
+    cargo test --doc --workspace --manifest-path "${MANIFEST}"
+elif [[ "${FAST_MODE}" -eq 1 ]]; then
     cargo test --workspace --manifest-path "${MANIFEST}" -- --test-threads="${TEST_THREADS}"
 else
     cargo test --workspace --manifest-path "${MANIFEST}"
