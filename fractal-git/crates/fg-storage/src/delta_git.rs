@@ -45,15 +45,6 @@ const COPY_SIZE_BYTE_2: u8 = 0x40;
 /// base would decode as a zero-length copy and produce a truncated object.
 const COPY_DEFAULT_SIZE: usize = 0x10000;
 
-/// Width of the continuation mask in a varint byte.
-const VARINT_CONTINUATION: u8 = 0x80;
-
-/// Width of the payload bits carried by one varint byte.
-const VARINT_PAYLOAD_MASK: u8 = 0x7f;
-
-/// Bits of payload contributed by one varint byte.
-const VARINT_SHIFT_STEP: u32 = 7;
-
 /// One decoded Git delta instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitDeltaOp {
@@ -88,23 +79,20 @@ pub struct GitDelta {
 ///
 /// Returns the decoded value and the number of bytes consumed.
 fn read_varint(bytes: &[u8]) -> FractalResult<(usize, usize)> {
-    let mut value: usize = 0;
-    let mut shift: u32 = 0;
-    for (index, byte) in bytes.iter().enumerate() {
-        if shift >= usize::BITS {
-            return Err(FractalError::ObjectCodec(format!(
-                "git delta varint overflows usize at byte {index}"
-            )));
+    match fg_core::math::decode_git_leb128(bytes) {
+        Ok((raw, consumed)) => {
+            let value = usize::try_from(raw).map_err(|_| {
+                FractalError::ObjectCodec(String::from("git delta varint overflows platform usize"))
+            })?;
+            Ok((value, consumed))
         }
-        value |= usize::from(byte & VARINT_PAYLOAD_MASK) << shift;
-        if byte & VARINT_CONTINUATION == 0 {
-            return Ok((value, index + 1));
-        }
-        shift += VARINT_SHIFT_STEP;
+        Err(fg_core::math::Leb128DecodeError::Overflow) => Err(FractalError::ObjectCodec(
+            String::from("git delta varint overflows 64-bit integer"),
+        )),
+        Err(fg_core::math::Leb128DecodeError::Truncated) => Err(FractalError::ObjectCodec(
+            String::from("git delta varint is truncated before its terminator"),
+        )),
     }
-    Err(FractalError::ObjectCodec(
-        "git delta varint is truncated before its terminator".to_string(),
-    ))
 }
 
 /// Decodes only the reconstructed target size (`base_size`, `target_size` varint pair)

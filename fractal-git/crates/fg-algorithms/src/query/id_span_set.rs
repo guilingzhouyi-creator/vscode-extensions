@@ -110,12 +110,19 @@ impl IdSpanSet {
         if low > high {
             return;
         }
+        let len = self.spans.len();
+        let prev_adjacent = len >= 2
+            && self
+                .spans
+                .get(len - 2)
+                .is_some_and(|&(_, prev_hi)| low <= prev_hi.saturating_add(1));
         if let Some(last) = self.spans.last_mut() {
             if low > last.1.saturating_add(1) {
                 self.spans.push((low, high));
                 return;
             }
-            if high >= last.0.saturating_sub(1) && low <= last.1.saturating_add(1) {
+            if !prev_adjacent && high >= last.0.saturating_sub(1) && low <= last.1.saturating_add(1)
+            {
                 last.0 = last.0.min(low);
                 last.1 = last.1.max(high);
                 return;
@@ -170,19 +177,20 @@ impl IdSpanSet {
                 j += 1;
             }
             let mut k = j;
+            let mut exhausted = false;
             while k < other.spans.len() && other.spans[k].0 <= hi {
                 let (b0, b1) = other.spans[k];
                 if b0 > lo {
                     out.push((lo, b0 - 1));
                 }
                 if b1 >= hi {
-                    lo = hi.saturating_add(1);
+                    exhausted = true;
                     break;
                 }
                 lo = b1 + 1;
                 k += 1;
             }
-            if lo <= hi {
+            if !exhausted && lo <= hi {
                 out.push((lo, hi));
             }
         }
@@ -204,5 +212,92 @@ impl IdSpanSet {
             }
         }
         out
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::IdSpanSet;
+
+    fn is_canonical_spans(spans: &[(u32, u32)]) -> bool {
+        let mut idx = 0usize;
+        while idx < spans.len() {
+            let (lo, hi) = spans[idx];
+            if lo > hi {
+                return false;
+            }
+            if idx > 0 && lo <= spans[idx - 1].1.saturating_add(1) {
+                return false;
+            }
+            idx += 1;
+        }
+        true
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn prove_span_algebra_preserves_canonical_invariants_and_exact_membership() {
+        let a = IdSpanSet::from_spans(vec![(kani::any(), kani::any()), (kani::any(), kani::any())]);
+        let b = IdSpanSet::from_spans(vec![(kani::any(), kani::any())]);
+        assert!(is_canonical_spans(a.spans()));
+        assert!(is_canonical_spans(b.spans()));
+
+        let u = a.union(&b);
+        let inter = a.intersect(&b);
+        let diff = a.difference(&b);
+        assert!(is_canonical_spans(u.spans()));
+        assert!(is_canonical_spans(inter.spans()));
+        assert!(is_canonical_spans(diff.spans()));
+
+        let probe: u32 = kani::any();
+        assert_eq!(u.contains(probe), a.contains(probe) || b.contains(probe));
+        assert_eq!(
+            inter.contains(probe),
+            a.contains(probe) && b.contains(probe)
+        );
+        assert_eq!(
+            diff.contains(probe),
+            a.contains(probe) && !b.contains(probe)
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn prove_push_span_maintains_canonical_order() {
+        let mut set =
+            IdSpanSet::from_spans(vec![(kani::any(), kani::any()), (kani::any(), kani::any())]);
+        let (lo, hi) = (kani::any(), kani::any());
+        set.push_span(lo, hi);
+        assert!(is_canonical_spans(set.spans()));
+        if lo <= hi {
+            assert!(set.contains(lo) && set.contains(hi));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IdSpanSet;
+
+    #[test]
+    fn difference_handles_u32_max_saturation_without_phantom_tail() {
+        let a = IdSpanSet::from_spans(vec![(10, u32::MAX)]);
+        let b = IdSpanSet::from_spans(vec![(10, u32::MAX)]);
+        let diff = a.difference(&b);
+        assert!(
+            diff.is_empty(),
+            "subtracting u32::MAX must leave empty set, got {diff:?}"
+        );
+    }
+
+    #[test]
+    fn push_span_merges_across_preceding_spans_cleanly() {
+        let mut set = IdSpanSet::from_spans(vec![(0, 1), (5, 6)]);
+        set.push_span(2, 4);
+        assert_eq!(set.spans(), &[(0, 6)]);
+
+        let mut overlap = IdSpanSet::from_spans(vec![(0, 2), (5, 6)]);
+        overlap.push_span(1, 4);
+        assert_eq!(overlap.spans(), &[(0, 6)]);
     }
 }

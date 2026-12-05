@@ -27,7 +27,7 @@ impl IdDag {
                 HashAlgorithm::Sm3 => 2u8,
                 HashAlgorithm::Blake3 => 3u8,
             };
-            let raw = oid.as_bytes();
+            let raw = oid.as_slice();
             out.push(algo_tag);
             out.push(raw.len() as u8);
             out.extend_from_slice(raw);
@@ -105,8 +105,9 @@ impl IdDag {
                 return None;
             }
             let p_len = parent_counts[idx] as usize;
-            let parent_slice = flat_parents.get(p_cursor..p_cursor + p_len)?;
-            p_cursor += p_len;
+            let p_end = p_cursor.checked_add(p_len)?;
+            let parent_slice = flat_parents.get(p_cursor..p_end)?;
+            p_cursor = p_end;
             segments.push(build_decoded_segment(low, high, parent_slice));
             low = high.saturating_add(1);
         }
@@ -132,10 +133,12 @@ fn build_decoded_segment(low: u32, high: u32, parents: &[u32]) -> IdSegment {
 
 fn decode_oid_entry(body: &[u8], cursor: &mut usize) -> Option<Oid> {
     let algo_tag = *body.get(*cursor)?;
-    let digest_len = *body.get(*cursor + 1)? as usize;
-    *cursor += 2;
-    let slice = body.get(*cursor..*cursor + digest_len)?;
-    *cursor += digest_len;
+    let len_idx = cursor.checked_add(1)?;
+    let digest_len = *body.get(len_idx)? as usize;
+    let start = cursor.checked_add(2)?;
+    let end = start.checked_add(digest_len)?;
+    let slice = body.get(start..end)?;
+    *cursor = end;
     match (algo_tag, digest_len) {
         (0, 20) => {
             let mut arr = [0u8; 20];

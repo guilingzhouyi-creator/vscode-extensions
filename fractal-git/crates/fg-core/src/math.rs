@@ -159,6 +159,64 @@ pub const fn decode_git_offset_varint(bytes: &[u8]) -> Option<(u64, usize)> {
     Some((value, idx))
 }
 
+/// Failure reason when decoding a little-endian 7-bit Git LEB128 varint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leb128DecodeError {
+    /// Input ended while a byte still had the continuation bit (`0x80`) set.
+    Truncated,
+    /// Decoded magnitude exceeds `u64::MAX`.
+    Overflow,
+}
+
+/// Encodes a `u64` into Git's little-endian 7-bit LEB128 varint format on the stack.
+///
+/// Returns `(buffer, byte_len)` such that `&buffer[..byte_len]` holds the canonical encoded
+/// bytes with zero transient heap allocations.
+#[must_use]
+pub const fn encode_git_leb128(mut value: u64) -> ([u8; 10], usize) {
+    let mut buf = [0u8; 10];
+    let mut len = 0usize;
+    loop {
+        let low = (value & 0x7f) as u8;
+        value >>= 7;
+        buf[len] = if value > 0 { 0x80 | low } else { low };
+        len += 1;
+        if value == 0 {
+            break;
+        }
+    }
+    (buf, len)
+}
+
+/// Decodes a Git little-endian 7-bit LEB128 varint from the front of `bytes`.
+///
+/// Rejects both truncated streams and `u64` bit overflows (including a 10th byte with payload
+/// bits `>= 0x02` shifted past bit 63) so callers never silently drop upper bits.
+///
+/// # Errors
+///
+/// Returns [`Leb128DecodeError::Truncated`] when empty or unterminated, or
+/// [`Leb128DecodeError::Overflow`] when the value cannot fit in `u64`.
+pub const fn decode_git_leb128(bytes: &[u8]) -> Result<(u64, usize), Leb128DecodeError> {
+    let mut value = 0u64;
+    let mut shift = 0u32;
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let byte = bytes[idx];
+        let payload = (byte & 0x7f) as u64;
+        if shift >= 64 || (shift == 63 && payload > 1) {
+            return Err(Leb128DecodeError::Overflow);
+        }
+        value |= payload << shift;
+        idx += 1;
+        if (byte & 0x80) == 0 {
+            return Ok((value, idx));
+        }
+        shift += 7;
+    }
+    Err(Leb128DecodeError::Truncated)
+}
+
 /// Computes Shannon entropy (bits per character, rounded to 2 decimal places)
 /// using a stack-allocated ASCII fast path and deterministic Unicode fallback.
 #[must_use]
@@ -242,7 +300,10 @@ fn compute_unicode_shannon_entropy(text: &str) -> f64 {
 
 #[cfg(kani)]
 mod kani_proofs {
-    use super::{decode_git_offset_varint, encode_git_offset_varint};
+    use super::{
+        decode_git_leb128, decode_git_offset_varint, encode_git_leb128, encode_git_offset_varint,
+        Leb128DecodeError,
+    };
 
     #[kani::proof]
     #[kani::unwind(12)]
@@ -252,13 +313,32 @@ mod kani_proofs {
         let decoded = decode_git_offset_varint(&buf[start..]);
         assert_eq!(decoded, Some((sample, 10 - start)));
     }
+
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn prove_git_leb128_roundtrip_and_overflow() {
+        let sample: u64 = kani::any();
+        let (buf, len) = encode_git_leb128(sample);
+        assert!(len >= 1 && len <= 10);
+        assert_eq!(decode_git_leb128(&buf[..len]), Ok((sample, len)));
+
+        let tenth_byte: u8 = kani::any();
+        kani::assume(tenth_byte > 1);
+        let mut overflow = [0x80u8; 10];
+        overflow[9] = tenth_byte;
+        assert_eq!(
+            decode_git_leb128(&overflow),
+            Err(Leb128DecodeError::Overflow)
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_shannon_entropy, decode_git_offset_varint, encode_git_offset_varint,
-        jeffreys_beta_from_counts, jeffreys_beta_trials,
+        compute_shannon_entropy, decode_git_leb128, decode_git_offset_varint, encode_git_leb128,
+        encode_git_offset_varint, jeffreys_beta_from_counts, jeffreys_beta_trials,
+        Leb128DecodeError,
     };
 
     #[test]
@@ -299,6 +379,32 @@ mod tests {
 
         assert!(decode_git_offset_varint(&[]).is_none());
         assert!(decode_git_offset_varint(&[0x80]).is_none());
+    }
+
+    #[test]
+    fn git_leb128_roundtrips_and_rejects_63_bit_overflow() {
+        for sample in [0u64, 1, 127, 128, 16_383, 16_384, u32::MAX as u64, u64::MAX] {
+            let (buf, len) = encode_git_leb128(sample);
+            assert_eq!(decode_git_leb128(&buf[..len]), Ok((sample, len)));
+        }
+        assert_eq!(decode_git_leb128(&[]), Err(Leb128DecodeError::Truncated));
+        assert_eq!(
+            decode_git_leb128(&[0x80]),
+            Err(Leb128DecodeError::Truncated)
+        );
+        // 10th byte `0x02` attempts to set bit 64 (previously dropped by `shift == 63`).
+        let mut overflow_10 = [0x80u8; 10];
+        overflow_10[9] = 0x02;
+        assert_eq!(
+            decode_git_leb128(&overflow_10),
+            Err(Leb128DecodeError::Overflow)
+        );
+        let mut overflow_11 = [0x80u8; 11];
+        overflow_11[10] = 0x00;
+        assert_eq!(
+            decode_git_leb128(&overflow_11),
+            Err(Leb128DecodeError::Overflow)
+        );
     }
 
     #[test]

@@ -166,3 +166,28 @@ fn revset_id_dag_fast_path_matches_csr_across_multi_branch_dag() {
         assert_eq!(dag_set, csr_set, "mismatch on revset `{expr_text}`");
     }
 }
+
+#[test]
+fn id_dag_codec_round_trips_multi_hash_32_byte_oids() {
+    let root_sha256 = Oid::from_sha256([0x11; 32]);
+    let child_sm3 = Oid::from_sm3([0x22; 32]);
+    let tip_blake3 = Oid::from_blake3([0x33; 32]);
+
+    let mut parents = HashMap::new();
+    parents.insert(root_sha256, vec![]);
+    parents.insert(child_sm3, vec![root_sha256]);
+    parents.insert(tip_blake3, vec![child_sm3]);
+
+    let graph = MockGraph {
+        parents,
+        heads: vec![tip_blake3],
+        symbols: HashMap::new(),
+        cached_dag: None,
+    };
+    let dag = IdDag::build_from_graph(&graph, &graph.heads);
+    let encoded = dag.to_bytes();
+    let decoded = IdDag::from_bytes(&encoded).expect("decode multi-hash IdDag");
+    assert_eq!(decoded.vertex_of(&root_sha256), dag.vertex_of(&root_sha256));
+    assert_eq!(decoded.vertex_of(&child_sm3), dag.vertex_of(&child_sm3));
+    assert_eq!(decoded.vertex_of(&tip_blake3), dag.vertex_of(&tip_blake3));
+}

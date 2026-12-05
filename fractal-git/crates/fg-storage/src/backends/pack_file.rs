@@ -897,7 +897,12 @@ impl PackFile {
                 return Err(corrupt_pack(&self.path, start as u64, "truncated header"));
             }
             byte = buf[idx];
-            size |= usize::from(byte & SIZE_CONTINUATION_MASK) << shift;
+            let payload = usize::from(byte & SIZE_CONTINUATION_MASK);
+            let remaining_bits = usize::BITS - shift;
+            if remaining_bits < SIZE_CONTINUATION_BITS && (payload >> remaining_bits) != 0 {
+                return Err(corrupt_pack(&self.path, start as u64, "varint too wide"));
+            }
+            size |= payload << shift;
             shift += SIZE_CONTINUATION_BITS;
             idx += 1;
         }

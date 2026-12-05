@@ -35,9 +35,10 @@ pub use crypto::{blake3_hash, hmac_sm3, sm3_hash, Blake3Hasher, Sm3Hasher};
 pub use error::{FractalError, FractalResult};
 pub use fs_atomic::write_file_atomic;
 pub use math::{
-    beta_quantile, compute_shannon_entropy, decode_git_offset_varint, encode_git_offset_varint,
-    jeffreys_beta_credible_interval, jeffreys_beta_from_counts, jeffreys_beta_trials, ln_gamma,
-    regularized_incomplete_beta, wilson_score_interval, JeffreysPosterior, Z_SCORE_90, Z_SCORE_95,
+    beta_quantile, compute_shannon_entropy, decode_git_leb128, decode_git_offset_varint,
+    encode_git_leb128, encode_git_offset_varint, jeffreys_beta_credible_interval,
+    jeffreys_beta_from_counts, jeffreys_beta_trials, ln_gamma, regularized_incomplete_beta,
+    wilson_score_interval, JeffreysPosterior, Leb128DecodeError, Z_SCORE_90, Z_SCORE_95,
     Z_SCORE_99,
 };
 pub use models::{ct_eq_bytes, path_matches_scope, safe_join, validate_repo_relative_path};
