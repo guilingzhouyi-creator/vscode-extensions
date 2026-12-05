@@ -53,7 +53,8 @@ pub struct SnapshotAuditBundle {
 pub fn audit_snapshot_slices(
     slices: &[SnapshotFileSlice<'_>],
 ) -> FractalResult<SnapshotAuditBundle> {
-    let file_outcomes = if slices.len() >= 4 {
+    let total_bytes: usize = slices.iter().map(|slice| slice.content.len()).sum();
+    let file_outcomes = if total_bytes >= 64 * 1024 || slices.len() >= 32 {
         audit_slices_parallel(slices)?
     } else {
         audit_slices_serial(slices)?
@@ -80,9 +81,12 @@ fn audit_slices_serial(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<Fi
 fn audit_slices_parallel(slices: &[SnapshotFileSlice<'_>]) -> FractalResult<Vec<FileAuditOutcome>> {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    let total_bytes: usize = slices.iter().map(|slice| slice.content.len()).sum();
+    let byte_budget_threads = (total_bytes / (32 * 1024)).max(1);
     let max_threads = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
+        .min(byte_budget_threads)
         .min(slices.len())
         .min(16);
     if max_threads <= 1 {

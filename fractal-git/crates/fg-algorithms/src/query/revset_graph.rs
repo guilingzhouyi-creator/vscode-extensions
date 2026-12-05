@@ -185,21 +185,57 @@ pub(super) fn expand_direct_children(index: &GraphIndex, seeds: &RoaringBitmap) 
 }
 
 pub(super) fn expand_ancestors(index: &GraphIndex, seeds: &RoaringBitmap) -> RoaringBitmap {
-    let mut visited = RoaringBitmap::new();
+    if seeds.is_empty() {
+        return RoaringBitmap::new();
+    }
+    let mut seen = vec![0u64; index.node_count().div_ceil(64)];
     let mut stack = Vec::with_capacity(seeds.len() as usize);
+    let mut out_ids = Vec::with_capacity(seeds.len() as usize);
     for idx in seeds.iter() {
-        if visited.insert(idx) {
+        if test_and_set_bit(&mut seen, idx) {
+            out_ids.push(idx);
             stack.push(idx);
         }
     }
     while let Some(idx) = stack.pop() {
         for &parent_idx in index.parents_of(idx) {
-            if visited.insert(parent_idx) {
+            if test_and_set_bit(&mut seen, parent_idx) {
+                out_ids.push(parent_idx);
                 stack.push(parent_idx);
             }
         }
     }
-    visited
+    bitmap_from_unsorted_ids(out_ids)
+}
+
+#[inline]
+fn test_bit(bitset: &[u64], idx: u32) -> bool {
+    let slot = (idx as usize) >> 6;
+    let mask = 1u64 << (idx & 63);
+    bitset.get(slot).is_some_and(|&word| (word & mask) != 0)
+}
+
+#[inline]
+fn bitmap_from_unsorted_ids(mut ids: Vec<u32>) -> RoaringBitmap {
+    ids.sort_unstable();
+    RoaringBitmap::from_sorted_iter(ids).unwrap_or_default()
+}
+
+#[inline]
+fn within_poset_bounds(index: &GraphIndex, node_idx: u32, bounds: (u32, Option<u64>)) -> bool {
+    let (min_gen, min_ccd) = bounds;
+    let Some(gen_val) = index.generation_of(node_idx) else {
+        return false;
+    };
+    if gen_val < min_gen {
+        return false;
+    }
+    if let Some(ccd_floor) = min_ccd {
+        if index.ccd_of(node_idx).is_none_or(|ccd| ccd < ccd_floor) {
+            return false;
+        }
+    }
+    true
 }
 
 #[inline]
@@ -260,26 +296,58 @@ pub(super) fn eval_half_open_range(
             }
         }
     }
-    out_ids.sort_unstable();
-    RoaringBitmap::from_sorted_iter(out_ids).unwrap_or_default()
+    bitmap_from_unsorted_ids(out_ids)
 }
 
 pub(super) fn expand_descendants(index: &GraphIndex, seeds: &RoaringBitmap) -> RoaringBitmap {
-    let mut visited = RoaringBitmap::new();
+    if seeds.is_empty() {
+        return RoaringBitmap::new();
+    }
+    let mut seen = vec![0u64; index.node_count().div_ceil(64)];
     let mut stack = Vec::with_capacity(seeds.len() as usize);
+    let mut out_ids = Vec::with_capacity(seeds.len() as usize);
     for idx in seeds.iter() {
-        if visited.insert(idx) {
+        if test_and_set_bit(&mut seen, idx) {
+            out_ids.push(idx);
             stack.push(idx);
         }
     }
     while let Some(idx) = stack.pop() {
         for &child_idx in index.children_of(idx) {
-            if visited.insert(child_idx) {
+            if test_and_set_bit(&mut seen, child_idx) {
+                out_ids.push(child_idx);
                 stack.push(child_idx);
             }
         }
     }
-    visited
+    bitmap_from_unsorted_ids(out_ids)
+}
+
+fn fill_ancestors_bounded_bitset(
+    index: &GraphIndex,
+    seeds: &RoaringBitmap,
+    bounds: (u32, Option<u64>),
+) -> (Vec<u64>, Vec<u32>) {
+    let mut seen = vec![0u64; index.node_count().div_ceil(64)];
+    let mut stack = Vec::with_capacity(seeds.len() as usize);
+    let mut out_ids = Vec::with_capacity(seeds.len() as usize);
+    for idx in seeds.iter() {
+        if within_poset_bounds(index, idx, bounds) && test_and_set_bit(&mut seen, idx) {
+            out_ids.push(idx);
+            stack.push(idx);
+        }
+    }
+    while let Some(idx) = stack.pop() {
+        for &parent_idx in index.parents_of(idx) {
+            if within_poset_bounds(index, parent_idx, bounds)
+                && test_and_set_bit(&mut seen, parent_idx)
+            {
+                out_ids.push(parent_idx);
+                stack.push(parent_idx);
+            }
+        }
+    }
+    (seen, out_ids)
 }
 
 /// Evaluates `from_seeds::to_seeds` (`descendants(from) & ancestors(to)`) using Kudla
@@ -324,72 +392,65 @@ pub(super) fn eval_dag_range(
         None
     };
 
-    let anc = expand_ancestors_bounded(index, to_seeds, (min_from_gen, min_from_ccd));
-    let active_from = from_seeds & &anc;
-    if active_from.is_empty() {
+    let (anc_bits, _) =
+        fill_ancestors_bounded_bitset(index, to_seeds, (min_from_gen, min_from_ccd));
+    let mut visited = vec![0u64; anc_bits.len()];
+    let mut stack = Vec::with_capacity(from_seeds.len() as usize);
+    let mut out_ids = Vec::with_capacity(from_seeds.len() as usize);
+    for idx in from_seeds.iter() {
+        if test_bit(&anc_bits, idx) && test_and_set_bit(&mut visited, idx) {
+            out_ids.push(idx);
+            stack.push(idx);
+        }
+    }
+    if stack.is_empty() {
         return RoaringBitmap::new();
     }
-    expand_descendants_within(index, &active_from, &anc)
+    while let Some(idx) = stack.pop() {
+        for &child_idx in index.children_of(idx) {
+            if test_bit(&anc_bits, child_idx) && test_and_set_bit(&mut visited, child_idx) {
+                out_ids.push(child_idx);
+                stack.push(child_idx);
+            }
+        }
+    }
+    bitmap_from_unsorted_ids(out_ids)
 }
 
+#[allow(dead_code)]
 pub(super) fn expand_ancestors_bounded(
     index: &GraphIndex,
     seeds: &RoaringBitmap,
     bounds: (u32, Option<u64>),
 ) -> RoaringBitmap {
-    let (min_gen, min_ccd) = bounds;
-    let within_bounds = |node_idx: u32| -> bool {
-        let Some(gen_val) = index.generation_of(node_idx) else {
-            return false;
-        };
-        if gen_val < min_gen {
-            return false;
-        }
-        if let Some(ccd_floor) = min_ccd {
-            if index.ccd_of(node_idx).is_none_or(|ccd| ccd < ccd_floor) {
-                return false;
-            }
-        }
-        true
-    };
-
-    let mut visited = RoaringBitmap::new();
-    let mut stack = Vec::with_capacity(seeds.len() as usize);
-    for idx in seeds.iter() {
-        if within_bounds(idx) && visited.insert(idx) {
-            stack.push(idx);
-        }
-    }
-    while let Some(idx) = stack.pop() {
-        for &parent_idx in index.parents_of(idx) {
-            if within_bounds(parent_idx) && visited.insert(parent_idx) {
-                stack.push(parent_idx);
-            }
-        }
-    }
-    visited
+    let (_, out_ids) = fill_ancestors_bounded_bitset(index, seeds, bounds);
+    bitmap_from_unsorted_ids(out_ids)
 }
 
+#[allow(dead_code)]
 pub(super) fn expand_descendants_within(
     index: &GraphIndex,
     seeds: &RoaringBitmap,
     allowed: &RoaringBitmap,
 ) -> RoaringBitmap {
-    let mut visited = RoaringBitmap::new();
+    let mut seen = vec![0u64; index.node_count().div_ceil(64)];
     let mut stack = Vec::with_capacity(seeds.len() as usize);
+    let mut out_ids = Vec::with_capacity(seeds.len() as usize);
     for idx in seeds.iter() {
-        if allowed.contains(idx) && visited.insert(idx) {
+        if allowed.contains(idx) && test_and_set_bit(&mut seen, idx) {
+            out_ids.push(idx);
             stack.push(idx);
         }
     }
     while let Some(idx) = stack.pop() {
         for &child_idx in index.children_of(idx) {
-            if allowed.contains(child_idx) && visited.insert(child_idx) {
+            if allowed.contains(child_idx) && test_and_set_bit(&mut seen, child_idx) {
+                out_ids.push(child_idx);
                 stack.push(child_idx);
             }
         }
     }
-    visited
+    bitmap_from_unsorted_ids(out_ids)
 }
 
 /// Filters `candidates` by whether each commit's touched paths match `fileset` (`want_match`).
