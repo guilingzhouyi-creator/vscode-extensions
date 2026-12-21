@@ -2,6 +2,7 @@
   "name": "workspace-governance",
   "version": "0.0.0",
   "private": true,
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Root-level gate orchestration for the multi-project workspace",
   "scripts": {
     "prepare": "node scripts/common/install-hooks.js",

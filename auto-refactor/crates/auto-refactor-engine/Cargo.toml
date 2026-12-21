@@ -4,7 +4,7 @@ version = "0.4.0"
 edition = "2021"
 description = "Pure Rust native AST review and static analysis engine for Praxis kernel integration (zero Node/NAPI dependency)."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
-license = "MIT"
+license-file = "../../../LICENSE"
 
 [dependencies]
 ops-diff = { path = "../ops-diff" }

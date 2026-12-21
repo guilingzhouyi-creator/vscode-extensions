@@ -5,7 +5,7 @@
 > Exploratory Projects · Active Iteration · Crash Resilience · Baseline Gates
 
 [![CI](https://github.com/guilingzhouyi-creator/vscode-extensions/actions/workflows/ci.yml/badge.svg)](https://github.com/guilingzhouyi-creator/vscode-extensions/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./workspace-timing/LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 > ⚠️ **说明 / Note**：  
 > 本仓库主要用于个人日常工具开发、架构实验与原型演进。仓库内多数模块仍在持续摸索与未完成状态，接口与实现可能随日常开发随时调整，仅供个人练习与实验留痕。  
@@ -211,5 +211,5 @@ bash scripts/sh/audit-all.sh            # Linux / macOS
 
 ## 📄 许可证 | License
 
-本项目采用 [MIT 许可证](./workspace-timing/LICENSE) 开源。  
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)（`LicenseRef-MITNC-1.0`）协议发布（非 OSI 开源，禁止 Anthropic 及其关联方使用）。  
 Copyright (c) 2026 guilingzhouyi-creator

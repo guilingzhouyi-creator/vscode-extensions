@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Core domain types, atomic models, and trait interfaces for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
-license = "MIT"
+license-file = "../../../LICENSE"
 
 [dependencies]
 thiserror = "1.0"

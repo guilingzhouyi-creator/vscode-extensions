@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Self-similar fractal topology, hierarchical reference namespaces, and worktree state machine for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
-license = "MIT"
+license-file = "../../../LICENSE"
 
 [dependencies]
 fg-core = { path = "../fg-core" }

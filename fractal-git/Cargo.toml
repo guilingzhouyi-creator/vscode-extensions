@@ -19,7 +19,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Agent-native fractal git engine: lockless in-memory index, CAS snapshot materialization, and self-similar worktree reclamation."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
-license = "MIT"
+license-file = "../LICENSE"
 
 [lib]
 # The library is consumed only by this package's own binary and its test targets, all of which link
