@@ -77,7 +77,10 @@ pub(crate) fn run_constrained_subprocess(
     })?;
     guard.attach(&child);
     let (exit_code, timed_out) = wait_child_bounded(&mut child, &guard, timeout);
+    #[cfg(windows)]
     drop(guard);
+    #[cfg(not(windows))]
+    let _ = guard;
 
     let stdout = read_bounded_utf8(&out_path, max_output_bytes);
     let stderr = read_bounded_utf8(&err_path, max_output_bytes);

@@ -28,6 +28,7 @@ pub(crate) use cookie::{
 };
 
 /// Maximum per-event records retained before triggering an overflow epoch reset.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const MAX_DIRTY_RECORDS: usize = 16_384;
 
 /// Incremental worktree change delta returned by the daemon OS-native FSMonitor.
@@ -82,6 +83,7 @@ impl FsMonitorState {
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn set_active(&self, enabled: bool) {
         if enabled && self.watch_epoch.load(Ordering::Acquire) == 0 {
             let _ = self
@@ -94,6 +96,7 @@ impl FsMonitorState {
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn reset_overflow_locked(&self, guard: &mut VecDeque<(u64, String)>) {
         guard.clear();
         let next_epoch = self.watch_epoch.fetch_add(1, Ordering::AcqRel) + 1;
@@ -101,6 +104,7 @@ impl FsMonitorState {
     }
 
     /// Marks a kernel or journal overflow, clearing buffered events and bumping `overflow_epoch`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn mark_overflow(&self) {
         if let Ok(mut guard) = self.events.lock() {
             self.reset_overflow_locked(&mut guard);
@@ -109,6 +113,7 @@ impl FsMonitorState {
     }
 
     /// Appends normalized paths to the journal, then signals any observed cookie barriers.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn record_batch(&self, paths: &mut Vec<String>) {
         if paths.is_empty() {
             return;

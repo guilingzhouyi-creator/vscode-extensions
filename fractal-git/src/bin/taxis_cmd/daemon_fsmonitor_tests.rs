@@ -1,6 +1,7 @@
 //! Unit & platform integration tests for `daemon_fsmonitor`.
 
 use super::*;
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 #[test]

@@ -68,18 +68,17 @@ pub(super) fn path_touches_control_file(path: &str) -> bool {
 }
 
 pub(super) fn untr_contains_dir_key(untr: &UntrackedCache, candidate: &str) -> bool {
-    if untr.dirs.contains_key(candidate) {
-        return true;
-    }
     #[cfg(windows)]
     {
-        untr.dirs
-            .keys()
-            .any(|key| key.eq_ignore_ascii_case(candidate))
+        untr.dirs.contains_key(candidate)
+            || untr
+                .dirs
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(candidate))
     }
     #[cfg(not(windows))]
     {
-        false
+        untr.dirs.contains_key(candidate)
     }
 }
 

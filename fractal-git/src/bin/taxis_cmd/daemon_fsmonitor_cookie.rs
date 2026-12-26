@@ -13,6 +13,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const COOKIE_BARRIER_TIMEOUT_MS: u64 = 50;
+#[cfg_attr(not(windows), allow(dead_code))]
 const MAX_SEEN_COOKIES: usize = 256;
 static NEXT_INSTANCE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -36,12 +37,14 @@ pub(crate) fn generate_monitor_instance_id() -> u64 {
 }
 
 /// Returns `true` when `rel_path`'s basename is an internal FSMonitor sync cookie.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn is_cookie_rel_path(rel_path: &str) -> bool {
     let base = rel_path.rsplit('/').next().unwrap_or(rel_path);
     base.starts_with(".fsmon-cookie-") || base.starts_with(".taxis-fsmon-cookie-")
 }
 
 /// Returns `true` for daemon-owned or VCS internal subtrees excluded from dirty tracking.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn is_ignored_watch_rel_path(rel_path: &str) -> bool {
     matches!(
         rel_path.split('/').next().unwrap_or(""),
@@ -127,6 +130,7 @@ impl Drop for CookieFileGuard {
 }
 
 /// Records observed cookie filenames and wakes any pending barrier waiters.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn record_observed_cookies(
     cookie_state: &(Mutex<BTreeSet<String>>, Condvar),
     paths: &mut Vec<String>,

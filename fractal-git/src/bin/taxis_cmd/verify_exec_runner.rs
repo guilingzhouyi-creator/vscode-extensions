@@ -79,7 +79,10 @@ pub(super) fn run_shell_command_with_logs(
     };
 
     let (exit_code, timed_out) = wait_with_timeout(&mut child, &guard, timeout);
+    #[cfg(windows)]
     drop(guard);
+    #[cfg(not(windows))]
+    let _ = guard;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let raw = fs::read_to_string(&out_path).unwrap_or_default();
     let _ = fs::remove_dir_all(&log_dir);
