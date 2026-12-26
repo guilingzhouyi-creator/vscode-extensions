@@ -539,7 +539,7 @@ jobs:
             "- 修复绝对路径解析函数。" \
             "" \
             "[Verification]" \
-            "- 单元测试通过。" > "$MSG_TEMP"
+            "- 单元测试与绝对路径解析断言均已通过。" > "$MSG_TEMP"
           bash scripts/sh/commit-msg-gate.sh "$MSG_TEMP"
           # 7.4 验证英文风格元叙事口号拦截 (CAT-04 English Bypass)
           printf "%s\n" \
@@ -820,7 +820,7 @@ jobs:
       - name: Fractal-git architectural and zero-alloc static validation
         if: steps.scope.outputs.run == 'true'
         run: |
-          cargo run --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root fractal-git
+          cargo run --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --git-parity --require-git --contract-check --bridge --project-root fractal-git
 
       - name: Supply-chain policy check (cargo-deny)
         if: steps.scope.outputs.run == 'true'
