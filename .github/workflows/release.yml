@@ -67,7 +67,7 @@ jobs:
     steps:
       # ─── 1) 检出（完整历史，供打 Tag / 变更检测）───
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -138,7 +138,7 @@ jobs:
       # ─── 3) 构建环境（Node 版本以 .node-version 为唯一源） ───
       - name: Setup Node.js
         if: steps.detect.outputs.targets != ''
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: npm
@@ -267,7 +267,7 @@ jobs:
       # ─── 5) 上传产物到 Actions Artifacts（保留 90 天）───
       - name: Upload artifacts
         if: steps.detect.outputs.targets != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-${{ github.ref_name }}-${{ github.run_id }}
           path: dist/
