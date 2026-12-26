@@ -70,7 +70,7 @@ impl<K: Hash + Eq + Clone, V> ShardedSieveCache<K, V> {
         if delta > 0 {
             let _ = self
                 .total_bytes
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     Some(current.saturating_add(delta))
                 });
         }
@@ -81,7 +81,7 @@ impl<K: Hash + Eq + Clone, V> ShardedSieveCache<K, V> {
         if delta > 0 {
             let _ = self
                 .total_bytes
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     Some(current.saturating_sub(delta))
                 });
         }

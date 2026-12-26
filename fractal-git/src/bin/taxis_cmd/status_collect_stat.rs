@@ -174,19 +174,17 @@ pub(in super::super) fn classify_fast_dir_entry(
 
 /// Returns `true` when an I/O error means the tracked path is absent or blocked by a non-directory parent.
 pub(in super::super) fn is_missing_or_not_dir(err: &std::io::Error) -> bool {
-    if matches!(
+    let base = matches!(
         err.kind(),
         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    ) {
-        return true;
-    }
+    );
     #[cfg(unix)]
     {
-        err.raw_os_error() == Some(20)
+        base || err.raw_os_error() == Some(20)
     }
     #[cfg(not(unix))]
     {
-        false
+        base
     }
 }
 

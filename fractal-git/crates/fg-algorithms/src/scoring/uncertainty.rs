@@ -121,9 +121,9 @@ fn compute_composite_uncertainty(
         evaluated_mask
     };
     let mut active_weight_sum = 0.0_f64;
-    for idx in 0..10 {
-        if (mask & (1 << idx)) != 0 && weights.values[idx] > 0.0 {
-            active_weight_sum += weights.values[idx];
+    for (idx, &weight) in weights.values.iter().enumerate() {
+        if (mask & (1 << idx)) != 0 && weight > 0.0 {
+            active_weight_sum += weight;
         }
     }
 
