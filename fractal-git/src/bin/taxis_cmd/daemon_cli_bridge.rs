@@ -259,9 +259,10 @@ mod tests {
             } => (monitor_instance_id, current_epoch),
             other => panic!("unexpected reply: {other:?}"),
         };
-        assert!(instance_id != 0);
         #[cfg(windows)]
-        assert!(initial >= 1);
+        assert!(instance_id != 0 && initial >= 1);
+        #[cfg(not(windows))]
+        assert!(instance_id == 0 && initial == 0);
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let endpoint = listener.local_addr().expect("addr").to_string();
