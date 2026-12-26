@@ -170,7 +170,7 @@ export const TOLERANT_CALL_NAMES: ReadonlySet<string> = new Set([
     'rpc_id',
 ]);
 
-/** Default PascalCase `*Config` singleton receiver pattern (matches `Config.*`, `GameConfig.*`, etc.). */
+/** Default PascalCase `*Config` receiver pattern (e.g. `Config.*`, `GameConfig.*`). */
 const DEFAULT_TOLERANT_CONFIG_RECEIVER_RE = '(?:[A-Z][A-Za-z0-9_]*)?Config';
 
 /** Options customizing GDScript adapter literal tolerance behavior. */
@@ -186,7 +186,9 @@ function escapeRegExpLiteral(value: string): string {
 function buildTolerantCallRegex(singletonPrefixes?: readonly string[]): RegExp {
     const singletonBranch =
         singletonPrefixes && singletonPrefixes.length > 0
-            ? singletonPrefixes.map((prefix) => `${escapeRegExpLiteral(prefix)}\\.[A-Za-z0-9_]+`).join('|')
+            ? singletonPrefixes
+                  .map((prefix) => `${escapeRegExpLiteral(prefix)}\\.[A-Za-z0-9_]+`)
+                  .join('|')
             : `${DEFAULT_TOLERANT_CONFIG_RECEIVER_RE}\\.[A-Za-z0-9_]+`;
     return new RegExp(
         `\\b(?:${singletonBranch}|${[...TOLERANT_CALL_NAMES].join('|')})\\s*\\(`,

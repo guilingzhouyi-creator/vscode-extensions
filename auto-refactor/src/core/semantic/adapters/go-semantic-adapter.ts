@@ -50,7 +50,10 @@ export class GoSemanticAdapter extends UnifiedLanguageAdapter {
      * @param moduleId - Importing module identity.
      */
     private addImports(
-        raw: string[], masked: string[], graph: SemanticGraph, moduleId: string,
+        raw: string[],
+        masked: string[],
+        graph: SemanticGraph,
+        moduleId: string,
     ): void {
         for (let index = 0; index < masked.length; index++) {
             const line = masked[index].trimStart();
@@ -61,7 +64,10 @@ export class GoSemanticAdapter extends UnifiedLanguageAdapter {
                 if (index === masked.length) break;
             }
             const column = masked[start].length - masked[start].trimStart().length;
-            const text = raw.slice(start, index + 1).join('\n').slice(column);
+            const text = raw
+                .slice(start, index + 1)
+                .join('\n')
+                .slice(column);
             for (const token of text.matchAll(IMPORT_TOKEN)) {
                 const target = token[1] ?? token[2];
                 if (target) {

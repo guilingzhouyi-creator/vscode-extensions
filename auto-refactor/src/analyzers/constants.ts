@@ -356,7 +356,9 @@ export class ConstantsAnalyzer implements Analyzer {
         if (ctxLines) {
             const clampedEnd = Math.min(ctxLines.length, endIdx);
             if (clampedEnd - startIdx > 20) return true;
-            return countControlFlowBranches(ctxLines.slice(startIdx, clampedEnd).join('\n'), 2) >= 2;
+            return (
+                countControlFlowBranches(ctxLines.slice(startIdx, clampedEnd).join('\n'), 2) >= 2
+            );
         }
         if (!content) return false;
         const lines = content.split(/\r?\n/).slice(startIdx, endIdx);

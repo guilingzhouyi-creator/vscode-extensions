@@ -607,10 +607,7 @@ export function isI18nFile(role: string, filePath: string): boolean {
  * @param magicNumberMin - Magic number minimum threshold.
  * @returns True when numeric value qualifies.
  */
-function isNumericDuplicateCandidate(
-    literalValueText: string,
-    magicNumberMin: number,
-): boolean {
+function isNumericDuplicateCandidate(literalValueText: string, magicNumberMin: number): boolean {
     if (TRIVIAL_NUMBERS.has(literalValueText)) return false;
     return Math.abs(Number(literalValueText)) >= magicNumberMin;
 }

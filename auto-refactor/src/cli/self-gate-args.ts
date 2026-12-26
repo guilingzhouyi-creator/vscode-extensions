@@ -201,8 +201,6 @@ export function countBaselineIssues(rawJsonOrPayload: string | BaselineCountShap
 /**
  * Checks asynchronously whether `targetPath` is accessible on disk.
  *
- * Concurrency: Reentrant async probe with no shared mutable state.
- *
  * @param targetPath - Filesystem path to probe.
  * @returns True if accessible, false otherwise.
  */

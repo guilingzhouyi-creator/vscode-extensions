@@ -46,8 +46,14 @@ export interface CandidateStrategy {
 
 /** Outcome of verifying the current candidate's projected workspace. */
 export type CandidateVerificationStatus =
-    | 'unmeasured' | 'passed' | 'failed' | 'spawn-error' | 'timed-out' | 'cancelled'
-    | 'signalled' | 'infrastructure-error';
+    | 'unmeasured'
+    | 'passed'
+    | 'failed'
+    | 'spawn-error'
+    | 'timed-out'
+    | 'cancelled'
+    | 'signalled'
+    | 'infrastructure-error';
 
 /**
  * Multi-dimensional heuristic evaluation score computed by Auto analyzers.

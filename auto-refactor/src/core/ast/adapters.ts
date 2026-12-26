@@ -116,16 +116,12 @@ export function registerAdapter(adapter: LanguageAdapter): void {
 }
 
 /**
- * Pick the adapter for a file. `parser` defaults to `'oxc'` (and legacy `'typescript'`
- * selections route seamlessly to `'oxc'`). Non-TS/JS files (e.g. `.rs`, `.py`) always
- * resolve by extension regardless of `parser`.
+ * Pick the adapter for a file. `parser` defaults to `'oxc'`; legacy `'typescript'` routes
+ * to `'oxc'`, while non-TS/JS files always resolve by extension.
  *
- * @param filePath - Path to classify; only its lower-cased extension participates in the
- *   lookup, so the file does not need to exist on disk.
- * @param parser - Parser preference. Both `'oxc'` and the legacy alias `'typescript'`
- *   select Oxc for TS/JS-family files.
- * @returns The matching LanguageAdapter; unknown extensions fall back to the Oxc
- *   adapter, so the result is never undefined.
+ * @param filePath - Path classified by its lower-cased extension.
+ * @param parser - Parser preference (`'oxc'` or legacy `'typescript'`).
+ * @returns Matching LanguageAdapter (falls back to Oxc for unknown extensions).
  */
 export function adapterFor(filePath: string, parser: ParserKind = 'oxc'): LanguageAdapter {
     const ext = path.extname(filePath).toLowerCase();

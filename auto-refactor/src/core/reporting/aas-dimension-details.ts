@@ -116,6 +116,7 @@ function extractTopBottlenecks(lossMap?: Map<string, { loss: number; count: numb
  *
  * @param breakdown - Project quality score breakdown with indices and rationales.
  * @param options - AAS report options gating `includeDimensionDetails`.
+ * @param overrideDimensions - Optional per-dimension score overrides to project instead.
  * @returns Per-dimension detail record map, or undefined when disabled or absent.
  */
 export function projectDimensionDetails(

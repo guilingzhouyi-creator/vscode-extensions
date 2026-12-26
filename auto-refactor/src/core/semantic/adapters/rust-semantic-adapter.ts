@@ -127,9 +127,10 @@ export class RustSemanticAdapter extends UnifiedLanguageAdapter {
             }
             return;
         }
-        const name = item.type === IMPL_ITEM
-            ? getImplementationScope(item)
-            : item.childForFieldName?.('name')?.text;
+        const name =
+            item.type === IMPL_ITEM
+                ? getImplementationScope(item)
+                : item.childForFieldName?.('name')?.text;
         if (!name) return;
 
         const symbol = prefix + name;

@@ -19,8 +19,7 @@ export { RustSemanticAdapter } from './rust-semantic-adapter';
 
 export { GoSemanticAdapter } from './go-semantic-adapter';
 
-const GDSCRIPT_FUNCTION =
-    /^(?:@\w+(?:\([^()]*\))?\s+)*(?:static\s+)?func\s+(\w+)\s*\(([^)]*)\)/;
+const GDSCRIPT_FUNCTION = /^(?:@\w+(?:\([^()]*\))?\s+)*(?:static\s+)?func\s+(\w+)\s*\(([^)]*)\)/;
 
 /**
  * Semantic adapter for Godot GDScript language source files (.gd).

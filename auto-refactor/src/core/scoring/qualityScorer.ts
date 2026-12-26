@@ -93,11 +93,7 @@ function resolveDimensionLinearDeduction(
         return Math.max(0, DIMENSION_MAX_SCORE - fScore.indices[dim]);
     }
     const clamped = Math.max(0.01, fScore.indices[dim]);
-    return (
-        ((DIMENSION_MAX_SCORE - clamped) / clamped) *
-        scaleCtx.halfpoint *
-        scaleCtx.effScale
-    );
+    return ((DIMENSION_MAX_SCORE - clamped) / clamped) * scaleCtx.halfpoint * scaleCtx.effScale;
 }
 
 function buildSkippedFileWarning(skippedFiles: readonly string[]): string | undefined {

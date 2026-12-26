@@ -163,8 +163,8 @@ function buildActiveHook(entry: StreamingEntry, hookFn: NodeHookFn, isVisit: boo
             isVisit &&
             Boolean(
                 analyzer.skipOtherPlaceholder ||
-                    analyzer.visitFunctionLikeOnly ||
-                    (analyzer.visitKinds && analyzer.visitKinds.length > 0),
+                analyzer.visitFunctionLikeOnly ||
+                (analyzer.visitKinds && analyzer.visitKinds.length > 0),
             ),
     };
 }

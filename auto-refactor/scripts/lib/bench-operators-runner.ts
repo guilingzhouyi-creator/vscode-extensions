@@ -12,8 +12,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+/** Warm-up passes executed before timed benchmark rounds. */
 export const WARMUP_ROUNDS = 3;
+/** Measured timed rounds retained for best-of-N benchmark statistics. */
 export const ROUNDS = 7;
+/** Default percentage regression tolerance permitted against stored baselines. */
 export const DEFAULT_TOLERANCE_PCT = 18;
 const MIN_NOISE_FLOOR_MS = 0.08;
 const MAX_SPREAD_CAP_RATIO = 0.25;

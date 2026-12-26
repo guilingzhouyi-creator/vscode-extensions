@@ -52,7 +52,10 @@ export function assertValidNativeStatus(status: unknown): asserts status is Nati
     if (!Array.isArray(candidate.capabilities)) {
         throw new TypeError('NativeCoreStatus.capabilities must be an array');
     }
-    if (candidate.version !== undefined && (typeof candidate.version !== 'string' || candidate.version.length === 0)) {
+    if (
+        candidate.version !== undefined &&
+        (typeof candidate.version !== 'string' || candidate.version.length === 0)
+    ) {
         throw new TypeError('NativeCoreStatus.version must be a non-empty string when present');
     }
 }

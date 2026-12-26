@@ -748,6 +748,7 @@ function auditForbiddenTermsBilingualParity(termsContent: string, issues: Issue[
  *
  * @param context - Repository archetype analysis context.
  * @param issues - Target array for appending findings.
+ * @param options - Optional script-path overrides for default commit-msg hook resolution.
  */
 export function auditCommitMsgStyle(
     context: RepoArchetypeContext,
@@ -810,6 +811,7 @@ export function auditCommitMsgStyle(
  *
  * @param context - Repository archetype analysis context.
  * @param issues - Target array for appending findings.
+ * @param options - Optional script-path overrides for default pre-commit hook resolution.
  */
 export function auditAstSliceGuard(
     context: RepoArchetypeContext,

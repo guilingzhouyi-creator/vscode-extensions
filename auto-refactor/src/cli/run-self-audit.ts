@@ -229,7 +229,8 @@ function parseSelfAuditCliFlags(args: readonly string[], optionsOverride: SelfAu
         args.includes(FLAG_CHECK) || args.includes(FLAG_DRY_RUN) || args.includes(FLAG_VERIFY);
     const isUpdateMode = args.includes(FLAG_UPDATE) || args.includes(FLAG_WRITE);
     const isReportsOnly = args.includes(FLAG_REPORTS_ONLY);
-    const rootDir = optionsOverride.rootDir ?? parsePathFlagOption(args, FLAG_ROOT) ?? SELF_AUDIT_ROOT;
+    const rootDir =
+        optionsOverride.rootDir ?? parsePathFlagOption(args, FLAG_ROOT) ?? SELF_AUDIT_ROOT;
     const baselineOutput =
         optionsOverride.baselineOutput ?? parsePathFlagOption(args, FLAG_BASELINE_OUT);
     const aasOutput = optionsOverride.aasOutput ?? parsePathFlagOption(args, FLAG_AAS_OUT);

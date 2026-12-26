@@ -869,8 +869,7 @@ export function auditConfigDrivenArchitecture(
     const { declaredKeys, keyToOriginsMap } = collectDeclaredConfigKeys(configFiles);
     const duplicateKeyCount = detectDuplicateConfigs(keyToOriginsMap, issues);
 
-    const scatteredPatterns =
-        options.scatteredConfigPatterns ?? DEFAULT_SCATTERED_CONFIG_PATTERNS;
+    const scatteredPatterns = options.scatteredConfigPatterns ?? DEFAULT_SCATTERED_CONFIG_PATTERNS;
     const {
         referencedKeys,
         domainFilesWithDirectEnv,

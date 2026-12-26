@@ -149,7 +149,11 @@ export class SemanticSnapshotBuilder {
             const published = await registry.extractFileToGraph(file, content, this.graph);
             this.observations.push(
                 published
-                    ? { ...declaration, status: 'observed', graphExtraction: adapter.graphExtraction }
+                    ? {
+                          ...declaration,
+                          status: 'observed',
+                          graphExtraction: adapter.graphExtraction,
+                      }
                     : {
                           ...declaration,
                           status: 'failed',

@@ -347,11 +347,7 @@ function matchSpecializedExpression(
  * @param ctx - Context carrying source files and metavariable bindings.
  * @returns True if candidate structurally matches pattern.
  */
-function matchNode(
-    patternNode: ts.Node,
-    targetNode: ts.Node,
-    ctx: PatternMatchContext,
-): boolean {
+function matchNode(patternNode: ts.Node, targetNode: ts.Node, ctx: PatternMatchContext): boolean {
     if (ts.isIdentifier(patternNode) && isMetavariableName(patternNode.text)) {
         return matchMetavariable(patternNode, targetNode, ctx);
     }
@@ -433,10 +429,7 @@ function evaluateConstraints(
  * @param bindings - Map of captured metavariable bindings.
  * @returns Fully substituted replacement string.
  */
-function synthesizeRewrite(
-    template: string,
-    bindings: Map<string, MetavariableBinding>,
-): string {
+function synthesizeRewrite(template: string, bindings: Map<string, MetavariableBinding>): string {
     return template.replace(/\$([A-Za-z0-9_]+)/g, (fullMatch) => {
         const binding = bindings.get(fullMatch);
         return binding !== undefined ? binding.value : fullMatch;

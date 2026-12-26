@@ -2,9 +2,9 @@
  * Module: Core Pipeline — Review Revision Recording
  * File Path: src/core/pipeline/review-revision.ts
  * Architecture Role: Records the audit result in review memory and trajectory.
- * Dependencies: Content hashing, domain fingerprints and fix outcome tracking.
- * Data Flow: Audited content and findings produce two records with the same revision identity.
- * Exit Semantics: Appends anomaly kinds reported by the trajectory to the active audit.
+ * Dependencies & Triggers: Content hashing, domain fingerprints and fix outcome tracking.
+ * Responsibilities: Audited content and findings produce paired records sharing one revision ID.
+ * Exit Semantics & Design Rationale: Appends trajectory anomaly kinds to the active audit.
  */
 
 import { computeSha256Hex } from '../cache-key';

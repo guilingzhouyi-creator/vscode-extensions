@@ -14,6 +14,7 @@
  *   snapshot-friendly while callers remain responsible for semantically valid identifiers
  */
 
+/** Formatter catalog producing deterministic trajectory anomaly and summary messages. */
 export const TrajectoryMessages = {
     LOGICAL_ROLLBACK: (revisionId: string, agentUid: string) =>
         `Code content is semantically identical to past revision ${revisionId} (Agent: ${agentUid}); confirmed logical rollback and code restoration`,

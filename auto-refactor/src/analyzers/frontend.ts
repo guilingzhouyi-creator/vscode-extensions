@@ -384,11 +384,7 @@ function auditFrontendNaming(file: string, content: string, issues: Issue[]): vo
 /**
  * Evaluates whether any line in the given window satisfies IME composition guard patterns.
  */
-function hasImeGuardInRange(
-    rawLines: readonly string[],
-    start: number,
-    end: number,
-): boolean {
+function hasImeGuardInRange(rawLines: readonly string[], start: number, end: number): boolean {
     for (let index = start; index < end; index++) {
         if (REGEX.SYNTAX.JSX_IME_GUARD.test(rawLines[index])) return true;
     }
@@ -597,11 +593,7 @@ function ancestorHasAntiSquash(rawLines: readonly string[], currentIndex: number
  * @param rawLines - Raw source lines.
  * @param issues - Accumulator for emitted findings.
  */
-function auditCjkAntiSquash(
-    file: string,
-    rawLines: readonly string[],
-    issues: Issue[],
-): void {
+function auditCjkAntiSquash(file: string, rawLines: readonly string[], issues: Issue[]): void {
     for (let i = 0; i < rawLines.length; i++) {
         const line = rawLines[i];
         const trimmed = line.trim();

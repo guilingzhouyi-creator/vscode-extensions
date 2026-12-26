@@ -549,8 +549,7 @@ export class OxcProjector implements NodeProjector {
         const introducesBinding = oxcIntroducesBinding(stmt);
         const topLevel = TOP_LEVEL_DECL.has(rawType);
         const exported =
-            topLevel &&
-            (Boolean(stmt[PROP_EXPORTED]) || rawType === AST_NODE_TS_EXPORT_ASSIGNMENT);
+            topLevel && (Boolean(stmt[PROP_EXPORTED]) || rawType === AST_NODE_TS_EXPORT_ASSIGNMENT);
         const needsPos = this.shouldProjectTopLevelPos(kind, fnLike);
         const startOffset = this.resolveProjectorStartOffset(stmt, fnLike, isClassDefining);
         const namedDecl =

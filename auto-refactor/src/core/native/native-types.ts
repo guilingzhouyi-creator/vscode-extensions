@@ -322,10 +322,7 @@ export interface INativeCore {
     /**
      * High-performance native regex and Shannon entropy scanner for hardcoded credentials.
      */
-    scanSecretsNative(
-        sourceText: string,
-        options?: NativeSecretScanOptions,
-    ): NativeSecretFinding[];
+    scanSecretsNative(sourceText: string, options?: NativeSecretScanOptions): NativeSecretFinding[];
 
     /**
      * Inspects active engine status and capabilities.

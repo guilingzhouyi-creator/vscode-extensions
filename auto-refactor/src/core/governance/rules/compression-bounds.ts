@@ -647,11 +647,7 @@ function evaluateCallbackLine(
 /**
  * Quick line-level pre-filter for inline callback chain tracking.
  */
-function shouldSkipCallbackLine(
-    line: string,
-    callbackDepth: number,
-    triggerMask: number,
-): boolean {
+function shouldSkipCallbackLine(line: string, callbackDepth: number, triggerMask: number): boolean {
     if (!line) return true;
     if (callbackDepth === 0) {
         if (line.length < 6 || line.indexOf(TOKEN_OPEN_BRACE) === -1) return true;

@@ -349,20 +349,14 @@ function isOxcEnclosedInConstDeclaration(chain: readonly (OxcNode | undefined)[]
 }
 
 /**
- * Check whether a literal value is bound to a const declaration or enum member.
- *
- * The `as const` / freeze-call / Set-Map checks are delegated to
- * `isOxcEnclosedInConstDeclaration`, which mirrors the TypeScript adapter exactly. An earlier
- * version treated ANY `TSAsExpression` ancestor as const-bound and ANY array literal inside a
- * call as const-bound; both were oxc-only heuristics with no TypeScript counterpart, so a
- * runtime `require('./x') as typeof import('./x')` and a plain `fn(['a'])` argument were
- * suppressed under oxc but reported under TypeScript.
+ * Check whether a literal is bound to a const declaration or enum member via
+ * `isOxcEnclosedInConstDeclaration`, matching TypeScript adapter semantics.
  *
  * @param node - Raw literal oxc node.
  * @param parent - Raw parent oxc node.
  * @param grandparent - Raw grandparent oxc node.
- * @param greatGrandparent - Raw great-grandparent oxc node, when the engine threaded one.
- * @returns True if literal is bound to a const declaration or enum member.
+ * @param greatGrandparent - Raw great-grandparent oxc node, if present.
+ * @returns True if literal is const-bound or an enum member.
  */
 export function isOxcConstBound(
     node: OxcNode,

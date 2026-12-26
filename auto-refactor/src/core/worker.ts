@@ -230,7 +230,12 @@ function resolveMessageInstances(msg: WorkerTaskMessage): {
     return { cfg, instances: arr };
 }
 
-/** Decodes optional UTF-8 byte buffers attached to worker batch tasks. */
+/**
+ * Decodes optional UTF-8 byte buffers attached to worker batch tasks.
+ *
+ * @param tasks - Worker task descriptors carrying optional raw byte buffers.
+ * @returns Decoded UTF-8 strings aligned by index, or undefined when no buffer was sent.
+ */
 export function decodeTaskContents(
     tasks: { file: string; absPath?: string; buf?: Uint8Array }[],
 ): (string | undefined)[] {

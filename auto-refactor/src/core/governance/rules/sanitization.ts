@@ -385,11 +385,7 @@ export const ProseTerminologySanitizationRule: GovernanceRule = {
             if (line.indexOf('//') === -1 && line.indexOf('*') === -1 && line.indexOf('#') === -1) {
                 continue;
             }
-            if (
-                line.indexOf('//') === -1 &&
-                line.indexOf('*') === -1 &&
-                line.indexOf('#') === -1
-            ) {
+            if (line.indexOf('//') === -1 && line.indexOf('*') === -1 && line.indexOf('#') === -1) {
                 continue;
             }
             if (isCommentLineFast(line) && hasDefaultTerminologyCandidate(line)) {

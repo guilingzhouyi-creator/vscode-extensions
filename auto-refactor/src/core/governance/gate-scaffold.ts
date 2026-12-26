@@ -95,9 +95,12 @@ function resolvePreCommitPaths(options: GateScaffoldOptions): {
     const scriptsDir = (options.scriptsDir || DEFAULT_SCRIPTS_DIR).replace(/\/+$/, '');
     return {
         scriptsDir,
-        preCommitBashPath: options.preCommitBashPath || `${scriptsDir}/${SCRIPT_PRE_COMMIT_GATE}.sh`,
-        preCommitPwshPath: options.preCommitPwshPath || `${scriptsDir}/${SCRIPT_PRE_COMMIT_GATE}.ps1`,
-        commitMsgBashPath: options.commitMsgBashPath || `${scriptsDir}/${SCRIPT_COMMIT_MSG_GATE}.sh`,
+        preCommitBashPath:
+            options.preCommitBashPath || `${scriptsDir}/${SCRIPT_PRE_COMMIT_GATE}.sh`,
+        preCommitPwshPath:
+            options.preCommitPwshPath || `${scriptsDir}/${SCRIPT_PRE_COMMIT_GATE}.ps1`,
+        commitMsgBashPath:
+            options.commitMsgBashPath || `${scriptsDir}/${SCRIPT_COMMIT_MSG_GATE}.sh`,
         prePushBashPath: options.prePushBashPath || `${scriptsDir}/${SCRIPT_PRE_PUSH_GATE}.sh`,
     };
 }

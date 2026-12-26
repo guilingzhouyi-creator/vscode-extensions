@@ -538,10 +538,12 @@ export class PraxisReviewClient implements IPraxisReviewClient {
      * @param options.isolatedGraph - Whether to create a request-local graph.
      * @returns The selected graph and the client graph request token, when applicable.
      */
-    private beginFileReview(options: Pick<PraxisFileReviewOptions, 'graph'> & {
-        resetGraph?: boolean;
-        isolatedGraph?: boolean;
-    }): { graph: SemanticGraph; fileReviewRequest?: symbol } {
+    private beginFileReview(
+        options: Pick<PraxisFileReviewOptions, 'graph'> & {
+            resetGraph?: boolean;
+            isolatedGraph?: boolean;
+        },
+    ): { graph: SemanticGraph; fileReviewRequest?: symbol } {
         if (options.resetGraph) this.clearSemanticGraph();
         const graph = options.isolatedGraph ? new SemanticGraph() : (options.graph ?? this.graph);
         if (graph !== this.graph) return { graph };
@@ -572,14 +574,18 @@ export class PraxisReviewClient implements IPraxisReviewClient {
         sparsePlan?: SparseRoutingPlan;
     }> {
         const { filePath, fileContent, graph, useMoE } = input;
-        const moe = useMoE && fileContent.length > 0
-            ? await this.auditMoESlice(filePath, fileContent)
-            : undefined;
+        const moe =
+            useMoE && fileContent.length > 0
+                ? await this.auditMoESlice(filePath, fileContent)
+                : undefined;
         const layerIssues = defaultPyramidEvaluator.evaluateAllLayer1(graph, {
             currentFilePath: filePath,
         });
         const contentIssues = this.collectContentAuditIssues(
-            filePath, fileContent, graph, moe?.sparsePlan,
+            filePath,
+            fileContent,
+            graph,
+            moe?.sparsePlan,
         );
         return {
             issues: [...(moe?.issues ?? []), ...layerIssues, ...contentIssues],
