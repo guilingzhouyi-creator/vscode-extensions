@@ -225,8 +225,8 @@ Contract: Zero `console`/TODO remnants, leaked sourcemaps, or server env exposur
 
 Contract: Keep internal endpoints out of client bundles, visual hiding is not auth, zero hardcoded secrets or test routes.
 
-- **error**: `SEC-EXP-001`, `SEC-EXP-002`, `SEC-EXP-004`, `SEC-EXP-005`, `SEC-VUL-001`, `SEC-VUL-002`,
-  `secret-detected`
+- **error**: `FGT-SEC-HOOK-MUTATION`, `FGT-SEC-HOOK-PATH`, `FGT-SEC-HOOK-SHELL`, `FGT-SEC-HOOK-TAMPER`, `SEC-EXP-001`,
+  `SEC-EXP-002`, `SEC-EXP-004`, `SEC-EXP-005`, `SEC-VUL-001`, `SEC-VUL-002`, `secret-detected`
 - warning / info: `high-entropy-token`, `SEC-EXP-003`, `SEC-LEAK-001`, `SEC-VUL-003`, `SEC-VUL-004`, `SEC-VUL-005`,
   `SEC-VUL-006`
 
@@ -274,8 +274,8 @@ Contract: Valid node paths and `@onready` ordering, paired signal connect/discon
 
 Contract: Zero loop heap allocs, contiguous buffers, `reset_state()` object pools, seedable RNG, bounded event dispatch.
 
-- **error**: `ADV-BND-001`, `ADV-CFG-001`, `ADV-DEC-001`, `ADV-EVT-001`, `ADV-EVT-002`, `ADV-EVT-003`,
-  `ADV-NAM-001`, `ADV-POOL-001`, `ADV-RNG-001`, `ADV-SIG-001`, `ADV-TYP-002`
+- **error**: `ADV-BND-001`, `ADV-CAN-001`, `ADV-CFG-001`, `ADV-DEC-001`, `ADV-DEC-002`, `ADV-EVT-001`, `ADV-EVT-002`,
+  `ADV-EVT-003`, `ADV-MOD-001`, `ADV-NAM-001`, `ADV-POOL-001`, `ADV-RNG-001`, `ADV-SIG-001`, `ADV-SIM-002`, `ADV-TYP-002`
 - warning / info: `ADV-CFG-002`, `ADV-EVT-004`, `ADV-LAM-001`, `ADV-PRF-001`, `ADV-PRF-002`, `ADV-PRF-003`,
   `ADV-PRF-004`, `ADV-TYP-001`, `ADV-TYP-003`, `ADV-UI-001`
 
@@ -428,6 +428,12 @@ Contract: Crate facades must bear real domain types/re-exports rather than empty
 Contract: Kernel gates prove self-detection and enforce batch/file ELOC envelopes, TSPR density, and streak escalation.
 
 - **error**: `FGT-GAT-001`, `GAT-BATCH-001`, `GAT-BOUND-001`, `GAT-DENS-001`, `GAT-EXMP-001`, `GAT-STREAK-001`
+
+### `HOOK` — Custom Lifecycle Hook Sandbox
+
+Contract: Constrain custom lifecycle hooks with fail-closed runner checks, spawn/timeout bounds, and reserved Wasm rejection.
+
+- **error**: `FGT-HOOK-CUSTOM`, `FGT-HOOK-NO-RUNNER`, `FGT-HOOK-SPAWN`, `FGT-HOOK-TIMEOUT`, `FGT-HOOK-WASM-UNSUPPORTED`
 
 ### `IDX` — Index Bounds Safety
 

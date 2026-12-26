@@ -6,7 +6,7 @@ description: >-
 
 # coding-craft — Universal Coding Craft, Multi-Language Idioms & Normative Thinking
 
-Defines function-level engineering craft invariants and 6 metacognitive constraints across all workspace languages, backed by `scripts/common/rule-catalog.json` (<!-- METRICS:BEGIN rule-family-count-all -->**70 个规则族**<!-- METRICS:END rule-family-count-all -->, <!-- METRICS:BEGIN rule-total -->**540 条规则**<!-- METRICS:END rule-total -->).
+Defines function-level engineering craft invariants and 6 metacognitive constraints across all workspace languages, backed by `scripts/common/rule-catalog.json` (<!-- METRICS:BEGIN rule-family-count-all -->**71 个规则族**<!-- METRICS:END rule-family-count-all -->, <!-- METRICS:BEGIN rule-total -->**549 条规则**<!-- METRICS:END rule-total -->).
 
 ---
 
@@ -61,7 +61,7 @@ node scripts/common/run-workspace-guards.js --group naming
 
 - **Naming SSOT & Ratchet**: `scripts/common/lib/naming-contract.json` (SSOT thresholds: $3\sim 45$ prod / $3\sim 60$ test functions, file case rules, approved `Get-Verb`) & `scripts/common/lib/naming-governance-core.js` (full-repo auditor & shrink-only legacy baseline ratchet).
 
-- [rule-family-map.md](references/rule-family-map.md): Mapping of <!-- METRICS:BEGIN rule-family-count-all -->**70 个规则族**<!-- METRICS:END rule-family-count-all --> and <!-- METRICS:BEGIN rule-total -->**540 条规则**<!-- METRICS:END rule-total -->.
+- [rule-family-map.md](references/rule-family-map.md): Mapping of <!-- METRICS:BEGIN rule-family-count-all -->**71 个规则族**<!-- METRICS:END rule-family-count-all --> and <!-- METRICS:BEGIN rule-total -->**549 条规则**<!-- METRICS:END rule-total -->.
 - [normative-thinking-constraints.md](references/normative-thinking-constraints.md): Six normative constraints and self-probing guard patterns.
 - [python-idioms.md](references/python-idioms.md): `PYM` modern Python idioms and refactoring examples.
 - [code-review-checklist.md](templates/code-review-checklist.md): 7-domain pre-commit code review checklist.

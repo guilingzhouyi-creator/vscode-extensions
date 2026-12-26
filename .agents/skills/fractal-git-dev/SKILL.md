@@ -6,7 +6,7 @@ description: >-
 
 # fractal-git-dev — Taxis (`fractal-git`) 10-Crate Kernel & Plumbing
 
-Governs `fractal-git/` 10-crate topology, multi-hash `Oid` (`Sha1`/`Sha256`/`Sm3`), TAXC v2 native container (`.taxis/repo.txc`), windowed `PackFile`, Git binary data-protocol parity (`96` CLI subcommands), CCD v2, `fg-pools`, and <!-- METRICS:BEGIN rule-fractal-git -->**37 条规则**<!-- METRICS:END rule-fractal-git --> (`FGT-*`).
+Governs `fractal-git/` 10-crate topology, multi-hash `Oid` (`Sha1`/`Sha256`/`Sm3`), TAXC v2 native container (`.taxis/repo.txc`), windowed `PackFile`, Git binary data-protocol parity (`96` CLI subcommands), CCD v2, `fg-pools`, and <!-- METRICS:BEGIN rule-fractal-git -->**46 条规则**<!-- METRICS:END rule-fractal-git --> (`FGT-*`).
 
 > See [rust-engineering](../rust-engineering/SKILL.md) for Rust invariants and [taxis-daemon-and-agent-control](../taxis-daemon-and-agent-control/SKILL.md) for daemon IPC, N-API, leases, quarantine, `FGT-MSG-*`, and TS UI.
 
