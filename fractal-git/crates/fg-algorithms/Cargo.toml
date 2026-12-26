@@ -5,6 +5,7 @@ edition = "2021"
 description = "Pure algorithmic operators (FastCDC, Tree Diff, DAG traversal) for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [features]
 bench = []

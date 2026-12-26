@@ -37,6 +37,7 @@ edition = "2021"
 description = "Agent-native fractal git engine: lockless in-memory index, CAS snapshot materialization, and self-similar worktree reclamation."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../LICENSE"
+publish = false
 
 [features]
 default = ["ast-gate", "mimalloc", "network", "archive"]

@@ -5,6 +5,7 @@ edition = "2021"
 description = "Protocol-level quality gates, authorization hooks, and conflict hygiene guards for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [features]
 default = ["ast-gate"]

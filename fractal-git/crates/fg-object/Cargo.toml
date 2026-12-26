@@ -5,6 +5,7 @@ edition = "2021"
 description = "Canonical Git loose object codecs (Blob, Tree, Commit) for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [dependencies]
 fg-core = { path = "../fg-core" }

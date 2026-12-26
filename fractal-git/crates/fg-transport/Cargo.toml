@@ -5,6 +5,7 @@ edition = "2021"
 description = "Git wire protocol (pkt-line, Smart Protocol v2) and zero-copy local agent IPC for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [dependencies]
 fg-core = { path = "../fg-core" }

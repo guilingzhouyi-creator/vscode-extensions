@@ -5,6 +5,7 @@ edition = "2021"
 description = "Storage engines (Loose ODB, CAS Block Backend, Crash-Safe WAL Journal, Materialization) for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [features]
 default = ["archive"]

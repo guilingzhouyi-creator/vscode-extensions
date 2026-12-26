@@ -5,6 +5,7 @@ edition = "2021"
 description = "Core domain types, atomic models, and trait interfaces for Fractal Git."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [features]
 default = []

@@ -5,6 +5,7 @@ edition = "2021"
 description = "Taxis native binary repository container (TAXC): sectioned, CRC32C-verified, mmap-friendly."
 authors = ["Google DeepMind Advanced Agentic Coding Pair"]
 license-file = "../../../LICENSE"
+publish = false
 
 [dependencies]
 fg-core = { path = "../fg-core" }
