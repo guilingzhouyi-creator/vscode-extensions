@@ -51,10 +51,10 @@ jobs:
       security-events: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 缓存 Godot ${{ env.GODOT_VERSION }} 二进制
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/godot/${{ env.GODOT_VERSION }}
           key: godot-${{ runner.os }}-x86_64-${{ env.GODOT_VERSION }}
@@ -79,12 +79,12 @@ jobs:
       # 缺失本步骤时 runner 默认 Python 随镜像漂移，配置审查/全量聚合会因语法与
       # 注解求值差异恒红——形成"一道永远失败的门禁"，比没有门禁更糟。
       - name: 固定 Python 版本（门禁脚本运行时契约）
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Setup Node.js（供 auto-refactor 静态分析门禁使用）
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: npm
@@ -108,7 +108,7 @@ jobs:
 
       # 不重试：脚本编译失败是确定性的，重跑一次不会变绿
       - name: 缓存 Godot 资源导入缓存（.godot/imported）
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: WebGames/.godot/imported
           key: godot-imported-${{ env.GODOT_VERSION }}-${{ hashFiles('WebGames/project.godot', 'WebGames/**/*.import', 'WebGames/**/*.png', 'WebGames/**/*.svg', 'WebGames/**/*.wav', 'WebGames/**/*.ogg', 'WebGames/**/*.tscn', 'WebGames/**/*.tres') }}
@@ -163,7 +163,7 @@ jobs:
       - name: 上传 SARIF 至 GitHub code scanning
         if: always()
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: sarif/webgames-audit.sarif
           category: webgames-audit

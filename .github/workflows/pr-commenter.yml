@@ -24,7 +24,7 @@ jobs:
       issues: write
     steps:
       - name: Download read-only pr-digest artifact
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('node:fs');
