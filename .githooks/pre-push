@@ -28,7 +28,7 @@ fi
 
 # Strip parent Git hook context before invoking gate runners and test suites so
 # temporary `git init`/`commit` fixtures inside tests cannot mutate this repo.
-cd "$ROOT_DIR"
+cd "$ROOT_DIR" || exit 1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
       GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
       GIT_PREFIX GIT_QUARANTINE_PATH
