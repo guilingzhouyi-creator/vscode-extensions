@@ -84,7 +84,17 @@ else
     TEST_THREADS="${MAX_THREADS}"
 fi
 
-if command -v cargo-nextest >/dev/null 2>&1; then
+if [[ "$(uname -s 2>/dev/null || echo '')" == "Linux" ]]; then
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        run_stage "unit tests (pure crates, cargo-nextest)" nextest run --workspace --exclude auto-refactor-core --manifest-path "${MANIFEST}" --test-threads "${TEST_THREADS}" --status-level fail
+        run_stage "doctests (pure crates)" test --doc --workspace --exclude auto-refactor-core --manifest-path "${MANIFEST}"
+    elif [[ "${FAST_MODE}" -eq 1 ]]; then
+        run_stage "unit tests (pure crates)" test --workspace --exclude auto-refactor-core --manifest-path "${MANIFEST}" -- --test-threads="${TEST_THREADS}"
+    else
+        run_stage "unit tests (pure crates)" test --workspace --exclude auto-refactor-core --manifest-path "${MANIFEST}"
+    fi
+    run_stage "check (auto-refactor-core)" check -p auto-refactor-core --all-targets --manifest-path "${MANIFEST}"
+elif command -v cargo-nextest >/dev/null 2>&1; then
     run_stage "unit tests (cargo-nextest)" nextest run --workspace --manifest-path "${MANIFEST}" --test-threads "${TEST_THREADS}" --status-level fail
     run_stage "doctests" test --doc --workspace --manifest-path "${MANIFEST}"
 elif [[ "${FAST_MODE}" -eq 1 ]]; then

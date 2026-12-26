@@ -60,11 +60,32 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Check if auto-refactor build is needed
+        id: ar
+        shell: bash
+        run: |
+          if jq -e '.scripts["review:strict"]' package.json >/dev/null 2>&1 \
+            && { [ ! -f "../auto-refactor/dist/index.js" ] || [ ! -f "../auto-refactor/crates/auto-refactor-core/index.node" ]; }; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Rust toolchain (for auto-refactor native addon)
+        if: steps.ar.outputs.build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build (auto-refactor)
+        if: steps.ar.outputs.build == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: auto-refactor/crates
+
       - name: Review (L0~L5 Strict Quality Gates)
         run: |
           if jq -e '.scripts["review:strict"]' package.json >/dev/null 2>&1; then
-            if [ ! -f "../auto-refactor/dist/index.js" ]; then
-              (cd ../auto-refactor && npm ci --no-audit --no-fund --silent && npm run build)
+            if [ "${{ steps.ar.outputs.build }}" == "true" ]; then
+              (cd ../auto-refactor && npm ci --legacy-peer-deps --no-audit --no-fund && bash scripts/sh/build-native.sh && npm run build)
             fi
             npm run review:strict
           elif jq -e '.scripts.review' package.json >/dev/null 2>&1; then
@@ -210,6 +231,9 @@ jobs:
       - name: Install TypeScript for AST slice gate
         run: npm ci --prefix auto-refactor --legacy-peer-deps --ignore-scripts
 
+      - name: Build auto-refactor JS (for facade-governance guard)
+        run: npm --prefix auto-refactor run build
+
       - name: Changed-set gate equivalent (pre-commit parity)
         shell: bash
         run: |
@@ -218,7 +242,7 @@ jobs:
           if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 ]]; then
             BASE=$(git rev-parse HEAD~1 2>/dev/null || echo "$GITHUB_SHA")
           fi
-          FILES=$(git diff --name-only "$BASE" "$GITHUB_SHA" | grep -E '\.(ts|tsx|js|mjs|cjs|ps1|sh|py|gd|rs|json|md)$' || true)
+          FILES=$(git diff --name-only --diff-filter=ACMR "$BASE" "$GITHUB_SHA" | grep -E '\.(ts|tsx|js|mjs|cjs|ps1|sh|py|gd|rs|json|md)$' || true)
           if [[ -z "$FILES" ]]; then
             echo "::notice::No changed files for staged-hygiene equivalence."
             exit 0
@@ -462,7 +486,7 @@ jobs:
             "- 新增 fake rule FAKE-XYZ-999。" \
             "" \
             "[Verification]" \
-            "- CI 自检测试。" > "$MSG_TEMP"
+            "- CI 自动化自检通过，拦截逻辑生效。" > "$MSG_TEMP"
           if bash scripts/sh/commit-msg-gate.sh "$MSG_TEMP" >/dev/null 2>&1; then
             echo "::error::commit-msg-gate 未拦截虚构规则 ID"; exit 1
           fi
@@ -838,7 +862,7 @@ jobs:
           pwsh -NoProfile -File scripts/ps1/install-hooks.ps1
           if ($LASTEXITCODE -ne 0) { throw 'install-hooks.ps1 执行失败' }
           $modes = @(git ls-files -s .githooks/ | ForEach-Object { ($_ -split '\s+')[0] })
-          if ($modes.Count -ne 6) { throw "钩子载体数量异常: $($modes.Count)" }
+          if ($modes.Count -ne 7) { throw "钩子载体数量异常: $($modes.Count)" }
           $bad = @($modes | Where-Object { $_ -ne '100755' })
           if ($bad.Count -gt 0) { throw ".githooks 索引模式异常: $($modes -join ',')" }
 
@@ -868,6 +892,7 @@ jobs:
           [System.IO.File]::WriteAllText($msg, 'bad message', (New-Object System.Text.UTF8Encoding($false)))
           pwsh -NoProfile -File scripts/ps1/commit-msg-gate.ps1 $msg
           if ($LASTEXITCODE -eq 0) { throw 'PowerShell 门禁未拦截非法提交信息' }
+          exit 0
 
       - name: Dual-runtime behavioural parity
         run: node scripts/common/test-gate-parity.js --require-parity

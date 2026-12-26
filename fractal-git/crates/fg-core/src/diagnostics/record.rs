@@ -18,8 +18,8 @@ const fn default_schema_version() -> u8 {
     DIAGNOSTIC_SCHEMA_VERSION
 }
 
-/// Formats the current UTC timestamp (`YYYY-MM-DDTHH:MM:SS.uuuuuuZ`) into a stack buffer with
-/// zero heap allocation.
+/// Formats the current UTC timestamp (ISO-8601 extended UTC with microseconds) into a stack buffer
+/// with zero heap allocation.
 #[must_use]
 pub fn format_utc_rfc3339_micros(buf: &mut [u8; 32]) -> &str {
     let now = chrono::Utc::now();

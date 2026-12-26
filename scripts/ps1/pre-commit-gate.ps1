@@ -262,8 +262,22 @@ function Invoke-VitestRelated {
             Write-GateHost "  ℹ️  [BATCH] vitest related over $($chunk.Count) files (batch $ordinal of $($batches.Count))" -ForegroundColor DarkGray
         }
         $childArgs = @($entry, "related") + $chunk + @("--run", "--passWithNoTests=false")
-        $child = Invoke-ChildProcess -FilePath $NodeCommand -ArgumentList $childArgs `
-            -WorkingDirectory $WorkingDirectory -TimeoutSeconds $TimeoutSeconds
+        $gitLeakKeys = @("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_QUARANTINE_PATH")
+        $savedGitEnv = @{}
+        foreach ($gk in $gitLeakKeys) {
+            if (Test-Path "Env:$gk") {
+                $savedGitEnv[$gk] = (Get-Item "Env:$gk").Value
+                Remove-Item "Env:$gk" -ErrorAction SilentlyContinue
+            }
+        }
+        try {
+            $child = Invoke-ChildProcess -FilePath $NodeCommand -ArgumentList $childArgs `
+                -WorkingDirectory $WorkingDirectory -TimeoutSeconds $TimeoutSeconds
+        } finally {
+            foreach ($gk in $savedGitEnv.Keys) {
+                Set-Item "Env:$gk" $savedGitEnv[$gk]
+            }
+        }
         if ($child.Output) { $lines.AddRange([string[]]$child.Output) }
         if ($child.ExitCode -ne 0) {
             return [PSCustomObject]@{ ExitCode = $child.ExitCode; Output = $lines.ToArray() }

@@ -495,7 +495,7 @@ Workspace carries `24` engineering skills across 3 orthogonal layers:
 
 **Verification**:
 
-- `cargo run --quiet --manifest-path fractal-git/Cargo.toml --bin taxis -- audit kernel --topology --boundary --project-root fractal-git`
+- `cargo run --quiet --manifest-path fractal-git/Cargo.toml --features dev-ops --bin taxis-dev -- audit kernel --topology --boundary --project-root fractal-git`
 - `pwsh -File fractal-git/scripts/ps1/audit-taxis.ps1`
 
 ### praxis-vfs-and-trajectory-learning

@@ -37,8 +37,16 @@ describe('Daemon immutable snapshot validation & client fallback', () => {
     });
 
     it('binds nested paths and modes to the Git tree object identity', async () => {
+        const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+        for (const key of [
+            'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+            'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+            'GIT_PREFIX', 'GIT_QUARANTINE_PATH',
+        ]) {
+            delete cleanEnv[key];
+        }
         const git = (args: string[], input?: string): string => execFileSync('git', args, {
-            cwd: scratchRoot, input, encoding: 'utf8',
+            cwd: scratchRoot, input, encoding: 'utf8', env: cleanEnv,
         }).trim();
         git(['init', '--quiet', '--object-format=sha1']);
         const source = 'export const value = 1;\n';

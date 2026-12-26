@@ -1,0 +1,37 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/auto-refactor"
+    schedule:
+      interval: "weekly"
+    groups:
+      auto-refactor-deps:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/workspace-timing"
+    schedule:
+      interval: "weekly"
+    groups:
+      workspace-timing-deps:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "cargo"
+    directory: "/fractal-git"
+    schedule:
+      interval: "weekly"
+    groups:
+      fractal-git-deps:
+        patterns:
+          - "*"

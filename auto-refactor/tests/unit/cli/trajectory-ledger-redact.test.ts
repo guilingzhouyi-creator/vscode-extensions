@@ -46,15 +46,26 @@ const BASELINE_SNAPSHOT: SnapshotRecord = {
 };
 
 function runGitIsolated(cwd: string, emptyConfigPath: string, args: readonly string[]): string {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of [
+        'GIT_DIR',
+        'GIT_WORK_TREE',
+        'GIT_INDEX_FILE',
+        'GIT_COMMON_DIR',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+        'GIT_PREFIX',
+        'GIT_QUARANTINE_PATH',
+    ]) {
+        delete env[key];
+    }
+    env.GIT_TERMINAL_PROMPT = '0';
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CONFIG_GLOBAL = emptyConfigPath;
     return execFileSync('git', args, {
         cwd,
         encoding: 'utf8',
-        env: {
-            ...process.env,
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: emptyConfigPath,
-        },
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
     });
 }

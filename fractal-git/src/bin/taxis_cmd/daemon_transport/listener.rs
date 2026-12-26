@@ -103,24 +103,28 @@ pub fn bind_persistent_listener(
 
     #[cfg(unix)]
     if explicit_addr.is_none() {
+        use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::PermissionsExt;
+        const UNIX_SUN_PATH_SAFE_LEN: usize = 100;
         let runtime_dir = resolve_taxis_runtime_dir(git_dir);
         std::fs::create_dir_all(&runtime_dir)?;
         let sock_path = runtime_dir.join(DAEMON_SOCK_FILENAME);
-        if sock_path.exists() {
-            let _ = std::fs::remove_file(&sock_path);
+        if sock_path.as_os_str().as_bytes().len() < UNIX_SUN_PATH_SAFE_LEN {
+            if sock_path.exists() {
+                let _ = std::fs::remove_file(&sock_path);
+            }
+            let unix_listener = std::os::unix::net::UnixListener::bind(&sock_path)?;
+            std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
+            let meta = DaemonRuntimeMeta {
+                pid: std::process::id(),
+                transport: String::from("unix"),
+                endpoint: sock_path.to_string_lossy().into_owned(),
+                token_hex,
+                manages_async_audit: true,
+                started_at_ms,
+            };
+            return Ok((PlatformListener::Unix(unix_listener), meta));
         }
-        let unix_listener = std::os::unix::net::UnixListener::bind(&sock_path)?;
-        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600))?;
-        let meta = DaemonRuntimeMeta {
-            pid: std::process::id(),
-            transport: String::from("unix"),
-            endpoint: sock_path.to_string_lossy().into_owned(),
-            token_hex,
-            manages_async_audit: true,
-            started_at_ms,
-        };
-        return Ok((PlatformListener::Unix(unix_listener), meta));
     }
 
     let addr = explicit_addr.unwrap_or("127.0.0.1:0");

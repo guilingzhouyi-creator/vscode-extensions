@@ -5,7 +5,7 @@
 > 项目内私有脚本（如 `auto-refactor/scripts/*.js` 的 validate/bench 系列）不在此库，
 > 保留在各项目内部，由各自 `package.json` 引用。
 >
-> 本库当前收录 <!-- METRICS:BEGIN script-inventory -->**118 份**<!-- METRICS:END script-inventory -->受控脚本，逐项列于下表。
+> 本库当前收录 <!-- METRICS:BEGIN script-inventory -->**119 份**<!-- METRICS:END script-inventory -->受控脚本，逐项列于下表。
 
 ---
 
@@ -117,6 +117,7 @@
 | `ps1/` | PowerShell | `release-tag.ps1` | release（release-tag.sh 同构双实现） | 本地 CLI（Windows） |
 | `sh/` | Bash | `version-bump.sh` | release（全工作区版本号一致性递增工具） | 本地 CLI |
 | `ps1/` | PowerShell | `version-bump.ps1` | release（version-bump.sh 同构双实现） | 本地 CLI（Windows） |
+| `common/` | Node.js | `pr-pipeline.js` | tooling / ci（PR 流水线 CLI：路由分类、正文标题校验、MITNC-1.0 协议核验、摘要生成及 head 锁死 Squash 合入） | `.github/workflows/pr-review.yml`、本地 CLI |
 | `common/` | Node.js | `project-registry-resolver.js` | tooling / registry（全工作区受控项目单源动态发现与路径解析器，含 `--vscode-extensions` / `--json` / `--matrix-json` 单源 VS Code 扩展目录发现） | 本地 CLI、CI |
 | `common/` | Node.js | `remote-sandbox-gate.js` | tooling / gate（云端 Linux 预测试机切片调度中枢，把改动集路由到 hygiene、rust、timing、auto-refactor、webgames、impact 与 all 预演切片，支持 --sync 源码增量同步） | `remote-sandbox-test.ps1`、`remote-sandbox-test.sh`、CI |
 | `common/` | Node.js | `render-skill-catalog.js` | tooling / skills（将技能注册表渲染为面向人类的技能调用全景清单） | 本地 CLI |

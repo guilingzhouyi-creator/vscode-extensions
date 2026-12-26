@@ -105,6 +105,26 @@ function removeOwnedDir(targetDir: string, prefix: string): void {
     fs.rmSync(resolved, { recursive: true, force: true });
 }
 
+function cleanGitFixtureEnv(nullConfig: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const key of [
+        'GIT_DIR',
+        'GIT_WORK_TREE',
+        'GIT_INDEX_FILE',
+        'GIT_COMMON_DIR',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+        'GIT_PREFIX',
+        'GIT_QUARANTINE_PATH',
+    ]) {
+        delete env[key];
+    }
+    env.GIT_TERMINAL_PROMPT = '0';
+    env.GIT_CONFIG_GLOBAL = nullConfig;
+    env.GIT_CONFIG_SYSTEM = nullConfig;
+    return env;
+}
+
 function runIsolatedGit(gitRoot: string, args: string[]): string {
     const nullConfig = process.platform === 'win32' ? 'NUL' : '/dev/null';
     return execFileSync('git', args, {
@@ -112,12 +132,7 @@ function runIsolatedGit(gitRoot: string, args: string[]): string {
         stdio: 'pipe',
         encoding: 'utf8',
         timeout: 20000,
-        env: {
-            ...process.env,
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_CONFIG_GLOBAL: nullConfig,
-            GIT_CONFIG_SYSTEM: nullConfig,
-        },
+        env: cleanGitFixtureEnv(nullConfig),
     });
 }
 

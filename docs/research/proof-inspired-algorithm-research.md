@@ -114,6 +114,7 @@ Python 标准库独立模型，种子为 `20261128`，计时对每项重复 9 �
 
 在保留上游 `CMT-HDR-001` 预检修复、`Cycle` 同树基线与首轮有序格网缓存的基础上，本轮主工作区仅接入经独立复审通过的三项纯增量改进；Taxis 无条件 TLS `fg-storage` 计数、`same_tree_io_probe`、未钉住引用的有界局部发现与 `resolved_symbols` 缓存均因热点开销、API 膨胀或并发引用解析语义变化被排除，Auto 其余宽泛预检路由与 `simplify.ts` 子串过滤因存在路径豁免及语法边界反例暂不合入。
 
+<!-- METRICS:IGNORE-HISTORICAL commit=5c6599d7f reason="dated benchmark and test-suite counts" -->
 | 项目 | 本轮已合入改动 | 主工作区实测与合成/隔离对照 |
 | --- | --- | --- |
 | Taxis | [revset 稠密位图范围剪枝](../../fractal-git/crates/fg-algorithms/src/query/revset_graph.rs)与 [DagRange 门控](../../fractal-git/crates/fg-algorithms/src/query/revset_csr.rs)：仅在包含 `DagRange` 时计算时间戳/世代 poset 元数据，并以稠密 `Vec<u64>` 位图评估 `HalfOpenRange` 提前剪枝共享祖先；保留原发现与实时引用解析行为。 | `cargo fmt`、`clippy -j 2 -D warnings`、`fg-algorithms --lib` (`214/214`，`query` `14/14`) **PASS**。本机合成 `CountingDag`（dev 构建，500 次）：`recent..@` 边访问 `4225 -> 2115`、`241.8 -> 31.2 ms`；`mid..@` `3171 -> 2115`、`177.6 -> 118.1 ms`；不相交 `branch_a..branch_b` `1998 -> 1998`、`101.2 -> 36.3 ms`；多种子 `249.1 -> 30.5 ms`。 |
@@ -124,6 +125,7 @@ Python 标准库独立模型，种子为 `20261128`，计时对每项重复 9 �
 
 本轮在不改变对外契约、不新增有损旁路的前提下，针对前序热点补充实测空间/分配收口与调用方核查。空间度量按各运行时原生口径单列（Rust `Vec`/hash capacity 字节估算、Godot `OS.get_static_memory_usage()` 静态内存增量与容器计数、V8 `--expose-gc` `heapUsed` 瞬态/存活增量），不跨运行时混比；同时明确保留或退回的冷路径/高扰动边界。
 
+<!-- METRICS:IGNORE-HISTORICAL commit=5c6599d7f reason="dated benchmark and test-suite counts" -->
 | 项目 | 本轮已合入改动与契约边界 | 空间口径、实测数据与回退/极限边界 |
 | --- | --- | --- |
 | Taxis | [CSR 按需分配与原地反转 CSR](../../fractal-git/crates/fg-algorithms/src/query/revset_csr.rs)：单遍扫描 AST 规划仅按需分配 `parent_offsets`/`raw_parent_oids`、`parent_counts`、反转 CSR 与 `generations`/`ccds`，并在构建 `child_offsets` 时原地复用前缀和计数数组（省去独立 `child_counts`）；仅在无任何符号解析时释放 `oid_to_idx`（[图索引](../../fractal-git/crates/fg-algorithms/src/query/revset_graph.rs)移除不可达的线性回退），保留所有符号查询的 $O(1)$ 查找与实时可变引用解析。 | **Rust capacity 字节口径（$N=10,000$ 合成 DAG，[space 单测](../../fractal-git/crates/fg-algorithms/src/query/revset_opt_tests.rs)）**：同查询对比（旧版布局估算 vs 本轮实测容量）：`all()` 驻留 `1,308,436 -> 540,672 B`（`-58.7%`），已计数暂存缓冲（`raw_parent_oids`+`child_counts`）`580,672 -> 0 B`；`roots() \| merges()` `1,308,436 -> 573,440 B`（`-56.2%`，0 scratch）；`heads()` `1,308,436 -> 730,900 B`（`-44.1%`）；`@` `1,226,088 -> 1,085,440 B`（`-11.5%`，0 scratch）；`recent..@` `1,226,088 -> 1,193,320 B`（`-2.7%`，保留 `oid_to_idx` `544,768 B`）；`DagRange`（`mid::@`）`1,428,436 -> 1,428,436 B`（省 `child_counts` `40,000 B`），无时间戳退回时 `ccds` 释放至 `0 B`（对比 `80,000 B`）。`--release` `query` `15/15`（`0.35s`：`recent..@` 500 次 `63.1 -> 3.6 ms`，`all()`/`@`/`recent..@` 单次 `20.6 / 20.1 / 25.7 ms`）、debug `215/215`、`cargo fmt`、`clippy -j 2 -D warnings` **PASS**。边界：凡含符号的查询仍完整保留 `oid_to_idx`（`544,768 B`），全量 `--workspace` 与 `audit-taxis.ps1` **NOT RUN**。 |
@@ -134,6 +136,7 @@ Python 标准库独立模型，种子为 `20261128`，计时对每项重复 9 �
 
 ## 2026-11-30 全套验证、配对回归与后续收口
 
+<!-- METRICS:IGNORE-HISTORICAL commit=5c6599d7f reason="dated benchmark and test-suite counts" -->
 | 项目 | 范围与处置结论 | 实测验证、配对数据与边界说明 |
 | --- | --- | --- |
 | Taxis | **每切片 SHA-1 复用（仅归档提案与基准，未合入主工作区）**：`compute_object_oid(ObjectKind::Blob, slice.content)` 与 `compute_manifest_sm3_hex`（[CAI 清单](../../fractal-git/src/audit_runner/cai_eval.rs)）对相同切片内容计算完全一致的 `"blob <decimal len>\0" \|\| slice.content` 整 blob SHA-1；因生产接线必改带外部脏改动的 `eval.rs`/`cai_eval.rs`，主工作区未合入 337 行测试原型，仅保留提案（同次遍历按索引配对 `(rel_path, content, blob_oid)`，保留 `len` 与 `HashAlgorithm::Sha1` 失败关闭校验——二者不单独验证顺序——并以 `Oid::to_hex_buf` 栈缓冲省去每项 `String` 分配）。另完成隔离全套 Cargo/审计、实仓 `--release` CLI 当前版本交错计时与主工作区 TS 回归。 | 隔离 `--release` 64×4 KiB（16 轮 AB/BA）：整 blob SHA-1 调用 `128 -> 64`（`-50%`），冷 `1.3379 -> 1.2571 ms`（`-6.0%`），热 `0.2771 -> 0.1557 ms`（`-43.8%`），清单单项 `0.1324 -> 0.0136 ms`（`-89.7%`，含去每项 hex `String` 分配；Neon 复核 `1.5552 -> 1.3310` / `0.2835 -> 0.1653` / `0.1426 -> 0.0243 ms`）。隔离全套 `cargo test --workspace`（`40` 套件 `1835/1835`）与 `audit-taxis.ps1 -NativeOnly`（`5/5`，综合分 `98.05` / CAI `82.1%` / CI 下界 `97.01`）**PASS**（隔离区 `npm run test:ts` 因缺少 `.gitignore` 依赖阻塞）；主工作区补充 `fractal-git` `npm run test:ts` `84/84`（`10.78s`）**PASS**。实仓 `.git`（`2920` 提交、`2` `.pack`、`0` `.bitmap`、`64 MiB` `ShardedSieveCache`）`taxis.exe --release` 当前版本 5 轮交错中位数（无旧版 A/B）：`all() -n 10` `96.17 ms`、`heads() -n 10` `89.25 ms`、`roots() \| merges() -n 15` `92.77 ms`、`ancestors(@) -n 10` `78.47 ms`、`<HEAD~20>..@` `85.04 ms`、`<HEAD~20>::@` `102.91 ms`、`<HEAD~100>::@` `90.27 ms`、`--fileset` 与 `& files(...)` 精确一致（`23 == 23`、`28 == 28`）。 |

@@ -26,6 +26,13 @@ if [[ ! -t 0 ]]; then
     done
 fi
 
+# Strip parent Git hook context before invoking gate runners and test suites so
+# temporary `git init`/`commit` fixtures inside tests cannot mutate this repo.
+cd "$ROOT_DIR"
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR \
+      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+      GIT_PREFIX GIT_QUARANTINE_PATH
+
 if command -v pwsh >/dev/null 2>&1 && [[ -f "$ROOT_DIR/scripts/ps1/pre-push-gate.ps1" ]]; then
     GATE_ARGS=(-File "$ROOT_DIR/scripts/ps1/pre-push-gate.ps1" -PushedSha "$PUSHED_SHA" -RemoteSha "$REMOTE_SHA")
     if [[ -s "$REFS_FILE" ]]; then
